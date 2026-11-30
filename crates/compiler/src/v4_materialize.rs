@@ -59,32 +59,45 @@ struct Program {
 #[derive(Default)]
 struct Relation {
     rows: Vec<Quad>,
-    by_p: HashMap<u32, Vec<Quad>>,
-    by_s: HashMap<u32, Vec<Quad>>,
-    by_sp: HashMap<(u32, u32), Vec<Quad>>,
-    by_po: HashMap<(u32, u32), Vec<Quad>>,
+    by_p: HashMap<u32, Vec<usize>>,
+    by_s: HashMap<u32, Vec<usize>>,
+    by_sp: HashMap<(u32, u32), Vec<usize>>,
+    by_po: HashMap<(u32, u32), Vec<usize>>,
 }
 impl Relation {
     fn insert(&mut self, q: Quad) {
+        let row = self.rows.len();
         self.rows.push(q);
-        self.by_p.entry(q[2]).or_default().push(q);
-        self.by_s.entry(q[1]).or_default().push(q);
-        self.by_sp.entry((q[1], q[2])).or_default().push(q);
-        self.by_po.entry((q[2], q[3])).or_default().push(q);
+        self.by_p.entry(q[2]).or_default().push(row);
+        self.by_s.entry(q[1]).or_default().push(row);
+        self.by_sp.entry((q[1], q[2])).or_default().push(row);
+        self.by_po.entry((q[2], q[3])).or_default().push(row);
     }
-    fn candidates(&self, pattern: [Option<u32>; 4]) -> &[Quad] {
+    fn candidates(&self, pattern: [Option<u32>; 4]) -> impl Iterator<Item = &Quad> {
         let [_, s, p, o] = pattern;
-        if let (Some(s), Some(p)) = (s, p) {
-            self.by_sp.get(&(s, p)).map_or(&[], Vec::as_slice)
+        let selected: Option<&[usize]> = if let (Some(s), Some(p)) = (s, p) {
+            Some(self.by_sp.get(&(s, p)).map_or(&[], Vec::as_slice))
         } else if let (Some(p), Some(o)) = (p, o) {
-            self.by_po.get(&(p, o)).map_or(&[], Vec::as_slice)
+            Some(self.by_po.get(&(p, o)).map_or(&[], Vec::as_slice))
         } else if let Some(p) = p {
-            self.by_p.get(&p).map_or(&[], Vec::as_slice)
+            Some(self.by_p.get(&p).map_or(&[], Vec::as_slice))
         } else if let Some(s) = s {
-            self.by_s.get(&s).map_or(&[], Vec::as_slice)
+            Some(self.by_s.get(&s).map_or(&[], Vec::as_slice))
         } else {
-            &self.rows
-        }
+            None
+        };
+        selected
+            .into_iter()
+            .flatten()
+            .map(|&row| &self.rows[row])
+            .chain(
+                if selected.is_none() {
+                    self.rows.as_slice()
+                } else {
+                    &[]
+                }
+                .iter(),
+            )
     }
 }
 fn var(s: &str) -> bool {
@@ -174,7 +187,7 @@ fn normalize_rules(rules: &[Rule]) -> Result<Vec<Rule>> {
     Ok(result)
 }
 
-fn compile_rules(rules: &[Rule], terms: &HashMap<String, u32>) -> Result<Vec<Program>> {
+fn compile_rules(rules: &[Rule], terms: &HashMap<&str, u32>) -> Result<Vec<Program>> {
     let mut output = Vec::new();
     for rule in rules {
         let mut vars = HashMap::<String, usize>::new();
@@ -194,7 +207,9 @@ fn compile_rules(rules: &[Rule], terms: &HashMap<String, u32>) -> Result<Vec<Pro
                         Ok(Cell::Fixed(DEFAULT_GRAPH))
                     } else {
                         Ok(Cell::Fixed(
-                            *terms.get(value).context("missing normalized rule term")?,
+                            *terms
+                                .get(value.as_str())
+                                .context("missing normalized rule term")?,
                         ))
                     }
                 })
@@ -288,7 +303,8 @@ fn evaluate(
         context.all
     };
     for &quad in relation.candidates(bound) {
-        let mut assigned = Vec::new();
+        let mut assigned = [0usize; 4];
+        let mut assigned_len = 0;
         let mut compatible = true;
         for (position, cell) in atom.iter().enumerate() {
             match cell {
@@ -303,7 +319,8 @@ fn evaluate(
                     }
                     None => {
                         env[*i] = Some(quad[position]);
-                        assigned.push(*i);
+                        assigned[assigned_len] = *i;
+                        assigned_len += 1;
                     }
                     _ => {}
                 },
@@ -313,8 +330,8 @@ fn evaluate(
         if compatible {
             evaluate(rule, index + 1, pivot, env, context, output)?;
         }
-        for variable in assigned {
-            env[variable] = None;
+        for variable in &assigned[..assigned_len] {
+            env[*variable] = None;
         }
     }
     Ok(())
@@ -577,38 +594,46 @@ pub fn materialize(
     }
     rules.extend(user_rules.iter().cloned());
     let rules = normalize_rules(&rules)?;
-    let mut vocabulary = BTreeSet::new();
-    for value in pack.terms() {
-        vocabulary.insert(value.clone());
-    }
+    let mut constants = BTreeSet::new();
     for rule in &rules {
         for constant in rule.head.iter().chain(rule.body.iter().flatten()) {
-            if constant != "DEFAULT" && !var(constant) {
-                vocabulary.insert(constant.clone());
+            if constant != "DEFAULT" && !var(constant) && pack.term_id(constant).is_none() {
+                constants.insert(constant.clone());
             }
         }
     }
-    let vocabulary: Vec<_> = vocabulary.into_iter().collect();
+    let remapping = !constants.is_empty();
+    let mut vocabulary = pack.terms().to_vec();
+    if remapping {
+        vocabulary.extend(constants);
+        vocabulary.sort_unstable();
+    }
     let dictionary: HashMap<_, _> = vocabulary
         .iter()
         .enumerate()
-        .map(|(i, term)| Ok((term.clone(), u32::try_from(i)?)))
+        .map(|(i, term)| Ok((term.as_str(), u32::try_from(i)?)))
         .collect::<Result<_>>()?;
-    let mapping: Vec<u32> = pack.terms().iter().map(|term| dictionary[term]).collect();
-    let remap = |id: u32| {
-        if id == DEFAULT_GRAPH {
-            id
-        } else {
-            mapping[id as usize]
-        }
+    let mut rows = if remapping {
+        let mapping: Vec<u32> = pack
+            .terms()
+            .iter()
+            .map(|term| dictionary[term.as_str()])
+            .collect();
+        pack.statements()
+            .map(|mut statement| {
+                statement.quad = statement.quad.map(|id| {
+                    if id == DEFAULT_GRAPH {
+                        id
+                    } else {
+                        mapping[id as usize]
+                    }
+                });
+                statement
+            })
+            .collect::<Vec<Statement>>()
+    } else {
+        pack.statements().collect()
     };
-    let mut rows = pack
-        .statements()
-        .map(|mut statement| {
-            statement.quad = statement.quad.map(remap);
-            statement
-        })
-        .collect::<Vec<Statement>>();
     ensure!(
         rows.iter().all(|r| r.asserted),
         "Pack v4 materialization requires asserted-only input"
@@ -620,10 +645,9 @@ pub fn materialize(
             all.insert(record.quad);
         }
     }
-    let mut delta = Relation::default();
-    for &fact in &known {
-        delta.insert(fact);
-    }
+    // The first delta is the complete asserted relation. Later rounds own only
+    // their newly derived facts instead of duplicating the initial indexes.
+    let mut delta = None;
     let kind: Vec<u8> = vocabulary
         .iter()
         .map(|term| {
@@ -655,7 +679,7 @@ pub fn materialize(
                     stats.executed_rule_evaluations += 1;
                     let context = Evaluation {
                         all: &all,
-                        delta: &delta,
+                        delta: delta.as_ref().unwrap_or(&all),
                         kind: &kind,
                     };
                     evaluate(
@@ -685,7 +709,7 @@ pub fn materialize(
                 });
                 stats.inferred_facts += 1;
             }
-            delta = upcoming;
+            delta = Some(upcoming);
         }
     }
     let mut metadata: Metadata = pack.metadata().clone();
@@ -702,7 +726,7 @@ pub fn materialize(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ontokiln_pack::v4::{Statement, View};
+    use ontokiln_pack::v4::{Document, Statement, View};
 
     fn fixture(facts: &[(&str, &str, &str)], graph: bool) -> PackV4 {
         let mut vocab = BTreeSet::new();
@@ -754,6 +778,110 @@ mod tests {
         assert_eq!(
             std::fs::read(before).unwrap(),
             std::fs::read(completed).unwrap()
+        );
+    }
+
+    #[test]
+    fn existing_rule_constants_keep_the_pack_term_ids() {
+        let input = fixture(
+            &[
+                ("<urn:a>", "<urn:edge>", "<urn:b>"),
+                ("<urn:a>", "<urn:reach>", "<urn:b>"),
+            ],
+            false,
+        );
+        let terms = input.terms().to_vec();
+        let statements = input.statements().collect::<Vec<_>>();
+        let rule = Rule {
+            rule_id: "seed".into(),
+            head: vec!["?s".into(), "<urn:reach>".into(), "?o".into()],
+            body: vec![vec!["?s".into(), "<urn:edge>".into(), "?o".into()]],
+            filters: vec![],
+        };
+        let (pack, stats) = materialize(input, "datalog-v1", &[rule]).unwrap();
+        assert_eq!(pack.terms(), terms);
+        assert_eq!(pack.statements().collect::<Vec<_>>(), statements);
+        assert_eq!(stats.explicit_facts, 2);
+        assert_eq!(stats.inferred_facts, 0);
+        assert_eq!(stats.fixpoint_iterations, 1);
+        assert_eq!(stats.executed_rule_evaluations, 1);
+    }
+
+    #[test]
+    fn new_rule_constants_remap_named_graphs_and_keep_asserting_sources() {
+        let original = fixture(&[("_:item", "<urn:z>", "\"text\"")], true);
+        let mut metadata = original.metadata().clone();
+        metadata.documents = vec![Document {
+            document_id: "source.ttl".into(),
+            sha256: "0".repeat(64),
+            format: "turtle".into(),
+            base_iri: None,
+        }];
+        let terms = original.terms().to_vec();
+        let statements = original
+            .statements()
+            .map(|mut statement| {
+                statement.sources = vec![0];
+                statement
+            })
+            .collect::<Vec<_>>();
+        let input =
+            PackV4::from_statements(terms.clone(), statements.clone(), metadata.clone()).unwrap();
+        let old_graph_id = input.term_id("<urn:g>").unwrap();
+        let rule = Rule {
+            rule_id: "named-seed".into(),
+            head: vec!["?g".into(), "?s".into(), "<urn:a>".into(), "?o".into()],
+            body: vec![vec![
+                "?g".into(),
+                "?s".into(),
+                "<urn:z>".into(),
+                "?o".into(),
+            ]],
+            filters: vec![],
+        };
+        let (pack, stats) = materialize(input, "datalog-v1", std::slice::from_ref(&rule)).unwrap();
+        assert_eq!(stats.explicit_facts, 1);
+        assert_eq!(stats.inferred_facts, 1);
+        assert_eq!(stats.fixpoint_iterations, 2);
+        assert_eq!(pack.metadata().documents, metadata.documents);
+        let graph_id = pack.term_id("<urn:g>").unwrap();
+        assert!(graph_id > old_graph_id);
+        let subject = pack.term_id("_:item").unwrap();
+        let object = pack.term_id("\"text\"").unwrap();
+        let asserted = pack
+            .matching(
+                Some(subject),
+                pack.term_id("<urn:z>"),
+                Some(object),
+                Some(graph_id),
+                View::Asserted,
+            )
+            .collect::<Vec<_>>();
+        assert_eq!(asserted.len(), 1);
+        assert_eq!(pack.sources(asserted[0].0), Some([0].as_slice()));
+        let derived = pack
+            .matching(
+                Some(subject),
+                pack.term_id("<urn:a>"),
+                Some(object),
+                Some(graph_id),
+                View::Inferred,
+            )
+            .collect::<Vec<_>>();
+        assert_eq!(derived.len(), 1);
+        assert_eq!(pack.sources(derived[0].0), Some([].as_slice()));
+
+        let second_input = PackV4::from_statements(terms, statements, metadata).unwrap();
+        let (second, second_stats) = materialize(second_input, "datalog-v1", &[rule]).unwrap();
+        assert_eq!(stats, second_stats);
+        let directory = tempfile::tempdir().unwrap();
+        let first_path = directory.path().join("first.pack");
+        let second_path = directory.path().join("second.pack");
+        pack.save(&first_path).unwrap();
+        second.save(&second_path).unwrap();
+        assert_eq!(
+            std::fs::read(first_path).unwrap(),
+            std::fs::read(second_path).unwrap()
         );
     }
 

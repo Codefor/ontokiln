@@ -1140,6 +1140,7 @@ dependencies = [
  "ontokiln-pack",
  "oxrdf",
  "oxrdfio",
+ "rayon",
  "serde",
  "serde_json",
  "sha2",
