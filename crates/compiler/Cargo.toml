@@ -13,6 +13,7 @@ oxrdf.workspace = true
 oxrdfio = "0.2"
 url = "2"
 serde.workspace = true
+rayon.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
