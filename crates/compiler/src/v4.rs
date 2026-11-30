@@ -153,11 +153,15 @@ pub fn compile_sources(sources: &[Source]) -> Result<PackV4> {
             !source.document_id.is_empty() && seen.insert(source.document_id.as_str())
         })
         .count();
-    let parsed = sources[..source_count]
-        .par_iter()
-        .enumerate()
-        .map(|(document, source)| parse_source(source, document))
-        .collect::<Vec<_>>();
+    let parsed = if source_count == 1 {
+        vec![parse_source(&sources[0], 0)]
+    } else {
+        sources[..source_count]
+            .par_iter()
+            .enumerate()
+            .map(|(document, source)| parse_source(source, document))
+            .collect::<Vec<_>>()
+    };
     // Preserve Source-order errors even when documents finish out of order.
     let mut parsed_sources = parsed.into_iter().collect::<Result<Vec<_>>>()?;
     ensure!(
@@ -198,29 +202,39 @@ pub fn compile_sources(sources: &[Source]) -> Result<PackV4> {
         .iter()
         .map(|parsed| parsed.document.clone())
         .collect();
-    let statements = parsed_sources
-        .into_par_iter()
-        .enumerate()
-        .map(|(document, parsed)| {
-            let document_id = u32::try_from(document)?;
-            let mapping = &mappings[document];
-            Ok(parsed
-                .quads
-                .into_iter()
-                .map(|quad| Statement {
-                    quad: quad.map(|term| {
-                        if term == DEFAULT_GRAPH {
-                            term
-                        } else {
-                            mapping[term as usize]
-                        }
-                    }),
-                    asserted: true,
-                    sources: vec![document_id],
-                })
-                .collect::<Vec<_>>())
-        })
-        .collect::<Vec<Result<Vec<_>>>>()
+    let remap = |(document, parsed): (usize, ParsedSource)| {
+        let document_id = u32::try_from(document)?;
+        let mapping = &mappings[document];
+        Ok(parsed
+            .quads
+            .into_iter()
+            .map(|quad| Statement {
+                quad: quad.map(|term| {
+                    if term == DEFAULT_GRAPH {
+                        term
+                    } else {
+                        mapping[term as usize]
+                    }
+                }),
+                asserted: true,
+                sources: vec![document_id],
+            })
+            .collect::<Vec<_>>())
+    };
+    let remapped = if parsed_sources.len() == 1 {
+        parsed_sources
+            .into_iter()
+            .enumerate()
+            .map(remap)
+            .collect::<Vec<Result<Vec<_>>>>()
+    } else {
+        parsed_sources
+            .into_par_iter()
+            .enumerate()
+            .map(remap)
+            .collect::<Vec<Result<Vec<_>>>>()
+    };
+    let statements = remapped
         .into_iter()
         .collect::<Result<Vec<_>>>()?
         .into_iter()
@@ -306,6 +320,50 @@ mod tests {
         );
         source.expected_sha256 = "0".repeat(64);
         assert!(compile_sources(&[source]).is_err());
+    }
+
+    #[test]
+    fn v4_single_small_source_does_not_require_a_rayon_pool() {
+        const CHILD: &str = "ONTOKILN_TEST_NO_RAYON_POOL";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "v4::tests::v4_single_small_source_does_not_require_a_rayon_pool",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "isolated compilation failed: stdout={} stderr={}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        // Poison only this child process's global pool without creating threads.
+        let error = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .spawn_handler(|_| Err(std::io::Error::other("test thread spawn denied")))
+            .build_global()
+            .unwrap_err();
+        assert!(error.to_string().contains("test thread spawn denied"));
+        let dir = tempfile::tempdir().unwrap();
+        let source = file(
+            dir.path(),
+            "input.ttl",
+            "<urn:Dog> <http://www.w3.org/2000/01/rdf-schema#subClassOf> <urn:Animal> .\n<urn:Fido> a <urn:Dog> .\n",
+            "turtle",
+        );
+        let pack = compile_sources(&[source]).unwrap();
+        assert_eq!(pack.quad_count(), 2);
+        assert_eq!(pack.metadata().documents.len(), 1);
+        let saved = dir.path().join("compiled.pack");
+        pack.save(&saved).unwrap();
+        assert_eq!(PackV4::load(&saved).unwrap().metadata(), pack.metadata());
     }
 
     #[test]
