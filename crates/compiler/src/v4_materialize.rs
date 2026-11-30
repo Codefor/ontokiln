@@ -613,36 +613,31 @@ pub fn materialize(
         .enumerate()
         .map(|(i, term)| Ok((term.as_str(), u32::try_from(i)?)))
         .collect::<Result<_>>()?;
-    let mut rows = if remapping {
-        let mapping: Vec<u32> = pack
-            .terms()
+    let mapping = remapping.then(|| {
+        pack.terms()
             .iter()
             .map(|term| dictionary[term.as_str()])
-            .collect();
-        pack.statements()
-            .map(|mut statement| {
-                statement.quad = statement.quad.map(|id| {
-                    if id == DEFAULT_GRAPH {
-                        id
-                    } else {
-                        mapping[id as usize]
-                    }
-                });
-                statement
-            })
-            .collect::<Vec<Statement>>()
-    } else {
-        pack.statements().collect()
+            .collect::<Vec<_>>()
+    });
+    let remap = |quad: Quad| {
+        quad.map(|id| {
+            if id == DEFAULT_GRAPH {
+                id
+            } else {
+                mapping.as_ref().map_or(id, |mapping| mapping[id as usize])
+            }
+        })
     };
     ensure!(
-        rows.iter().all(|r| r.asserted),
+        (0..pack.quad_count()).all(|row| pack.is_asserted(row)),
         "Pack v4 materialization requires asserted-only input"
     );
     let mut all = Relation::default();
-    let mut known = HashSet::<Quad>::with_capacity(rows.len());
-    for record in &rows {
-        if known.insert(record.quad) {
-            all.insert(record.quad);
+    let mut known = HashSet::<Quad>::with_capacity(pack.quad_count());
+    for row in 0..pack.quad_count() {
+        let quad = remap(pack.quad(row).expect("validated Pack row"));
+        if known.insert(quad) {
+            all.insert(quad);
         }
     }
     // The first delta is the complete asserted relation. Later rounds own only
@@ -670,6 +665,7 @@ pub fn materialize(
         explicit_facts: known.len(),
         ..Materialization::default()
     };
+    let mut inferred = Vec::new();
     if !program.is_empty() {
         loop {
             stats.fixpoint_iterations += 1;
@@ -702,16 +698,27 @@ pub fn materialize(
                 known.insert(q);
                 all.insert(q);
                 upcoming.insert(q);
-                rows.push(Statement {
-                    quad: q,
-                    asserted: false,
-                    sources: vec![],
-                });
+                inferred.push(q);
                 stats.inferred_facts += 1;
             }
             delta = Some(upcoming);
         }
     }
+    // Provenance is only needed by the final Pack. Release rule indexes before
+    // copying asserting source lists and constructing its immutable indexes.
+    drop((all, delta, known, program, kind, dictionary));
+    let rows = pack
+        .statements()
+        .map(|mut statement| {
+            statement.quad = remap(statement.quad);
+            statement
+        })
+        .chain(inferred.into_iter().map(|quad| Statement {
+            quad,
+            asserted: false,
+            sources: vec![],
+        }))
+        .collect();
     let mut metadata: Metadata = pack.metadata().clone();
     metadata.profile_id = profile.into();
     metadata.fixpoint_reached = true;
@@ -720,6 +727,8 @@ pub fn materialize(
         "{:x}",
         Sha256::digest([metadata.source_tree_digest.as_bytes(), &recipe].concat())
     );
+    drop(pack);
+    drop(mapping);
     Ok((PackV4::from_statements(vocabulary, rows, metadata)?, stats))
 }
 
@@ -933,6 +942,128 @@ mod tests {
             9
         );
     }
+
+    #[test]
+    fn recursive_named_graph_closure_preserves_all_asserting_sources() {
+        let original = fixture(
+            &[
+                ("<urn:a>", "<urn:edge>", "<urn:b>"),
+                ("<urn:b>", "<urn:edge>", "<urn:c>"),
+            ],
+            true,
+        );
+        let mut metadata = original.metadata().clone();
+        metadata.documents = ["first.nt", "second.nt"]
+            .map(|name| Document {
+                document_id: name.into(),
+                sha256: "0".repeat(64),
+                format: "ntriples".into(),
+                base_iri: None,
+            })
+            .to_vec();
+        let named = original.statements().map(|mut statement| {
+            statement.sources = vec![1];
+            statement
+        });
+        let default = original.statements().map(|mut statement| {
+            statement.quad[0] = DEFAULT_GRAPH;
+            statement.sources = vec![0, 1];
+            statement
+        });
+        let input = PackV4::from_statements(
+            original.terms().to_vec(),
+            default.chain(named).collect(),
+            metadata.clone(),
+        )
+        .unwrap();
+        let rules = [
+            build(
+                "seed",
+                &["?g", "?s", "<urn:reach>", "?o"],
+                &[&["?g", "?s", "<urn:edge>", "?o"]],
+                &[],
+            ),
+            build(
+                "transitive",
+                &["?g", "?s", "<urn:reach>", "?o"],
+                &[
+                    &["?g", "?s", "<urn:reach>", "?middle"],
+                    &["?g", "?middle", "<urn:edge>", "?o"],
+                ],
+                &[],
+            ),
+        ];
+        let (pack, stats) = materialize(input, "datalog-v1", &rules).unwrap();
+        assert_eq!(stats.explicit_facts, 4);
+        assert_eq!(stats.inferred_facts, 6);
+        assert_eq!(stats.fixpoint_iterations, 3);
+        assert_eq!(pack.metadata().documents, metadata.documents);
+        let predicate = pack.term_id("<urn:reach>");
+        for (graph, sources) in [
+            (DEFAULT_GRAPH, vec![0, 1]),
+            (pack.term_id("<urn:g>").unwrap(), vec![1]),
+        ] {
+            let asserted = pack
+                .matching(
+                    None,
+                    pack.term_id("<urn:edge>"),
+                    None,
+                    Some(graph),
+                    View::Asserted,
+                )
+                .collect::<Vec<_>>();
+            assert_eq!(asserted.len(), 2);
+            assert!(
+                asserted
+                    .iter()
+                    .all(|(row, _)| pack.sources(*row) == Some(sources.as_slice()))
+            );
+            let inferred = pack
+                .matching(None, predicate, None, Some(graph), View::Inferred)
+                .collect::<Vec<_>>();
+            let pairs = inferred
+                .iter()
+                .map(|(_, quad)| (pack.term(quad[1]).unwrap(), pack.term(quad[3]).unwrap()))
+                .collect::<BTreeSet<_>>();
+            assert_eq!(
+                pairs,
+                BTreeSet::from([
+                    ("<urn:a>", "<urn:b>"),
+                    ("<urn:a>", "<urn:c>"),
+                    ("<urn:b>", "<urn:c>")
+                ])
+            );
+            assert!(
+                inferred
+                    .iter()
+                    .all(|(row, _)| pack.sources(*row) == Some([].as_slice()))
+            );
+        }
+    }
+
+    #[test]
+    fn materialization_rejects_a_pack_with_inferred_input() {
+        let original = fixture(&[("<urn:a>", "<urn:p>", "<urn:b>")], false);
+        let rows = original
+            .statements()
+            .map(|mut statement| {
+                statement.asserted = false;
+                statement
+            })
+            .collect();
+        let input =
+            PackV4::from_statements(original.terms().to_vec(), rows, original.metadata().clone())
+                .unwrap();
+        let error = match materialize(input, "datalog-v1", &[]) {
+            Ok(_) => panic!("inferred input was accepted"),
+            Err(error) => error.to_string(),
+        };
+        assert_eq!(
+            error,
+            "Pack v4 materialization requires asserted-only input"
+        );
+    }
+
     #[test]
     fn rdfs_rules_have_full_domain_range_and_graph_scope() {
         let input = fixture(
