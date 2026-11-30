@@ -192,7 +192,13 @@ impl PackV4 {
         let mut spo = sequence(count)?;
         let mut pos = spo.clone();
         let mut osp = spo.clone();
-        spo.par_sort_unstable_by_key(|&i| key(quads[i as usize], 0));
+        // With one physical graph, canonical quad order is already SPO order.
+        if quads
+            .first()
+            .is_some_and(|first| quads.iter().any(|quad| quad[0] != first[0]))
+        {
+            spo.par_sort_unstable_by_key(|&i| key(quads[i as usize], 0));
+        }
         pos.par_sort_unstable_by_key(|&i| key(quads[i as usize], 1));
         osp.par_sort_unstable_by_key(|&i| key(quads[i as usize], 2));
         let pack = Self {
@@ -206,7 +212,7 @@ impl PackV4 {
             source_ids,
             metadata,
         };
-        pack.validate()?;
+        pack.validate_with_terms(Some(&parsed))?;
         Ok(pack)
     }
 
@@ -506,6 +512,10 @@ impl PackV4 {
     }
 
     fn validate(&self) -> Result<()> {
+        self.validate_with_terms(None)
+    }
+
+    fn validate_with_terms(&self, parsed: Option<&[oxrdf::Term]>) -> Result<()> {
         ensure!(
             self.metadata.semantics == "rdf-dataset-union/v1"
                 && !self.metadata.profile_id.is_empty(),
@@ -518,12 +528,18 @@ impl PackV4 {
         for pair in self.terms.windows(2) {
             ensure!(pair[0] < pair[1], "Pack v4 term order is invalid");
         }
-        let terms = self
-            .terms
-            .iter()
-            .map(|t| t.parse::<oxrdf::Term>())
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .context("invalid Pack v4 RDF dictionary")?;
+        let owned_terms;
+        let terms = if let Some(parsed) = parsed {
+            parsed
+        } else {
+            owned_terms = self
+                .terms
+                .iter()
+                .map(|t| t.parse::<oxrdf::Term>())
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .context("invalid Pack v4 RDF dictionary")?;
+            &owned_terms
+        };
         for (row, quad) in self.quads.iter().enumerate() {
             if row > 0 {
                 ensure!(
@@ -788,6 +804,39 @@ mod tests {
             pack.union_triples(None, None, None, View::Closure)
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn v4_spo_reads_remain_ordered_for_single_and_multiple_graphs() {
+        for graphs in [[DEFAULT_GRAPH, DEFAULT_GRAPH], [1, 1], [1, DEFAULT_GRAPH]] {
+            let terms = ["<urn:a>", "<urn:g>", "<urn:o>", "<urn:p>", "<urn:z>"]
+                .map(str::to_owned)
+                .to_vec();
+            let facts = vec![
+                Statement {
+                    quad: [graphs[0], 4, 3, 2],
+                    asserted: true,
+                    sources: vec![],
+                },
+                Statement {
+                    quad: [graphs[1], 0, 3, 2],
+                    asserted: true,
+                    sources: vec![],
+                },
+            ];
+            let pack =
+                PackV4::from_statements(terms, facts, Metadata::new("no-rules-v1", true)).unwrap();
+            let subjects: Vec<_> = pack
+                .matching(None, None, None, None, View::Asserted)
+                .map(|(_, quad)| pack.term(quad[1]).unwrap())
+                .collect();
+            assert_eq!(subjects, ["<urn:a>", "<urn:z>"]);
+            assert_eq!(
+                pack.matching(Some(0), Some(3), Some(2), Some(graphs[1]), View::Asserted)
+                    .count(),
+                1
+            );
+        }
     }
 
     #[test]
