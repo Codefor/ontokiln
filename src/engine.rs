@@ -61,6 +61,10 @@ impl OntologyEngine {
     pub fn load_pack(path: &Path) -> Result<Self> {
         Self::from_pack(PackV4::load(path)?)
     }
+    /// Verify the shared artifact descriptor without requiring producer/reader equality.
+    pub fn load_pack_with_manifest(path: &Path, manifest: &Value) -> Result<Self> {
+        Self::from_pack(crate::artifact::load_pack(path, manifest)?)
+    }
     pub fn from_pack(pack: PackV4) -> Result<Self> {
         ensure!(
             pack.metadata().fixpoint_reached,
