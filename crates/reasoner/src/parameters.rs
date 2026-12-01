@@ -335,6 +335,10 @@ impl Slots<'_> {
                     }
                 }
             }
+            G::Lateral { left, right } => {
+                self.pattern(left)?;
+                self.pattern(right)?;
+            }
             #[allow(unreachable_patterns)]
             _ => bail!("unsupported SPARQL graph pattern"),
         }
