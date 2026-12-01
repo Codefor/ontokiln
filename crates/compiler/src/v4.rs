@@ -561,6 +561,7 @@ mod tests {
             .into(),
             subject_predicates: ["urn:kind".into()].into(),
             relation_predicates: ["urn:link".into()].into(),
+            subject_types: Default::default(),
         };
         let prepared = prepare_sources(&sources).unwrap();
         let projected = prepared.project(&selection, 20).unwrap();
@@ -618,6 +619,76 @@ mod tests {
             ..selection
         };
         assert!(prepared.project(&invalid, 20).is_err());
+    }
+
+    #[test]
+    fn subject_type_filters_use_late_types_and_keep_scoped_blank_nodes() {
+        let dir = tempfile::tempdir().unwrap();
+        let sources = [
+            file(
+                dir.path(),
+                "first.ttl",
+                "<urn:s> <urn:parent> <urn:root> ; <urn:link> <urn:e1>, <urn:e2> . <urn:unrelated> <urn:parent> <urn:noise> . _:module a <urn:Module> ; <urn:parent> <urn:root> .",
+                "turtle",
+            ),
+            file(
+                dir.path(),
+                "late.ttl",
+                "<urn:s> a <urn:Module> . _:module a <urn:Other> ; <urn:parent> <urn:noise> .",
+                "turtle",
+            ),
+        ];
+        let mut selection = SourceSelection {
+            predicates: [("urn:parent".into(), None)].into(),
+            relation_predicates: ["urn:link".into()].into(),
+            subject_types: [("urn:parent".into(), ["urn:Module".into()].into())].into(),
+            ..SourceSelection::default()
+        };
+        let prepared = prepare_sources(&sources).unwrap();
+        let projection = prepared.project(&selection, 4).unwrap();
+        let json = serde_json::to_value(&projection).unwrap();
+        assert_eq!(projection.documents[0].metadata.len(), 4);
+        assert!(projection.documents[1].metadata.is_empty());
+        assert!(
+            json["terms"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|term| term["value"] == "f0n0")
+        );
+        assert!(
+            !json["terms"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|term| term["value"] == "urn:noise")
+        );
+        assert_eq!(
+            serde_json::to_value(prepared.project(&selection, 4).unwrap()).unwrap(),
+            json
+        );
+        selection.subject_types.clear();
+        assert_eq!(
+            prepared.project(&selection, 6).unwrap().documents[1]
+                .metadata
+                .len(),
+            1
+        );
+        selection
+            .subject_types
+            .insert("urn:missing".into(), ["urn:Module".into()].into());
+        assert!(prepared.project(&selection, 20).is_err());
+        selection.subject_types = [("urn:parent".into(), Default::default())].into();
+        assert!(prepared.project(&selection, 20).is_err());
+        selection.subject_types = [("urn:parent".into(), ["bad IRI".into()].into())].into();
+        assert!(prepared.project(&selection, 20).is_err());
+        // One-document filtering uses the same semantics without a Rayon pool.
+        selection.subject_types = [("urn:parent".into(), ["urn:Module".into()].into())].into();
+        let single = prepare_sources(&sources[..1])
+            .unwrap()
+            .project(&selection, 1)
+            .unwrap();
+        assert_eq!(single.documents[0].metadata.len(), 1);
     }
 
     #[test]
