@@ -129,11 +129,12 @@ pub fn describe_pack(path: &Path, compiler: &Value) -> Result<PackManifest> {
     validate_compiler(compiler)?;
     let bytes = fs::read(path)
         .with_context(|| format!("PACK_MANIFEST_MISMATCH|read {}", path.display()))?;
-    let pack = PackV4::from_bytes(&bytes).context("PACK_MANIFEST_MISMATCH")?;
+    let (_, metadata) =
+        PackV4::from_bytes_with_metadata(&bytes).context("PACK_MANIFEST_MISMATCH")?;
     let manifest = PackManifest {
         pack_version: FORMAT_VERSION,
         compiler: compiler.clone(),
-        metadata: serde_json::to_value(pack.metadata())?,
+        metadata,
         pack: PackInventory {
             sha256: format!("{:x}", Sha256::digest(&bytes)),
             bytes: bytes.len() as u64,
@@ -153,9 +154,10 @@ pub fn load_pack(path: &Path, manifest: &Value) -> Result<PackV4> {
             && format!("{:x}", Sha256::digest(&bytes)) == manifest.pack.sha256,
         "PACK_MANIFEST_MISMATCH|Pack bytes or digest differ"
     );
-    let pack = PackV4::from_bytes(&bytes).context("PACK_MANIFEST_MISMATCH")?;
+    let (pack, metadata) =
+        PackV4::from_bytes_with_metadata(&bytes).context("PACK_MANIFEST_MISMATCH")?;
     ensure!(
-        serde_json::to_value(pack.metadata())? == manifest.metadata,
+        metadata == manifest.metadata,
         "PACK_MANIFEST_MISMATCH|Pack metadata differ"
     );
     Ok(pack)

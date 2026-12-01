@@ -422,6 +422,16 @@ impl PackV4 {
 
     /// Decode the same verified bytes used by an artifact's digest check.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        Ok(Self::decode(bytes)?.0)
+    }
+
+    /// Return the original metadata JSON for artifact contract validation.
+    pub fn from_bytes_with_metadata(bytes: &[u8]) -> Result<(Self, serde_json::Value)> {
+        let (pack, metadata) = Self::decode(bytes)?;
+        Ok((pack, serde_json::from_slice(metadata)?))
+    }
+
+    fn decode(bytes: &[u8]) -> Result<(Self, &[u8])> {
         ensure!(bytes.len() >= HEADER_BYTES, "truncated Pack v4 header");
         ensure!(&bytes[..8] == MAGIC, "invalid Pack v4 header");
         let version = u32::from_le_bytes(bytes[8..12].try_into()?);
@@ -499,7 +509,8 @@ impl PackV4 {
             source_offsets.push(input.u64()?);
         }
         let source_ids = input.u32s(n_sources)?;
-        let metadata: Metadata = serde_json::from_slice(input.take(metadata_bytes)?)?;
+        let encoded_metadata = input.take(metadata_bytes)?;
+        let metadata: Metadata = serde_json::from_slice(encoded_metadata)?;
         ensure!(input.offset == body.len(), "Pack v4 trailing bytes");
         let pack = Self {
             terms,
@@ -513,7 +524,7 @@ impl PackV4 {
             metadata,
         };
         pack.validate()?;
-        Ok(pack)
+        Ok((pack, encoded_metadata))
     }
 
     fn validate(&self) -> Result<()> {

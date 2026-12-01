@@ -27,6 +27,61 @@ fn manifest() -> Value {
            "pack": {"sha256": fixture["pack_sha256"], "bytes": frozen_bytes().len()}})
 }
 
+fn write_raw_metadata(path: &std::path::Path, metadata: &Value) -> Value {
+    let original = frozen_bytes();
+    let mut body = original[52..].to_vec();
+    let previous_size = u64::from_le_bytes(body[32..40].try_into().unwrap()) as usize;
+    let encoded = serde_json::to_vec(metadata).unwrap();
+    body.truncate(body.len() - previous_size);
+    body.extend_from_slice(&encoded);
+    body[32..40].copy_from_slice(&(encoded.len() as u64).to_le_bytes());
+    let mut bytes = original[..12].to_vec();
+    bytes.extend_from_slice(&(body.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(&Sha256::digest(&body));
+    bytes.extend_from_slice(&body);
+    fs::write(path, &bytes).unwrap();
+    let mut descriptor = manifest();
+    descriptor["metadata"] = metadata.clone();
+    descriptor["pack"] =
+        json!({"sha256": format!("{:x}", Sha256::digest(&bytes)), "bytes": bytes.len()});
+    descriptor
+}
+
+#[test]
+fn raw_metadata_null_is_preserved_by_description_and_verified_load() {
+    let root = tempdir().unwrap();
+    let path = root.path().join("null.pack");
+    let mut metadata = fixture()["metadata"].clone();
+    metadata["documents"][0]["base_iri"] = Value::Null;
+    let expected = write_raw_metadata(&path, &metadata);
+    artifact::validate_manifest(&expected).unwrap();
+    assert_rdf(&OntologyEngine::load_pack(&path).unwrap());
+    assert_rdf(&OntologyEngine::load_pack_with_manifest(&path, &expected).unwrap());
+    let described = artifact::describe_pack(&path, &fixture()["producer"]).unwrap();
+    assert_eq!(serde_json::to_value(described).unwrap(), expected);
+}
+
+#[test]
+fn raw_metadata_unknown_fields_cannot_be_hidden_by_description() {
+    let root = tempdir().unwrap();
+    let path = root.path().join("unknown.pack");
+    for document_field in [false, true] {
+        let mut metadata = fixture()["metadata"].clone();
+        if document_field {
+            metadata["documents"][0]["future_format"] = json!("changed");
+        } else {
+            metadata["future_semantics"] = json!("changed");
+        }
+        let mut descriptor = write_raw_metadata(&path, &metadata);
+        assert!(artifact::validate_manifest(&descriptor).is_err());
+        let error = artifact::describe_pack(&path, &fixture()["producer"]).unwrap_err();
+        assert!(format!("{error:#}").contains("PACK_MANIFEST_INVALID"));
+        descriptor["metadata"] = fixture()["metadata"].clone();
+        let error = artifact::load_pack(&path, &descriptor).err().unwrap();
+        assert!(format!("{error:#}").contains("PACK_MANIFEST_MISMATCH"));
+    }
+}
+
 fn assert_rdf(engine: &OntologyEngine) {
     let value: Value = serde_json::from_slice(
         &engine
