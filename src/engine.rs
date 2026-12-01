@@ -4,7 +4,7 @@
 use crate::rdf_graph::{Graph, RDF, SH, iri};
 use anyhow::{Context, Result, ensure};
 use ontokiln_compiler::{
-    v4::{Source, compile_sources},
+    v4::{PreparedSources, Source, compile_sources},
     v4_materialize::{Materialization, Rule, materialize},
 };
 use ontokiln_pack::v4::{PackV4, View};
@@ -44,6 +44,17 @@ impl OntologyEngine {
         rules: &[Rule],
     ) -> Result<(Self, Materialization)> {
         let asserted = compile_sources(sources)?;
+        let (pack, stats) = materialize(asserted, profile, rules)?;
+        Ok((Self::from_pack(pack)?, stats))
+    }
+    /// Finish a frozen preparation with additional sources and the same rule semantics.
+    pub fn build_prepared(
+        prepared: PreparedSources,
+        additional_sources: &[Source],
+        profile: &str,
+        rules: &[Rule],
+    ) -> Result<(Self, Materialization)> {
+        let asserted = prepared.compile(additional_sources)?;
         let (pack, stats) = materialize(asserted, profile, rules)?;
         Ok((Self::from_pack(pack)?, stats))
     }
