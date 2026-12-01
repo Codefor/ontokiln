@@ -35,6 +35,8 @@ pub enum SourceTerm {
         value: String,
         language: Option<String>,
         datatype: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        direction: Option<String>,
     },
 }
 
@@ -440,6 +442,7 @@ impl PreparedSources {
                         value: value.value().into(),
                         language: value.language().map(str::to_owned),
                         datatype: value.datatype().as_str().into(),
+                        direction: value.direction().map(|direction| direction.to_string()),
                     },
                     _ => anyhow::bail!("quoted triples are not supported in source projection"),
                 })
