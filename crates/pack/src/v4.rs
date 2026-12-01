@@ -417,6 +417,11 @@ impl PackV4 {
 
     pub fn load(path: &Path) -> Result<Self> {
         let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
+        Self::from_bytes(&bytes)
+    }
+
+    /// Decode the same verified bytes used by an artifact's digest check.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         ensure!(bytes.len() >= HEADER_BYTES, "truncated Pack v4 header");
         ensure!(&bytes[..8] == MAGIC, "invalid Pack v4 header");
         let version = u32::from_le_bytes(bytes[8..12].try_into()?);

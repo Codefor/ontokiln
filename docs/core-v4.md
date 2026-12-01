@@ -37,6 +37,13 @@ let loaded = OntologyEngine::load_pack(std::path::Path::new("/data/ontology.pack
 - `query_bound` 和 `query_with_derived` 的初始变量会在规划前提供给逻辑优化器，绑定值仍由原求值器按 RDF 词项处理。优化器保守地保留输入变量，不将其跨投影替换为常量；子查询仅接收其投影允许的输入。现有参数、VALUES 槽、公开列、重复行和绑定准入规则保持不变；仅在 ASK/CONSTRUCT 的 FILTER 中出现、未进入内部投影的绑定仍按既有规则拒绝。
 - SHACL 支持内核已实现的 Core、Property Path 与本地 SHACL-SPARQL/自定义目标；不承诺 SHACL JS、任意 OWL 推理或外部 I/O。
 
+## Pack/Manifest 合同
+
+[PackV4 合同](pack-v4-contract.md)固定二进制布局与 metadata；
+`ontokiln::artifact` 提供 `pack-artifact-manifest/v1` 的 Schema、公共描述和校验。
+`OntologyEngine::load_pack_with_manifest` 核对文件长度、摘要及完整 metadata 后加载；
+原始 compiler 与当前 reader 可以使用不同的兼容实现。原有 `load_pack` 行为保持不变。
+
 ## FaaS 边界
 
 FaaS 保存 `OntologyEngine` 对象即可跨请求复用。何时从 Abase 下载 Pack、何时发布新的 Git ref、何时切换 Pod 均由应用决定；OntoKiln 不承担 Webhook、Pod 预热、路由、进程调度或网络服务。
