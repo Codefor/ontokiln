@@ -51,3 +51,9 @@ cargo test --test v4_scale --locked -- --ignored --nocapture
 ```
 
 百万级合成 N-Triples 验收样本：1,000,000 个显式 RDF 事实，规则 profile 为 `no-rules-v1`，Pack 63,127,217 字节。Release + 无规则快速路径一次观测约为编译 **2.55 秒**、保存 0.55 秒、重载 0.34 秒；更接近实际规则负载的历史冻结语料包含 1,000,000 显式事实与 **862,490** 推导事实，构建含保存约 6.95–9.91 秒（不同 Runner）。它们是 GitHub Runner 上的功能/容量与趋势基线，非真实业务 SLO；分阶段实测和精确 oracle 见 [功能与性能基线](v4-baseline.md)。
+
+## Frozen source preparation
+
+`ontokiln_compiler::v4::prepare_sources(&[Source])` verifies hashes and retains parsed RDF with document-local blank nodes. `PreparedSources::project(&SourceSelection, max_items)` returns a bounded, structured metadata selection without parsing again or building Pack indexes. Predicates, exact RDF object filters, membership predicates and related predicates are supplied by the caller; the core has no business vocabulary. Metadata is a per-document SPO union; named graphs remain in the retained dataset. Quoted RDF-star triples in selected data are explicitly rejected; this limit does not affect the existing build path.
+
+`OntologyEngine::build_prepared(prepared, additional_sources, profile, rules)` consumes this snapshot, reads only additional sources, and uses the same Pack construction and materialization as `build`. Preparation is not a queryable Engine. Source errors, duplicate document IDs and materialization failures publish no partial Engine. Dropping the preparation releases its memory. Existing `build`, queries, SHACL and Pack v4 are unchanged. The additive capability is `rdf-source-preparation/v1`.
