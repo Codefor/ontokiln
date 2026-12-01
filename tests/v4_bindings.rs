@@ -447,3 +447,47 @@ fn nested_lateral_rhs_uses_left_bindings_without_repeated_full_scans() {
         rows.get()
     );
 }
+
+#[test]
+fn lateral_optional_binds_parameter_slots_without_changing_scopes_or_bags() {
+    let engine = engine();
+    let text = "SELECT ?s ?v WHERE { VALUES ?s { <urn:a> <urn:a> <urn:c> <urn:missing> } LATERAL { OPTIONAL { ?s <urn:ontokiln:param:predicate> ?v FILTER(?s = ?input) } } } ORDER BY ?s";
+    let parameters = BTreeMap::from([(
+        "predicate".into(),
+        Parameter::Iri {
+            value: "urn:name".into(),
+        },
+    )]);
+    let result: Value = serde_json::from_slice(
+        &engine
+            .query_bound(
+                text,
+                View::Asserted,
+                &parameters,
+                &bindings(&[("input", "<urn:a>")]),
+                &[],
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(result["head"]["vars"], json!(["s", "v"]));
+    assert_eq!(
+        result["results"]["bindings"],
+        json!([
+            {"s":uri("urn:a"),"v":{"type":"literal","value":"A"}},
+            {"s":uri("urn:a"),"v":{"type":"literal","value":"A"}},
+            {"s":uri("urn:c")}, {"s":uri("urn:missing")}
+        ])
+    );
+    assert!(
+        engine
+            .query_bound(
+                text,
+                View::Asserted,
+                &BTreeMap::new(),
+                &bindings(&[("input", "<urn:a>")]),
+                &[]
+            )
+            .is_err()
+    );
+}

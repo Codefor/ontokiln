@@ -18,6 +18,8 @@ jobs:
         run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
       - name: Check formatting
         run: cargo fmt --all --check
+      - name: Check standalone reasoner feature wiring
+        run: cargo check -p ontokiln-reasoner --locked
       - name: Lint current memory engine
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Resident baseline comparison contract
