@@ -10,7 +10,7 @@ serde.workspace = true
 oxrdf.workspace = true
 anyhow.workspace = true
 spargebra = { version = "0.4", features = ["sep-0006"] }
-spareval = "0.2"
+spareval = { version = "0.2", features = ["sep-0006"] }
 sparesults = "0.3"
 serde_json = "1"
 
