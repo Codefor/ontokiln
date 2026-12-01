@@ -38,6 +38,17 @@ impl<R: Read> Read for HashReader<R> {
     }
 }
 
+#[path = "v4_projection.rs"]
+mod projection;
+pub use projection::{
+    ProjectionDocument, ProjectionStatement, SourceProjection, SourceSelection, SourceTerm,
+};
+
+/// Frozen parsed RDF. Not queryable; consumed by compilation after optional selection.
+pub struct PreparedSources {
+    parsed_sources: Vec<ParsedSource>,
+}
+
 struct ParsedSource {
     document: Document,
     terms: HashMap<Term, u32>,
@@ -144,30 +155,70 @@ fn parse_source(source: &Source, document: usize) -> Result<ParsedSource> {
     })
 }
 
-pub fn compile_sources(sources: &[Source]) -> Result<PackV4> {
+/// Parse and verify each original source once, preserving document order and scope.
+pub fn prepare_sources(sources: &[Source]) -> Result<PreparedSources> {
     ensure!(!sources.is_empty(), "no RDF sources supplied");
-    let mut seen = BTreeSet::new();
+    Ok(PreparedSources {
+        parsed_sources: parse_sources(sources, 0, BTreeSet::new())?,
+    })
+}
+
+fn parse_sources<'a>(
+    sources: &'a [Source],
+    offset: usize,
+    mut seen: BTreeSet<&'a str>,
+) -> Result<Vec<ParsedSource>> {
+    ensure!(
+        offset
+            .checked_add(sources.len())
+            .is_some_and(|count| count < u32::MAX as usize),
+        "Pack v4 document ID space exhausted"
+    );
     let source_count = sources
         .iter()
         .take_while(|source| {
             !source.document_id.is_empty() && seen.insert(source.document_id.as_str())
         })
         .count();
-    let parsed = if source_count == 1 {
-        vec![parse_source(&sources[0], 0)]
+    let parsed = if source_count == 0 {
+        Vec::new()
+    } else if source_count == 1 {
+        vec![parse_source(&sources[0], offset)]
     } else {
         sources[..source_count]
             .par_iter()
             .enumerate()
-            .map(|(document, source)| parse_source(source, document))
+            .map(|(document, source)| parse_source(source, offset + document))
             .collect::<Vec<_>>()
     };
     // Preserve Source-order errors even when documents finish out of order.
-    let mut parsed_sources = parsed.into_iter().collect::<Result<Vec<_>>>()?;
+    let parsed_sources = parsed.into_iter().collect::<Result<Vec<_>>>()?;
     ensure!(
         source_count == sources.len(),
         "duplicate or empty source document ID"
     );
+    Ok(parsed_sources)
+}
+
+impl PreparedSources {
+    /// Consume the verified snapshot, parsing only the additional sources.
+    pub fn compile(mut self, additional_sources: &[Source]) -> Result<PackV4> {
+        let seen = self
+            .parsed_sources
+            .iter()
+            .map(|source| source.document.document_id.as_str())
+            .collect();
+        let additional = parse_sources(additional_sources, self.parsed_sources.len(), seen)?;
+        self.parsed_sources.extend(additional);
+        compile_parsed(self.parsed_sources)
+    }
+}
+
+pub fn compile_sources(sources: &[Source]) -> Result<PackV4> {
+    prepare_sources(sources)?.compile(&[])
+}
+
+fn compile_parsed(mut parsed_sources: Vec<ParsedSource>) -> Result<PackV4> {
     let mut mappings = parsed_sources
         .iter()
         .map(|parsed| vec![DEFAULT_GRAPH; parsed.terms.len()])
@@ -421,5 +472,266 @@ mod tests {
         serial.save(&first).unwrap();
         parallel.save(&second).unwrap();
         assert_eq!(fs::read(first).unwrap(), fs::read(second).unwrap());
+    }
+    #[test]
+    fn prepared_snapshot_compiles_only_the_supplement_and_preserves_pack_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = file(
+            dir.path(),
+            "original.trig",
+            "_:g { _:shared <urn:p> \"01\"^^<http://www.w3.org/2001/XMLSchema#integer> . }",
+            "trig",
+        );
+        let supplement = file(
+            dir.path(),
+            "extra.nt",
+            "_:shared <urn:p> \"bonjour\"@fr .",
+            "ntriples",
+        );
+        let expected = compile_sources(&[original.clone(), supplement.clone()]).unwrap();
+        let prepared = prepare_sources(std::slice::from_ref(&original)).unwrap();
+        fs::remove_file(&original.path).unwrap();
+        let actual = prepared.compile(&[supplement]).unwrap();
+        let a = dir.path().join("expected.pack");
+        let b = dir.path().join("actual.pack");
+        expected.save(&a).unwrap();
+        actual.save(&b).unwrap();
+        assert_eq!(fs::read(a).unwrap(), fs::read(b).unwrap());
+        assert!(actual.term_id("_:f0n1").is_some());
+        assert!(actual.term_id("_:f1n0").is_some());
+    }
+
+    #[test]
+    fn prepared_supplement_rejects_duplicate_ids_and_bad_digest_in_source_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = file(
+            dir.path(),
+            "original.nt",
+            "<urn:s> <urn:p> <urn:o> .",
+            "ntriples",
+        );
+        let mut bad = file(
+            dir.path(),
+            "extra.nt",
+            "<urn:s> <urn:p> <urn:o> .",
+            "ntriples",
+        );
+        bad.expected_sha256 = "0".repeat(64);
+        let prepare = || prepare_sources(std::slice::from_ref(&original)).unwrap();
+        assert!(
+            prepare()
+                .compile(&[bad, original.clone()])
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("SHA-256 mismatch")
+        );
+        assert!(
+            prepare()
+                .compile(&[original])
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("duplicate")
+        );
+    }
+
+    #[test]
+    fn generic_projection_retains_late_related_values_and_member_existence() {
+        let dir = tempfile::tempdir().unwrap();
+        let sources = [
+            file(
+                dir.path(),
+                "first.trig",
+                "<urn:g> { <urn:snapshot> <urn:link> <urn:e1>, <urn:e2> . <urn:member> <urn:kind> <urn:Other> ; <urn:link> <urn:actual>, <urn:second> . _:module <urn:parent> <urn:snapshot> . }",
+                "trig",
+            ),
+            file(
+                dir.path(),
+                "second.ttl",
+                "<urn:snapshot> <urn:kind> <urn:Selected> . _:module <urn:parent> <urn:other> . <urn:untyped> <urn:link> <urn:ignored> .",
+                "turtle",
+            ),
+        ];
+        let selection = SourceSelection {
+            predicates: [
+                ("urn:kind".into(), Some(["<urn:Selected>".into()].into())),
+                ("urn:parent".into(), None),
+            ]
+            .into(),
+            subject_predicates: ["urn:kind".into()].into(),
+            relation_predicates: ["urn:link".into()].into(),
+            subject_types: Default::default(),
+        };
+        let prepared = prepare_sources(&sources).unwrap();
+        let projected = prepared.project(&selection, 20).unwrap();
+        let terms = projected
+            .terms
+            .iter()
+            .map(|term| match term {
+                SourceTerm::NamedNode { value } => format!("<{value}>"),
+                SourceTerm::BlankNode { value } => format!("_:{value}"),
+                _ => panic!("unexpected fixture literal"),
+            })
+            .collect::<Vec<_>>();
+        let rows = projected
+            .documents
+            .iter()
+            .flat_map(|doc| &doc.metadata)
+            .map(|row| row.map(|id| terms[id as usize].as_str()))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            rows,
+            [
+                ["<urn:snapshot>", "<urn:link>", "<urn:e1>"],
+                ["<urn:snapshot>", "<urn:link>", "<urn:e2>"],
+                ["<urn:snapshot>", "<urn:kind>", "<urn:Selected>"],
+                ["_:f0n0", "<urn:parent>", "<urn:snapshot>"],
+                ["_:f1n0", "<urn:parent>", "<urn:other>"],
+            ]
+            .into()
+        );
+        assert_eq!(projected.direct.len(), 1);
+        assert_eq!(
+            projected.direct[0]
+                .triple
+                .map(|id| terms[id as usize].as_str()),
+            ["<urn:member>", "<urn:link>", "<urn:actual>"]
+        );
+        assert_eq!(projected.documents[0].members.len(), 1);
+        assert_eq!(projected.documents[1].members.len(), 1);
+        assert!(
+            prepared
+                .project(&selection, 4)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("BUDGET_EXCEEDED")
+        );
+        assert!(prepared.project(&selection, 0).is_err());
+        let invalid = SourceSelection {
+            predicates: [("bad IRI".into(), None)].into(),
+            ..selection.clone()
+        };
+        assert!(prepared.project(&invalid, 20).is_err());
+        let invalid = SourceSelection {
+            predicates: [("urn:kind".into(), Some(["bad term".into()].into()))].into(),
+            ..selection
+        };
+        assert!(prepared.project(&invalid, 20).is_err());
+    }
+
+    #[test]
+    fn subject_type_filters_use_late_types_and_keep_scoped_blank_nodes() {
+        let dir = tempfile::tempdir().unwrap();
+        let sources = [
+            file(
+                dir.path(),
+                "first.ttl",
+                "<urn:s> <urn:parent> <urn:root> ; <urn:link> <urn:e1>, <urn:e2> . <urn:unrelated> <urn:parent> <urn:noise> . _:module a <urn:Module> ; <urn:parent> <urn:root> .",
+                "turtle",
+            ),
+            file(
+                dir.path(),
+                "late.ttl",
+                "<urn:s> a <urn:Module> . _:module a <urn:Other> ; <urn:parent> <urn:noise> .",
+                "turtle",
+            ),
+        ];
+        let mut selection = SourceSelection {
+            predicates: [("urn:parent".into(), None)].into(),
+            relation_predicates: ["urn:link".into()].into(),
+            subject_types: [("urn:parent".into(), ["urn:Module".into()].into())].into(),
+            ..SourceSelection::default()
+        };
+        let prepared = prepare_sources(&sources).unwrap();
+        let projection = prepared.project(&selection, 4).unwrap();
+        let json = serde_json::to_value(&projection).unwrap();
+        assert_eq!(projection.documents[0].metadata.len(), 4);
+        assert!(projection.documents[1].metadata.is_empty());
+        assert!(
+            json["terms"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|term| term["value"] == "f0n0")
+        );
+        assert!(
+            !json["terms"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|term| term["value"] == "urn:noise")
+        );
+        assert_eq!(
+            serde_json::to_value(prepared.project(&selection, 4).unwrap()).unwrap(),
+            json
+        );
+        selection.subject_types.clear();
+        assert_eq!(
+            prepared.project(&selection, 6).unwrap().documents[1]
+                .metadata
+                .len(),
+            1
+        );
+        selection
+            .subject_types
+            .insert("urn:missing".into(), ["urn:Module".into()].into());
+        assert!(prepared.project(&selection, 20).is_err());
+        selection.subject_types = [("urn:parent".into(), Default::default())].into();
+        assert!(prepared.project(&selection, 20).is_err());
+        selection.subject_types = [("urn:parent".into(), ["bad IRI".into()].into())].into();
+        assert!(prepared.project(&selection, 20).is_err());
+        // One-document filtering uses the same semantics without a Rayon pool.
+        selection.subject_types = [("urn:parent".into(), ["urn:Module".into()].into())].into();
+        let single = prepare_sources(&sources[..1])
+            .unwrap()
+            .project(&selection, 1)
+            .unwrap();
+        assert_eq!(single.documents[0].metadata.len(), 1);
+    }
+
+    #[test]
+    fn projection_preserves_literal_lexical_forms_and_scoped_graph_blank_nodes() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = file(
+            dir.path(),
+            "input.nq",
+            "_:s <urn:p> \"01\"^^<http://www.w3.org/2001/XMLSchema#integer> _:g .\n_:s <urn:p> \"bonjour\"@fr _:g .",
+            "nquads",
+        );
+        let projection = prepare_sources(&[source])
+            .unwrap()
+            .project(
+                &SourceSelection {
+                    predicates: [("urn:p".into(), None)].into(),
+                    ..SourceSelection::default()
+                },
+                2,
+            )
+            .unwrap();
+        let data = serde_json::to_value(&projection).unwrap();
+        assert!(
+            data["terms"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|term| term["kind"] == "literal" && term["value"] == "01")
+        );
+        assert!(
+            data["terms"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|term| term["kind"] == "literal" && term["language"] == "fr")
+        );
+        assert!(
+            data["terms"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|term| term["kind"] == "blank_node" && term["value"] == "f0n1")
+        );
+        assert_eq!(projection.documents[0].metadata.len(), 2);
     }
 }

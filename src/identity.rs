@@ -13,7 +13,7 @@ pub fn kernel() -> Value {
         "kernel_sha256": env!("ONTOKILN_KERNEL_SHA256"),
         "pack_version": FORMAT_VERSION,
         "capabilities": [
-            "rdf-pack/v4", "rdf-dataset-union/v1",
+            "rdf-pack/v4", "rdf-dataset-union/v1", "rdf-source-preparation/v1", "rdf-source-type-selection/v1",
             "sparql/v1", "sparql-lateral/v1", "shacl/v1", "positive-rules/v1"
         ]
     })
