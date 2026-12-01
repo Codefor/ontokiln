@@ -22,6 +22,7 @@ fn main() {
         "Cargo.lock".into(),
         "build.rs".into(),
         "rust-toolchain.toml".into(),
+        "contracts/pack-artifact-manifest-v1.schema.json".into(),
     ];
     collect(Path::new("src"), &mut paths);
     collect(Path::new("crates"), &mut paths);
