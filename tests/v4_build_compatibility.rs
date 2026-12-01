@@ -1,6 +1,6 @@
 //! Public build entry points preserve RDF semantics, provenance and Pack v4 bytes.
 use ontokiln::engine::OntologyEngine;
-use ontokiln_compiler::v4::{Source, compile_sources};
+use ontokiln_compiler::v4::{Source, SourceSelection, compile_sources, prepare_sources};
 use ontokiln_compiler::v4_materialize::{Rule, materialize};
 use ontokiln_pack::v4::{DEFAULT_GRAPH, PackV4, View};
 use serde_json::{Value, json};
@@ -278,4 +278,67 @@ fn invalid_sources_keep_first_source_error_and_existing_rule_admission() {
     );
     assert!(compile_sources(&[]).is_err());
     assert!(OntologyEngine::build(&[valid], "no-rules-v1", &reach_rules()).is_err());
+}
+
+#[test]
+fn prepared_projection_keeps_literal_direction_and_existing_literal_json() {
+    let root = tempdir().unwrap();
+    let sources = [source(
+        root.path(),
+        "literals.nt",
+        "literals",
+        "ntriples",
+        "<urn:s> <urn:p> \"hello\"@en--ltr .\n\
+         <urn:s> <urn:p> \"hello\"@en--rtl .\n\
+         <urn:s> <urn:p> \"hello\"@en .\n\
+         <urn:s> <urn:p> \"bonjour\"@fr .\n\
+         <urn:s> <urn:p> \"01\"^^<http://www.w3.org/2001/XMLSchema#integer> .",
+    )];
+    let prepared = prepare_sources(&sources).unwrap();
+    let projection = prepared
+        .project(
+            &SourceSelection {
+                predicates: [("urn:p".into(), None)].into(),
+                ..SourceSelection::default()
+            },
+            5,
+        )
+        .unwrap();
+    let json = serde_json::to_value(&projection).unwrap();
+    let literals = json["terms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|term| term["kind"] == "literal")
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        literals,
+        vec![
+            json!({"kind":"literal","value":"01","language":null,
+                "datatype":"http://www.w3.org/2001/XMLSchema#integer"}),
+            json!({"kind":"literal","value":"bonjour","language":"fr",
+                "datatype":"http://www.w3.org/1999/02/22-rdf-syntax-ns#langString"}),
+            json!({"kind":"literal","value":"hello","language":"en",
+                "datatype":"http://www.w3.org/1999/02/22-rdf-syntax-ns#langString"}),
+            json!({"kind":"literal","value":"hello","language":"en","direction":"ltr",
+                "datatype":"http://www.w3.org/1999/02/22-rdf-syntax-ns#dirLangString"}),
+            json!({"kind":"literal","value":"hello","language":"en","direction":"rtl",
+                "datatype":"http://www.w3.org/1999/02/22-rdf-syntax-ns#dirLangString"}),
+        ]
+    );
+    assert_eq!(projection.documents[0].metadata.len(), 5);
+    let (direct, _) = OntologyEngine::build(&sources, "no-rules-v1", &[]).unwrap();
+    fs::remove_file(&sources[0].path).unwrap();
+    let (retained, _) = OntologyEngine::build_prepared(prepared, &[], "no-rules-v1", &[]).unwrap();
+    assert!(retained.pack().term_id("\"hello\"@en--ltr").is_some());
+    assert!(retained.pack().term_id("\"hello\"@en--rtl").is_some());
+    let direct_path = root.path().join("direct.pack");
+    let retained_path = root.path().join("retained.pack");
+    direct.save_pack(&direct_path).unwrap();
+    retained.save_pack(&retained_path).unwrap();
+    assert_eq!(
+        fs::read(direct_path).unwrap(),
+        fs::read(retained_path).unwrap()
+    );
 }
