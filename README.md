@@ -50,3 +50,7 @@ cargo test --test v4_scale --locked -- --ignored --nocapture
 - [PackV4 与通用 Manifest 合同](docs/pack-v4-contract.md)：唯一格式规范、JSON Schema、原始生产者描述及共享校验/加载 API。
 - [FaaS 适配开发 Prompt](docs/adapters/faas-codex-prompt.md)：应用侧 Bundle 存储、各实例的加载与切换，以及进程模型。
 - [本地模式开发 Prompt](docs/adapters/local-codex-prompt.md)：macOS/Linux 单实例 CLI 和 Rust 常驻开发工具。
+
+## 许可证
+
+OntoKiln 采用 [MIT 许可证](LICENSE)。随仓分发的第三方代码保留各自的版权和许可声明，见 [spareval](vendor/spareval/LICENSE-MIT) 和 [sparopt](vendor/sparopt/LICENSE-MIT)。
