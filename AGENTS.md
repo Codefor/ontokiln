@@ -6,6 +6,18 @@ OntoKiln 是可嵌入的 **Rust 全内存 RDF 编译与推理内核**。当前�
 
 应用通过 `OntologyEngine::build(&[Source], profile, &[Rule])` 编译并物化规则，直接得到可查询 Engine；通过 `save_pack` 持久化；通过 `load_pack` 恢复；`query`、`query_bound`、`query_with_derived`、`validate`、`validate_shape_sources` 使用同一只读闭包。构建成功意味着不动点已完成，推导失败不能发布部分闭包。
 
+## 调用方与兼容性
+
+内核负责 RDF 语义、规则物化、查询与校验结果，以及 [Pack v4 与 Manifest 公共合同](docs/pack-v4-contract.md)。调用方提供源数据、规则和 Shapes，并管理制品存储、分发与引擎实例。Manifest 中的 `compiler` 记录生成 Pack 的编译器，加载回执标识实际使用的读取器。验证兼容性时，用冻结的 Pack 核对加载后的 metadata，并执行调用方依赖的查询或校验。
+
+报告通用语义缺陷时，提供可公开复现的最小 RDF 输入、规则、查询或 Shape，列出预期与实际结果。
+
+## 公开贡献范围
+
+代码、文档、样例、测试数据、分支和标签名以及提交与 PR 文字只使用公开规范、公开接口和可公开复现的输入。涉及专有系统时，以通用的存储、构建或部署接口描述调用条件。不得写入非公开的组织与平台标识、域名、仓库路径、环境配置或联系方式。
+
+提交和创建标签前核对作者、提交者与标签创建者的身份，使用贡献者的公开 Git 身份或 GitHub noreply 地址。推送前同时检查待发布的差异、提交说明和身份字段。
+
 ## 源码职责
 
 | 模块 | 唯一职责 |
