@@ -750,6 +750,7 @@ pub(crate) fn materialize_compiled(
     }
     drop((all, delta, known, program, kind, dictionary));
     let mut rows = source_statements(quads, input.source_offsets, input.source_ids);
+    rows.reserve_exact(inferred.len());
     rows.extend(inferred.into_iter().map(|quad| Statement {
         quad,
         asserted: false,
