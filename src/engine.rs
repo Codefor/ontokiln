@@ -4,8 +4,8 @@
 use crate::rdf_graph::{Graph, RDF, SH, iri};
 use anyhow::{Context, Result, ensure};
 use ontokiln_compiler::{
-    v4::{PreparedSources, Source, compile_sources},
-    v4_materialize::{Materialization, Rule, materialize},
+    v4::{PreparedSources, Source, prepare_sources},
+    v4_materialize::{Materialization, Rule},
 };
 use ontokiln_pack::v4::{PackV4, View};
 use ontokiln_reasoner::{
@@ -35,6 +35,7 @@ pub struct OntologyEngine {
     reasoner: EngineV4,
     validation_graph: OnceLock<Graph>,
     native_graph: OnceLock<std::result::Result<InMemoryGraph, String>>,
+    shacl_schemas: crate::shacl::SchemaCache,
 }
 impl OntologyEngine {
     /// Build and fully materialize a new ontology. Failure never publishes Pack.
@@ -43,8 +44,7 @@ impl OntologyEngine {
         profile: &str,
         rules: &[Rule],
     ) -> Result<(Self, Materialization)> {
-        let asserted = compile_sources(sources)?;
-        let (pack, stats) = materialize(asserted, profile, rules)?;
+        let (pack, stats) = prepare_sources(sources)?.build(&[], profile, rules)?;
         Ok((Self::from_pack(pack)?, stats))
     }
     /// Finish a frozen preparation with additional sources and the same rule semantics.
@@ -54,8 +54,7 @@ impl OntologyEngine {
         profile: &str,
         rules: &[Rule],
     ) -> Result<(Self, Materialization)> {
-        let asserted = prepared.compile(additional_sources)?;
-        let (pack, stats) = materialize(asserted, profile, rules)?;
+        let (pack, stats) = prepared.build(additional_sources, profile, rules)?;
         Ok((Self::from_pack(pack)?, stats))
     }
     pub fn load_pack(path: &Path) -> Result<Self> {
@@ -74,6 +73,7 @@ impl OntologyEngine {
             reasoner: EngineV4::new(pack),
             validation_graph: OnceLock::new(),
             native_graph: OnceLock::new(),
+            shacl_schemas: crate::shacl::SchemaCache::default(),
         })
     }
     /// Saving does not evict or rebuild the live Reasoner.
@@ -165,7 +165,6 @@ impl OntologyEngine {
         let derived_queries = options.queries;
         let max_derived_facts = options.max_derived_facts;
         let max_intermediate_rows = options.max_intermediate_rows;
-        use oxrdf::NamedOrBlankNode;
         use std::collections::HashSet;
         ensure!(
             derived_queries.len() <= 32,
@@ -189,60 +188,26 @@ impl OntologyEngine {
             if is_select && !rdf_bindings.is_empty() {
                 crate::query::expose_bindings(&mut prepared, rdf_bindings.keys().cloned())?;
             }
-            let output = self
-                .reasoner
-                .execute_bound_overlay(&prepared, view, &bindings, &overlay)?;
-            let mut add = |fact: [Term; 3]| -> Result<()> {
-                visited = visited.checked_add(1).ok_or_else(|| {
-                    anyhow::anyhow!("BUDGET_EXHAUSTED|derived intermediate counter overflow")
+            let mut next = Vec::new();
+            self.reasoner
+                .visit_bound_overlay(&prepared, view, &bindings, &overlay, |fact| {
+                    visited = visited.checked_add(1).ok_or_else(|| {
+                        anyhow::anyhow!("BUDGET_EXHAUSTED|derived intermediate counter overflow")
+                    })?;
+                    ensure!(
+                        visited <= max_intermediate_rows,
+                        "BUDGET_EXHAUSTED|derived query intermediate row limit"
+                    );
+                    if unique.insert(fact.clone()) {
+                        ensure!(
+                            unique.len() as u64 <= max_derived_facts,
+                            "BUDGET_EXHAUSTED|derived query fact limit"
+                        );
+                        next.push(fact);
+                    }
+                    Ok(())
                 })?;
-                ensure!(
-                    visited <= max_intermediate_rows,
-                    "BUDGET_EXHAUSTED|derived query intermediate row limit"
-                );
-                if unique.insert(fact.clone()) {
-                    ensure!(
-                        unique.len() as u64 <= max_derived_facts,
-                        "BUDGET_EXHAUSTED|derived query fact limit"
-                    );
-                    overlay.push(fact);
-                }
-                Ok(())
-            };
-            if is_select {
-                let value: Value = serde_json::from_slice(&output)?;
-                for var in ["s", "p", "o"] {
-                    ensure!(
-                        value["head"]["vars"]
-                            .as_array()
-                            .is_some_and(|vars| vars.contains(&json!(var))),
-                        "INVALID_QUERY|derived SELECT requires s, p and o columns"
-                    );
-                }
-                for row in value["results"]["bindings"]
-                    .as_array()
-                    .ok_or_else(|| anyhow::anyhow!("INVALID_QUERY|missing derived result rows"))?
-                {
-                    let terms = crate::query::rdf_triple(row)?;
-                    add([
-                        terms[0].parse::<Term>()?,
-                        terms[1].parse::<Term>()?,
-                        terms[2].parse::<Term>()?,
-                    ])?;
-                }
-            } else {
-                // Fresh blank-node scope for each CONSTRUCT asset, including
-                // repeated template blank nodes across different assets.
-                let parser = RdfParser::from_format(RdfFormat::NTriples).rename_blank_nodes();
-                for triple in parser.for_reader(output.as_slice()) {
-                    let quad = triple?;
-                    let subject = match quad.subject {
-                        NamedOrBlankNode::NamedNode(n) => Term::NamedNode(n),
-                        NamedOrBlankNode::BlankNode(b) => Term::BlankNode(b),
-                    };
-                    add([subject, Term::NamedNode(quad.predicate), quad.object])?;
-                }
-            }
+            overlay.extend(next);
         }
         self.query_with_overlay(query, view, parameters, rdf_bindings, values, &overlay)
     }
@@ -286,7 +251,7 @@ impl OntologyEngine {
         max_depth: usize,
     ) -> Result<Value> {
         let mut shapes = Graph::default();
-        for source in sources {
+        for (document, source) in sources.iter().enumerate() {
             let meta = fs::symlink_metadata(&source.path)?;
             ensure!(
                 meta.file_type().is_file(),
@@ -305,7 +270,17 @@ impl OntologyEngine {
                 "nquads" => RdfFormat::NQuads,
                 _ => anyhow::bail!("unsupported SHACL RDF source format"),
             };
-            let mut parser = RdfParser::from_format(format).rename_blank_nodes();
+            let mut parser = RdfParser::from_format(format);
+            let mut blanks = std::collections::HashMap::new();
+            let mut scope = |blank: oxrdf::BlankNode| {
+                let next = blanks.len();
+                blanks
+                    .entry(blank)
+                    .or_insert_with(|| {
+                        oxrdf::BlankNode::new_unchecked(format!("shape{document}n{next}"))
+                    })
+                    .clone()
+            };
             if let Some(base) = source.base_iri.as_deref() {
                 parser = parser.with_base_iri(base)?;
             }
@@ -314,9 +289,15 @@ impl OntologyEngine {
                     format!("SHACL source parse failed: {}", source.document_id)
                 })?;
                 shapes.triples.insert([
-                    quad.subject.to_string(),
+                    match quad.subject {
+                        oxrdf::NamedOrBlankNode::BlankNode(blank) => scope(blank).to_string(),
+                        term => term.to_string(),
+                    },
                     quad.predicate.to_string(),
-                    quad.object.to_string(),
+                    match quad.object {
+                        Term::BlankNode(blank) => scope(blank).to_string(),
+                        term => term.to_string(),
+                    },
                 ]);
             }
         }
@@ -334,17 +315,38 @@ impl OntologyEngine {
         max_depth: usize,
     ) -> Result<Value> {
         let data = self.data_graph();
+        let embedded = shapes.is_none();
         let shapes = shapes.unwrap_or(data);
         let selected = selected_shapes.cloned().unwrap_or_else(|| {
             let rdf_type = iri(&format!("{RDF}type"));
             let node = iri(&format!("{SH}NodeShape"));
             let property = iri(&format!("{SH}PropertyShape"));
-            shapes
-                .triples
-                .iter()
-                .filter(|t| t[1] == rdf_type && (t[2] == node || t[2] == property))
-                .map(|t| t[0].clone())
-                .collect()
+            if embedded {
+                let pack = self.pack();
+                let mut selected = BTreeSet::new();
+                if let Some(p) = pack.term_id(&rdf_type) {
+                    for class in [&node, &property] {
+                        if let Some(o) = pack.term_id(class) {
+                            selected.extend(
+                                pack.union_triples(None, Some(p), Some(o), View::Closure)
+                                    .map(|triple| {
+                                        pack.term(triple[0])
+                                            .expect("validated Pack term")
+                                            .to_owned()
+                                    }),
+                            );
+                        }
+                    }
+                }
+                selected
+            } else {
+                shapes
+                    .triples
+                    .iter()
+                    .filter(|t| t[1] == rdf_type && (t[2] == node || t[2] == property))
+                    .map(|t| t[0].clone())
+                    .collect()
+            }
         });
         let report = crate::shacl::validate_with_native_cache(
             data,
@@ -352,7 +354,12 @@ impl OntologyEngine {
             &selected,
             focus_node,
             max_depth,
-            &self.native_graph,
+            crate::shacl::ValidationCaches {
+                native: &self.native_graph,
+                schemas: &self.shacl_schemas,
+                pack: self.pack(),
+                embedded,
+            },
         )?;
         Ok(json!({
             "conforms":report["conforms"],

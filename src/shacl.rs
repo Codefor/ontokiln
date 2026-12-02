@@ -7,12 +7,51 @@ use anyhow::{Result, ensure};
 use rudof_rdf::rdf_impl::InMemoryGraph;
 use rudof_rdf::{rdf_core::RDFFormat, rdf_impl::ReaderMode};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use shacl_ir::compiled::schema_ir::SchemaIR;
 use shacl_validation::focus_nodes::FocusNodes;
 use shacl_validation::shacl_engine::native::NativeEngine;
 use shacl_validation::shape_validation::Validate;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
+
+type CachedSchemas = Option<(String, BTreeMap<String, Arc<SchemaIR>>)>;
+#[derive(Default)]
+pub(crate) struct SchemaCache {
+    configuration: Mutex<CachedSchemas>,
+    embedded_admission: OnceLock<std::result::Result<(), String>>,
+}
+impl SchemaCache {
+    fn get_or_compile(
+        &self,
+        key: &str,
+        shape: &str,
+        compile: impl FnOnce() -> Result<SchemaIR>,
+    ) -> Result<Arc<SchemaIR>> {
+        let mut cached = self
+            .configuration
+            .lock()
+            .map_err(|_| anyhow::anyhow!("SHACL schema cache poisoned"))?;
+        if cached.as_ref().is_none_or(|(previous, _)| previous != key) {
+            *cached = Some((key.into(), BTreeMap::new()));
+        }
+        let schemas = &mut cached.as_mut().expect("cache configuration").1;
+        if let Some(schema) = schemas.get(shape) {
+            return Ok(Arc::clone(schema));
+        }
+        let schema = Arc::new(compile()?);
+        schemas.insert(shape.into(), Arc::clone(&schema));
+        Ok(schema)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ValidationCaches<'a> {
+    pub native: &'a OnceLock<std::result::Result<InMemoryGraph, String>>,
+    pub schemas: &'a SchemaCache,
+    pub pack: &'a ontokiln_pack::v4::PackV4,
+    pub embedded: bool,
+}
 
 pub fn validate_with_depth(
     data: &Graph,
@@ -38,15 +77,18 @@ pub(crate) fn validate_with_native_cache(
     selected: &BTreeSet<String>,
     focus: Option<&str>,
     max_depth: usize,
-    native_cache: &OnceLock<std::result::Result<InMemoryGraph, String>>,
+    caches: ValidationCaches<'_>,
 ) -> Result<Value> {
     validate_data(
-        ValidationData::Memory(data.indexed()),
+        ValidationData::Pack {
+            pack: caches.pack,
+            graph: data,
+        },
         shapes,
         selected,
         focus,
         max_depth,
-        Some(native_cache),
+        Some(caches),
     )
 }
 
@@ -56,25 +98,25 @@ fn validate_data(
     selected: &BTreeSet<String>,
     focus: Option<&str>,
     max_depth: usize,
-    native_cache: Option<&OnceLock<std::result::Result<InMemoryGraph, String>>>,
+    caches: Option<ValidationCaches<'_>>,
 ) -> Result<Value> {
     let work_budget = usize::MAX;
     ensure!(max_depth > 0, "invalid SHACL validation depth");
-    let supported = "targetClass targetNode targetSubjectsOf targetObjectsOf target targetType path inversePath alternativePath zeroOrMorePath oneOrMorePath zeroOrOnePath property node class datatype nodeKind minCount maxCount minExclusive minInclusive maxExclusive maxInclusive minLength maxLength pattern flags languageIn uniqueLang equals disjoint lessThan lessThanOrEquals not and or xone in hasValue closed ignoredProperties qualifiedValueShape qualifiedMinCount qualifiedMaxCount qualifiedValueShapesDisjoint deactivated severity message name description order group defaultValue select ask prefixes declare prefix namespace parameter optional returnType validator sparql labelTemplate";
-    for t in &shapes.triples {
-        if let Some(local) = value(&t[1]).strip_prefix(SH) {
-            ensure!(
-                supported.split_whitespace().any(|p| p == local),
-                "unsupported Shapes predicate: {}",
-                t[1]
-            );
-        }
-        ensure!(
-            t[1] != iri("http://www.w3.org/2002/07/owl#imports"),
-            "remote Shapes imports are unsupported"
-        );
+    if let Some(cache) = caches.filter(|cache| cache.embedded) {
+        cache
+            .schemas
+            .embedded_admission
+            .get_or_init(|| admit_shapes(shapes).map_err(|e| e.to_string()))
+            .as_ref()
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+    } else {
+        admit_shapes(shapes)?;
     }
-    let shapes = shapes.indexed();
+    let shapes = if let Some(cache) = caches.filter(|cache| cache.embedded) {
+        shapes.indexed().with_pack(cache.pack)
+    } else {
+        shapes.indexed()
+    };
     let queries = data.prepare_queries()?;
     let mut foci = BTreeMap::new();
     for shape in selected {
@@ -97,6 +139,9 @@ fn validate_data(
             nodes.extend(shapes.objects(shape, &iri(&format!("{SH}targetNode"))));
             for class in shapes.objects(shape, &iri(&format!("{SH}targetClass"))) {
                 nodes.extend(data.instances_of(&class)?);
+            }
+            if shapes.has_type(shape, &iri("http://www.w3.org/2000/01/rdf-schema#Class")) {
+                nodes.extend(data.instances_of(shape)?);
             }
             for p in shapes.objects(shape, &iri(&format!("{SH}targetSubjectsOf"))) {
                 nodes.extend(data.predicate_subjects(&p)?);
@@ -226,13 +271,31 @@ fn validate_data(
             max_depth,
             work_budget,
         },
-        native_cache,
+        caches,
     )?;
     data.check_error()?;
     result["coverage"] = json!(foci.iter().map(|(shape,nodes)|json!({"shape":value(shape),"target_count":nodes.len(),"focus_nodes":nodes})).collect::<Vec<_>>());
     result["target_count"] = json!(foci.values().map(BTreeSet::len).sum::<usize>());
     result["kernel"] = crate::identity::kernel();
     Ok(result)
+}
+
+fn admit_shapes(shapes: &Graph) -> Result<()> {
+    let supported = "targetClass targetNode targetSubjectsOf targetObjectsOf target targetType path inversePath alternativePath zeroOrMorePath oneOrMorePath zeroOrOnePath property node class datatype nodeKind minCount maxCount minExclusive minInclusive maxExclusive maxInclusive minLength maxLength pattern flags languageIn uniqueLang equals disjoint lessThan lessThanOrEquals not and or xone in hasValue closed ignoredProperties qualifiedValueShape qualifiedMinCount qualifiedMaxCount qualifiedValueShapesDisjoint deactivated severity message name description order group defaultValue select ask prefixes declare prefix namespace parameter optional returnType validator sparql labelTemplate";
+    for t in &shapes.triples {
+        if let Some(local) = value(&t[1]).strip_prefix(SH) {
+            ensure!(
+                supported.split_whitespace().any(|p| p == local),
+                "unsupported Shapes predicate: {}",
+                t[1]
+            );
+        }
+        ensure!(
+            t[1] != iri("http://www.w3.org/2002/07/owl#imports"),
+            "remote Shapes imports are unsupported"
+        );
+    }
+    Ok(())
 }
 
 fn prefixed_query(shapes: &IndexedGraph<'_>, constraint: &str, query: &str) -> Result<String> {
@@ -408,7 +471,9 @@ struct Composed<'a, 'data, 'shapes> {
     reachable: &'a BTreeSet<String>,
     native: Option<InMemoryGraph>,
     native_cache: Option<&'a OnceLock<std::result::Result<InMemoryGraph, String>>>,
-    schemas: BTreeMap<String, (SchemaIR, Option<NativeEngine>)>,
+    schemas: BTreeMap<String, (Arc<SchemaIR>, Option<NativeEngine>)>,
+    schema_cache: Option<&'a SchemaCache>,
+    schema_configuration: String,
     cache: BTreeMap<(String, String), Vec<Value>>,
     active: BTreeSet<(String, String)>,
     visits: usize,
@@ -507,54 +572,61 @@ impl Composed<'_, '_, '_> {
                 "targetSubjectsOf",
                 "target",
             ];
-            let mut graph = Graph {
-                triples: self
+            let compile = || {
+                let mut graph = Graph {
+                    triples: self
+                        .shapes
+                        .triples
+                        .iter()
+                        .filter(|t| {
+                            self.reachable.contains(&t[0])
+                                && !targets.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
+                                && !delegated.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
+                        })
+                        .cloned()
+                        .collect(),
+                };
+                graph.triples.insert([
+                    shape.into(),
+                    iri(&format!("{RDF}type")),
+                    iri(&format!(
+                        "{SH}{}",
+                        if path.is_some() {
+                            "PropertyShape"
+                        } else {
+                            "NodeShape"
+                        }
+                    )),
+                ]);
+                // Closed constraints need the allowed property paths, without their delegated constraints.
+                if self
                     .shapes
-                    .triples
+                    .objects(shape, &iri(&format!("{SH}closed")))
                     .iter()
-                    .filter(|t| {
-                        self.reachable.contains(&t[0])
-                            && !targets.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
-                            && !delegated.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
-                    })
-                    .cloned()
-                    .collect(),
-            };
-            graph.triples.insert([
-                shape.into(),
-                iri(&format!("{RDF}type")),
-                iri(&format!(
-                    "{SH}{}",
-                    if path.is_some() {
-                        "PropertyShape"
-                    } else {
-                        "NodeShape"
+                    .any(|v| value(v) == "true")
+                {
+                    for child in self.shapes.objects(shape, &iri(&format!("{SH}property"))) {
+                        graph
+                            .triples
+                            .retain(|t| t[0] != child || t[1] == iri(&format!("{SH}path")));
+                        graph
+                            .triples
+                            .insert([shape.into(), iri(&format!("{SH}property")), child]);
                     }
-                )),
-            ]);
-            // Closed constraints need the allowed property paths, without their delegated constraints.
-            if self
-                .shapes
-                .objects(shape, &iri(&format!("{SH}closed")))
-                .iter()
-                .any(|v| value(v) == "true")
-            {
-                for child in self.shapes.objects(shape, &iri(&format!("{SH}property"))) {
-                    graph
-                        .triples
-                        .retain(|t| t[0] != child || t[1] == iri(&format!("{SH}path")));
-                    graph
-                        .triples
-                        .insert([shape.into(), iri(&format!("{SH}property")), child]);
                 }
-            }
-            let schema = SchemaIR::from_str(
-                &graph.nt(),
-                &RDFFormat::NTriples,
-                None,
-                &ReaderMode::default(),
-            )
-            .map_err(|e| anyhow::anyhow!("SHACL compilation failed: {e}"))?;
+                SchemaIR::from_str(
+                    &graph.nt(),
+                    &RDFFormat::NTriples,
+                    None,
+                    &ReaderMode::default(),
+                )
+                .map_err(|e| anyhow::anyhow!("SHACL compilation failed: {e}"))
+            };
+            let schema = if let Some(cache) = self.schema_cache {
+                cache.get_or_compile(&self.schema_configuration, &schema_key, compile)?
+            } else {
+                Arc::new(compile()?)
+            };
             // Cache entries use schema-local indices, so each schema owns its runner.
             self.schemas.insert(schema_key.clone(), (schema, None));
         }
@@ -579,7 +651,7 @@ impl Composed<'_, '_, '_> {
             }
             let focus = focus.parse::<oxrdf::Term>()?;
             let runner = runner.as_mut().expect("prepared engine");
-            let ValidationData::Memory(data) = self.data;
+            let data = self.data.graph();
             let native = if let Some(cache) = self.native_cache {
                 cache
                     .get_or_init(|| native_graph(data).map_err(|e| e.to_string()))
@@ -822,15 +894,37 @@ fn validate_composed(
     reachable: &BTreeSet<String>,
     foci: &BTreeMap<String, BTreeSet<String>>,
     limits: ValidationLimits,
-    native_cache: Option<&OnceLock<std::result::Result<InMemoryGraph, String>>>,
+    caches: Option<ValidationCaches<'_>>,
 ) -> Result<Value> {
+    let schema_configuration = if caches.is_some() {
+        let mut hash = Sha256::new();
+        if caches.is_some_and(|cache| cache.embedded) {
+            hash.update(b"embedded");
+        } else {
+            hash.update((shapes.triples.len() as u64).to_le_bytes());
+            for term in shapes.triples.iter().flatten() {
+                hash.update((term.len() as u64).to_le_bytes());
+                hash.update(term.as_bytes());
+            }
+        }
+        hash.update((reachable.len() as u64).to_le_bytes());
+        for term in reachable {
+            hash.update((term.len() as u64).to_le_bytes());
+            hash.update(term.as_bytes());
+        }
+        format!("{:x}", hash.finalize())
+    } else {
+        String::new()
+    };
     let mut context = Composed {
         data,
         queries,
         shapes,
         reachable,
         native: None,
-        native_cache,
+        native_cache: caches.map(|c| c.native),
+        schema_cache: caches.map(|c| c.schemas),
+        schema_configuration,
         schemas: BTreeMap::new(),
         cache: BTreeMap::new(),
         active: BTreeSet::new(),

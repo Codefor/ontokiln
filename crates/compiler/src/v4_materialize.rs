@@ -4,8 +4,9 @@
 //! ontology-rule-ir/v1 profile, but runtime relationships remain integer IDs.
 //! These rules operate on the physical default graph unless an atom explicitly
 //! declares a graph. The SPARQL default-graph union is NOT a rule input scope.
+use crate::v4::{CompiledSources, term_kind};
 use anyhow::{Context, Result, bail, ensure};
-use ontokiln_pack::v4::{DEFAULT_GRAPH, Metadata, PackV4, Quad, Statement};
+use ontokiln_pack::v4::{DEFAULT_GRAPH, PackV4, Quad, Statement};
 use oxrdf::Term;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -444,28 +445,38 @@ pub fn profile_rules(profile: &str) -> Result<Vec<Rule>> {
 /// Extract executable OWL propertyChainAxiom lists using the same scope and
 /// inverse-property guards as the prior Full compiler. Lists are read from
 /// asserted quads; only the physical default graph is eligible.
-fn property_chain_rules(pack: &PackV4) -> Result<Vec<Rule>> {
-    use ontokiln_pack::v4::View;
+fn property_chain_rules(terms: &[String], statements: &[Statement]) -> Result<Vec<Rule>> {
+    let term_id = |text: &str| {
+        terms
+            .binary_search_by(|word| word.as_str().cmp(text))
+            .ok()
+            .map(|id| id as u32)
+    };
+    let term = |id: u32| terms.get(id as usize).map(String::as_str);
     let chain_iri = "<http://www.w3.org/2002/07/owl#propertyChainAxiom>";
-    let Some(chain_id) = pack.term_id(chain_iri) else {
+    let Some(chain_id) = term_id(chain_iri) else {
         return Ok(vec![]);
     };
     let nil = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#nil>";
-    let first = pack.term_id("<http://www.w3.org/1999/02/22-rdf-syntax-ns#first>");
-    let rest = pack.term_id("<http://www.w3.org/1999/02/22-rdf-syntax-ns#rest>");
-    let inverse = pack.term_id("<http://www.w3.org/2002/07/owl#inverseOf>");
+    let first = term_id("<http://www.w3.org/1999/02/22-rdf-syntax-ns#first>");
+    let rest = term_id("<http://www.w3.org/1999/02/22-rdf-syntax-ns#rest>");
+    let inverse = term_id("<http://www.w3.org/2002/07/owl#inverseOf>");
+    let predicates: HashSet<_> = [Some(chain_id), first, rest, inverse]
+        .into_iter()
+        .flatten()
+        .collect();
+    let facts: BTreeSet<_> = statements
+        .iter()
+        .filter(|row| predicates.contains(&row.quad[2]))
+        .map(|row| row.quad)
+        .collect();
     let single = |subject: u32, predicate: Option<u32>| -> Result<u32> {
         let predicate = predicate.context("RULE_INVALID: missing RDF list predicate")?;
-        let values: Vec<u32> = pack
-            .matching(
-                Some(subject),
-                Some(predicate),
-                None,
-                Some(DEFAULT_GRAPH),
-                View::Asserted,
-            )
+        let values: Vec<u32> = facts
+            .iter()
+            .filter(|quad| quad[0] == DEFAULT_GRAPH && quad[1] == subject && quad[2] == predicate)
             .take(2)
-            .map(|(_, quad)| quad[3])
+            .map(|quad| quad[3])
             .collect();
         ensure!(
             values.len() == 1,
@@ -474,14 +485,12 @@ fn property_chain_rules(pack: &PackV4) -> Result<Vec<Rule>> {
         Ok(values[0])
     };
     let mut generated = BTreeMap::new();
-    for (_, quad) in pack.matching(None, Some(chain_id), None, None, View::Asserted) {
+    for quad in facts.iter().filter(|quad| quad[2] == chain_id) {
         ensure!(
             quad[0] == DEFAULT_GRAPH,
             "UNSUPPORTED_RULE_PROFILE: property chains require the physical default graph"
         );
-        let predicate = pack
-            .term(quad[1])
-            .context("invalid property-chain predicate ID")?;
+        let predicate = term(quad[1]).context("invalid property-chain predicate ID")?;
         ensure!(
             predicate.starts_with('<'),
             "RULE_INVALID: property-chain subject must be a named property"
@@ -489,24 +498,22 @@ fn property_chain_rules(pack: &PackV4) -> Result<Vec<Rule>> {
         let mut cursor = quad[3];
         let mut seen = HashSet::new();
         let mut chain = Vec::<(String, bool)>::new();
-        while pack.term(cursor) != Some(nil) {
+        while term(cursor) != Some(nil) {
             ensure!(
-                pack.term(cursor).is_some_and(|term| term.starts_with("_:"))
+                term(cursor).is_some_and(|term| term.starts_with("_:"))
                     && seen.insert(cursor)
                     && chain.len() < 16,
                 "RULE_INVALID: property-chain RDF list is cyclic or oversized"
             );
             let item = single(cursor, first)?;
             let successor = single(cursor, rest)?;
-            let member = pack
-                .term(item)
-                .context("invalid property-chain member ID")?;
+            let member = term(item).context("invalid property-chain member ID")?;
             let (property, reversed) = if member.starts_with('<') {
                 (member.to_owned(), false)
             } else if member.starts_with("_:") {
                 let target=single(item,inverse).map_err(|_| anyhow::anyhow!(
                     "UNSUPPORTED_RULE_PROFILE: inverse property-chain member needs one inverseOf"))?;
-                let property = pack.term(target).context("inverse property target ID")?;
+                let property = term(target).context("inverse property target ID")?;
                 ensure!(
                     property.starts_with('<'),
                     "UNSUPPORTED_RULE_PROFILE: inverse property-chain member must name a property"
@@ -564,25 +571,52 @@ pub fn materialize(
     profile: &str,
     user_rules: &[Rule],
 ) -> Result<(PackV4, Materialization)> {
+    profile_rules(profile)?;
+    ensure!(
+        profile != "no-rules-v1" || user_rules.is_empty(),
+        "UNSUPPORTED_RULE_PROFILE: no-rules does not accept rules"
+    );
+    ensure!(
+        (0..pack.quad_count()).all(|row| pack.is_asserted(row)),
+        "Pack v4 materialization requires asserted-only input"
+    );
+    if profile == "no-rules-v1"
+        && pack.metadata().profile_id == "no-rules-v1"
+        && pack.metadata().fixpoint_reached
+    {
+        let stats = Materialization {
+            explicit_facts: pack.quad_count(),
+            ..Materialization::default()
+        };
+        return Ok((pack, stats));
+    }
+    let kind = pack
+        .terms()
+        .iter()
+        .map(|text| text.parse::<Term>().map(|term| term_kind(&term)))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let input = CompiledSources {
+        terms: pack.terms().to_vec(),
+        statements: pack.statements().collect(),
+        metadata: pack.metadata().clone(),
+        kind,
+    };
+    drop(pack);
+    materialize_compiled(input, profile, user_rules)
+}
+
+pub(crate) fn materialize_compiled(
+    input: CompiledSources,
+    profile: &str,
+    user_rules: &[Rule],
+) -> Result<(PackV4, Materialization)> {
     let mut rules = profile_rules(profile)?;
     ensure!(
         profile != "no-rules-v1" || user_rules.is_empty(),
         "UNSUPPORTED_RULE_PROFILE: no-rules does not accept rules"
     );
-    // A no-rules compile_sources() result is already a complete immutable
-    // Pack with normalized facts, provenance, and SPO/POS/OSP indexes.
-    // Reconstructing the dictionary and all four Relation/hash indexes here
-    // performs redundant work over every explicit quad.
-    if profile == "no-rules-v1"
-        && pack.metadata().profile_id == "no-rules-v1"
-        && pack.metadata().fixpoint_reached
-    {
-        ensure!(
-            pack.matching(None, None, None, None, ontokiln_pack::v4::View::Inferred)
-                .next()
-                .is_none(),
-            "Pack v4 no-rules input must be asserted-only"
-        );
+    if profile == "no-rules-v1" {
+        let pack = PackV4::from_statements(input.terms, input.statements, input.metadata)?;
         let stats = Materialization {
             explicit_facts: pack.quad_count(),
             ..Materialization::default()
@@ -590,77 +624,76 @@ pub fn materialize(
         return Ok((pack, stats));
     }
     if profile == "rdfs-property-chain-v1" {
-        rules.extend(property_chain_rules(&pack)?);
+        rules.extend(property_chain_rules(&input.terms, &input.statements)?);
     }
     rules.extend(user_rules.iter().cloned());
     let rules = normalize_rules(&rules)?;
     let mut constants = BTreeSet::new();
     for rule in &rules {
         for constant in rule.head.iter().chain(rule.body.iter().flatten()) {
-            if constant != "DEFAULT" && !var(constant) && pack.term_id(constant).is_none() {
+            if constant != "DEFAULT"
+                && !var(constant)
+                && input.terms.binary_search(constant).is_err()
+            {
                 constants.insert(constant.clone());
             }
         }
     }
-    let remapping = !constants.is_empty();
-    let mut vocabulary = pack.terms().to_vec();
-    if remapping {
-        vocabulary.extend(constants);
-        vocabulary.sort_unstable();
-    }
+    ensure!(
+        input
+            .terms
+            .len()
+            .checked_add(constants.len())
+            .is_some_and(|len| len < u32::MAX as usize),
+        "Pack v4 term ID space exhausted"
+    );
+    let mut rows = input.statements;
+    let (vocabulary, kind) = if constants.is_empty() {
+        (input.terms, input.kind)
+    } else {
+        let mut mapping = vec![0; input.terms.len()];
+        let mut words = Vec::with_capacity(input.terms.len() + constants.len());
+        let mut kinds = Vec::with_capacity(words.capacity());
+        let mut constants = constants.into_iter().peekable();
+        for (old, word) in input.terms.into_iter().enumerate() {
+            while constants.peek().is_some_and(|constant| constant < &word) {
+                let constant = constants.next().expect("peeked constant");
+                kinds.push(term_kind(&constant.parse::<Term>()?));
+                words.push(constant);
+            }
+            mapping[old] = words.len() as u32;
+            words.push(word);
+            kinds.push(input.kind[old]);
+        }
+        for constant in constants {
+            kinds.push(term_kind(&constant.parse::<Term>()?));
+            words.push(constant);
+        }
+        for row in &mut rows {
+            row.quad = row.quad.map(|id| {
+                if id == DEFAULT_GRAPH {
+                    id
+                } else {
+                    mapping[id as usize]
+                }
+            });
+        }
+        (words, kinds)
+    };
     let dictionary: HashMap<_, _> = vocabulary
         .iter()
         .enumerate()
-        .map(|(i, term)| Ok((term.as_str(), u32::try_from(i)?)))
-        .collect::<Result<_>>()?;
-    let mapping = remapping.then(|| {
-        pack.terms()
-            .iter()
-            .map(|term| dictionary[term.as_str()])
-            .collect::<Vec<_>>()
-    });
-    let remap = |quad: Quad| {
-        quad.map(|id| {
-            if id == DEFAULT_GRAPH {
-                id
-            } else {
-                mapping.as_ref().map_or(id, |mapping| mapping[id as usize])
-            }
-        })
-    };
-    ensure!(
-        (0..pack.quad_count()).all(|row| pack.is_asserted(row)),
-        "Pack v4 materialization requires asserted-only input"
-    );
-    let mut all = Relation::default();
-    let mut known = HashSet::<Quad>::with_capacity(pack.quad_count());
-    for row in 0..pack.quad_count() {
-        let quad = remap(pack.quad(row).expect("validated Pack row"));
-        if known.insert(quad) {
-            all.insert(quad);
-        }
-    }
-    // The first delta is the complete asserted relation. Later rounds own only
-    // their newly derived facts instead of duplicating the initial indexes.
-    let mut delta = None;
-    let kind: Vec<u8> = vocabulary
-        .iter()
-        .map(|term| {
-            let value = term
-                .parse::<Term>()
-                .expect("Pack vocabulary is already validated");
-            if matches!(value, Term::NamedNode(_)) {
-                b'I'
-            } else if matches!(value, Term::BlankNode(_)) {
-                b'B'
-            } else if matches!(value, Term::Literal(_)) {
-                b'L'
-            } else {
-                b'T'
-            }
-        })
+        .map(|(id, term)| (term.as_str(), id as u32))
         .collect();
     let program = compile_rules(&rules, &dictionary)?;
+    let mut all = Relation::default();
+    let mut known = HashSet::<Quad>::with_capacity(rows.len());
+    for row in &rows {
+        if known.insert(row.quad) {
+            all.insert(row.quad);
+        }
+    }
+    let mut delta = None;
     let mut stats = Materialization {
         explicit_facts: known.len(),
         ..Materialization::default()
@@ -704,22 +737,13 @@ pub fn materialize(
             delta = Some(upcoming);
         }
     }
-    // Provenance is only needed by the final Pack. Release rule indexes before
-    // copying asserting source lists and constructing its immutable indexes.
     drop((all, delta, known, program, kind, dictionary));
-    let rows = pack
-        .statements()
-        .map(|mut statement| {
-            statement.quad = remap(statement.quad);
-            statement
-        })
-        .chain(inferred.into_iter().map(|quad| Statement {
-            quad,
-            asserted: false,
-            sources: vec![],
-        }))
-        .collect();
-    let mut metadata: Metadata = pack.metadata().clone();
+    rows.extend(inferred.into_iter().map(|quad| Statement {
+        quad,
+        asserted: false,
+        sources: vec![],
+    }));
+    let mut metadata = input.metadata;
     metadata.profile_id = profile.into();
     metadata.fixpoint_reached = true;
     let recipe = serde_json::to_vec(&(profile, &rules))?;
@@ -727,15 +751,13 @@ pub fn materialize(
         "{:x}",
         Sha256::digest([metadata.source_tree_digest.as_bytes(), &recipe].concat())
     );
-    drop(pack);
-    drop(mapping);
     Ok((PackV4::from_statements(vocabulary, rows, metadata)?, stats))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ontokiln_pack::v4::{Document, Statement, View};
+    use ontokiln_pack::v4::{Document, Metadata, Statement, View};
 
     fn fixture(facts: &[(&str, &str, &str)], graph: bool) -> PackV4 {
         let mut vocab = BTreeSet::new();

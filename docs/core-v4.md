@@ -61,6 +61,14 @@ cargo test --test v4_scale --locked -- --ignored --nocapture
 
 ## Frozen source preparation
 
+`OntologyEngine::build` 和 `build_prepared` 将规范事实直接交给物化器，最终只构建一次完整 Pack；`compile_sources`、`PreparedSources::compile` 和 `materialize(PackV4, ...)` 仍保留原有入口。`PreparedSources::build(additional_sources, profile, rules)` 是直接构建路径的编译器入口。最终 Pack 仍执行完整词项、来源、索引和不动点校验。
+
+Turtle/TriG 未指定 `base_iri` 时，先按文档自身的绝对 IRI 或 `@base` 解析；只有需要文件 URL 作为回退时，才把实际 Base IRI 写入 Document 和身份摘要。绝对 IRI 输入不会因 checkout 路径不同而改变 Pack；历史 Pack 继续按原字节加载。
+
+派生查询逐条消费 RDF 结果，在消费时执行 `max_intermediate_rows` 和 `max_derived_facts`，不先完整序列化结果；超限拒绝整次请求，不返回部分 Overlay。这些限制约束输出行/事实，不能代替查询内部排序、聚合或连接的执行预算。
+
+SHACL 的隐式类目标与显式 `targetClass` 使用相同的子类实例语义。常驻 Engine 直接复用 Pack 索引，缓存单个 Shapes 配置的不可变 Schema；配置变化会替换缓存。focus、访问状态、结果缓存与 native runner 保持请求隔离。
+
 `ontokiln_compiler::v4::prepare_sources(&[Source])` verifies hashes and retains parsed RDF with document-local blank nodes. `PreparedSources::project(&SourceSelection, max_items)` returns a bounded, structured metadata selection without parsing again or building Pack indexes. Predicates, exact RDF object filters, membership predicates and related predicates are supplied by the caller; the core has no business vocabulary. Metadata is a per-document SPO union; named graphs remain in the retained dataset. Directional language literals retain their RDF 1.2 text direction as `direction: "ltr"` or `direction: "rtl"`; the field is omitted for other literals. Quoted RDF-star triples in selected data are explicitly rejected; this limit does not affect the existing build path.
 
 `OntologyEngine::build_prepared(prepared, additional_sources, profile, rules)` consumes this snapshot, reads only additional sources, and uses the same Pack construction and materialization as `build`. Preparation is not a queryable Engine. Source errors, duplicate document IDs and materialization failures publish no partial Engine. Dropping the preparation releases its memory. Existing `build`, queries, SHACL and Pack v4 are unchanged. The additive capability is `rdf-source-preparation/v1`. The optional `SourceSelection.subject_types` maps selected raw predicate IRIs to allowed raw class IRIs. Subject types are resolved across all original documents before selection; an empty or absent map preserves the existing selection. This adds `rdf-source-type-selection/v1` and does not alter retained RDF or Pack compilation.

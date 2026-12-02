@@ -59,6 +59,7 @@ impl Graph {
         IndexedGraph {
             graph: self,
             pos: OnceCell::new(),
+            pack: None,
         }
     }
     pub fn subjects(&self, p: &str, o: &str) -> BTreeSet<String> {
@@ -148,6 +149,7 @@ impl Graph {
 pub struct IndexedGraph<'a> {
     graph: &'a Graph,
     pos: OnceCell<Vec<&'a [String; 3]>>,
+    pack: Option<&'a ontokiln_pack::v4::PackV4>,
 }
 impl std::ops::Deref for IndexedGraph<'_> {
     type Target = Graph;
@@ -157,6 +159,10 @@ impl std::ops::Deref for IndexedGraph<'_> {
     }
 }
 impl<'a> IndexedGraph<'a> {
+    pub(crate) fn with_pack(mut self, pack: &'a ontokiln_pack::v4::PackV4) -> Self {
+        self.pack = Some(pack);
+        self
+    }
     fn pos(&self) -> &[&'a [String; 3]] {
         self.pos.get_or_init(|| {
             let mut rows = self.graph.triples.iter().collect::<Vec<_>>();
@@ -165,6 +171,19 @@ impl<'a> IndexedGraph<'a> {
         })
     }
     pub fn subjects(&self, p: &str, o: &str) -> BTreeSet<String> {
+        if let Some(pack) = self.pack {
+            let (Some(p), Some(o)) = (pack.term_id(p), pack.term_id(o)) else {
+                return BTreeSet::new();
+            };
+            return pack
+                .union_triples(None, Some(p), Some(o), ontokiln_pack::v4::View::Closure)
+                .map(|triple| {
+                    pack.term(triple[0])
+                        .expect("validated Pack term")
+                        .to_owned()
+                })
+                .collect();
+        }
         let pos = self.pos();
         let start = pos.partition_point(|t| (t[1].as_str(), t[2].as_str()) < (p, o));
         pos[start..]
@@ -199,12 +218,22 @@ impl<'a> IndexedGraph<'a> {
 /// SHACL consumes only the immutable in-memory graph.
 pub(crate) enum ValidationData<'a> {
     Memory(IndexedGraph<'a>),
+    Pack {
+        pack: &'a ontokiln_pack::v4::PackV4,
+        graph: &'a Graph,
+    },
 }
 
 impl ValidationData<'_> {
+    pub(crate) fn graph(&self) -> &Graph {
+        match self {
+            Self::Memory(graph) => graph.graph,
+            Self::Pack { graph, .. } => graph,
+        }
+    }
+
     pub(crate) fn prepare_queries(&self) -> Result<PreparedQueries<'_>> {
-        let Self::Memory(graph) = self;
-        graph.graph.prepare_queries()
+        self.graph().prepare_queries()
     }
 
     pub(crate) fn visit_objects(
@@ -213,34 +242,81 @@ impl ValidationData<'_> {
         predicate: &str,
         mut visit: impl FnMut(&str) -> Result<()>,
     ) -> Result<()> {
-        let Self::Memory(graph) = self;
-        for object in graph.object_terms(subject, predicate) {
-            visit(object)?;
+        match self {
+            Self::Memory(graph) => {
+                for object in graph.object_terms(subject, predicate) {
+                    visit(object)?;
+                }
+            }
+            Self::Pack { pack, .. } => {
+                if let (Some(s), Some(p)) = (pack.term_id(subject), pack.term_id(predicate)) {
+                    for triple in
+                        pack.union_triples(Some(s), Some(p), None, ontokiln_pack::v4::View::Closure)
+                    {
+                        visit(pack.term(triple[2]).expect("validated Pack term"))?;
+                    }
+                }
+            }
         }
         Ok(())
     }
 
+    fn predicate_terms(
+        &self,
+        predicate: &str,
+        object: Option<&str>,
+        column: usize,
+    ) -> BTreeSet<String> {
+        match self {
+            Self::Memory(graph) => graph
+                .with_predicate(predicate)
+                .filter(|t| object.is_none_or(|o| t[2] == o))
+                .map(|t| t[column].clone())
+                .collect(),
+            Self::Pack { pack, .. } => {
+                let Some(p) = pack.term_id(predicate) else {
+                    return BTreeSet::new();
+                };
+                let o = match object {
+                    Some(text) => {
+                        let Some(id) = pack.term_id(text) else {
+                            return BTreeSet::new();
+                        };
+                        Some(id)
+                    }
+                    None => None,
+                };
+                pack.union_triples(None, Some(p), o, ontokiln_pack::v4::View::Closure)
+                    .map(|triple| {
+                        pack.term(triple[column])
+                            .expect("validated Pack term")
+                            .to_owned()
+                    })
+                    .collect()
+            }
+        }
+    }
+
     pub(crate) fn predicate_subjects(&self, predicate: &str) -> Result<BTreeSet<String>> {
-        let Self::Memory(graph) = self;
-        Ok(graph
-            .with_predicate(predicate)
-            .map(|t| t[0].clone())
-            .collect())
+        Ok(self.predicate_terms(predicate, None, 0))
     }
-
     pub(crate) fn predicate_objects(&self, predicate: &str) -> Result<BTreeSet<String>> {
-        let Self::Memory(graph) = self;
-        Ok(graph
-            .with_predicate(predicate)
-            .map(|t| t[2].clone())
-            .collect())
+        Ok(self.predicate_terms(predicate, None, 2))
     }
-
     pub(crate) fn instances_of(&self, class: &str) -> Result<BTreeSet<String>> {
-        let Self::Memory(graph) = self;
-        Ok(graph.instances_of(class))
+        let mut pending = vec![class.to_owned()];
+        let mut seen = HashSet::new();
+        let mut instances = BTreeSet::new();
+        let rdf_type = iri(&format!("{RDF}type"));
+        let subclass = iri(&format!("{RDFS}subClassOf"));
+        while let Some(class) = pending.pop() {
+            if seen.insert(class.clone()) {
+                instances.extend(self.predicate_terms(&rdf_type, Some(&class), 0));
+                pending.extend(self.predicate_terms(&subclass, Some(&class), 0));
+            }
+        }
+        Ok(instances)
     }
-
     pub(crate) fn check_error(&self) -> Result<()> {
         Ok(())
     }

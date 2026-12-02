@@ -45,6 +45,23 @@ pub use projection::{
 };
 
 /// Frozen parsed RDF. Not queryable; consumed by compilation after optional selection.
+pub(crate) struct CompiledSources {
+    pub terms: Vec<String>,
+    pub statements: Vec<Statement>,
+    pub metadata: Metadata,
+    pub kind: Vec<u8>,
+}
+
+pub(crate) fn term_kind(term: &Term) -> u8 {
+    match term {
+        Term::NamedNode(_) => b'I',
+        Term::BlankNode(_) => b'B',
+        Term::Literal(_) => b'L',
+        #[allow(unreachable_patterns)]
+        _ => b'T',
+    }
+}
+
 pub struct PreparedSources {
     parsed_sources: Vec<ParsedSource>,
 }
@@ -67,6 +84,28 @@ fn intern(terms: &mut HashMap<Term, u32>, term: Term) -> Result<u32> {
 }
 
 fn parse_source(source: &Source, document: usize) -> Result<ParsedSource> {
+    let parsed = parse_source_with_base(source, document, source.base_iri.as_deref());
+    if source.base_iri.is_none()
+        && matches!(source.format.as_str(), "turtle" | "trig")
+        && parsed.as_ref().err().is_some_and(|error| {
+            matches!(
+                error.downcast_ref::<oxrdfio::RdfParseError>(),
+                Some(oxrdfio::RdfParseError::Syntax(_))
+            )
+        })
+    {
+        let base = url::Url::from_file_path(source.path.canonicalize()?)
+            .map_err(|_| anyhow::anyhow!("invalid RDF source file URL"))?;
+        return parse_source_with_base(source, document, Some(base.as_str()));
+    }
+    parsed
+}
+
+fn parse_source_with_base(
+    source: &Source,
+    document: usize,
+    base: Option<&str>,
+) -> Result<ParsedSource> {
     let mut terms = HashMap::new();
     let mut quads = Vec::new();
     ensure!(
@@ -96,12 +135,8 @@ fn parse_source(source: &Source, document: usize) -> Result<ParsedSource> {
         hash: Sha256::new(),
     };
     let mut parser = RdfParser::from_format(format);
-    if let Some(base) = &source.base_iri {
+    if let Some(base) = base {
         parser = parser.with_base_iri(base)?;
-    } else if matches!(format, RdfFormat::Turtle | RdfFormat::TriG) {
-        let base = url::Url::from_file_path(&source.path.canonicalize()?)
-            .map_err(|_| anyhow::anyhow!("invalid RDF source file URL"))?;
-        parser = parser.with_base_iri(base.as_str())?;
     }
     let mut blanks = HashMap::<BlankNode, BlankNode>::new();
     let mut scope = |blank: BlankNode| {
@@ -148,7 +183,7 @@ fn parse_source(source: &Source, document: usize) -> Result<ParsedSource> {
             document_id: source.document_id.clone(),
             sha256: actual,
             format: source.format.clone(),
-            base_iri: source.base_iri.clone(),
+            base_iri: base.map(str::to_owned),
         },
         terms,
         quads,
@@ -202,7 +237,26 @@ fn parse_sources<'a>(
 
 impl PreparedSources {
     /// Consume the verified snapshot, parsing only the additional sources.
-    pub fn compile(mut self, additional_sources: &[Source]) -> Result<PackV4> {
+    pub fn compile(self, additional_sources: &[Source]) -> Result<PackV4> {
+        let input = self.normalize(additional_sources)?;
+        PackV4::from_statements(input.terms, input.statements, input.metadata)
+    }
+
+    /// Materialize normalized source facts without constructing an intermediate Pack.
+    pub fn build(
+        self,
+        additional_sources: &[Source],
+        profile: &str,
+        rules: &[crate::v4_materialize::Rule],
+    ) -> Result<(PackV4, crate::v4_materialize::Materialization)> {
+        crate::v4_materialize::materialize_compiled(
+            self.normalize(additional_sources)?,
+            profile,
+            rules,
+        )
+    }
+
+    fn normalize(mut self, additional_sources: &[Source]) -> Result<CompiledSources> {
         let seen = self
             .parsed_sources
             .iter()
@@ -218,7 +272,7 @@ pub fn compile_sources(sources: &[Source]) -> Result<PackV4> {
     prepare_sources(sources)?.compile(&[])
 }
 
-fn compile_parsed(mut parsed_sources: Vec<ParsedSource>) -> Result<PackV4> {
+fn compile_parsed(mut parsed_sources: Vec<ParsedSource>) -> Result<CompiledSources> {
     let mut mappings = parsed_sources
         .iter()
         .map(|parsed| vec![DEFAULT_GRAPH; parsed.terms.len()])
@@ -229,18 +283,20 @@ fn compile_parsed(mut parsed_sources: Vec<ParsedSource>) -> Result<PackV4> {
         .flat_map(|(document, parsed)| {
             std::mem::take(&mut parsed.terms)
                 .into_iter()
-                .map(move |(term, local)| (term.to_string(), document, local))
+                .map(move |(term, local)| (term.to_string(), document, local, term_kind(&term)))
         })
         .collect::<Vec<_>>();
     words.par_sort_unstable_by(|left, right| left.0.cmp(&right.0));
     let mut vocabulary = Vec::new();
-    for (term, document, local) in words {
+    let mut kind = Vec::new();
+    for (term, document, local, tag) in words {
         if vocabulary.last() != Some(&term) {
             ensure!(
                 vocabulary.len() < u32::MAX as usize,
                 "Pack v4 term ID space exhausted"
             );
             vocabulary.push(term);
+            kind.push(tag);
         }
         mappings[document][local as usize] = u32::try_from(vocabulary.len() - 1)?;
     }
@@ -299,7 +355,12 @@ fn compile_parsed(mut parsed_sources: Vec<ParsedSource>) -> Result<PackV4> {
         "{:x}",
         Sha256::digest(format!("pack-v4:no-rules-v1:{}", meta.source_tree_digest).as_bytes())
     );
-    PackV4::from_statements(vocabulary, statements, meta)
+    Ok(CompiledSources {
+        terms: vocabulary,
+        statements,
+        metadata: meta,
+        kind,
+    })
 }
 
 #[cfg(test)]

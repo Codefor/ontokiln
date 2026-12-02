@@ -1,0 +1,220 @@
+use ontokiln::engine::OntologyEngine;
+use ontokiln_compiler::v4::{Source, compile_sources};
+use sha2::{Digest, Sha256};
+use std::{fs, path::Path};
+use tempfile::tempdir;
+
+fn source(root: &Path, rdf: &str) -> Source {
+    fs::create_dir_all(root).unwrap();
+    let path = root.join("data.ttl");
+    fs::write(&path, rdf).unwrap();
+    Source {
+        path,
+        document_id: "data.ttl".into(),
+        format: "turtle".into(),
+        expected_sha256: format!("{:x}", Sha256::digest(rdf.as_bytes())),
+        base_iri: None,
+    }
+}
+
+#[test]
+fn implicit_class_targets_match_explicit_targets_including_subclasses() {
+    let root = tempdir().unwrap();
+    let data = source(
+        root.path(),
+        "<urn:Dog> <http://www.w3.org/2000/01/rdf-schema#subClassOf> <urn:Animal> . <urn:Fido> a <urn:Dog> .",
+    );
+    let (engine, _) = OntologyEngine::build(&[data], "no-rules-v1", &[]).unwrap();
+    let implicit = "@prefix sh: <http://www.w3.org/ns/shacl#> . <urn:Animal> a sh:NodeShape, <http://www.w3.org/2000/01/rdf-schema#Class>; sh:property <urn:Name> . <urn:Name> sh:path <urn:name>; sh:minCount 1 .";
+    let shape = source(&root.path().join("shapes"), implicit);
+    let actual = engine
+        .validate_shape_sources(&[shape], None, None, 32)
+        .unwrap();
+    assert_eq!(actual["conforms"], false);
+    assert_eq!(actual["report"]["target_count"], 1);
+    let explicit = implicit.replace("sh:property", "sh:targetClass <urn:Animal>; sh:property");
+    let shape = source(&root.path().join("shapes"), &explicit);
+    assert_eq!(
+        actual,
+        engine
+            .validate_shape_sources(&[shape], None, None, 32)
+            .unwrap()
+    );
+}
+
+#[test]
+fn derived_result_consumer_can_stop_before_collecting_all_rows() {
+    let root = tempdir().unwrap();
+    let pack = compile_sources(&[source(root.path(), "<urn:s> <urn:p> <urn:o> .")]).unwrap();
+    let engine = ontokiln_reasoner::v4::EngineV4::new(pack);
+    let query = spargebra::SparqlParser::new().parse_query("SELECT ?s ?p ?o WHERE { VALUES ?s { <urn:1> <urn:2> <urn:3> } BIND(<urn:p> AS ?p) BIND(<urn:o> AS ?o) }").unwrap();
+    let mut consumed = 0;
+    let result =
+        engine.visit_bound_overlay(&query, ontokiln_pack::v4::View::Closure, &[], &[], |_| {
+            consumed += 1;
+            anyhow::ensure!(consumed <= 1, "BUDGET_EXHAUSTED");
+            Ok(())
+        });
+    assert!(result.unwrap_err().to_string().contains("BUDGET_EXHAUSTED"));
+    assert_eq!(consumed, 2);
+}
+
+#[test]
+fn only_file_relative_sources_bind_the_effective_base_into_identity() {
+    let root = tempdir().unwrap();
+    for rdf in [
+        "<#s> <urn:p> <urn:o> .",
+        "<urn:s> <urn:p> <urn:o> .",
+        "@base <https://example.test/> . <#s> <urn:p> <urn:o> .",
+    ] {
+        let first = compile_sources(&[source(&root.path().join("one"), rdf)]).unwrap();
+        let second = compile_sources(&[source(&root.path().join("two"), rdf)]).unwrap();
+        if rdf.starts_with("<#s>") {
+            assert!(first.metadata().documents[0].base_iri.is_some());
+            assert_ne!(
+                first.metadata().source_tree_digest,
+                second.metadata().source_tree_digest
+            );
+            assert_ne!(
+                first.metadata().semantic_fingerprint,
+                second.metadata().semantic_fingerprint
+            );
+        } else {
+            assert!(first.metadata().documents[0].base_iri.is_none());
+            assert_eq!(first.metadata(), second.metadata());
+        }
+    }
+}
+
+#[test]
+fn direct_build_matches_the_two_pack_path_with_provenance_rules_and_graphs() {
+    let root = tempdir().unwrap();
+    let mut first = source(
+        &root.path().join("one"),
+        "@prefix owl: <http://www.w3.org/2002/07/owl#> . <urn:p2> owl:propertyChainAxiom (<urn:p> <urn:p>) . <urn:a> <urn:p> <urn:b> . <urn:b> <urn:p> <urn:c> .",
+    );
+    first.document_id = "one".into();
+    let mut second = source(
+        &root.path().join("two"),
+        "<urn:a> <urn:p> <urn:b> . <urn:g> { _:same <urn:p> <urn:c> . }",
+    );
+    second.document_id = "two".into();
+    second.format = "trig".into();
+    let sources = [first, second];
+    let rule = ontokiln_compiler::v4_materialize::Rule {
+        rule_id: "generic-copy".into(),
+        head: vec!["?s".into(), "<urn:copied>".into(), "?o".into()],
+        body: vec![vec!["?s".into(), "<urn:p>".into(), "?o".into()]],
+        filters: vec![],
+    };
+    for (index, profile) in ["no-rules-v1", "rdfs-supported-v1", "rdfs-property-chain-v1"]
+        .into_iter()
+        .enumerate()
+    {
+        let rules = if index == 0 {
+            &[][..]
+        } else {
+            std::slice::from_ref(&rule)
+        };
+        let (legacy, expected) =
+            ontokiln_compiler::materialize(compile_sources(&sources).unwrap(), profile, rules)
+                .unwrap();
+        let (direct, actual) = OntologyEngine::build(&sources, profile, rules).unwrap();
+        assert_eq!(expected, actual);
+        let a = root.path().join(format!("legacy-{index}.pack"));
+        let b = root.path().join(format!("direct-{index}.pack"));
+        legacy.save(&a).unwrap();
+        direct.save_pack(&b).unwrap();
+        assert_eq!(fs::read(a).unwrap(), fs::read(b).unwrap());
+        let (prepared, stats) = ontokiln_compiler::v4::prepare_sources(&sources[..1])
+            .unwrap()
+            .build(&sources[1..], profile, rules)
+            .unwrap();
+        assert_eq!(stats, actual);
+        assert_eq!(prepared.metadata(), direct.pack().metadata());
+        assert_eq!(
+            prepared.statements().collect::<Vec<_>>(),
+            direct.pack().statements().collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn cached_shacl_keeps_external_shapes_and_concurrent_requests_isolated() {
+    let root = tempdir().unwrap();
+    let (engine, _) = OntologyEngine::build(
+        &[source(root.path(), "<urn:s> <urn:p> <urn:o> .")],
+        "no-rules-v1",
+        &[],
+    )
+    .unwrap();
+    let engine = std::sync::Arc::new(engine);
+    let mut workers = Vec::new();
+    for index in 0..8 {
+        let predicate = if index % 2 == 0 {
+            "urn:p"
+        } else {
+            "urn:absent"
+        };
+        let shapes = source(
+            &root.path().join(format!("shapes-{index}")),
+            &format!(
+                "@prefix sh: <http://www.w3.org/ns/shacl#> . <urn:Shape> a sh:NodeShape; sh:targetNode <urn:s>; sh:property [sh:path <{predicate}>; sh:minCount 1] ."
+            ),
+        );
+        let engine = std::sync::Arc::clone(&engine);
+        workers.push(std::thread::spawn(move || {
+            for _ in 0..8 {
+                let result = engine
+                    .validate_shape_sources(std::slice::from_ref(&shapes), None, None, 32)
+                    .unwrap();
+                assert_eq!(result["conforms"], index % 2 == 0);
+                assert_eq!(result["report"]["target_count"], 1);
+            }
+        }));
+    }
+    for worker in workers {
+        worker.join().unwrap();
+    }
+}
+
+#[test]
+fn derived_stream_preserves_direction_and_rejects_without_mutating_the_engine() {
+    use ontokiln::engine::DerivedOptions;
+    use ontokiln_pack::v4::View;
+    use std::collections::BTreeMap;
+    let root = tempdir().unwrap();
+    let (engine, _) = OntologyEngine::build(
+        &[source(root.path(), "<urn:s> <urn:p> <urn:o> .")],
+        "no-rules-v1",
+        &[],
+    )
+    .unwrap();
+    let derived = ["SELECT ?s ?p ?o WHERE { VALUES (?s ?p ?o) { (<urn:new> <urn:p> \"hello\"@en--rtl) (<urn:new> <urn:p> \"hello\"@en--rtl) } }".into()];
+    let query = "SELECT ?o WHERE { <urn:new> <urn:p> ?o }";
+    let run = |rows| {
+        engine.query_with_derived(
+            query,
+            View::Closure,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &[],
+            DerivedOptions {
+                queries: &derived,
+                max_derived_facts: 1,
+                max_intermediate_rows: rows,
+            },
+        )
+    };
+    assert!(run(1).unwrap_err().to_string().contains("BUDGET_EXHAUSTED"));
+    let result: serde_json::Value = serde_json::from_slice(&run(2).unwrap()).unwrap();
+    assert_eq!(result["results"]["bindings"].as_array().unwrap().len(), 1);
+    assert_eq!(result["results"]["bindings"][0]["o"]["its:dir"], "rtl");
+    let unchanged: serde_json::Value = serde_json::from_slice(
+        &engine
+            .query("ASK { <urn:new> ?p ?o }", View::Closure)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(unchanged["boolean"], false);
+}

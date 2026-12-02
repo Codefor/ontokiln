@@ -85,6 +85,85 @@ impl EngineV4 {
         bindings: &[(oxrdf::Variable, oxrdf::Term)],
         added: &[[Term; 3]],
     ) -> Result<Vec<u8>> {
+        self.with_bound_overlay(query, view, bindings, added, |results| {
+            let mut output = Vec::new();
+            let serializer = QueryResultsSerializer::from_format(QueryResultsFormat::Json);
+            match results {
+                QueryResults::Boolean(value) => {
+                    serializer.serialize_boolean_to_writer(&mut output, value)?;
+                }
+                QueryResults::Solutions(solutions) => {
+                    let mut writer = serializer.serialize_solutions_to_writer(
+                        &mut output,
+                        solutions.variables().to_vec(),
+                    )?;
+                    for solution in solutions {
+                        writer.serialize(&solution?)?;
+                    }
+                    writer.finish()?;
+                }
+                QueryResults::Graph(triples) => {
+                    for triple in triples {
+                        writeln!(output, "{} .", triple?)?;
+                    }
+                }
+            }
+            Ok(output)
+        })
+    }
+
+    /// Consume derived RDF directly, so the caller can stop before collecting
+    /// or serializing the complete result. Each CONSTRUCT has a fresh blank scope.
+    pub fn visit_bound_overlay(
+        &self,
+        query: &Query,
+        view: View,
+        bindings: &[(oxrdf::Variable, oxrdf::Term)],
+        added: &[[Term; 3]],
+        mut visit: impl FnMut([Term; 3]) -> Result<()>,
+    ) -> Result<()> {
+        self.with_bound_overlay(query, view, bindings, added, |results| {
+            match results {
+                QueryResults::Solutions(rows) => {
+                    for name in ["s", "p", "o"] {
+                        ensure!(rows.variables().iter().any(|v| v.as_str() == name),
+                            "INVALID_QUERY|derived SELECT requires s, p and o columns");
+                    }
+                    for row in rows {
+                        let row = row?;
+                        let [s, p, o] = ["s", "p", "o"].map(|name| row.get(name).cloned()
+                            .ok_or_else(|| anyhow::anyhow!("INVALID_QUERY|derived query returned an unbound RDF term")));
+                        let (s, p, o) = (s?, p?, o?);
+                        ensure!(matches!(s, Term::NamedNode(_) | Term::BlankNode(_)) && matches!(p, Term::NamedNode(_)),
+                            "INVALID_QUERY|derived query returned an invalid RDF subject or predicate");
+                        visit([s, p, o])?;
+                    }
+                }
+                QueryResults::Graph(rows) => {
+                    let mut blanks = std::collections::HashMap::<oxrdf::BlankNode, oxrdf::BlankNode>::new();
+                    for row in rows {
+                        let row = row?;
+                        let triple = [row.subject.into(), row.predicate.into(), row.object]
+                            .map(|term| if let Term::BlankNode(blank) = term {
+                                Term::BlankNode(blanks.entry(blank).or_default().clone())
+                            } else { term });
+                        visit(triple)?;
+                    }
+                }
+                QueryResults::Boolean(_) => anyhow::bail!("INVALID_QUERY|derived query requires SELECT or CONSTRUCT"),
+            }
+            Ok(())
+        })
+    }
+
+    fn with_bound_overlay<T>(
+        &self,
+        query: &Query,
+        view: View,
+        bindings: &[(oxrdf::Variable, oxrdf::Term)],
+        added: &[[Term; 3]],
+        consume: impl FnOnce(QueryResults<'_>) -> Result<T>,
+    ) -> Result<T> {
         // Query admission (local SELECT/ASK, no SERVICE/FROM) is the caller's
         // responsibility; the engine API enforces it before dispatch.
         ensure!(
@@ -118,28 +197,7 @@ impl EngineV4 {
         for (variable, term) in bindings {
             prepared = prepared.substitute_variable(variable.clone(), term.clone());
         }
-        let results = prepared.explain(graph).0?;
-        let mut output = Vec::new();
-        let serializer = QueryResultsSerializer::from_format(QueryResultsFormat::Json);
-        match results {
-            QueryResults::Boolean(value) => {
-                serializer.serialize_boolean_to_writer(&mut output, value)?;
-            }
-            QueryResults::Solutions(solutions) => {
-                let mut writer = serializer
-                    .serialize_solutions_to_writer(&mut output, solutions.variables().to_vec())?;
-                for solution in solutions {
-                    writer.serialize(&solution?)?;
-                }
-                writer.finish()?;
-            }
-            QueryResults::Graph(triples) => {
-                for triple in triples {
-                    writeln!(output, "{} .", triple?)?;
-                }
-            }
-        }
-        Ok(output)
+        consume(prepared.explain(graph).0?)
     }
 
     pub fn select_or_ask(&self, text: &str, view: View) -> Result<Vec<u8>> {
