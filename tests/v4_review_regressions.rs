@@ -140,6 +140,43 @@ fn direct_build_matches_the_two_pack_path_with_provenance_rules_and_graphs() {
 }
 
 #[test]
+fn legacy_no_rules_materialization_completes_unfinished_pack_metadata() {
+    use ontokiln_pack::v4::{DEFAULT_GRAPH, Metadata, PackV4, Statement, View};
+    let pack = PackV4::from_statements(
+        vec!["<urn:o>".into(), "<urn:p>".into(), "<urn:s>".into()],
+        vec![Statement {
+            quad: [DEFAULT_GRAPH, 2, 1, 0],
+            asserted: true,
+            sources: vec![],
+        }],
+        Metadata::new("raw", false),
+    )
+    .unwrap();
+    let (pack, stats) = ontokiln_compiler::materialize(pack, "no-rules-v1", &[]).unwrap();
+    assert_eq!(pack.metadata().profile_id, "no-rules-v1");
+    assert!(pack.metadata().fixpoint_reached);
+    let recipe = serde_json::to_vec(&(
+        "no-rules-v1",
+        Vec::<ontokiln_compiler::v4_materialize::Rule>::new(),
+    ))
+    .unwrap();
+    assert_eq!(
+        pack.metadata().semantic_fingerprint,
+        format!("{:x}", Sha256::digest(recipe))
+    );
+    assert_eq!(stats.explicit_facts, 1);
+    assert_eq!(stats.inferred_facts, 0);
+    let engine = OntologyEngine::from_pack(pack).unwrap();
+    let result: serde_json::Value = serde_json::from_slice(
+        &engine
+            .query("ASK { <urn:s> <urn:p> <urn:o> }", View::Closure)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(result["boolean"], true);
+}
+
+#[test]
 fn cached_shacl_keeps_external_shapes_and_concurrent_requests_isolated() {
     let root = tempdir().unwrap();
     let (engine, _) = OntologyEngine::build(

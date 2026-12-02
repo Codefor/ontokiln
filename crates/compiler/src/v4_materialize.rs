@@ -617,7 +617,7 @@ pub fn materialize(
 }
 
 pub(crate) fn materialize_compiled(
-    input: CompiledSources,
+    mut input: CompiledSources,
     profile: &str,
     user_rules: &[Rule],
 ) -> Result<(PackV4, Materialization)> {
@@ -627,6 +627,15 @@ pub(crate) fn materialize_compiled(
         "UNSUPPORTED_RULE_PROFILE: no-rules does not accept rules"
     );
     if profile == "no-rules-v1" {
+        if input.metadata.profile_id != profile || !input.metadata.fixpoint_reached {
+            input.metadata.profile_id = profile.into();
+            input.metadata.fixpoint_reached = true;
+            let recipe = serde_json::to_vec(&(profile, &rules))?;
+            input.metadata.semantic_fingerprint = format!(
+                "{:x}",
+                Sha256::digest([input.metadata.source_tree_digest.as_bytes(), &recipe].concat())
+            );
+        }
         let pack = input.into_pack()?;
         let stats = Materialization {
             explicit_facts: pack.quad_count(),
