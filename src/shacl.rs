@@ -121,15 +121,8 @@ fn validate_data(
     let mut foci = BTreeMap::new();
     for shape in selected {
         ensure!(
-            shapes.has(
-                shape,
-                &iri(&format!("{RDF}type")),
-                &iri(&format!("{SH}NodeShape"))
-            ) || shapes.has(
-                shape,
-                &iri(&format!("{RDF}type")),
-                &iri(&format!("{SH}PropertyShape"))
-            ),
+            shapes.has_type(shape, &iri(&format!("{SH}NodeShape")))
+                || shapes.has_type(shape, &iri(&format!("{SH}PropertyShape"))),
             "selected SHACL shape is unavailable"
         );
         let mut nodes = BTreeSet::new();

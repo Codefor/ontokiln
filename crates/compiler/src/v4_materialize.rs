@@ -473,8 +473,10 @@ fn property_chain_rules(terms: &[String], quads: &[Quad]) -> Result<Vec<Rule>> {
     let single = |subject: u32, predicate: Option<u32>| -> Result<u32> {
         let predicate = predicate.context("RULE_INVALID: missing RDF list predicate")?;
         let values: Vec<u32> = facts
-            .iter()
-            .filter(|quad| quad[0] == DEFAULT_GRAPH && quad[1] == subject && quad[2] == predicate)
+            .range(
+                [DEFAULT_GRAPH, subject, predicate, 0]
+                    ..=[DEFAULT_GRAPH, subject, predicate, u32::MAX],
+            )
             .take(2)
             .map(|quad| quad[3])
             .collect();

@@ -17,6 +17,113 @@ fn source(root: &Path, rdf: &str) -> Source {
     }
 }
 
+fn check_inherited_shape(embedded: bool) {
+    use std::collections::BTreeSet;
+    let root = tempdir().unwrap();
+    for kind in ["NodeShape", "PropertyShape"] {
+        let constraint = if kind == "NodeShape" {
+            "sh:property <urn:Name> . <urn:Name> sh:path <urn:name>; sh:minCount 1 ."
+        } else {
+            "sh:path <urn:name>; sh:minCount 1 ."
+        };
+        let inherited = format!(
+            "@prefix sh: <http://www.w3.org/ns/shacl#> .
+             @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+             <urn:Custom> rdfs:subClassOf <urn:Intermediate> .
+             <urn:Intermediate> rdfs:subClassOf <urn:Custom>, sh:{kind} .
+             <urn:Dog> a rdfs:Class, <urn:Custom>; {constraint}"
+        );
+        let direct = inherited.replace(
+            "a rdfs:Class, <urn:Custom>",
+            &format!("a rdfs:Class, sh:{kind}"),
+        );
+        let mut expected = None;
+        for rdf in [&direct, &inherited] {
+            let data = source(root.path(), "<urn:Fido> a <urn:Dog> .");
+            let mut shapes = source(&root.path().join("shapes"), rdf);
+            shapes.document_id = "shapes.ttl".into();
+            let sources = if embedded {
+                vec![data, shapes.clone()]
+            } else {
+                vec![data]
+            };
+            let (engine, _) = OntologyEngine::build(&sources, "no-rules-v1", &[]).unwrap();
+            for selected in [None, Some(BTreeSet::from(["<urn:Dog>".into()]))] {
+                let actual = if embedded {
+                    engine.validate(None, selected.as_ref(), None, 32).unwrap()
+                } else {
+                    engine
+                        .validate_shape_sources(
+                            std::slice::from_ref(&shapes),
+                            selected.as_ref(),
+                            None,
+                            32,
+                        )
+                        .unwrap()
+                };
+                assert_eq!(actual["conforms"], false, "{kind}, selected={selected:?}");
+                assert_eq!(actual["checked_shapes"], 1);
+                assert_eq!(actual["report"]["target_count"], 1);
+                assert_eq!(actual["violations"], 1);
+                assert_eq!(
+                    actual["report"]["coverage"][0]["focus_nodes"],
+                    serde_json::json!(["<urn:Fido>"])
+                );
+                if let Some(expected) = &expected {
+                    assert_eq!(&actual, expected);
+                } else {
+                    expected = Some(actual);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn external_inherited_shapes_are_discovered_and_can_be_selected() {
+    check_inherited_shape(false);
+}
+
+#[test]
+fn embedded_inherited_shapes_are_discovered_and_can_be_selected() {
+    check_inherited_shape(true);
+}
+
+#[test]
+fn property_chain_list_lookup_deduplicates_edges_and_preserves_graph_scope() {
+    use ontokiln_pack::v4::View;
+    let root = tempdir().unwrap();
+    let rdf = "@prefix owl: <http://www.w3.org/2002/07/owl#> .
+        @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+        <urn:chain> owl:propertyChainAxiom _:head .
+        _:head rdf:first <urn:p>; rdf:rest rdf:nil .
+        _:head rdf:first <urn:p> .
+        <urn:s> <urn:p> <urn:o> .
+        <urn:g> { _:head rdf:first <urn:other>; rdf:rest <urn:bad> . }";
+    let mut input = source(root.path(), rdf);
+    input.format = "trig".into();
+    let (engine, stats) = OntologyEngine::build(&[input], "rdfs-property-chain-v1", &[]).unwrap();
+    assert_eq!(stats.inferred_facts, 1);
+    let answer: serde_json::Value = serde_json::from_slice(
+        &engine
+            .query("ASK { <urn:s> <urn:chain> <urn:o> }", View::Inferred)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(answer["boolean"], true);
+    let ambiguous = format!("{rdf}\n_:head rdf:first <urn:other> .");
+    let mut input = source(root.path(), &ambiguous);
+    input.format = "trig".into();
+    let error = OntologyEngine::build(&[input], "rdfs-property-chain-v1", &[])
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("exactly one asserted RDF list edge"),
+        "{error}"
+    );
+}
+
 #[test]
 fn implicit_class_targets_match_explicit_targets_including_subclasses() {
     let root = tempdir().unwrap();

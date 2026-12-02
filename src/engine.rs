@@ -1,7 +1,7 @@
 //! Embeddable, immutable in-memory ontology engine.
 //! Compilation returns a live Reasoner and a persistable Pack, not a service.
 //! SHACL shares a lazily built validation graph across requests.
-use crate::rdf_graph::{Graph, RDF, SH, iri};
+use crate::rdf_graph::{Graph, SH, iri};
 use anyhow::{Context, Result, ensure};
 use ontokiln_compiler::{
     v4::{PreparedSources, Source, prepare_sources},
@@ -318,35 +318,14 @@ impl OntologyEngine {
         let embedded = shapes.is_none();
         let shapes = shapes.unwrap_or(data);
         let selected = selected_shapes.cloned().unwrap_or_else(|| {
-            let rdf_type = iri(&format!("{RDF}type"));
-            let node = iri(&format!("{SH}NodeShape"));
-            let property = iri(&format!("{SH}PropertyShape"));
-            if embedded {
-                let pack = self.pack();
-                let mut selected = BTreeSet::new();
-                if let Some(p) = pack.term_id(&rdf_type) {
-                    for class in [&node, &property] {
-                        if let Some(o) = pack.term_id(class) {
-                            selected.extend(
-                                pack.union_triples(None, Some(p), Some(o), View::Closure)
-                                    .map(|triple| {
-                                        pack.term(triple[0])
-                                            .expect("validated Pack term")
-                                            .to_owned()
-                                    }),
-                            );
-                        }
-                    }
-                }
-                selected
+            let indexed = if embedded {
+                shapes.indexed().with_pack(self.pack())
             } else {
-                shapes
-                    .triples
-                    .iter()
-                    .filter(|t| t[1] == rdf_type && (t[2] == node || t[2] == property))
-                    .map(|t| t[0].clone())
-                    .collect()
-            }
+                shapes.indexed()
+            };
+            let mut selected = indexed.instances_of(&iri(&format!("{SH}NodeShape")));
+            selected.extend(indexed.instances_of(&iri(&format!("{SH}PropertyShape"))));
+            selected
         });
         let report = crate::shacl::validate_with_native_cache(
             data,
@@ -373,6 +352,7 @@ impl OntologyEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rdf_graph::RDF;
     use sha2::{Digest, Sha256};
     use std::fs;
     use tempfile::tempdir;
