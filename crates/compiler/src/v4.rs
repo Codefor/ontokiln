@@ -4,7 +4,7 @@
 //! to the no-rules profile until the Full rule semantics are migrated, so an
 //! incomplete reasoned snapshot is never silently published as a complete one.
 use anyhow::{Context, Result, ensure};
-use ontokiln_pack::v4::{DEFAULT_GRAPH, Document, Metadata, PackV4, Statement};
+use ontokiln_pack::v4::{DEFAULT_GRAPH, Document, Metadata, PackV4, Quad, Statement};
 use oxrdf::{BlankNode, GraphName, NamedOrBlankNode, Term};
 use oxrdfio::{RdfFormat, RdfParser};
 use rayon::prelude::*;
@@ -44,12 +44,45 @@ pub use projection::{
     ProjectionDocument, ProjectionStatement, SourceProjection, SourceSelection, SourceTerm,
 };
 
-/// Frozen parsed RDF. Not queryable; consumed by compilation after optional selection.
+/// Normalized asserted facts; provenance stays compact until final Pack assembly.
 pub(crate) struct CompiledSources {
     pub terms: Vec<String>,
-    pub statements: Vec<Statement>,
+    pub quads: Vec<Quad>,
+    // Empty offsets mean exactly one document ID per row, as emitted by parsing.
+    pub source_offsets: Vec<u64>,
+    pub source_ids: Vec<u32>,
     pub metadata: Metadata,
     pub kind: Vec<u8>,
+}
+
+impl CompiledSources {
+    pub(crate) fn into_pack(self) -> Result<PackV4> {
+        let rows = source_statements(self.quads, self.source_offsets, self.source_ids);
+        PackV4::from_statements(self.terms, rows, self.metadata)
+    }
+}
+
+pub(crate) fn source_statements(
+    quads: Vec<Quad>,
+    offsets: Vec<u64>,
+    ids: Vec<u32>,
+) -> Vec<Statement> {
+    quads
+        .into_iter()
+        .enumerate()
+        .map(|(row, quad)| {
+            let (start, end) = if offsets.is_empty() {
+                (row, row + 1)
+            } else {
+                (offsets[row] as usize, offsets[row + 1] as usize)
+            };
+            Statement {
+                quad,
+                asserted: true,
+                sources: ids[start..end].to_vec(),
+            }
+        })
+        .collect()
 }
 
 pub(crate) fn term_kind(term: &Term) -> u8 {
@@ -62,6 +95,7 @@ pub(crate) fn term_kind(term: &Term) -> u8 {
     }
 }
 
+/// Frozen parsed RDF. Not queryable; consumed by compilation after optional selection.
 pub struct PreparedSources {
     parsed_sources: Vec<ParsedSource>,
 }
@@ -238,8 +272,7 @@ fn parse_sources<'a>(
 impl PreparedSources {
     /// Consume the verified snapshot, parsing only the additional sources.
     pub fn compile(self, additional_sources: &[Source]) -> Result<PackV4> {
-        let input = self.normalize(additional_sources)?;
-        PackV4::from_statements(input.terms, input.statements, input.metadata)
+        self.normalize(additional_sources)?.into_pack()
     }
 
     /// Materialize normalized source facts without constructing an intermediate Pack.
@@ -309,44 +342,45 @@ fn compile_parsed(mut parsed_sources: Vec<ParsedSource>) -> Result<CompiledSourc
         .iter()
         .map(|parsed| parsed.document.clone())
         .collect();
-    let remap = |(document, parsed): (usize, ParsedSource)| {
+    let remap = |(document, mut parsed): (usize, ParsedSource)| -> Result<_> {
         let document_id = u32::try_from(document)?;
         let mapping = &mappings[document];
-        Ok(parsed
-            .quads
-            .into_iter()
-            .map(|quad| Statement {
-                quad: quad.map(|term| {
-                    if term == DEFAULT_GRAPH {
-                        term
-                    } else {
-                        mapping[term as usize]
-                    }
-                }),
-                asserted: true,
-                sources: vec![document_id],
-            })
-            .collect::<Vec<_>>())
+        for quad in &mut parsed.quads {
+            *quad = quad.map(|term| {
+                if term == DEFAULT_GRAPH {
+                    term
+                } else {
+                    mapping[term as usize]
+                }
+            });
+        }
+        Ok((parsed.quads, document_id))
     };
     let remapped = if parsed_sources.len() == 1 {
         parsed_sources
             .into_iter()
             .enumerate()
             .map(remap)
-            .collect::<Vec<Result<Vec<_>>>>()
+            .collect::<Vec<Result<_>>>()
     } else {
         parsed_sources
             .into_par_iter()
             .enumerate()
             .map(remap)
-            .collect::<Vec<Result<Vec<_>>>>()
+            .collect::<Vec<Result<_>>>()
     };
-    let statements = remapped
-        .into_iter()
-        .collect::<Result<Vec<_>>>()?
-        .into_iter()
-        .flatten()
-        .collect();
+    let remapped = remapped.into_iter().collect::<Result<Vec<_>>>()?;
+    let count = remapped
+        .iter()
+        .try_fold(0usize, |total, (quads, _)| total.checked_add(quads.len()))
+        .context("Pack v4 row count overflow")?;
+    ensure!(count < u32::MAX as usize, "Pack v4 row ID space exhausted");
+    let mut quads = Vec::with_capacity(count);
+    let mut source_ids = Vec::with_capacity(count);
+    for (rows, document) in remapped {
+        source_ids.extend(std::iter::repeat_n(document, rows.len()));
+        quads.extend(rows);
+    }
     // These identities describe this specific Pack v4 source/recipe contract.
     // They do not pretend to be the existing Full manifest's digest formula.
     let serialized = serde_json::to_vec(&meta.documents)?;
@@ -357,7 +391,9 @@ fn compile_parsed(mut parsed_sources: Vec<ParsedSource>) -> Result<CompiledSourc
     );
     Ok(CompiledSources {
         terms: vocabulary,
-        statements,
+        quads,
+        source_offsets: Vec::new(),
+        source_ids,
         metadata: meta,
         kind,
     })

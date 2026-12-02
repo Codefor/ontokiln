@@ -4,7 +4,7 @@
 //! ontology-rule-ir/v1 profile, but runtime relationships remain integer IDs.
 //! These rules operate on the physical default graph unless an atom explicitly
 //! declares a graph. The SPARQL default-graph union is NOT a rule input scope.
-use crate::v4::{CompiledSources, term_kind};
+use crate::v4::{CompiledSources, source_statements, term_kind};
 use anyhow::{Context, Result, bail, ensure};
 use ontokiln_pack::v4::{DEFAULT_GRAPH, PackV4, Quad, Statement};
 use oxrdf::Term;
@@ -445,7 +445,7 @@ pub fn profile_rules(profile: &str) -> Result<Vec<Rule>> {
 /// Extract executable OWL propertyChainAxiom lists using the same scope and
 /// inverse-property guards as the prior Full compiler. Lists are read from
 /// asserted quads; only the physical default graph is eligible.
-fn property_chain_rules(terms: &[String], statements: &[Statement]) -> Result<Vec<Rule>> {
+fn property_chain_rules(terms: &[String], quads: &[Quad]) -> Result<Vec<Rule>> {
     let term_id = |text: &str| {
         terms
             .binary_search_by(|word| word.as_str().cmp(text))
@@ -465,10 +465,10 @@ fn property_chain_rules(terms: &[String], statements: &[Statement]) -> Result<Ve
         .into_iter()
         .flatten()
         .collect();
-    let facts: BTreeSet<_> = statements
+    let facts: BTreeSet<_> = quads
         .iter()
-        .filter(|row| predicates.contains(&row.quad[2]))
-        .map(|row| row.quad)
+        .filter(|quad| predicates.contains(&quad[2]))
+        .copied()
         .collect();
     let single = |subject: u32, predicate: Option<u32>| -> Result<u32> {
         let predicate = predicate.context("RULE_INVALID: missing RDF list predicate")?;
@@ -595,9 +595,20 @@ pub fn materialize(
         .iter()
         .map(|text| text.parse::<Term>().map(|term| term_kind(&term)))
         .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut quads = Vec::with_capacity(pack.quad_count());
+    let mut source_offsets = Vec::with_capacity(pack.quad_count() + 1);
+    let mut source_ids = Vec::new();
+    source_offsets.push(0);
+    for row in 0..pack.quad_count() {
+        quads.push(pack.quad(row).expect("validated Pack row"));
+        source_ids.extend_from_slice(pack.sources(row).expect("validated Pack provenance"));
+        source_offsets.push(source_ids.len() as u64);
+    }
     let input = CompiledSources {
         terms: pack.terms().to_vec(),
-        statements: pack.statements().collect(),
+        quads,
+        source_offsets,
+        source_ids,
         metadata: pack.metadata().clone(),
         kind,
     };
@@ -616,7 +627,7 @@ pub(crate) fn materialize_compiled(
         "UNSUPPORTED_RULE_PROFILE: no-rules does not accept rules"
     );
     if profile == "no-rules-v1" {
-        let pack = PackV4::from_statements(input.terms, input.statements, input.metadata)?;
+        let pack = input.into_pack()?;
         let stats = Materialization {
             explicit_facts: pack.quad_count(),
             ..Materialization::default()
@@ -624,7 +635,7 @@ pub(crate) fn materialize_compiled(
         return Ok((pack, stats));
     }
     if profile == "rdfs-property-chain-v1" {
-        rules.extend(property_chain_rules(&input.terms, &input.statements)?);
+        rules.extend(property_chain_rules(&input.terms, &input.quads)?);
     }
     rules.extend(user_rules.iter().cloned());
     let rules = normalize_rules(&rules)?;
@@ -647,7 +658,7 @@ pub(crate) fn materialize_compiled(
             .is_some_and(|len| len < u32::MAX as usize),
         "Pack v4 term ID space exhausted"
     );
-    let mut rows = input.statements;
+    let mut quads = input.quads;
     let (vocabulary, kind) = if constants.is_empty() {
         (input.terms, input.kind)
     } else {
@@ -669,8 +680,8 @@ pub(crate) fn materialize_compiled(
             kinds.push(term_kind(&constant.parse::<Term>()?));
             words.push(constant);
         }
-        for row in &mut rows {
-            row.quad = row.quad.map(|id| {
+        for quad in &mut quads {
+            *quad = quad.map(|id| {
                 if id == DEFAULT_GRAPH {
                     id
                 } else {
@@ -687,10 +698,10 @@ pub(crate) fn materialize_compiled(
         .collect();
     let program = compile_rules(&rules, &dictionary)?;
     let mut all = Relation::default();
-    let mut known = HashSet::<Quad>::with_capacity(rows.len());
-    for row in &rows {
-        if known.insert(row.quad) {
-            all.insert(row.quad);
+    let mut known = HashSet::<Quad>::with_capacity(quads.len());
+    for &quad in &quads {
+        if known.insert(quad) {
+            all.insert(quad);
         }
     }
     let mut delta = None;
@@ -738,6 +749,7 @@ pub(crate) fn materialize_compiled(
         }
     }
     drop((all, delta, known, program, kind, dictionary));
+    let mut rows = source_statements(quads, input.source_offsets, input.source_ids);
     rows.extend(inferred.into_iter().map(|quad| Statement {
         quad,
         asserted: false,
