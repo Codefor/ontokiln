@@ -62,3 +62,24 @@ cargo +1.100.1 anneal inspect target/anneal/pack-index-receipt.json \
 
 1. **改错 Rust。** 在 `select_index` 的 `else if object` 分支把 `2` 改为 `1`。只绑定 O 时，正确结果是 OSP，不是 POS。
 2. **改错 Lean 规格。** 还原 Rust，把 `expectedIndex` 中的 `osp ≤ pos` 改成 `pos ≤ osp`。这会在 POS 前缀严格更短时错误地偏向 POS。
+
+## 完整查询算法的 Lean 模型
+
+[PackMatching.lean](../verification/lean/pack-matching/PackMatching.lean) 建模 `PackV4::matching` **和**后续反复调用 `Matches::next`，不限定 Pack 大小。它包含三种索引顺序、Rust 1.95 `partition_point` 的 `base/size` 二分算法、包含式上界、图和视图过滤，以及最终返回 `None` 的迭代过程。`None` 图过滤表示匹配所有物理图，不在这里做 SPARQL 默认图的 SPO 去重。
+
+Lean 在合法索引的前提下证明了以下结论。前提具体是物理行 ID 唯一，每个索引按其键排序，而且恰好包含每个物理行一次。
+
+- `matchingAll_perm_fullScan`：和独立全表扫描结果互为排列，所以不漏、不多。索引顺序和物理行顺序可以不同。
+- `matchingAll_iff_eligible`：一行被返回，当且仅当它存在于物理行且满足 S、P、O、图和视图条件。
+- `matchingAll_no_duplicate_ids` 与 `matchingAll_exhausts`：不重复返回同一个行 ID，迭代在有限步内返回 `None`。
+
+用 `elan` 在固定工具链上复现，或者查看同一 GitHub CI 的模型检查步骤。
+
+```bash
+cd verification/lean/pack-matching
+lean -DwarningAsError=true PackMatching.lean
+```
+
+**边界。** 这是完整算法模型的定理，不是生产 Rust 的精化证明。模型从已解析的四元组、行 ID、显式/推导标志和索引出发。尚未机器证明实际 Rust 的切片、位图位读取和迭代器状态与该模型等价，也不证明 Pack 解码器或索引构造函数建立了上述前提。
+
+试验中，Anneal 0.2.0-alpha.16 的 Cargo 和显式 rustc 入口都没能捕获带外部依赖的完整 `ontokiln-pack`。Charon 0.1.338 和 Aeneas `nightly-2026.12.09-0a8562f` 能提取实际 `matching` 与 `Matches::next` 的 Lean 函数体，但其 `FunsExternal_Template.lean` 仍把 `partition_point`、数组排序比较、迭代计数和位与等调用留成外部公理模板。这里没有采用那些公理，也没有把提取成功算作验证成功。
