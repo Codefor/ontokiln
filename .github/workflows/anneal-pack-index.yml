@@ -1,0 +1,41 @@
+name: Anneal Pack index selection
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/anneal-pack-index.yml
+      - crates/pack/src/v4.rs
+      - crates/pack/src/v4/index_selection.rs
+      - verification/anneal/pack-index-selection/**
+
+permissions:
+  contents: read
+
+jobs:
+  anneal-pack-index:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install the pinned Anneal alpha
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo +1.100.1 install --locked --debug cargo-anneal@0.2.0-alpha.16
+          if ! command -v bwrap >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y bubblewrap
+          fi
+          cargo +1.100.1 anneal setup
+      - name: Verify select_index and inspect the receipt
+        run: |
+          mkdir -p target/anneal
+          cargo +1.100.1 anneal verify \
+            --request verification/anneal/pack-index-selection/request.json \
+            --receipt-out target/anneal/pack-index-receipt.json
+          cargo +1.100.1 anneal inspect target/anneal/pack-index-receipt.json \
+            --check --require-containment
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: anneal-pack-index-receipt
+          path: target/anneal/pack-index-receipt.json

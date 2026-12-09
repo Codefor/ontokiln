@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "compilation": {
+    "source_root": "../../../crates/pack/src/v4",
+    "crate_root": "index_selection.rs",
+    "crate_name": "pack_index_selection",
+    "source_files": ["index_selection.rs"]
+  },
+  "scope": { "kind": "selected_unit", "roots": ["select_index"] },
+  "proof": {
+    "source_root": ".",
+    "sources": [
+      { "module": "Spec", "path": "Spec.lean", "role": "specification" },
+      { "module": "Proof", "path": "Proof.lean", "role": "proof" }
+    ]
+  }
+}

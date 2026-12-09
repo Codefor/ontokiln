@@ -14,6 +14,8 @@ use std::io::Write;
 use std::path::Path;
 use tempfile::NamedTempFile;
 
+mod index_selection;
+
 /// Reserved graph ID representing the physical default graph. All other graph
 /// IDs refer to terms in the same dictionary as subjects and objects.
 pub const DEFAULT_GRAPH: u32 = u32::MAX;
@@ -282,17 +284,12 @@ impl PackV4 {
         // Pick the index with the longest bound prefix. Choosing POS merely
         // because P is bound forces an O(N_p) scan for every S+P lookup in
         // joins: use SPO for S+P, POS for P+O and OSP for O+S.
-        let (permutation, order) = if subject.is_some() && predicate.is_some()
-            || subject.is_some() && object.is_none()
-            || subject.is_none() && predicate.is_none() && object.is_none()
-        {
-            (&self.spo, 0)
-        } else if predicate.is_some() && object.is_some()
-            || predicate.is_some() && subject.is_none()
-        {
-            (&self.pos, 1)
-        } else {
-            (&self.osp, 2)
+        let order =
+            index_selection::select_index(subject.is_some(), predicate.is_some(), object.is_some());
+        let permutation = match order {
+            1 => &self.pos,
+            2 => &self.osp,
+            _ => &self.spo,
         };
         let bound = match order {
             1 => [predicate, object, subject],
