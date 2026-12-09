@@ -738,6 +738,9 @@ impl<'a> Input<'a> {
     }
 }
 
+#[cfg(any(test, kani))]
+mod matching_verification;
+
 #[cfg(test)]
 mod tests {
     use super::*;
