@@ -73,11 +73,11 @@ Lean 在合法索引的前提下证明了以下结论。前提具体是物理行
 - `matchingAll_iff_eligible`：一行被返回，当且仅当它存在于物理行且满足 S、P、O、图和视图条件。
 - `matchingAll_no_duplicate_ids` 与 `matchingAll_exhausts`：不重复返回同一个行 ID，迭代在有限步内返回 `None`。
 
-用 `elan` 在固定工具链上复现，或者查看同一 GitHub CI 的模型检查步骤。
+用 `elan` 在固定工具链上复现，或者查看单独的 GitHub `Lean core models` 工作流。
 
 ```bash
-cd verification/lean/pack-matching
-lean -DwarningAsError=true PackMatching.lean
+cd verification/lean
+lake build PackMatching
 ```
 
 **边界。** 这是完整算法模型的定理，不是生产 Rust 的精化证明。模型从已解析的四元组、行 ID、显式/推导标志和索引出发。尚未机器证明实际 Rust 的切片、位图位读取和迭代器状态与该模型等价，也不证明 Pack 解码器或索引构造函数建立了上述前提。

@@ -7,7 +7,13 @@ on:
       - crates/pack/src/v4.rs
       - crates/pack/src/v4/index_selection.rs
       - verification/anneal/pack-index-selection/**
-      - verification/lean/pack-matching/**
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/anneal-pack-index.yml
+      - crates/pack/src/v4.rs
+      - crates/pack/src/v4/index_selection.rs
+      - verification/anneal/pack-index-selection/**
 
 permissions:
   contents: read
@@ -35,12 +41,6 @@ jobs:
             --receipt-out target/anneal/pack-index-receipt.json
           cargo +1.100.1 anneal inspect target/anneal/pack-index-receipt.json \
             --check --require-containment
-      - name: Check the whole-query algorithm model (not a Rust capture)
-        run: |
-          lean_bin="$(find "${XDG_CACHE_HOME:-$HOME/.cache}/anneal/toolchain" \
-            -type f -path '*/lean/bin/lean' -print -quit)"
-          "$lean_bin" --version | grep -F 'version 4.35.0,'
-          "$lean_bin" -DwarningAsError=true verification/lean/pack-matching/PackMatching.lean
       - uses: actions/upload-artifact@v4
         if: always()
         with:
