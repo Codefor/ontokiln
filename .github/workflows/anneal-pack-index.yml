@@ -6,6 +6,7 @@ on:
       - .github/workflows/anneal-pack-index.yml
       - crates/pack/src/v4.rs
       - crates/pack/src/v4/matching.rs
+      - crates/pack/src/v4/matching_kernel.rs
       - crates/pack/src/v4/index_selection.rs
       - crates/pack/src/v4/index_selection/**
       - crates/pack/src/v4/matching_bounds.rs
@@ -16,6 +17,7 @@ on:
       - .github/workflows/anneal-pack-index.yml
       - crates/pack/src/v4.rs
       - crates/pack/src/v4/matching.rs
+      - crates/pack/src/v4/matching_kernel.rs
       - crates/pack/src/v4/index_selection.rs
       - crates/pack/src/v4/index_selection/**
       - crates/pack/src/v4/matching_bounds.rs

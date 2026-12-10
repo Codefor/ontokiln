@@ -14,9 +14,11 @@ use std::io::Write;
 use std::path::Path;
 use tempfile::NamedTempFile;
 
-mod index_selection;
 mod matching;
-mod matching_bounds;
+mod matching_kernel;
+
+pub use matching_kernel::{Matches, Quad, View};
+use matching_kernel::{is_asserted, key};
 
 /// Reserved graph ID representing the physical default graph. All other graph
 /// IDs refer to terms in the same dictionary as subjects and objects.
@@ -24,10 +26,6 @@ pub const DEFAULT_GRAPH: u32 = u32::MAX;
 pub const FORMAT_VERSION: u32 = 4;
 const MAGIC: &[u8; 8] = b"ONTOKILN";
 const HEADER_BYTES: usize = 8 + 4 + 8 + 32;
-
-/// The four columns are (graph, subject, predicate, object).
-/// IDs are *local* to a Pack. They must never be compared between builds.
-pub type Quad = [u32; 4];
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Document {
@@ -70,13 +68,6 @@ pub struct Statement {
     pub quad: Quad,
     pub asserted: bool,
     pub sources: Vec<u32>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum View {
-    Asserted,
-    Inferred,
-    Closure,
 }
 
 /// All arrays use integer IDs; neither source RDF text nor a second decoded
@@ -263,9 +254,7 @@ impl PackV4 {
         self.quads.get(row).copied()
     }
     pub fn is_asserted(&self, row: usize) -> bool {
-        self.asserted
-            .get(row / 8)
-            .is_some_and(|v| v & (1 << (row % 8)) != 0)
+        is_asserted(&self.asserted, row)
     }
     pub fn sources(&self, row: usize) -> Option<&[u32]> {
         let start = *self.source_offsets.get(row)? as usize;
@@ -596,25 +585,6 @@ impl PackV4 {
     }
 }
 
-pub struct Matches<'a> {
-    pack: &'a PackV4,
-    permutation: &'a [u32],
-    next: usize,
-    end: usize,
-    subject: Option<u32>,
-    predicate: Option<u32>,
-    object: Option<u32>,
-    graph: Option<u32>,
-    view: View,
-}
-
-fn key(quad: Quad, order: usize) -> [u32; 4] {
-    match order {
-        1 => [quad[2], quad[3], quad[1], quad[0]],
-        2 => [quad[3], quad[1], quad[2], quad[0]],
-        _ => [quad[1], quad[2], quad[3], quad[0]],
-    }
-}
 fn sequence(len: usize) -> Result<Vec<u32>> {
     (0..len)
         .map(|n| u32::try_from(n).map_err(Into::into))

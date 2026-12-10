@@ -48,7 +48,7 @@ private theorem partitionLoop_correct {keep : Nat → Bool} {n cut : Nat}
       simp only [partitionLoop, ite_eq_right more, partitioned _ baseValid]
       by_cases baseBefore : base < cut <;> simp [baseBefore] <;> omega
 
-private theorem keeps_iff_before {rank : α → Nat} {keep : α → Bool}
+theorem keeps_iff_before {rank : α → Nat} {keep : α → Bool}
     (down : ∀ a b, rank a ≤ rank b → keep b = true → keep a = true)
     {rows : List α} (sorted : rows.Pairwise (fun a b => rank a ≤ rank b)) :
     ∀ i (hi : i < rows.length),
@@ -383,7 +383,7 @@ def step (keep : α → Bool) : List α → Option (α × List α)
   | [] => none
   | row :: tail => if keep row then some (row, tail) else step keep tail
 
-private theorem step_spec (keep : α → Bool) (rows : List α) :
+theorem step_spec (keep : α → Bool) (rows : List α) :
     match step keep rows with
     | none => rows.filter keep = []
     | some (row, rest) => rest.length < rows.length ∧ rows.filter keep = row :: rest.filter keep := by

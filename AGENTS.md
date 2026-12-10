@@ -42,7 +42,8 @@ OntoKiln 是可嵌入的 **Rust 全内存 RDF 编译与推理内核**。当前�
 - 纯性能优化或重构保持原有语义规格不变。重跑受影响的证明、Rust 回归和性能基准，不能为迁就新实现而放宽规格。CLI、日志、接入层和探索性原型不要求先写 Lean，用适当测试验证即可。
 - [Lean 核心验证](docs/core-verification.md) 的模型、生产源码证明和对照测试是不同证据。PR 要交代证明对象、输入前提、未验证的实现或依赖。模型通过不等于生产 Rust 通过。已经绑定 Rust 源码的证明随对应源文件变更重跑。不要用 `sorry`、`admit` 或新增未说明的公理当作证明完成。
 - 手写 Lean 规格和证明放在所属 Rust 模块旁。小模块用同名 `.lean`，一组 Anneal 文件用同名子目录，根目录集中维护 Lake 入口。捕获的 MIR 和生成的 Lean 不作为第二份实现提交。
-- 所有 PR 和 `main` 推送由 `Lean core models` 检查核心模型。`Anneal Pack source proofs` 单独验证生产索引选择与上界图坐标比较。两类检查都不替代原有 Rust 与 RDF/SPARQL/SHACL 基线。
+- `Pack matching source refinement` 在 Pack 源码变更时从公开 Rust 调用路径重新提取 Lean，验证 `PackV4::matching` 和 `Matches::next` 的组合，不使用提取器留下的外部公理。核对 Pack 合法性仍由独立合约和测试覆盖。
+- 所有 PR 和 `main` 推送由 `Lean core models` 检查核心模型。`Anneal Pack source proofs` 单独验证生产索引选择与上界图坐标比较。这些检查都不替代原有 Rust 与 RDF/SPARQL/SHACL 基线。
 
 ## 功能与性能门禁
 

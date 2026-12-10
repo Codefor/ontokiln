@@ -40,7 +40,7 @@ cargo kani -p ontokiln-pack --harness symbolic_default_graph_boundary \
 
 [Anneal](https://github.com/google/anneal) 捕获 `matching` 实际调用的 [`select_index`](../crates/pack/src/v4/index_selection.rs) 的 Rust MIR。它直接读取生产源码，不使用一份单独的 Rust 样例。独立的 [Lean 规格](../crates/pack/src/v4/index_selection/Spec.lean) 分别计算 SPO、POS、OSP 的连续绑定前缀长度并选最长者。同长优先 SPO，其次 POS，再次 OSP。[证明](../crates/pack/src/v4/index_selection/Proof.lean) 对三个布尔输入的全部八种组合检查正常返回与终止，并证明 Anneal 模型里的无故障义务。
 
-这是 **Profile v1 的单函数证明**，在 x86-64 Linux 上把该源文件独立捕获。它不验证调用方传入的绑定状态、索引构造、二分区间、图或视图过滤、或最终返回的行集合。固定 Pack 上的结果等价性仍由上面的 Kani 和原生测试覆盖。Anneal `0.2.0-alpha.16` 的 Cargo 快捷入口拒绝带常规依赖的 `ontokiln-pack`，这不是对整个 `PackV4::matching` 的验证。
+这是 **Profile v1 的单函数证明**，在 x86-64 Linux 上把该源文件独立捕获。它不验证调用方传入的绑定状态、索引构造、二分区间、图或视图过滤、或最终返回的行集合。固定 Pack 上的结果等价性由上面的 Kani 和原生测试覆盖。完整源码路径用下文单独的 Charon/Aeneas 检查。Anneal `0.2.0-alpha.16` 的 Cargo 快捷入口拒绝带常规依赖的 `ontokiln-pack`，这不是对整个 `PackV4::matching` 的验证。
 
 在有 Anneal 支持的 Lean 隔离后端的 x86-64 Linux 上复现：
 
@@ -72,8 +72,7 @@ cargo +1.100.1 anneal inspect target/anneal/pack-index-receipt.json \
 
 [OrderSpec.lean](../crates/pack/src/v4/matching_bounds/OrderSpec.lean) 是两套检查共享的独立规格。
 源码证明使用 `graphAtMost`，Lake 中的 `rankKey_le_iff_atMost` 证明它作为字典序最后一项时
-与算法模型的数值键上界相同。尚未机器证明 Rust 的前三列比较、调用接线、二分和迭代
-与模型一致。
+与算法模型的数值键上界相同。这个凭据本身不覆盖 Rust 的前三列比较、调用接线、二分和迭代。下文的组合证明覆盖这些环节。
 
 CI 对原源码要求 `inspect --check --require-containment` 通过。另复制源码和未改动的证明到临时目录，
 只把 `graph <= high_graph` 改为 `graph < high_graph`。CI 要求该副本确实返回 `proof_failed`，
@@ -103,6 +102,26 @@ Lean 在合法索引的前提下证明了以下结论。前提具体是物理行
 lake build +crates.pack.src.v4.matching
 ```
 
-**边界。** 这是完整算法模型的定理，不是生产 Rust 的精化证明。模型从已解析的四元组、行 ID、显式/推导标志和索引出发。尚未机器证明实际 Rust 的切片、位图位读取和迭代器状态与该模型等价，也不证明 Pack 解码器或索引构造函数建立了上述前提。
+## 生产匹配的组合定理
 
-试验中，Anneal 0.2.0-alpha.16 的 Cargo 和显式 rustc 入口都没能捕获带外部依赖的完整 `ontokiln-pack`。Charon 0.1.338 和 Aeneas `nightly-2026.12.09-0a8562f` 能提取实际 `matching` 与 `Matches::next` 的 Lean 函数体，但其 `FunsExternal_Template.lean` 仍把 `partition_point`、数组排序比较、迭代计数和位与等调用留成外部公理模板。这里没有采用那些公理，也没有把提取成功算作验证成功。
+[Proof.lean](../crates/pack/src/v4/matching_kernel/Proof.lean) 的
+`pack_v4_matching_refines_scan` 使用 Charon 和 Aeneas 从真实 `ontokiln-pack` crate
+提取公开的 `PackV4::matching` 与 `Matches::next`，并在 Lean 中证明两者组合的结果
+与逐行扫描互为排列。定理覆盖所有有限、满足合法索引条件的 Pack，以及全部查询参数，
+不依赖固定 Pack 大小、固定词项或循环展开上界。
+
+证明覆盖公开入口的字段转发、索引选择、范围边界、实际二分循环、行 ID 与四元组读取、
+位图和视图过滤、游标更新和最终 `None`。Lean 中的 `drain` 只是反复调用提取后的
+`Matches::next`，不替换生产迭代器。耗尽其证明预算会失败，定理证明合法输入不会耗尽预算。
+结果比较保留行 ID 和四元组的重数，不强加物理行顺序。
+
+**前提与信任边界。** 证明假设索引里的 ID 均可读，每个索引恰好包含全部物理行一次，
+并按相应键排序。它不证明真实 Pack 构造和解码建立这些前提，也不证明 Rust 编译器后端或 SPARQL。
+可信基础包括固定版本的 Charon/Aeneas 翻译和它们的 Rust 标准库模型。
+最终定理的公理审计只允许 Lean 标准基础，不接受 `sorry`、未实现的外部函数公理或原生判定公理。
+
+[源码 CI](../.github/workflows/pack-source-lean.yml) 固定 Charon/Aeneas、Rust nightly 和 Lean 4.36.0，
+从当前 Rust 重建 LLBC 和 Lean。它还分别改坏公开入口的索引连线、二分区间的收缩和迭代器的增量。
+反例必须先通过 Rust 捕获和生成模块的 Lean 编译，再由同一证明拒绝。生成产物不提交到 Git。
+根目录的 `lake build` 仍独立使用 Lean 4.35.0 检查算法模型。
+Anneal 的两个无污点单函数凭据与这条组合定理是独立证据。

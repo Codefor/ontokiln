@@ -1,0 +1,215 @@
+//! Executable Pack v4 search kernel. This same module is captured by Charon.
+//! Pack decoding and ownership are handled by the caller.
+
+#[path = "index_selection.rs"]
+mod index_selection;
+#[path = "matching_bounds.rs"]
+mod matching_bounds;
+
+/// Columns are graph, subject, predicate, object. IDs are local to the Pack.
+pub type Quad = [u32; 4];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum View {
+    Asserted,
+    Inferred,
+    Closure,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Query {
+    pub(crate) subject: Option<u32>,
+    pub(crate) predicate: Option<u32>,
+    pub(crate) object: Option<u32>,
+    pub(crate) graph: Option<u32>,
+    pub(crate) view: View,
+}
+
+#[inline]
+pub(crate) fn key(q: Quad, order: usize) -> Quad {
+    match order {
+        1 => [q[2], q[3], q[1], q[0]],
+        2 => [q[3], q[1], q[2], q[0]],
+        _ => [q[1], q[2], q[3], q[0]],
+    }
+}
+
+#[inline]
+fn before(a: Quad, b: Quad, inclusive: bool) -> bool {
+    if a[0] != b[0] {
+        a[0] < b[0]
+    } else if a[1] != b[1] {
+        a[1] < b[1]
+    } else if a[2] != b[2] {
+        a[2] < b[2]
+    } else if inclusive {
+        matching_bounds::upper_keeps(a[3], b[3])
+    } else {
+        a[3] < b[3]
+    }
+}
+
+#[inline]
+fn probe(
+    quads: &[Quad],
+    permutation: &[u32],
+    position: usize,
+    bound: Quad,
+    order: usize,
+    inclusive: bool,
+) -> bool {
+    before(
+        key(quads[permutation[position] as usize], order),
+        bound,
+        inclusive,
+    )
+}
+
+/// Return the first position at which the predicate is false.
+/// The base/size progression is the same as the existing Lean model.
+fn partition(
+    quads: &[Quad],
+    permutation: &[u32],
+    bound: Quad,
+    order: usize,
+    inclusive: bool,
+) -> usize {
+    let mut size = permutation.len();
+    if size == 0 {
+        return 0;
+    }
+    let mut base = 0;
+    while size > 1 {
+        let half = size / 2;
+        let mid = base + half;
+        if probe(quads, permutation, mid, bound, order, inclusive) {
+            base = mid;
+        }
+        size -= half;
+    }
+    if probe(quads, permutation, base, bound, order, inclusive) {
+        base + 1
+    } else {
+        base
+    }
+}
+
+#[inline]
+fn allows(want: Option<u32>, actual: u32) -> bool {
+    match want {
+        Some(value) => value == actual,
+        None => true,
+    }
+}
+
+#[inline]
+pub(crate) fn is_asserted(asserted: &[u8], row: usize) -> bool {
+    let byte = row / 8;
+    byte < asserted.len() && (asserted[byte] & (1u8 << (row % 8))) != 0
+}
+
+#[inline]
+fn visible(asserted: &[u8], row: usize, view: View) -> bool {
+    match view {
+        View::Closure => true,
+        View::Asserted => is_asserted(asserted, row),
+        View::Inferred => !is_asserted(asserted, row),
+    }
+}
+
+#[inline]
+fn eligible(query: Query, quad: Quad, asserted: &[u8], id: usize) -> bool {
+    allows(query.subject, quad[1])
+        && allows(query.predicate, quad[2])
+        && allows(query.object, quad[3])
+        && allows(query.graph, quad[0])
+        && visible(asserted, id, query.view)
+}
+
+/// Iterator over matching physical Pack rows. Index order is preserved.
+pub struct Matches<'a> {
+    quads: &'a [Quad],
+    pub(crate) permutation: &'a [u32],
+    asserted: &'a [u8],
+    cursor: usize,
+    end: usize,
+    query: Query,
+}
+
+impl Iterator for Matches<'_> {
+    type Item = (usize, Quad);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while self.cursor < self.end {
+            let id = self.permutation[self.cursor] as usize;
+            self.cursor += 1;
+            let q = self.quads[id];
+            if eligible(self.query, q, self.asserted, id) {
+                return Some((id, q));
+            }
+        }
+        None
+    }
+}
+
+#[inline]
+fn binding(opt: Option<u32>, default: u32) -> u32 {
+    match opt {
+        Some(v) => v,
+        None => default,
+    }
+}
+
+fn range(
+    quads: &[Quad],
+    permutation: &[u32],
+    order: usize,
+    a: Option<u32>,
+    b: Option<u32>,
+    c: Option<u32>,
+) -> (usize, usize) {
+    if a.is_none() {
+        (0, permutation.len())
+    } else {
+        let low = [binding(a, 0), binding(b, 0), binding(c, 0), 0];
+        let high = [
+            binding(a, u32::MAX),
+            binding(b, u32::MAX),
+            binding(c, u32::MAX),
+            u32::MAX,
+        ];
+        (
+            partition(quads, permutation, low, order, false),
+            partition(quads, permutation, high, order, true),
+        )
+    }
+}
+
+pub(crate) fn matching<'a>(
+    quads: &'a [Quad],
+    asserted: &'a [u8],
+    spo: &'a [u32],
+    pos: &'a [u32],
+    osp: &'a [u32],
+    query: Query,
+) -> Matches<'a> {
+    let order = index_selection::select_index(
+        query.subject.is_some(),
+        query.predicate.is_some(),
+        query.object.is_some(),
+    );
+    let (permutation, a, b, c) = match order {
+        1 => (pos, query.predicate, query.object, query.subject),
+        2 => (osp, query.object, query.subject, query.predicate),
+        _ => (spo, query.subject, query.predicate, query.object),
+    };
+    let (start, end) = range(quads, permutation, order, a, b, c);
+    Matches {
+        quads,
+        permutation,
+        asserted,
+        cursor: start,
+        end,
+        query,
+    }
+}
