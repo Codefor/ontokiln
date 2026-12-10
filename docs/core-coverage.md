@@ -4,7 +4,7 @@
 
 「源码」指该行所列合同已由当前生产 Rust 的提取结果与独立规格连上，经 CI 重验。只证明子步骤为「部分」，只有独立 Lean 数学模型为「模型」，仅有 Rust 测试或语料回归为「无」。只有「源码」项计入分子。一个合同只计一次，例如匹配里的索引选择不会另计。
 
-以相同口径回看 `b9bc804`，源码合同为 **9/30（30.0%）**。本次新增 M2、P5，更新为 **11/30（36.7%）**。另有 6 项部分覆盖、1 项仅模型、12 项未覆盖。各合同等权，这个比例不代表代码行覆盖，也不代表剩余工作量。跨整个内核的端到端源码证明尚未完成。
+以相同口径回看 `b9bc804`，源码合同为 **9/30（30.0%）**。M2 和 P5 的加入把源码合同提高到 **11/30（36.7%）**，本轮分子不变。M3 从假设候选桶完整推进为按显式容器契约证明建桶与查桶，M6 新增终端过滤源码证明和多原子约束组合模型。另有 7 项部分覆盖、1 项仅模型、11 项未覆盖。各合同等权，这个比例不代表代码行覆盖，也不代表剩余工作量。跨整个内核的端到端源码证明尚未完成。
 
 | 编号 | 核心行为合同 | 证据 |
 |---|---|---|
@@ -14,10 +14,10 @@
 | C4 | 对既定词典映射逐列重编号，保留默认图 ID | [源码](../crates/compiler/src/v4/TermRemapProof.lean) |
 | M1 | Rule IR 校验、标准化与变量槽分配 | 无 |
 | M2 | 桶键按正确坐标投影并选择已有绑定数最多的可用索引，无误排除 | [源码](../crates/compiler/src/v4_materialize/BucketKeyProof.lean) |
-| M3 | 真实哈希桶构建、存取和所有候选的覆盖 | [部分](../crates/compiler/src/v4_materialize/AtomScanProof.lean) |
+| M3 | 真实哈希桶构建、存取和所有候选的覆盖 | [部分](../crates/compiler/src/v4_materialize/AtomScanProof.lean)，证明生产索引编排和单原子扫描，依赖标准 `HashMap` 适配器的形式契约 |
 | M4 | 从既定合法桶或全关系读完整候选列表 | [源码](../crates/compiler/src/v4_materialize/CandidatesProof.lean) |
 | M5 | 单原子全坐标绑定及回滚 | [源码](../crates/compiler/src/v4_materialize/BindingProof.lean) |
-| M6 | 多原子联接、规则过滤与推导头构造 | 无 |
+| M6 | 多原子联接、规则过滤与推导头构造 | [部分](../crates/compiler/src/v4_materialize/FilterProof.lean)，终端过滤已与源码连接，实际递归联接与推导头构造未证 |
 | M7 | Rust 增量物化调度终止并得到最小闭包 | [模型](../crates/compiler/src/v4_materialize.lean) |
 | P1 | 真实索引验收推出三组索引完整、有序 | [源码](../crates/pack/src/v4/matching_kernel/IndexProof.lean) |
 | P2 | 真实匹配等价全扫描，含视图、范围与游标 | [源码](../crates/pack/src/v4/matching_kernel/Proof.lean) |
@@ -40,4 +40,4 @@
 | S4 | SHACL 结果与报告聚合 | 无 |
 
 P5 的第三方边界是 RDF 词项解析与序列化，Lean 证明比较门槛，并不验证该 codec。
-与此类似，M2 证明投影和选键，不证明 M3 的哈希容器操作。Q1 证明路由决策，不证明完整 SPARQL 求值链。
+M3 证明 `IndexedRelation` 的实际调用路径使用正确的键和桶，但标准 `HashMap` 适配器的行为作为显式前提，并非 Lean 已经证明的实现。Q1 证明路由决策，不证明完整 SPARQL 求值链。

@@ -39,19 +39,18 @@ pub struct Materialization {
 
 #[path = "v4_materialize/binding.rs"]
 mod binding;
-use binding::{Cell, bind_atom, resolve, undo};
+use binding::{Cell, atom_pattern, bind_atom, resolve, undo};
 #[path = "v4_materialize/bucket_key.rs"]
 mod bucket_key;
 #[path = "v4_materialize/candidates.rs"]
 mod candidates;
-use candidates::Candidates;
+#[path = "v4_materialize/relation.rs"]
+mod relation;
+use relation::Relation;
 
-#[derive(Clone, Copy)]
-enum Check {
-    Iri,
-    Resource,
-    Literal,
-}
+#[path = "v4_materialize/filters.rs"]
+mod filters;
+use filters::Check;
 
 struct Program {
     head: [Cell; 4],
@@ -60,47 +59,6 @@ struct Program {
     variables: usize,
 }
 
-#[derive(Default)]
-struct Relation {
-    rows: Vec<Quad>,
-    by_p: HashMap<u32, Vec<usize>>,
-    by_s: HashMap<u32, Vec<usize>>,
-    by_sp: HashMap<(u32, u32), Vec<usize>>,
-    by_po: HashMap<(u32, u32), Vec<usize>>,
-}
-impl Relation {
-    fn insert(&mut self, q: Quad) {
-        let row = self.rows.len();
-        self.rows.push(q);
-        let keys = bucket_key::for_row(q);
-        self.by_p.entry(keys.predicate).or_default().push(row);
-        self.by_s.entry(keys.subject).or_default().push(row);
-        self.by_sp
-            .entry(keys.subject_predicate)
-            .or_default()
-            .push(row);
-        self.by_po
-            .entry(keys.predicate_object)
-            .or_default()
-            .push(row);
-    }
-    fn candidates(&self, pattern: [Option<u32>; 4]) -> impl Iterator<Item = &Quad> {
-        let [_, s, p, o] = pattern;
-        use bucket_key::Key;
-        let selected = match bucket_key::choose(s, p, o) {
-            Key::All => None,
-            Key::Predicate(p) => Some(self.by_p.get(&p).map_or(&[][..], Vec::as_slice)),
-            Key::Subject(s) => Some(self.by_s.get(&s).map_or(&[][..], Vec::as_slice)),
-            Key::SubjectPredicate(s, p) => {
-                Some(self.by_sp.get(&(s, p)).map_or(&[][..], Vec::as_slice))
-            }
-            Key::PredicateObject(p, o) => {
-                Some(self.by_po.get(&(p, o)).map_or(&[][..], Vec::as_slice))
-            }
-        };
-        Candidates::new(&self.rows, selected)
-    }
-}
 fn var(s: &str) -> bool {
     s.starts_with('?')
         && s.len() > 1
@@ -262,16 +220,10 @@ fn evaluate(
     output: &mut HashSet<Quad>,
 ) -> Result<()> {
     if index == rule.body.len() {
-        for (check, variable) in &rule.filters {
-            let id = env[*variable].context("unbound term-kind filter")?;
-            let tag = context.kind.get(id as usize).copied().unwrap_or(b'D');
-            if !match check {
-                Check::Iri => tag == b'I',
-                Check::Resource => tag == b'I' || tag == b'B',
-                Check::Literal => tag == b'L',
-            } {
-                return Ok(());
-            }
+        match filters::evaluate(&rule.filters, env, context.kind) {
+            filters::Decision::Accept => {}
+            filters::Decision::Reject => return Ok(()),
+            filters::Decision::Unbound => bail!("unbound term-kind filter"),
         }
         let result: Quad = rule
             .head
@@ -291,7 +243,7 @@ fn evaluate(
         return Ok(());
     }
     let atom = &rule.body[index];
-    let bound = atom.map(|cell| resolve(cell, env));
+    let bound = atom_pattern(atom, env);
     let relation = if index == pivot {
         context.delta
     } else {
@@ -671,7 +623,7 @@ pub(crate) fn materialize_compiled(
         .map(|(id, term)| (term.as_str(), id as u32))
         .collect();
     let program = compile_rules(&rules, &dictionary)?;
-    let mut all = Relation::default();
+    let mut all = Relation::new();
     let mut known = HashSet::<Quad>::with_capacity(quads.len());
     for &quad in &quads {
         if known.insert(quad) {
@@ -711,7 +663,7 @@ pub(crate) fn materialize_compiled(
                 break;
             }
             new.sort_unstable();
-            let mut upcoming = Relation::default();
+            let mut upcoming = Relation::new();
             for q in new {
                 known.insert(q);
                 all.insert(q);
@@ -755,7 +707,7 @@ mod tests {
             [DEFAULT_GRAPH, 1, 4, 3],
             [4, 3, 4, 2],
         ];
-        let mut relation = Relation::default();
+        let mut relation = Relation::new();
         for quad in quads {
             relation.insert(quad);
         }

@@ -87,6 +87,53 @@ def coordinates (atom : Atom) (quad : Quad) :=
 
 def Valid (atom : Atom) (env : Slots) := ∀ c ∈ atom.val, bound c env
 
+abbrev Pattern := Aeneas.Std.Array (Option U32) 4#usize
+
+def atBinding (pat : Pattern) (i : Nat) : Option U32 := pat.val[i]?.join
+
+def atCell (atom : Atom) (i : Nat) : binding.Cell :=
+  atom.val[i]?.getD (.Fixed 0#u32)
+
+def valueOf (env : Slots) (cell : binding.Cell) : Option U32 :=
+  match decode cell with
+  | .fixed id => some id
+  | .var i => envOf env i
+
+private theorem cell_at (atom : Atom) (i : Usize) (inside : i.val < 4) :
+    Aeneas.Std.Array.index_usize atom i = .ok (atCell atom i.val) := by
+  have hi : i.val < atom.val.length := by simpa using inside
+  simp [Aeneas.Std.Array.index_usize, atCell, List.getElem?_eq_getElem hi]
+
+private theorem at_cell_mem (atom : Atom) (i : Nat) (inside : i < 4) :
+    atCell atom i ∈ atom.val := by
+  have hi : i < atom.val.length := by simpa using inside
+  simp [atCell, List.getElem?_eq_getElem hi]
+
+theorem atom_pattern_correct (atom : Atom) (env : Slots) (valid : Valid atom env) :
+    binding.atom_pattern atom env ⦃ pat => ∀ i : Fin 4, atBinding pat i.val = valueOf env (atCell atom i.val) ⦄ := by
+  unfold binding.atom_pattern
+  simp only [cell_at _ _ (by decide : (0#usize).val < 4),
+    cell_at _ _ (by decide : (1#usize).val < 4),
+    cell_at _ _ (by decide : (2#usize).val < 4),
+    cell_at _ _ (by decide : (3#usize).val < 4), Aeneas.Std.bind_ok]
+  have ready (i : Nat) (hi : i < 4) := valid (atCell atom i) (at_cell_mem atom i hi)
+  apply Aeneas.Std.WP.spec_bind (resolve_correct _ _ (ready 0 (by decide)))
+  intro a ha
+  apply Aeneas.Std.WP.spec_bind (resolve_correct _ _ (ready 1 (by decide)))
+  intro b hb
+  apply Aeneas.Std.WP.spec_bind (resolve_correct _ _ (ready 2 (by decide)))
+  intro c hc
+  apply Aeneas.Std.WP.spec_bind (resolve_correct _ _ (ready 3 (by decide)))
+  intro d hd
+  rw [Aeneas.Std.WP.spec_ok]
+  rintro ⟨i, hi⟩
+  have casesI : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 := by omega
+  rcases casesI with rfl | rfl | rfl | rfl
+  · exact ha
+  · exact hb
+  · exact hc
+  · exact hd
+
 private theorem exact_existing {e : Env Usize U32} {c : Cell Usize U32} {x : U32}
     (h : Covers e (c, x)) : Exact e e [(c, x)] :=
   ⟨fun _ _ h => h, by simpa, fun _ _ h => .inl h⟩

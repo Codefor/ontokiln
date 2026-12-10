@@ -4,6 +4,8 @@ import crates.pack.src.v4.dataset_union
 
 import crates.compiler.src.v4_materialize.binding
 import crates.compiler.src.v4_materialize.bucket_key
+import crates.compiler.src.v4_materialize.relation
+import crates.compiler.src.v4_materialize.filters
 import crates.pack.src.v4.dictionary.Spec
 import crates.compiler.src.v4.term_remap
 import crates.pack.src.v4.wire_layout.Spec

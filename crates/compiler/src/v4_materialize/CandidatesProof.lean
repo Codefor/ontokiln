@@ -120,7 +120,7 @@ theorem next_correct (s : Cursor) (valid : Valid s.rows s.index) :
       funext out
       cases out.1 <;> rfl
 
-private def drain : Nat → Cursor → Result (List Quad)
+def drain : Nat → Cursor → Result (List Quad)
   | 0, _ => .fail .assertionFailure
   | n + 1, state => do
     let (head, after) ← next state
@@ -130,7 +130,7 @@ private def drain : Nat → Cursor → Result (List Quad)
       let tail ← drain n after
       .ok (q :: tail)
 
-private theorem drain_correct (fuel : Nat) (c : Cursor) (valid : Valid c.rows c.index)
+theorem drain_correct (fuel : Nat) (c : Cursor) (valid : Valid c.rows c.index)
     (enough : (pending c).length < fuel) :
     drain fuel c ⦃ out => out = pending c ⦄ := by
   induction fuel generalizing c with

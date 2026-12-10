@@ -79,7 +79,7 @@ jobs:
           lake exe cache get "${roots[@]}" Mathlib.Data.List.Perm.Subperm
       - name: Prove production index validation, matching and default graph union
         run: crates/pack/src/v4/matching_kernel/check.sh
-      - name: Prove production rule keys and atoms, compiler remapping, Pack dictionary and wire layout, Dataset routing, and SHACL budget
+      - name: Prove production rule indices, atoms and filters, compiler remapping, Pack dictionary and wire layout, Dataset routing, and SHACL budget
         run: |
           crates/compiler/src/v4_materialize/check.sh
           scripts/check-lean-source.sh compiler

@@ -83,6 +83,17 @@ pub(super) fn resolve(cell: Cell, env: &[Option<u32>]) -> Option<u32> {
     }
 }
 
+/// Resolve a complete RDF atom into its currently bound coordinates.
+#[inline]
+pub(super) fn atom_pattern(atom: &[Cell; 4], env: &[Option<u32>]) -> [Option<u32>; 4] {
+    [
+        resolve(atom[0], env),
+        resolve(atom[1], env),
+        resolve(atom[2], env),
+        resolve(atom[3], env),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

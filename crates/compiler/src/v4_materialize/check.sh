@@ -21,8 +21,14 @@ RUSTUP_TOOLCHAIN="$nightly" LD_LIBRARY_PATH="$sysroot/lib${LD_LIBRARY_PATH:+:$LD
   "$PACK_AENEAS_DIR/charon" cargo --preset=aeneas --sysroot default \
   --start-from 'ontokiln_compiler::v4_materialize::binding::bind_atom' \
   --start-from 'ontokiln_compiler::v4_materialize::binding::undo' \
+  --start-from 'ontokiln_compiler::v4_materialize::binding::atom_pattern' \
+  --start-from 'ontokiln_compiler::v4_materialize::filters::evaluate' \
   --start-from 'ontokiln_compiler::v4_materialize::bucket_key::choose' \
   --start-from 'ontokiln_compiler::v4_materialize::bucket_key::for_row' \
+  --start-from 'ontokiln_compiler::v4_materialize::relation::IndexedRelation::new' \
+  --start-from 'ontokiln_compiler::v4_materialize::relation::IndexedRelation::insert' \
+  --start-from 'ontokiln_compiler::v4_materialize::relation::IndexedRelation::select' \
+  --start-from 'ontokiln_compiler::v4_materialize::relation::IndexedRelation::candidates' \
   --start-from 'ontokiln_compiler::v4_materialize::candidates::Candidates::new' \
   --start-from '{core::iter::traits::iterator::Iterator for ontokiln_compiler::v4_materialize::candidates::Candidates}::next' \
   --dest-file "$out/RuleRust.llbc" -- -p ontokiln-compiler --locked
@@ -31,10 +37,10 @@ RUSTUP_TOOLCHAIN="$nightly" LD_LIBRARY_PATH="$sysroot/lib${LD_LIBRARY_PATH:+:$LD
 lake_paths=$(cd "${PACK_AENEAS_PROJECT:-$PACK_AENEAS_DIR/backends/lean}" && lake env printenv LEAN_PATH)
 export LEAN_PATH="$out:$PACK_AENEAS_LIB:$lake_paths"
 (cd "$out" && lean -o RuleRust.olean RuleRust.lean)
-for spec in "$model" "${model%/*}/bucket_key"; do
+for spec in "$model" "${model%/*}/bucket_key" "${model%/*}/relation" "${model%/*}/filters"; do
   lean -DwarningAsError=true -o "$out/$spec.olean" "$spec.lean"
 done
-for proof in BindingProof CandidatesProof BucketKeyProof; do
+for proof in BindingProof CandidatesProof BucketKeyProof RelationProof FilterProof; do
   lean -DwarningAsError=true -o "$out/crates/compiler/src/v4_materialize/$proof.olean" \
     "$here/$proof.lean" || exit 41
 done

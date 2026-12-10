@@ -1,5 +1,6 @@
 import crates.compiler.src.v4_materialize.BindingProof
 import crates.compiler.src.v4_materialize.CandidatesProof
+import crates.compiler.src.v4_materialize.RelationProof
 
 /-! Compose source-verified candidate traversal and atom binding. This proof
 driver enumerates one atom, not the production rule-level recursive evaluator. -/
@@ -100,6 +101,101 @@ theorem atom_scan_refines_relation (rows : Slice Quad) (bucket : Option (Slice U
     exact ⟨selected_subset rows bucket inBounds found, matched⟩
   · rintro ⟨present, matched⟩
     exact ⟨adequate q present ⟨e, matched.1, matched.2.1⟩, matched⟩
+
+private theorem coord_at (atom : Atom) (q : Quad) (i : Fin 4) :
+    (decode (atCell atom i.val), MaterializationBucket.field q i.val) ∈ coordinates atom q := by
+  apply List.mem_iff_getElem?.mpr
+  refine ⟨i.val, List.getElem?_zip_eq_some.mpr ?_⟩
+  simp [atCell, MaterializationBucket.field]
+
+private theorem unifiable_follows (pat : Pattern) (atom : Atom) (q : Quad) (env : Slots)
+    (resolved : ∀ i : Fin 4, atBinding pat i.val = valueOf env (atCell atom i.val))
+    (valid : Unifiable (envOf env) (coordinates atom q)) : RuleRelation.Follows pat q := by
+  obtain ⟨result, keeps, covers⟩ := valid
+  have follows (i : Fin 4) :
+      MaterializationBucket.Allows (atBinding pat i.val) (MaterializationBucket.field q i.val) := by
+    intro term h
+    rw [resolved i] at h
+    have exactCoord := covers _ (coord_at atom q i)
+    unfold valueOf at h
+    cases tag : decode (atCell atom i.val) with
+    | fixed old =>
+      rw [tag] at h exactCoord
+      exact exactCoord.symm.trans (Option.some.inj h)
+    | var slot =>
+      rw [tag] at h exactCoord
+      exact Option.some.inj (exactCoord.symm.trans (keeps slot term h))
+  exact ⟨follows ⟨1, by decide⟩, follows ⟨2, by decide⟩, follows ⟨3, by decide⟩⟩
+
+/-- Proof driver that uses the actual pattern, index lookup, cursor and binding.
+It does not use the Rust recursive multi-atom evaluation loop. -/
+def run_indexed {S P : Type} (m : relation.BucketStore S U32)
+    (n : relation.BucketStore P RuleRelation.Pair)
+    (rel : relation.IndexedRelation S P) (atom : Atom) (env : Slots) : Result (List Hit) := do
+  let pattern ← binding.atom_pattern atom env
+  let state ← relation.IndexedRelation.candidates m n rel pattern
+  let qs ← RuleCandidates.drain ((RuleCandidates.selected state.rows state.index).length + 1) state
+  collect atom env qs
+
+/-- With a valid maintained index and the declared store laws, actual Rust
+pattern resolution, lookup, traversal and binding have exactly the same
+single-atom matches as scanning every row. No caller-supplied adequacy premise. -/
+theorem indexed_atom_refines_scan {S P : Type} {m : relation.BucketStore S U32}
+    {n : relation.BucketStore P RuleRelation.Pair} {contentsS : S → U32 → List Nat}
+    {contentsP : P → RuleRelation.Pair → List Nat}
+    (ms : RuleRelation.StoreContract m contentsS) (ns : RuleRelation.StoreContract n contentsP)
+    (rel : relation.IndexedRelation S P) (atom : Atom) (env : Slots)
+    (indices : RuleRelation.WellIndexed contentsS contentsP rel)
+    (validSlots : RuleBinding.Source.Valid atom env) :
+    run_indexed m n rel atom env ⦃ hits =>
+      ∀ q e, (q, e) ∈ hits ↔ q ∈ rel.rows.val ∧ Exact (envOf env) e (coordinates atom q) ⦄ := by
+  unfold run_indexed
+  apply Aeneas.Std.WP.spec_bind (atom_pattern_correct atom env validSlots)
+  intro pat resolved
+  apply Aeneas.Std.WP.spec_bind (RuleRelation.candidates_correct ms ns rel pat indices)
+  rintro state ⟨sameRows, starts, valid, complete⟩
+  have pending : RuleCandidates.pending state = RuleCandidates.selected state.rows state.index := by
+    simp [RuleCandidates.pending, starts]
+  have fuel : (RuleCandidates.pending state).length <
+      (RuleCandidates.selected state.rows state.index).length + 1 := by simp [pending]
+  apply Aeneas.Std.WP.spec_bind (RuleCandidates.drain_correct _ state valid fuel)
+  intro qs scanned
+  rw [pending] at scanned
+  subst qs
+  apply Aeneas.Std.WP.spec_mono (collects_exactly atom env validSlots _)
+  intro hits spec q e
+  rw [spec]
+  constructor
+  · rintro ⟨present, exactMatch⟩
+    have inside := selected_subset state.rows state.index valid present
+    exact ⟨sameRows ▸ inside, exactMatch⟩
+  · rintro ⟨present, exactMatch⟩
+    exact ⟨complete q present (unifiable_follows pat atom q env resolved
+      ⟨e, exactMatch.1, exactMatch.2.1⟩), exactMatch⟩
+
+/-- The initial four-map invariant follows from the actual constructor and
+insertions. No trusted pre-built index or separate adequate-bucket assumption. -/
+theorem build_and_match_refines_scan {S P : Type} {m : relation.BucketStore S U32}
+    {n : relation.BucketStore P RuleRelation.Pair} {contentsS : S → U32 → List Nat}
+    {contentsP : P → RuleRelation.Pair → List Nat}
+    (ms : RuleRelation.StoreContract m contentsS) (ns : RuleRelation.StoreContract n contentsP)
+    (rows : List Quad) (atom : Atom) (env : Slots) (room : rows.length ≤ Usize.max)
+    (validSlots : RuleBinding.Source.Valid atom env) :
+    (do
+      let rel ← RuleRelation.build m n rows
+      run_indexed m n rel atom env) ⦃ hits =>
+        ∀ q e, (q, e) ∈ hits ↔ q ∈ rows ∧ Exact (envOf env) e (coordinates atom q) ⦄ := by
+  apply Aeneas.Std.WP.spec_bind (RuleRelation.build_correct ms ns rows room)
+  rintro rel ⟨kept, indices⟩
+  simpa only [kept] using indexed_atom_refines_scan ms ns rel atom env indices validSlots
+
+/-- info: 'AtomScan.build_and_match_refines_scan' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms build_and_match_refines_scan
+
+/-- info: 'AtomScan.indexed_atom_refines_scan' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms indexed_atom_refines_scan
 
 /-- info: 'AtomScan.atom_scan_refines_relation' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in

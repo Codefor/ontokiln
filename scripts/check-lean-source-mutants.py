@@ -4,6 +4,21 @@ from pathlib import Path
 import subprocess
 
 cases = {
+    "rule-filter": (
+        "crates/compiler/src/v4_materialize/filters.rs",
+        "Check::Resource => tag == b'I' || tag == b'B',",
+        "Check::Resource => tag == b'I' || tag == b'L',",
+    ),
+    "bucket-insert": (
+        "crates/compiler/src/v4_materialize/relation.rs",
+        "self.by_s.append(keys.subject, row);",
+        "self.by_s.append(keys.predicate, row);",
+    ),
+    "bucket-read": (
+        "crates/compiler/src/v4_materialize/relation.rs",
+        "Key::Predicate(p) => Some(self.by_p.lookup(p)),",
+        "Key::Predicate(p) => Some(self.by_s.lookup(p)),",
+    ),
     "bucket-key": (
         "crates/compiler/src/v4_materialize/bucket_key.rs",
         "Key::SubjectPredicate(s, p),",
@@ -62,7 +77,7 @@ for kind, (filename, before, after) in cases.items():
     assert original.count(before) == 1
     check, envvar = (
         (["crates/compiler/src/v4_materialize/check.sh"], "RULE_PROOF_OUT")
-        if kind in {"binding", "bucket-key", "candidate", "rollback"}
+        if kind in {"binding", "bucket-insert", "bucket-key", "bucket-read", "candidate", "rollback", "rule-filter"}
         else (["scripts/check-lean-source.sh", "wire" if kind == "section-end" else kind], "CORE_PROOF_OUT")
     )
     print(f"Require rejection of {kind} mutation", flush=True)

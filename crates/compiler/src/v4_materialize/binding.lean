@@ -63,6 +63,55 @@ theorem exact_append {V T : Type} {initial middle final : Env V T}
       · exact .inr (List.mem_append_left _ prior)
     · exact .inr (List.mem_append_right _ h)
 
+/-- A joint solution can be factored at any atom boundary without leaking
+suffix-only bindings into the prefix environment. Together with
+`exact_append`, this is the logical contract for incremental joins. -/
+theorem exact_split {V T : Type} {initial final : Env V T}
+    {first rest : List (Cell V T × T)} :
+    Exact initial final (first ++ rest) ↔
+      ∃ middle, Exact initial middle first ∧ Exact middle final rest := by
+  classical
+  constructor
+  · intro joint
+    let used (v : V) := ∃ t, initial v = some t ∨ (Cell.var v, t) ∈ first
+    let middle : Env V T := fun v => if used v then final v else none
+    have agrees (v : V) (known : used v) : middle v = final v := by simp [middle, known]
+    have agreesAt (v : V) (t : T) (present : middle v = some t) : final v = some t := by
+      by_cases known : used v
+      · exact (agrees v known).symm.trans present
+      · simp [middle, known] at present
+    refine ⟨middle, ⟨?_, ?_, ?_⟩, ⟨agreesAt, ?_, ?_⟩⟩
+    · intro v t known
+      exact (agrees v ⟨t, .inl known⟩).trans (joint.1 v t known)
+    · intro c seen
+      have covered := joint.2.1 c (List.mem_append_left _ seen)
+      rcases c with ⟨_ | v, term⟩
+      · exact covered
+      · exact (agrees v ⟨term, .inr seen⟩).trans covered
+    · intro v t bound
+      have known : used v := by
+        by_cases active : used v
+        · exact active
+        · simp [middle, active] at bound
+      obtain ⟨u, usedBefore⟩ := known
+      have finalU : final v = some u := by
+        rcases usedBefore with before | seen
+        · exact joint.1 v u before
+        · exact joint.2.1 (Cell.var v, u) (List.mem_append_left _ seen)
+      have equal := Option.some.inj (finalU.symm.trans (agreesAt v t bound))
+      subst u
+      exact usedBefore
+    · intro c present
+      exact joint.2.1 c (List.mem_append_right _ present)
+    · intro v t bound
+      rcases joint.2.2 v t bound with known | mentioned
+      · exact .inl ((agrees v ⟨t, .inl known⟩).trans bound)
+      · rcases List.mem_append.mp mentioned with earlier | later
+        · exact .inl ((agrees v ⟨t, .inr earlier⟩).trans bound)
+        · exact .inr later
+  · rintro ⟨_, left, right⟩
+    exact exact_append left right
+
 theorem exact_nil {V T : Type} (env : Env V T) : Exact env env [] :=
   ⟨fun _ _ h => h, by simp, fun _ _ h => .inl h⟩
 
