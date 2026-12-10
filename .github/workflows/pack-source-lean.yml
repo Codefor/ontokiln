@@ -79,7 +79,7 @@ jobs:
           lake exe cache get "${roots[@]}" Mathlib.Data.List.Perm.Subperm
       - name: Prove production index validation, matching and default graph union
         run: crates/pack/src/v4/matching_kernel/check.sh
-      - name: Prove production rule lookup, recursive joins, filters and derived heads
+      - name: Prove production rule lookup, recursive joins, derived heads and pivot enumeration
         run: crates/compiler/src/v4_materialize/check.sh
       - name: Prove compiler remapping, Pack dictionary and wire layout, Dataset routing, and SHACL budget
         run: |

@@ -19,6 +19,11 @@ cases = {
         "if index == pivot { delta } else { all }",
         "if index != pivot { delta } else { all }",
     ),
+    "rule-all-pivots": (
+        "crates/compiler/src/v4_materialize/join.rs",
+        "let mut pivot = 0;",
+        "let mut pivot = 1;",
+    ),
     "rule-join-rollback": (
         "crates/compiler/src/v4_materialize/join.rs",
         "undo(trail, env);",
@@ -88,7 +93,7 @@ cases = {
 
 rule_cases = {
     "binding", "bucket-insert", "bucket-key", "bucket-read", "candidate", "rollback",
-    "rule-filter", "rule-head", "rule-pivot", "rule-join-rollback",
+    "rule-filter", "rule-head", "rule-pivot", "rule-join-rollback", "rule-all-pivots",
 }
 
 for kind, (filename, before, after) in cases.items():

@@ -89,6 +89,33 @@ pub(super) fn evaluate<S: BucketStore<u32>, P: BucketStore<(u32, u32)>, O: Outpu
     Status::Done
 }
 
+/// Feed every semi-naive pivot into the same output set.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "explicit borrows for source extraction"
+)]
+pub(super) fn all_pivots<S: BucketStore<u32>, P: BucketStore<(u32, u32)>, O: Output>(
+    head: &[Cell; 4],
+    body: &[[Cell; 4]],
+    checks: &[(Check, usize)],
+    env: &mut [Option<u32>],
+    all: &IndexedRelation<S, P>,
+    delta: &IndexedRelation<S, P>,
+    kinds: &[u8],
+    output: &mut O,
+) -> Status {
+    let mut pivot = 0;
+    while pivot < body.len() {
+        let status = evaluate(head, body, checks, 0, pivot, env, all, delta, kinds, output);
+        match status {
+            Status::Done => {}
+            error => return error,
+        }
+        pivot += 1;
+    }
+    Status::Done
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,6 +152,38 @@ mod tests {
         assert!(matches!(status, Status::Done));
         assert_eq!(out, HashSet::from([[g, 2, 7, 3]]));
         assert_eq!(env, [None; 2]);
+    }
+
+    #[test]
+    fn every_pivot_contributes_to_the_same_output() {
+        let g = u32::MAX;
+        let mut all = Relation::new();
+        let mut delta = Relation::new();
+        let first = [g, 0, 5, 2];
+        let last = [g, 3, 6, 1];
+        for q in [first, [g, 2, 6, 0], [g, 1, 5, 3], last] {
+            all.insert(q);
+        }
+        delta.insert(first);
+        delta.insert(last);
+        let mut env = [None; 3];
+        let mut out = HashSet::from([[g, 2, 7, 2]]);
+        let status = all_pivots(
+            &[C(g), V(0), C(7), V(2)],
+            &[[C(g), V(0), C(5), V(1)], [C(g), V(1), C(6), V(2)]],
+            &[],
+            &mut env,
+            &all,
+            &delta,
+            &[b'I'; 8],
+            &mut out,
+        );
+        assert!(matches!(status, Status::Done));
+        assert_eq!(
+            out,
+            HashSet::from([[g, 0, 7, 0], [g, 1, 7, 1], [g, 2, 7, 2]])
+        );
+        assert_eq!(env, [None; 3]);
     }
 
     #[test]

@@ -108,7 +108,7 @@ private theorem fail_map {r s : Endpoints} (incl : ∀ e, r e → s e) {t : join
   let ⟨e, d, hr, leaf, eq⟩ := x
   ⟨e, d, incl e hr, leaf, eq⟩
 
-private theorem Effects.congrReach {old out : O} {r s : Endpoints} {t : join.Status}
+theorem Effects.congrReach {old out : O} {r s : Endpoints} {t : join.Status}
     (eq : ∀ e, r e ↔ s e) (x : Effects contains old h checks kinds r t out) :
     Effects contains old h checks kinds s t out :=
   ⟨x.keeps, fun q got => (x.sound q got).imp_right (emit_map (fun e => (eq e).mp)),
@@ -189,6 +189,11 @@ private theorem front_cons (domain : Domain) (a : Atom) (tail : List Atom) (i : 
       exact ⟨q, List.mem_cons_self, next, binds, reach⟩
     · exact ⟨row, List.mem_cons_of_mem _ mem, next, binds, reach⟩
 
+
+def RemainingPivots (all delta : List Quad) (body : List Atom) (start : Nat) (env : Slots) :
+    Endpoints := fun final =>
+  ∃ pivot : Usize, start ≤ pivot.val ∧ pivot.val < body.length ∧
+    Reaches (domains all delta pivot) body 0 env final
 
 section Extracted
 
@@ -432,6 +437,72 @@ decreasing_by scalar_decr_tac
 /-- info: 'RuleJoin.evaluate_correct' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms evaluate_correct
+
+/-- Actual enumeration of pivot positions, separately from the outer fixpoint. -/
+theorem all_pivots_loop_correct {singles : S → U32 → List Nat} {pairs : P → RuleRelation.Pair → List Nat}
+    (singleLaws : RuleRelation.StoreContract m singles) (pairLaws : RuleRelation.StoreContract n pairs)
+    (store : OutputContract writer contains) (h : Atom) (body : Slice Atom) (fs : Slice Entry)
+    (env : Slots) (all delta : relation.IndexedRelation S P) (kinds : Slice U8) (before : O)
+    (allValid : RuleRelation.WellIndexed singles pairs all)
+    (deltaValid : RuleRelation.WellIndexed singles pairs delta)
+    (program : ProgramValid h body.val fs.val env) (pivot : Usize) :
+    join.all_pivots_loop m n writer h body fs env all delta kinds before pivot ⦃ ret =>
+      Post contains before h fs.val kinds
+        (RemainingPivots all.rows.val delta.rows.val body.val pivot.val env) env ret ⦄ := by
+  rw [join.all_pivots_loop.eq_def]
+  dsimp only
+  split
+  · rename_i more
+    have inside : pivot.val < body.val.length := by scalar_tac
+    apply Aeneas.Std.WP.spec_bind
+      (evaluate_correct singleLaws pairLaws store h body fs pivot all delta kinds allValid deltaValid
+        0#usize env before (by scalar_tac) program)
+    rintro ⟨status, restored, output⟩ ⟨returned, effects⟩
+    change restored = env at returned
+    subst restored
+    have eff : Effects contains before h fs.val kinds
+        (Reaches (domains all.rows.val delta.rows.val pivot) body.val 0 env) status output := by
+      have zero : (0#usize).val = 0 := by decide
+      simpa only [zero, List.drop_zero] using effects
+    let rest := RemainingPivots all.rows.val delta.rows.val body.val (pivot.val+1) env
+    have reach (f : Slots) :
+        Reaches (domains all.rows.val delta.rows.val pivot) body.val 0 env f ∨ rest f ↔
+          RemainingPivots all.rows.val delta.rows.val body.val pivot.val env f := by
+      constructor
+      · rintro (now | ⟨later, after, fits, eventually⟩)
+        · exact ⟨pivot, Nat.le_refl _, inside, now⟩
+        · exact ⟨later, by omega, fits, eventually⟩
+      · rintro ⟨p, fromHere, fits, witness⟩
+        by_cases same : p = pivot
+        · exact .inl (same ▸ witness)
+        · have diff : p.val ≠ pivot.val := fun eq => same ((UScalar.eq_equiv _ _).mpr eq)
+          exact .inr ⟨p, by omega, fits, witness⟩
+    have failure (e : join.Status) (eq : status = e) (no : e ≠ .Done) :
+        Post contains before h fs.val kinds
+          (RemainingPivots all.rows.val delta.rows.val body.val pivot.val env) env (e, env, output) := by
+      subst status
+      exact ⟨rfl, (eff.stop (s := rest) no).congrReach reach⟩
+    cases status with
+    | Done =>
+      step as ⟨later, next⟩
+      apply Aeneas.Std.WP.spec_mono
+        (all_pivots_loop_correct singleLaws pairLaws store h body fs env all delta kinds output
+          allValid deltaValid program later)
+      rintro ⟨status, restored, out⟩ ⟨eq, info⟩
+      rw [next] at info
+      exact ⟨eq, (eff.next info).congrReach reach⟩
+    | UnboundFilter | UnboundHead | DefaultInTerm | InvalidKind =>
+      exact (Aeneas.Std.WP.spec_ok _).mpr (failure _ rfl (by intro eq; cases eq))
+  · rename_i past
+    rw [Aeneas.Std.WP.spec_ok]
+    refine ⟨rfl, (Effects.empty before).congrReach ?_⟩
+    intro final
+    constructor
+    · exact False.elim
+    · rintro ⟨pivot', later, inside, _⟩
+      scalar_tac
+termination_by body.val.length - pivot.val
+decreasing_by scalar_decr_tac
 
 end Extracted
 

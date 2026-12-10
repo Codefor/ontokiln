@@ -215,20 +215,16 @@ struct Evaluation<'a> {
     kind: &'a [u8],
 }
 
-fn evaluate(
+fn evaluate_pivots(
     rule: &Program,
-    index: usize,
-    pivot: usize,
     env: &mut [Option<u32>],
     context: &Evaluation<'_>,
     output: &mut HashSet<Quad>,
 ) -> Result<()> {
-    match join::evaluate(
+    match join::all_pivots(
         &rule.head,
         &rule.body,
         &rule.filters,
-        index,
-        pivot,
         env,
         context.all,
         context.delta,
@@ -625,22 +621,13 @@ pub(crate) fn materialize_compiled(
             stats.fixpoint_iterations += 1;
             let mut next = HashSet::new();
             for rule in &program {
-                for pivot in 0..rule.body.len() {
-                    stats.executed_rule_evaluations += 1;
-                    let context = Evaluation {
-                        all: &all,
-                        delta: delta.as_ref().unwrap_or(&all),
-                        kind: &kind,
-                    };
-                    evaluate(
-                        rule,
-                        0,
-                        pivot,
-                        &mut vec![None; rule.variables],
-                        &context,
-                        &mut next,
-                    )?;
-                }
+                let context = Evaluation {
+                    all: &all,
+                    delta: delta.as_ref().unwrap_or(&all),
+                    kind: &kind,
+                };
+                evaluate_pivots(rule, &mut vec![None; rule.variables], &context, &mut next)?;
+                stats.executed_rule_evaluations += rule.body.len();
             }
             let mut new: Vec<_> = next.into_iter().filter(|q| !known.contains(q)).collect();
             if new.is_empty() {
