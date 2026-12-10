@@ -37,11 +37,9 @@ pub struct Materialization {
     pub executed_rule_evaluations: usize,
 }
 
-#[derive(Clone, Copy)]
-enum Cell {
-    Fixed(u32),
-    Var(usize),
-}
+#[path = "v4_materialize/binding.rs"]
+mod binding;
+use binding::{Cell, bind_atom, resolve, undo};
 
 #[derive(Clone, Copy)]
 enum Check {
@@ -247,12 +245,6 @@ fn compile_rules(rules: &[Rule], terms: &HashMap<&str, u32>) -> Result<Vec<Progr
     Ok(output)
 }
 
-fn resolve(cell: Cell, env: &[Option<u32>]) -> Option<u32> {
-    match cell {
-        Cell::Fixed(id) => Some(id),
-        Cell::Var(i) => env[i],
-    }
-}
 struct Evaluation<'a> {
     all: &'a Relation,
     delta: &'a Relation,
@@ -304,36 +296,11 @@ fn evaluate(
         context.all
     };
     for &quad in relation.candidates(bound) {
-        let mut assigned = [0usize; 4];
-        let mut assigned_len = 0;
-        let mut compatible = true;
-        for (position, cell) in atom.iter().enumerate() {
-            match cell {
-                Cell::Fixed(id) if *id != quad[position] => {
-                    compatible = false;
-                    break;
-                }
-                Cell::Var(i) => match env[*i] {
-                    Some(id) if id != quad[position] => {
-                        compatible = false;
-                        break;
-                    }
-                    None => {
-                        env[*i] = Some(quad[position]);
-                        assigned[assigned_len] = *i;
-                        assigned_len += 1;
-                    }
-                    _ => {}
-                },
-                _ => {}
-            }
-        }
+        let (compatible, trail) = bind_atom(atom, quad, env);
         if compatible {
             evaluate(rule, index + 1, pivot, env, context, output)?;
         }
-        for variable in &assigned[..assigned_len] {
-            env[*variable] = None;
-        }
+        undo(trail, env);
     }
     Ok(())
 }
@@ -692,13 +659,7 @@ pub(crate) fn materialize_compiled(
             words.push(constant);
         }
         for quad in &mut quads {
-            *quad = quad.map(|id| {
-                if id == DEFAULT_GRAPH {
-                    id
-                } else {
-                    mapping[id as usize]
-                }
-            });
+            *quad = crate::v4::term_remap::remap_quad(*quad, &mapping, DEFAULT_GRAPH);
         }
         (words, kinds)
     };

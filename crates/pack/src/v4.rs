@@ -16,6 +16,8 @@ use tempfile::NamedTempFile;
 
 mod matching;
 mod matching_kernel;
+#[path = "v4/wire_layout.rs"]
+mod wire_layout;
 
 pub use matching_kernel::{Matches, Quad, View};
 use matching_kernel::{is_asserted, key};
@@ -381,22 +383,15 @@ impl PackV4 {
         // Check the exact wire layout *before* reserving any vector capacity.
         // A correctly checksummed but structurally invalid header must not
         // trigger arbitrarily large allocations during Pack loading.
-        let expected_size = [
-            Some(5_usize * 8),
-            n_terms.checked_add(1).and_then(|v| v.checked_mul(8)),
-            Some(string_bytes),
-            n_quads.checked_mul(16),
-            Some(n_quads.div_ceil(8)),
-            n_quads.checked_mul(12),
-            n_quads.checked_add(1).and_then(|v| v.checked_mul(8)),
-            n_sources.checked_mul(4),
-            Some(metadata_bytes),
-        ]
-        .into_iter()
-        .try_fold(0_usize, |total, part| total.checked_add(part?))
-        .context("Pack v4 section size overflow")?;
         ensure!(
-            expected_size == body.len(),
+            wire_layout::matches_body_size(
+                n_terms,
+                n_quads,
+                n_sources,
+                string_bytes,
+                metadata_bytes,
+                body.len(),
+            ),
             "Pack v4 section lengths do not match the checksummed body"
         );
         let mut term_offsets =

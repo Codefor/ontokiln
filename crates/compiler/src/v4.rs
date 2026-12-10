@@ -3,6 +3,9 @@
 //! This entry point has no rule materialization. It is deliberately restricted
 //! to the no-rules profile until the Full rule semantics are migrated, so an
 //! incomplete reasoned snapshot is never silently published as a complete one.
+#[path = "v4/term_remap.rs"]
+pub(crate) mod term_remap;
+
 use anyhow::{Context, Result, ensure};
 use ontokiln_pack::v4::{DEFAULT_GRAPH, Document, Metadata, PackV4, Quad, Statement};
 use oxrdf::{BlankNode, GraphName, NamedOrBlankNode, Term};
@@ -346,13 +349,7 @@ fn compile_parsed(mut parsed_sources: Vec<ParsedSource>) -> Result<CompiledSourc
         let document_id = u32::try_from(document)?;
         let mapping = &mappings[document];
         for quad in &mut parsed.quads {
-            *quad = quad.map(|term| {
-                if term == DEFAULT_GRAPH {
-                    term
-                } else {
-                    mapping[term as usize]
-                }
-            });
+            *quad = term_remap::remap_quad(*quad, mapping, DEFAULT_GRAPH);
         }
         Ok((parsed.quads, document_id))
     };

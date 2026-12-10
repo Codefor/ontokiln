@@ -10,4 +10,9 @@ roots = [
   "crates.pack.src.v4.matching_bounds.OrderSpec",
   "crates.pack.src.v4.dataset_union",
   "crates.compiler.src.v4_materialize",
+  "crates.compiler.src.v4_materialize.binding",
+  "crates.compiler.src.v4.term_remap",
+  "crates.pack.src.v4.wire_layout.Spec",
+  "crates.reasoner.src.v4.dataset_route",
+  "src.shacl.budget",
 ]

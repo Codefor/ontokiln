@@ -1,0 +1,59 @@
+"""Require Lean to reject incompatible changes to current production Rust."""
+import os
+from pathlib import Path
+import subprocess
+
+cases = {
+    "binding": (
+        "crates/compiler/src/v4_materialize/binding.rs",
+        "Some(id) => {\n                if id == expected {",
+        "Some(id) => {\n                if id != expected {",
+    ),
+    "rollback": (
+        "crates/compiler/src/v4_materialize/binding.rs",
+        "clear(env, variable, None);",
+        "clear(env, variable, Some(0));",
+    ),
+    "compiler": (
+        "crates/compiler/src/v4/term_remap.rs",
+        "mapped(quad[0], dictionary, sentinel)",
+        "mapped(quad[1], dictionary, sentinel)",
+    ),
+    "wire": (
+        "crates/pack/src/v4/wire_layout.rs",
+        "quads * 12",
+        "quads * 8",
+    ),
+    "dataset": (
+        "crates/reasoner/src/v4/dataset_route.rs",
+        "Scope::AllNamed if pack_terms => Route::AllNamed,",
+        "Scope::AllNamed if pack_terms => Route::DefaultUnion,",
+    ),
+    "shacl": (
+        "src/shacl/budget.rs",
+        "depth > max_depth",
+        "depth >= max_depth",
+    ),
+}
+
+for kind, (filename, before, after) in cases.items():
+    path = Path(filename)
+    original = path.read_text()
+    assert original.count(before) == 1
+    check, envvar = (
+        (["crates/compiler/src/v4_materialize/check.sh"], "RULE_PROOF_OUT")
+        if kind in {"binding", "rollback"}
+        else (["scripts/check-lean-source.sh", kind], "CORE_PROOF_OUT")
+    )
+    print(f"Require rejection of {kind} mutation", flush=True)
+    try:
+        path.write_text(original.replace(before, after))
+        result = subprocess.run(
+            check,
+            env={**os.environ, envvar: str(Path.cwd() / "target" / f"source-mutant-{kind}")},
+            check=False,
+        )
+        if result.returncode != 41:
+            raise SystemExit(f"{kind}: expected proof rejection (41), got {result.returncode}")
+    finally:
+        path.write_text(original)

@@ -1,4 +1,4 @@
-name: Pack index, matching and default graph proofs
+name: OntoKiln production Lean proofs
 
 on:
   pull_request:
@@ -7,6 +7,12 @@ on:
       - Cargo.toml
       - Cargo.lock
       - crates/pack/**
+      - crates/compiler/**
+      - crates/reasoner/**
+      - src/**
+      - scripts/check-lean-source.sh
+      - scripts/check-lean-source-mutants.py
+      - vendor/**
   push:
     branches: [main]
     paths:
@@ -14,6 +20,12 @@ on:
       - Cargo.toml
       - Cargo.lock
       - crates/pack/**
+      - crates/compiler/**
+      - crates/reasoner/**
+      - src/**
+      - scripts/check-lean-source.sh
+      - scripts/check-lean-source-mutants.py
+      - vendor/**
 
 permissions:
   contents: read
@@ -67,6 +79,13 @@ jobs:
           lake exe cache get "${roots[@]}" Mathlib.Data.List.Perm.Subperm
       - name: Prove production index validation, matching and default graph union
         run: crates/pack/src/v4/matching_kernel/check.sh
+      - name: Prove production atom binding, rollback, wire layout, Dataset routing SHACL budget and compiler remap
+        run: |
+          crates/compiler/src/v4_materialize/check.sh
+          scripts/check-lean-source.sh compiler
+          scripts/check-lean-source.sh wire
+          scripts/check-lean-source.sh dataset
+          scripts/check-lean-source.sh shacl
       - name: Reject Rust-only index, wrapper, search and graph iterator mutants
         run: |
           directory=crates/pack/src/v4
@@ -109,9 +128,21 @@ jobs:
               crates/pack/src/v4/matching_kernel/check.sh || status=$?
             test "$status" -eq 41
           done
+      - name: Reject Rust-only binding, wire, Dataset and SHACL mutants
+        run: python3 scripts/check-lean-source-mutants.py
       - uses: actions/upload-artifact@v4
         with:
-          name: pack-kernel-translation
+          name: ontokiln-kernel-translations
           path: |
             target/pack-source-lean/full_pack.llbc
             target/pack-source-lean/FullPack.lean
+            target/rule-source-lean/RuleRust.llbc
+            target/rule-source-lean/RuleRust.lean
+            target/source-compiler/CompilerRust.llbc
+            target/source-compiler/CompilerRust.lean
+            target/source-wire/PackWireRust.llbc
+            target/source-wire/PackWireRust.lean
+            target/source-dataset/DatasetRust.llbc
+            target/source-dataset/DatasetRust.lean
+            target/source-shacl/ShaclRust.llbc
+            target/source-shacl/ShaclRust.lean

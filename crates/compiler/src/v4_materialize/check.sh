@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Exit 41 means extraction and compilation succeeded but the proof was rejected.
+set -euo pipefail
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+repo=$(git -C "$here" rev-parse --show-toplevel)
+: "${PACK_AENEAS_DIR:?Path to the pinned Aeneas release directory}"
+: "${PACK_AENEAS_LIB:?Path to the pinned Aeneas Lean release lib/lean directory}"
+: "${PACK_LEAN_BIN:?Path to Lean 4.36.0 bin directory}"
+out=${RULE_PROOF_OUT:-"$repo/target/rule-source-lean"}
+model=crates/compiler/src/v4_materialize/binding
+mkdir -p "$out/$(dirname "$model")"
+out=$(cd "$out" && pwd)
+export PATH="$PACK_LEAN_BIN:$PATH"
+
+nightly=nightly-2026-11-25
+sysroot=$(rustc "+$nightly" --print sysroot)
+cd "$repo"
+RUSTUP_TOOLCHAIN="$nightly" LD_LIBRARY_PATH="$sysroot/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+  CARGO_TARGET_DIR="${PACK_CAPTURE_TARGET:-$out/cargo}" \
+  "$PACK_AENEAS_DIR/charon" cargo --preset=aeneas --sysroot default \
+  --start-from 'ontokiln_compiler::v4_materialize::binding::bind_atom' \
+  --start-from 'ontokiln_compiler::v4_materialize::binding::undo' \
+  --dest-file "$out/RuleRust.llbc" -- -p ontokiln-compiler --locked
+"$PACK_AENEAS_DIR/aeneas" -backend lean -loops-to-rec -dest "$out" "$out/RuleRust.llbc"
+
+lake_paths=$(cd "${PACK_AENEAS_PROJECT:-$PACK_AENEAS_DIR/backends/lean}" && lake env printenv LEAN_PATH)
+export LEAN_PATH="$out:$PACK_AENEAS_LIB:$lake_paths"
+(cd "$out" && lean -o RuleRust.olean RuleRust.lean)
+lean -DwarningAsError=true -o "$out/$model.olean" "$model.lean"
+lean -DwarningAsError=true "$here/BindingProof.lean" || exit 41

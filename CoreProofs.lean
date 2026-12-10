@@ -2,6 +2,12 @@ import crates.pack.src.v4.matching
 import crates.compiler.src.v4_materialize
 import crates.pack.src.v4.dataset_union
 
+import crates.compiler.src.v4_materialize.binding
+import crates.compiler.src.v4.term_remap
+import crates.pack.src.v4.wire_layout.Spec
+import crates.reasoner.src.v4.dataset_route
+import src.shacl.budget
+
 /-! Fail CI if a public core theorem picks up additional axioms. -/
 
 /-- info: 'PackMatching.rankKey_le_iff_atMost' depends on axioms: [propext, Classical.choice, Quot.sound] -/
