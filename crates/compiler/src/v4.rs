@@ -3,6 +3,8 @@
 //! This entry point has no rule materialization. It is deliberately restricted
 //! to the no-rules profile until the Full rule semantics are migrated, so an
 //! incomplete reasoned snapshot is never silently published as a complete one.
+#[path = "v4/blank_scope.rs"]
+mod blank_scope;
 #[path = "v4/term_remap.rs"]
 pub(crate) mod term_remap;
 
@@ -178,9 +180,11 @@ fn parse_source_with_base(
     let mut blanks = HashMap::<BlankNode, BlankNode>::new();
     let mut scope = |blank: BlankNode| {
         let next = blanks.len();
-        let scoped = blanks
-            .entry(blank)
-            .or_insert_with(|| BlankNode::new_unchecked(format!("f{document}n{next}")));
+        let scoped = blanks.entry(blank).or_insert_with(|| {
+            let bytes = blank_scope::label(document, next);
+            let label = String::from_utf8(bytes).expect("generated blank-node label is ASCII");
+            BlankNode::new_unchecked(label)
+        });
         Term::BlankNode(scoped.clone())
     };
     for quad in parser.for_reader(BufReader::new(&mut hash)) {
@@ -255,12 +259,17 @@ fn parse_sources<'a>(
     let parsed = if source_count == 0 {
         Vec::new()
     } else if source_count == 1 {
-        vec![parse_source(&sources[0], offset)]
+        vec![parse_source(
+            &sources[0],
+            blank_scope::source_number(offset, 0),
+        )]
     } else {
         sources[..source_count]
             .par_iter()
             .enumerate()
-            .map(|(document, source)| parse_source(source, offset + document))
+            .map(|(document, source)| {
+                parse_source(source, blank_scope::source_number(offset, document))
+            })
             .collect::<Vec<_>>()
     };
     // Preserve Source-order errors even when documents finish out of order.

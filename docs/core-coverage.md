@@ -4,15 +4,15 @@
 
 「源码」指该行所列合同已由当前生产 Rust 的提取结果与独立规格连上，经 CI 重验。只证明子步骤为「部分」，只有独立 Lean 数学模型为「模型」，仅有 Rust 测试或语料回归为「无」。只有「源码」项计入分子。一个合同只计一次，例如匹配里的索引选择不会另计。
 
-以相同口径回看 `b9bc804`，源码合同为 **9/30（30.0%）**。M2、P5 和 M6 加入后为 **12/30（40.0%）**。M7 的生产求值、轮次推进与最小闭包已连上，源码合同达到 **13/30（43.3%）**。另有 6 项部分覆盖和 11 项未覆盖。各合同等权，这个比例不代表 Rust 行覆盖，也不代表剩余工作量。跨整个内核的端到端源码证明尚未完成。
+以相同口径回看 `b9bc804`，源码合同为 **9/30（30.0%）**。M2、P5、M6 和 M7 加入后为 **13/30（43.3%）**。本轮连上 C2 空白节点隔离、P6 断言位图与 P7 来源表验收，达到 **16/30（53.3%）**。M1 从无覆盖进入部分覆盖。另有 7 项部分覆盖、7 项未覆盖。各合同等权，这个比例不代表 Rust 行覆盖，也不代表剩余工作量。跨整个内核的端到端源码证明尚未完成。
 
 | 编号 | 核心行为合同 | 证据 |
 |---|---|---|
 | C1 | 冻结 RDF 源字节与摘要核验、解析输入构造 | 无 |
-| C2 | 多文档空白节点之间的隔离 | 无 |
+| C2 | 多文档空白节点之间的隔离 | [源码](../crates/compiler/src/v4/blank_scope/Proof.lean)，实际文档序号及标签编码保持文档与节点序号，互不重叠的文档编号区间不会命名同一节点；解析、并行枚举和 ASCII 到 RDF 标签转换是依赖边界 |
 | C3 | 词典与事实 ID、来源映射的构造 | 部分 |
 | C4 | 对既定词典映射逐列重编号，保留默认图 ID | [源码](../crates/compiler/src/v4/TermRemapProof.lean) |
-| M1 | Rule IR 校验、标准化与变量槽分配 | 无 |
+| M1 | Rule IR 校验、标准化与变量槽分配 | [部分](../crates/compiler/src/v4_materialize/RuleContractProof.lean)，有变量名词法、首次出现分配和编码规则验收，并接到物化定理；未证明完整文本／RDF 标准化、规则 ID 检查或编码精化 |
 | M2 | 桶键按正确坐标投影并选择已有绑定数最多的可用索引，无误排除 | [源码](../crates/compiler/src/v4_materialize/BucketKeyProof.lean) |
 | M3 | 真实哈希桶构建、存取和所有候选的覆盖 | [部分](../crates/compiler/src/v4_materialize/AtomScanProof.lean)，证明生产索引编排和单原子扫描，依赖标准 `HashMap` 适配器的形式契约 |
 | M4 | 从既定合法桶或全关系读完整候选列表 | [源码](../crates/compiler/src/v4_materialize/CandidatesProof.lean) |
@@ -24,8 +24,8 @@
 | P3 | 真实默认图 SPO 并集，跨图去重 | [源码](../crates/pack/src/v4/matching_kernel/UnionProof.lean) |
 | P4 | Pack 正文长度验收与溢出排除 | [源码](../crates/pack/src/v4/wire_layout/Proof.lean) |
 | P5 | Pack 字典存储拼写与 RDF 编解码器生成的查找键逐字节一致 | [源码](../crates/pack/src/v4/dictionary/Proof.lean) |
-| P6 | 断言位图构造与填充位校验 | 无 |
-| P7 | 来源表区间与文档 ID 的合法性 | 无 |
+| P6 | 断言位图构造与填充位校验 | [源码](../crates/pack/src/v4/matching_kernel/BitmapProof.lean)，按合并后的断言标志逐位编码、读回并验证字节长度和零填充 |
+| P7 | 来源表区间与文档 ID 的合法性 | [源码](../crates/pack/src/v4/matching_kernel/ProvenanceProof.lean)，验收等价于合法区间、每行来源严格递增、文档序号在范围内且推导行不带来源 |
 | P8 | 字节格式编解码、文件摘要和原子保存 | [部分](../crates/pack/src/v4/wire_layout/Proof.lean) |
 | P9 | Manifest 字段与同一 Pack 字节的绑定 | 无 |
 | Q1 | Dataset 图作用域和来源路径的路由决策 | [源码](../crates/reasoner/src/v4/DatasetRouteProof.lean) |

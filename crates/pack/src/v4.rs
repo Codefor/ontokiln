@@ -14,10 +14,14 @@ use std::io::Write;
 use std::path::Path;
 use tempfile::NamedTempFile;
 
+#[path = "v4/bitmap.rs"]
+mod bitmap;
 #[path = "v4/dictionary.rs"]
 mod dictionary;
 mod matching;
 mod matching_kernel;
+#[path = "v4/provenance.rs"]
+mod provenance;
 #[path = "v4/wire_layout.rs"]
 mod wire_layout;
 
@@ -170,20 +174,20 @@ impl PackV4 {
         }
         let count = merged.len();
         let mut quads = Vec::with_capacity(count);
-        let mut asserted = vec![0u8; count.div_ceil(8)];
+        let mut flags = Vec::with_capacity(count);
         let mut source_offsets = Vec::with_capacity(count + 1);
         let mut source_ids = Vec::new();
         source_offsets.push(0);
-        for (i, mut record) in merged.into_iter().enumerate() {
+        for mut record in merged {
             quads.push(record.quad);
-            if record.asserted {
-                asserted[i / 8] |= 1 << (i % 8);
-            }
+            flags.push(record.asserted);
             record.sources.sort_unstable();
             record.sources.dedup();
             source_ids.extend(record.sources);
             source_offsets.push(source_ids.len() as u64);
         }
+        let asserted = bitmap::build(&flags);
+        drop(flags);
         let mut spo = sequence(count)?;
         let mut pos = spo.clone();
         let mut osp = spo.clone();
@@ -489,22 +493,12 @@ impl PackV4 {
                     self.metadata.fixpoint_reached,
                     "incomplete inferred Pack v4"
                 );
-                ensure!(
-                    self.sources(row).is_some_and(|s| s.is_empty()),
-                    "inferred quad has asserted sources"
-                );
             }
         }
-        ensure!(
-            self.asserted.len() == self.quads.len().div_ceil(8),
-            "invalid Pack v4 assertion bitmap"
-        );
-        if !self.quads.len().is_multiple_of(8) && !self.asserted.is_empty() {
-            let used = self.quads.len() % 8;
-            ensure!(
-                self.asserted.last().is_some_and(|v| v >> used == 0),
-                "nonzero Pack v4 unused assertion bits"
-            );
+        match bitmap::check(&self.asserted, self.quads.len()) {
+            bitmap::Check::Valid => {}
+            bitmap::Check::Length => anyhow::bail!("invalid Pack v4 assertion bitmap"),
+            bitmap::Check::Padding => anyhow::bail!("nonzero Pack v4 unused assertion bits"),
         }
         let mut seen = HashSet::new();
         for document in &self.metadata.documents {
@@ -513,29 +507,23 @@ impl PackV4 {
                 "duplicate or empty Pack v4 document ID"
             );
         }
-        ensure!(
-            self.source_offsets.len() == self.quads.len() + 1
-                && self.source_offsets.first() == Some(&0)
-                && self.source_offsets.last() == Some(&(self.source_ids.len() as u64)),
-            "invalid Pack v4 provenance offsets"
-        );
-        for (row, offsets) in self.source_offsets.windows(2).enumerate() {
-            let (a, b) = (usize::try_from(offsets[0])?, usize::try_from(offsets[1])?);
-            ensure!(a <= b && b <= self.source_ids.len(), "invalid source range");
-            let source_ids = &self.source_ids[a..b];
-            ensure!(
-                self.is_asserted(row) || source_ids.is_empty(),
-                "inferred quad has asserting sources"
-            );
-            for (i, source) in source_ids.iter().enumerate() {
-                ensure!(
-                    (*source as usize) < self.metadata.documents.len(),
-                    "Pack v4 provenance document out of bounds"
-                );
-                if i > 0 {
-                    ensure!(source_ids[i - 1] < *source, "duplicate provenance source");
-                }
+        match provenance::check(
+            &self.source_offsets,
+            &self.source_ids,
+            self.quads.len(),
+            self.metadata.documents.len(),
+            &self.asserted,
+        ) {
+            provenance::Check::Valid => {}
+            provenance::Check::Offsets => anyhow::bail!("invalid Pack v4 provenance offsets"),
+            provenance::Check::Range => anyhow::bail!("invalid source range"),
+            provenance::Check::InferredSources => {
+                anyhow::bail!("inferred quad has asserting sources")
             }
+            provenance::Check::Document => {
+                anyhow::bail!("Pack v4 provenance document out of bounds")
+            }
+            provenance::Check::Order => anyhow::bail!("duplicate provenance source"),
         }
         match self.index_integrity() {
             matching_kernel::IndexCheck::Valid => {}

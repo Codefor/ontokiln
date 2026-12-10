@@ -56,8 +56,12 @@ mod frontier;
 mod head;
 #[path = "v4_materialize/join.rs"]
 mod join;
+#[path = "v4_materialize/rule_contract.rs"]
+mod rule_contract;
 #[path = "v4_materialize/saturation.rs"]
 mod saturation;
+#[path = "v4_materialize/slot_plan.rs"]
+mod slot_plan;
 
 struct Program {
     head: [Cell; 4],
@@ -67,11 +71,7 @@ struct Program {
 }
 
 fn var(s: &str) -> bool {
-    s.starts_with('?')
-        && s.len() > 1
-        && s[1..]
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    rule_contract::variable_name(s.as_bytes())
 }
 fn atom(values: &[String]) -> Result<[String; 4]> {
     ensure!(
@@ -120,7 +120,7 @@ fn normalize_rules(rules: &[Rule]) -> Result<Vec<Rule>> {
             "RULE_INVALID: duplicate or empty rule id"
         );
         ensure!(
-            !rule.body.is_empty() && rule.body.len() <= 16,
+            rule_contract::body_size(rule.body.len()),
             "RULE_INVALID: rule requires 1..16 atoms"
         );
         let body = rule
@@ -156,18 +156,22 @@ fn normalize_rules(rules: &[Rule]) -> Result<Vec<Rule>> {
 fn compile_rules(rules: &[Rule], terms: &HashMap<&str, u32>) -> Result<Vec<Program>> {
     let mut output = Vec::new();
     for rule in rules {
-        let mut vars = HashMap::<String, usize>::new();
-        for term in rule.body.iter().flatten().filter(|v| var(v)) {
-            let next = vars.len();
-            vars.entry(term.clone()).or_insert(next);
-        }
+        let names: Vec<_> = rule
+            .body
+            .iter()
+            .flatten()
+            .filter(|v| var(v))
+            .map(String::as_str)
+            .collect();
+        let vars = slot_plan::allocate::<_, slot_plan::Text>(&names);
         let encode = |cells: &[String]| -> Result<[Cell; 4]> {
             cells
                 .iter()
                 .map(|value| {
                     if var(value) {
                         Ok(Cell::Var(
-                            *vars.get(value).context("UNSAFE_RULE: unbound variable")?,
+                            slot_plan::find::<_, slot_plan::Text>(&vars, value.as_str())
+                                .context("UNSAFE_RULE: unbound variable")?,
                         ))
                     } else if value == "DEFAULT" {
                         Ok(Cell::Fixed(DEFAULT_GRAPH))
@@ -194,7 +198,8 @@ fn compile_rules(rules: &[Rule], terms: &HashMap<&str, u32>) -> Result<Vec<Progr
                         "isLiteral" => Check::Literal,
                         _ => bail!("unsupported filter"),
                     },
-                    *vars.get(&f.var).context("missing filter variable")?,
+                    slot_plan::find::<_, slot_plan::Text>(&vars, f.var.as_str())
+                        .context("missing filter variable")?,
                 ))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -587,7 +592,10 @@ pub(crate) fn materialize_compiled(
         .collect();
     let program = compile_rules(&rules, &dictionary)?;
     let (result, explicit_facts) =
-        saturation::run::<_, HashSet<Quad>, HashMap<_, _>, HashMap<_, _>>(&program, &kind, &quads);
+        saturation::checked::<_, HashSet<Quad>, HashMap<_, _>, HashMap<_, _>>(
+            &program, &kind, &quads,
+        )
+        .context("RULE_INVALID: inconsistent encoded rule program")?;
     rule_status(result.status)?;
     let inferred = result.inferred;
     let stats = Materialization {

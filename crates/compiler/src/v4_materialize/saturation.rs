@@ -111,6 +111,17 @@ pub(super) fn run<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketStore<(u32, u3
     (close(program, kinds, known, all), explicit)
 }
 
+pub(super) fn checked<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketStore<(u32, u32)>>(
+    program: &[Program],
+    kinds: &[u8],
+    initial: &[Quad],
+) -> Option<(Completed, usize)> {
+    if !super::rule_contract::accepts(program) {
+        return None;
+    }
+    Some(run::<I, F, S, P>(program, kinds, initial))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

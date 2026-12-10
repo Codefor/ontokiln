@@ -3,7 +3,7 @@
 # Exit 41 denotes a rejected proof after successful generation and elaboration.
 set -euo pipefail
 
-kind=${1:?Use compiler, dictionary, wire, dataset, or shacl}
+kind=${1:?Use compiler, blank-scope, dictionary, wire, dataset, or shacl}
 symbols=()
 case "$kind" in
   compiler)
@@ -12,6 +12,14 @@ case "$kind" in
     module=CompilerRust
     model=crates/compiler/src/v4/term_remap
     proof=crates/compiler/src/v4/TermRemapProof
+    ;;
+  blank-scope)
+    pkg=ontokiln-compiler
+    symbol=ontokiln_compiler::v4::blank_scope::label
+    symbols+=(--start-from ontokiln_compiler::v4::blank_scope::source_number)
+    module=BlankScopeRust
+    model=crates/compiler/src/v4/blank_scope/Spec
+    proof=crates/compiler/src/v4/blank_scope/Proof
     ;;
   dictionary)
     pkg=ontokiln-pack

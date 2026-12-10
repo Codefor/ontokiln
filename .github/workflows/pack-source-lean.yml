@@ -77,13 +77,14 @@ jobs:
           )
           test "${#roots[@]}" -gt 0
           lake exe cache get "${roots[@]}" Mathlib.Data.List.Perm.Subperm
-      - name: Prove production index validation, matching and default graph union
+      - name: Prove production index validation, matching, assertion bitmap and provenance
         run: crates/pack/src/v4/matching_kernel/check.sh
-      - name: Prove production rule joins, frontiers and least closure
+      - name: Prove production rule slots, joins, frontiers and least closure
         run: crates/compiler/src/v4_materialize/check.sh
       - name: Prove compiler remapping, Pack dictionary and wire layout, Dataset routing, and SHACL budget
         run: |
           scripts/check-lean-source.sh compiler
+          scripts/check-lean-source.sh blank-scope
           scripts/check-lean-source.sh dictionary
           scripts/check-lean-source.sh wire
           scripts/check-lean-source.sh dataset
@@ -141,6 +142,8 @@ jobs:
             target/rule-source-lean/RuleRust.llbc
             target/rule-source-lean/RuleRust.lean
             target/source-compiler/CompilerRust.llbc
+            target/source-blank-scope/BlankScopeRust.llbc
+            target/source-blank-scope/BlankScopeRust.lean
             target/source-compiler/CompilerRust.lean
             target/source-dictionary/DictionaryRust.llbc
             target/source-dictionary/DictionaryRust.lean

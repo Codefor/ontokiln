@@ -22,6 +22,9 @@ RUSTUP_TOOLCHAIN="$nightly" LD_LIBRARY_PATH="$sysroot/lib${LD_LIBRARY_PATH:+:$LD
   --start-from 'ontokiln_pack::v4::PackV4::matching' \
   --start-from 'ontokiln_pack::v4::PackV4::index_integrity' \
   --start-from 'ontokiln_pack::v4::PackV4::union_triples' \
+  --start-from 'ontokiln_pack::v4::provenance::check' \
+  --start-from 'ontokiln_pack::v4::bitmap::build' \
+  --start-from 'ontokiln_pack::v4::bitmap::check' \
   --start-from '{core::iter::traits::iterator::Iterator for ontokiln_pack::v4::matching_kernel::UnionTriples}::next' \
   --start-from '{core::iter::traits::iterator::Iterator for ontokiln_pack::v4::matching_kernel::Matches}::next' \
   --dest-file "$out/full_pack.llbc" -- -p ontokiln-pack --locked
@@ -38,3 +41,8 @@ lean -DwarningAsError=true -o "$out/crates/pack/src/v4/matching_kernel/Proof.ole
 lean -DwarningAsError=true -o "$out/crates/pack/src/v4/matching_kernel/IndexProof.olean" \
   "$here/IndexProof.lean" || exit 41
 lean -DwarningAsError=true "$here/UnionProof.lean" || exit 41
+
+for proof in BitmapProof ProvenanceProof; do
+  lean -DwarningAsError=true -o "$out/crates/pack/src/v4/matching_kernel/$proof.olean" \
+    "$here/$proof.lean" || exit 41
+done

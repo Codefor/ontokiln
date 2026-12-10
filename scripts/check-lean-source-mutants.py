@@ -49,6 +49,36 @@ cases = {
         "delta = Some(upcoming);",
         "let _ = upcoming;\n            delta = Some(IndexedRelation::new());",
     ),
+    "rule-slot-plan": (
+        "crates/compiler/src/v4_materialize/slot_plan.rs",
+        ".is_none()",
+        ".is_some()",
+    ),
+    "rule-head-admission": (
+        "crates/compiler/src/v4_materialize/rule_contract.rs",
+        "&& head_is_bound(&rule.head, &rule.body)",
+        "&& !head_is_bound(&rule.head, &rule.body)",
+    ),
+    "bitmap-encode": (
+        "crates/pack/src/v4/bitmap.rs",
+        "if flags[cursor] {",
+        "if !flags[cursor] {",
+    ),
+    "bitmap-padding": (
+        "crates/pack/src/v4/bitmap.rs",
+        "bytes[count - 1] >> remainder != 0",
+        "bytes[count - 1] >> remainder == 0",
+    ),
+    "provenance-duplicate": (
+        "crates/pack/src/v4/provenance.rs",
+        "ids[cursor - 1] >= id",
+        "ids[cursor - 1] > id",
+    ),
+    "provenance-inferred": (
+        "crates/pack/src/v4/provenance.rs",
+        "&& !is_asserted(asserted, row)",
+        "&& is_asserted(asserted, row)",
+    ),
     "bucket-insert": (
         "crates/compiler/src/v4_materialize/relation.rs",
         "self.by_s.append(keys.subject, row);",
@@ -84,6 +114,11 @@ cases = {
         "clear(env, variable, None);",
         "clear(env, variable, Some(0));",
     ),
+    "blank-scope": (
+        "crates/compiler/src/v4/blank_scope.rs",
+        "decimal(&mut out, document);",
+        "decimal(&mut out, ordinal);",
+    ),
     "compiler": (
         "crates/compiler/src/v4/term_remap.rs",
         "mapped(quad[0], dictionary, sentinel)",
@@ -115,7 +150,10 @@ rule_cases = {
     "binding", "bucket-insert", "bucket-key", "bucket-read", "candidate", "rollback",
     "rule-filter", "rule-head", "rule-pivot", "rule-join-rollback", "rule-all-pivots",
     "rule-seed", "rule-fresh", "rule-round", "rule-frontier",
+    "rule-slot-plan", "rule-head-admission",
 }
+
+pack_cases = {"bitmap-encode", "bitmap-padding", "provenance-duplicate", "provenance-inferred"}
 
 for kind, (filename, before, after) in cases.items():
     path = Path(filename)
@@ -124,6 +162,8 @@ for kind, (filename, before, after) in cases.items():
     check, envvar = (
         (["crates/compiler/src/v4_materialize/check.sh"], "RULE_PROOF_OUT")
         if kind in rule_cases
+        else (["crates/pack/src/v4/matching_kernel/check.sh"], "PACK_PROOF_OUT")
+        if kind in pack_cases
         else (["scripts/check-lean-source.sh", "wire" if kind == "section-end" else kind], "CORE_PROOF_OUT")
     )
     print(f"Require rejection of {kind} mutation", flush=True)

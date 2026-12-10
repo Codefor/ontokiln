@@ -251,7 +251,7 @@ private theorem mask_bit (b : BitVec 8) (n : Nat) (h : n < 8) :
     simpa only [↓reduceIte, hb, decide_eq_true_eq] using nz
 
 
-private theorem asserted_correct (asserted : Bitmap) (id : Usize) :
+theorem asserted_correct (asserted : Bitmap) (id : Usize) :
     matching_kernel.is_asserted asserted id ⦃ b => b = declared asserted id.val ⦄ := by
   unfold matching_kernel.is_asserted
   step as ⟨byte, hbyte⟩
