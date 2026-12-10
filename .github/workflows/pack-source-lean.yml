@@ -79,7 +79,7 @@ jobs:
           lake exe cache get "${roots[@]}" Mathlib.Data.List.Perm.Subperm
       - name: Prove production index validation, matching and default graph union
         run: crates/pack/src/v4/matching_kernel/check.sh
-      - name: Prove production atom binding, rollback, wire layout, Dataset routing SHACL budget and compiler remap
+      - name: Prove production rule atoms, compiler remapping, wire layout, Dataset routing and SHACL budget
         run: |
           crates/compiler/src/v4_materialize/check.sh
           scripts/check-lean-source.sh compiler
@@ -128,7 +128,7 @@ jobs:
               crates/pack/src/v4/matching_kernel/check.sh || status=$?
             test "$status" -eq 41
           done
-      - name: Reject Rust-only binding, wire, Dataset and SHACL mutants
+      - name: Reject Rust-only rule, compiler, wire, Dataset and SHACL mutants
         run: python3 scripts/check-lean-source-mutants.py
       - uses: actions/upload-artifact@v4
         with:

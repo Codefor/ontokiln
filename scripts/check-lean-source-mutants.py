@@ -9,6 +9,11 @@ cases = {
         "Some(id) => {\n                if id == expected {",
         "Some(id) => {\n                if id != expected {",
     ),
+    "candidate": (
+        "crates/compiler/src/v4_materialize/candidates.rs",
+        "self.cursor += 1;",
+        "self.cursor += 2;",
+    ),
     "rollback": (
         "crates/compiler/src/v4_materialize/binding.rs",
         "clear(env, variable, None);",
@@ -42,7 +47,7 @@ for kind, (filename, before, after) in cases.items():
     assert original.count(before) == 1
     check, envvar = (
         (["crates/compiler/src/v4_materialize/check.sh"], "RULE_PROOF_OUT")
-        if kind in {"binding", "rollback"}
+        if kind in {"binding", "candidate", "rollback"}
         else (["scripts/check-lean-source.sh", kind], "CORE_PROOF_OUT")
     )
     print(f"Require rejection of {kind} mutation", flush=True)

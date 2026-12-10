@@ -21,6 +21,8 @@ RUSTUP_TOOLCHAIN="$nightly" LD_LIBRARY_PATH="$sysroot/lib${LD_LIBRARY_PATH:+:$LD
   "$PACK_AENEAS_DIR/charon" cargo --preset=aeneas --sysroot default \
   --start-from 'ontokiln_compiler::v4_materialize::binding::bind_atom' \
   --start-from 'ontokiln_compiler::v4_materialize::binding::undo' \
+  --start-from 'ontokiln_compiler::v4_materialize::candidates::Candidates::new' \
+  --start-from '{core::iter::traits::iterator::Iterator for ontokiln_compiler::v4_materialize::candidates::Candidates}::next' \
   --dest-file "$out/RuleRust.llbc" -- -p ontokiln-compiler --locked
 "$PACK_AENEAS_DIR/aeneas" -backend lean -loops-to-rec -dest "$out" "$out/RuleRust.llbc"
 
@@ -28,4 +30,8 @@ lake_paths=$(cd "${PACK_AENEAS_PROJECT:-$PACK_AENEAS_DIR/backends/lean}" && lake
 export LEAN_PATH="$out:$PACK_AENEAS_LIB:$lake_paths"
 (cd "$out" && lean -o RuleRust.olean RuleRust.lean)
 lean -DwarningAsError=true -o "$out/$model.olean" "$model.lean"
-lean -DwarningAsError=true "$here/BindingProof.lean" || exit 41
+for proof in BindingProof CandidatesProof; do
+  lean -DwarningAsError=true -o "$out/crates/compiler/src/v4_materialize/$proof.olean" \
+    "$here/$proof.lean" || exit 41
+done
+lean -DwarningAsError=true "$here/AtomScanProof.lean" || exit 41

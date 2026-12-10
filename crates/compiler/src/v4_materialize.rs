@@ -40,6 +40,9 @@ pub struct Materialization {
 #[path = "v4_materialize/binding.rs"]
 mod binding;
 use binding::{Cell, bind_atom, resolve, undo};
+#[path = "v4_materialize/candidates.rs"]
+mod candidates;
+use candidates::Candidates;
 
 #[derive(Clone, Copy)]
 enum Check {
@@ -85,18 +88,7 @@ impl Relation {
         } else {
             None
         };
-        selected
-            .into_iter()
-            .flatten()
-            .map(|&row| &self.rows[row])
-            .chain(
-                if selected.is_none() {
-                    self.rows.as_slice()
-                } else {
-                    &[]
-                }
-                .iter(),
-            )
+        Candidates::new(&self.rows, selected)
     }
 }
 fn var(s: &str) -> bool {
