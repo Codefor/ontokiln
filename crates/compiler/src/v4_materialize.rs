@@ -46,15 +46,18 @@ mod bucket_key;
 mod candidates;
 #[path = "v4_materialize/relation.rs"]
 mod relation;
-use relation::Relation;
 
 #[path = "v4_materialize/filters.rs"]
 mod filters;
 use filters::Check;
+#[path = "v4_materialize/frontier.rs"]
+mod frontier;
 #[path = "v4_materialize/head.rs"]
 mod head;
 #[path = "v4_materialize/join.rs"]
 mod join;
+#[path = "v4_materialize/saturation.rs"]
+mod saturation;
 
 struct Program {
     head: [Cell; 4],
@@ -209,28 +212,8 @@ fn compile_rules(rules: &[Rule], terms: &HashMap<&str, u32>) -> Result<Vec<Progr
     Ok(output)
 }
 
-struct Evaluation<'a> {
-    all: &'a Relation,
-    delta: &'a Relation,
-    kind: &'a [u8],
-}
-
-fn evaluate_pivots(
-    rule: &Program,
-    env: &mut [Option<u32>],
-    context: &Evaluation<'_>,
-    output: &mut HashSet<Quad>,
-) -> Result<()> {
-    match join::all_pivots(
-        &rule.head,
-        &rule.body,
-        &rule.filters,
-        env,
-        context.all,
-        context.delta,
-        context.kind,
-        output,
-    ) {
+fn rule_status(status: join::Status) -> Result<()> {
+    match status {
         join::Status::Done => Ok(()),
         join::Status::UnboundFilter => bail!("unbound term-kind filter"),
         join::Status::UnboundHead => bail!("unbound rule head"),
@@ -603,49 +586,17 @@ pub(crate) fn materialize_compiled(
         .map(|(id, term)| (term.as_str(), id as u32))
         .collect();
     let program = compile_rules(&rules, &dictionary)?;
-    let mut all = Relation::new();
-    let mut known = HashSet::<Quad>::with_capacity(quads.len());
-    for &quad in &quads {
-        if known.insert(quad) {
-            all.insert(quad);
-        }
-    }
-    let mut delta = None;
-    let mut stats = Materialization {
-        explicit_facts: known.len(),
-        ..Materialization::default()
+    let (result, explicit_facts) =
+        saturation::run::<_, HashSet<Quad>, HashMap<_, _>, HashMap<_, _>>(&program, &kind, &quads);
+    rule_status(result.status)?;
+    let inferred = result.inferred;
+    let stats = Materialization {
+        explicit_facts,
+        inferred_facts: inferred.len(),
+        fixpoint_iterations: result.rounds,
+        executed_rule_evaluations: result.evaluations,
     };
-    let mut inferred = Vec::new();
-    if !program.is_empty() {
-        loop {
-            stats.fixpoint_iterations += 1;
-            let mut next = HashSet::new();
-            for rule in &program {
-                let context = Evaluation {
-                    all: &all,
-                    delta: delta.as_ref().unwrap_or(&all),
-                    kind: &kind,
-                };
-                evaluate_pivots(rule, &mut vec![None; rule.variables], &context, &mut next)?;
-                stats.executed_rule_evaluations += rule.body.len();
-            }
-            let mut new: Vec<_> = next.into_iter().filter(|q| !known.contains(q)).collect();
-            if new.is_empty() {
-                break;
-            }
-            new.sort_unstable();
-            let mut upcoming = Relation::new();
-            for q in new {
-                known.insert(q);
-                all.insert(q);
-                upcoming.insert(q);
-                inferred.push(q);
-                stats.inferred_facts += 1;
-            }
-            delta = Some(upcoming);
-        }
-    }
-    drop((all, delta, known, program, kind, dictionary));
+    drop((program, kind, dictionary));
     let mut rows = source_statements(quads, input.source_offsets, input.source_ids);
     rows.reserve_exact(inferred.len());
     rows.extend(inferred.into_iter().map(|quad| Statement {
@@ -666,6 +617,7 @@ pub(crate) fn materialize_compiled(
 
 #[cfg(test)]
 mod tests {
+    use super::relation::Relation;
     use super::*;
     use ontokiln_pack::v4::{Document, Metadata, Statement, View};
 

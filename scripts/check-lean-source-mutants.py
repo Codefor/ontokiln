@@ -29,6 +29,26 @@ cases = {
         "undo(trail, env);",
         "undo([None, trail[1], trail[2], trail[3]], env);",
     ),
+    "rule-seed": (
+        "crates/compiler/src/v4_materialize/frontier.rs",
+        "if known.insert(q) {",
+        "if !known.insert(q) {",
+    ),
+    "rule-fresh": (
+        "crates/compiler/src/v4_materialize/frontier.rs",
+        "if !known.contains(q) {",
+        "if known.contains(q) {",
+    ),
+    "rule-round": (
+        "crates/compiler/src/v4_materialize/saturation.rs",
+        "let mut i = 0;\n    while i < program.len()",
+        "let mut i = 1;\n    while i < program.len()",
+    ),
+    "rule-frontier": (
+        "crates/compiler/src/v4_materialize/saturation.rs",
+        "delta = Some(upcoming);",
+        "let _ = upcoming;\n            delta = Some(IndexedRelation::new());",
+    ),
     "bucket-insert": (
         "crates/compiler/src/v4_materialize/relation.rs",
         "self.by_s.append(keys.subject, row);",
@@ -94,6 +114,7 @@ cases = {
 rule_cases = {
     "binding", "bucket-insert", "bucket-key", "bucket-read", "candidate", "rollback",
     "rule-filter", "rule-head", "rule-pivot", "rule-join-rollback", "rule-all-pivots",
+    "rule-seed", "rule-fresh", "rule-round", "rule-frontier",
 }
 
 for kind, (filename, before, after) in cases.items():

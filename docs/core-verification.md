@@ -17,6 +17,7 @@ OntoKiln 先用独立规格说明结果应是什么，再验证查询与物化�
 | [推导头构造](../crates/compiler/src/v4_materialize/HeadProof.lean) | 过滤成功后才用绑定环境逐列生成推导头。区分未绑定、默认图放错位置、RDF 位置类型无效；合法时输出恰好这四个坐标 | 与当前 Rust 词项标签表的判定一致。不证明词项 ID 或标签表如何构造 |
 | [生产多原子联接](../crates/compiler/src/v4_materialize/JoinProof.lean) | 只在 pivot 原子用本轮新增关系。成功时输出等于初始输出并上穷举联接的所有合法推导，并且没有可达的无效叶子。失败时有对应错误的绑定见证，已插入结果仍来自合法推导；两种返回均恢复环境 | 假设所有变量槽位合法、索引维护不变量成立、容器符合查桶和集合插入合同。不承诺多个错误的报告顺序，不覆盖外层增量轮次 |
 | [生产规则 pivot 循环](../crates/compiler/src/v4_materialize/PivotProof.lean) | 对一条规则遍历所有原子位置，输出恰好覆盖至少有一个原子取自 delta 的合法推导。即使多个 pivot 得到同一个头，也用集合语义处理 | 假设 delta 是全关系的子集。不证明外层如何选 delta、去除已知事实及何时停止 |
+| [生产最小闭包](../crates/compiler/src/v4_materialize/SaturationProof.lean) | 真实 Rust 从编码四元组装载初始事实、遍历全部规则、剔除已知事实并更新 delta。只要继续，每轮至少新增一条不同事实。成功时结果是规则最小闭包；错误必须对应一个从种子可达的非法推导。满足合法推导前提时证明必定成功 | 输入为编码事实和带合法槽位的规则，有限闭合域能用机器整数表示。标准容器通过显式契约接入；不验证堆分配、RDF 编解码、规则编译或最终 Pack 写入 |
 | [规则候选迭代与单原子扫描](../crates/compiler/src/v4_materialize/AtomScanProof.lean) | 真实候选游标按顺序读完返回的桶，保留重数。与真实原子绑定组合后，若桶包含所有可匹配行，则单原子结果和扫描整个关系一致 | 桶内 ID 必须有效。哈希索引建桶与选桶正确性仍是前提，该单原子定理不含多原子调用 |
 | [编译词项重映射](../crates/compiler/src/v4/TermRemapProof.lean) | 四个位置逐列按同一映射表重编号，默认图哨兵保持不变 | 编译与规则词典扩展共用。非哨兵词项 ID 必须落在映射表内。不验映射表构造 |
 | [Pack 正文长度验收](../crates/pack/src/v4/wire_layout/Proof.lean) | 读入的正文长度当且仅当等于规范中各段长度之和时通过。加宽后的中间运算不会溢出 | 解码在分配向量前调用。未覆盖摘要、各段内容与 IO |
@@ -33,7 +34,7 @@ OntoKiln 先用独立规格说明结果应是什么，再验证查询与物化�
 | 模块 | 尚未连接到 Lean 的生产行为 |
 |---|---|
 | [编译](../crates/compiler/src/v4.rs) | `prepare_sources`、词项映射表构造、空白节点规范化、来源合并。RDF 外部解析边界需独立声明 |
-| [物化](../crates/compiler/src/v4_materialize.rs) | `compile_rules`、标准 `HashMap` / `HashSet` 适配器对集合契约的实现、`materialize_compiled` 的轮次、去重与最小闭包精化 |
+| [物化](../crates/compiler/src/v4_materialize.rs) | `compile_rules`、标准 `HashMap` / `HashSet` 适配器对集合契约的实现，以及最终 Pack 输出接线。编码后的物化循环已经连接到最小闭包定理 |
 | [Pack](../crates/pack/src/v4.rs) | 保存、字节转换与解码组装、位图和来源表校验、Manifest 与文件完整性 |
 | [查询适配](../crates/reasoner/src/v4.rs) | `Dataset::internal_quads_for_pattern` 的路由参数构造与迭代拼接、词项转换、请求级 Overlay 集合与 SPARQL 外部求值契约 |
 | [引擎](../src/engine.rs) | 构建/加载后发布完整闭包、派生状态隔离、只读缓存 |
@@ -49,7 +50,7 @@ OntoKiln 先用独立规格说明结果应是什么，再验证查询与物化�
 
 源码定理 `RuleJoin.evaluate_correct` 在这些数学模型与实际单规则求值之间建立了一段连接。规格定义一条合法联接见证如何逐原子选行，要求四坐标与同一绑定相容，不引用 Rust 的索引选择、递归控制或回滚。源码定理从真实候选游标和绑定推出等价于穷举行选择，接上真实过滤和推导头。只要容器遵守显式接口合同，成功时集合成员当且仅当原来存在或有合法推导见证。失败时不声称输出集合完整。Lean 的公理审计不依赖未实现的容器公理，实际标准容器适配器由 Rust 回归核对。
 
-还未证明 `compile_rules` 为每条编译规则建立上述槽位和词项表示前提，也未证明外层 `materialize_compiled` 确实在每轮对所有规则正确调度，正确移除已知事实、更新 delta，并在最小闭包处停止。单条规则的所有 pivot 已证明。这些仍分别记在 M1、M3 和 M7。
+生产入口 `saturation::run` 的证明由三层组成。`RuleFrontier` 验证输入去重、事实差集和全量关系、推导日志及下一轮 delta 的同步更新。`RuleRound` 把实际规则循环接到单规则 pivot 证明。`RuleSaturation` 用「继续就有新事实」证明有限闭合域上的终止，用闭合性和最小性定义结果；这个域是证明前提，不是运行时预算。报告失败时证明存在来自可达事实状态的非法推导。已验证的是编码后的物化闭包，未证明 `compile_rules` 建立合法槽位（M1），也未证明标准容器适配器内部（M3）。
 
 ## 已确认的生产缺陷
 
@@ -71,4 +72,4 @@ OntoKiln 先用独立规格说明结果应是什么，再验证查询与物化�
 lake build
 ```
 
-`Lean core models` 在所有 PR 和 `main` 推送上运行，编译时把警告当错误，并审计核心定理没有引入 Lean 标准基础之外的公理。`Anneal Pack source proofs` 在相关源码和规格变更时重跑，单独产出两份源码凭据，并验证只改坏 Rust 上界谓词时证明失败。`OntoKiln production Lean proofs` 从实际 Rust 重新提取，验证表中的源码精化定理。CI 要求故意改坏索引、匹配、并集、规则候选游标、绑定、回滚、建桶、查桶、终端过滤、推导头类型、递归联接的 delta 选择与回滚、pivot 循环、词项重映射、正文长度、查询路由或 SHACL 限制时在 Lean 阶段失败。不要把其中一个检查的绿灯解读成另一个范围的证明。
+`Lean core models` 在所有 PR 和 `main` 推送上运行，编译时把警告当错误，并审计核心定理没有引入 Lean 标准基础之外的公理。`Anneal Pack source proofs` 在相关源码和规格变更时重跑，单独产出两份源码凭据，并验证只改坏 Rust 上界谓词时证明失败。`OntoKiln production Lean proofs` 从实际 Rust 重新提取，验证表中的源码精化定理。CI 要求故意改坏索引、匹配、并集、规则候选游标、绑定、回滚、建桶、查桶、终端过滤、推导头类型、递归联接的 delta 选择与回滚、pivot 循环、种子去重、事实差集、规则调度、delta 推进、词项重映射、正文长度、查询路由或 SHACL 限制时在 Lean 阶段失败。不要把其中一个检查的绿灯解读成另一个范围的证明。

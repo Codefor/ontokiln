@@ -4,7 +4,7 @@
 
 「源码」指该行所列合同已由当前生产 Rust 的提取结果与独立规格连上，经 CI 重验。只证明子步骤为「部分」，只有独立 Lean 数学模型为「模型」，仅有 Rust 测试或语料回归为「无」。只有「源码」项计入分子。一个合同只计一次，例如匹配里的索引选择不会另计。
 
-以相同口径回看 `b9bc804`，源码合同为 **9/30（30.0%）**。M2 和 P5 加入后为 **11/30（36.7%）**。本轮证明生产递归联接、终端过滤与推导头构造，M6 计入，源码合同达到 **12/30（40.0%）**。M7 已证明实际遍历各 pivot 的循环，外层仍未连上。另有 7 项部分覆盖、11 项未覆盖。各合同等权，这个比例不代表 Rust 行覆盖，也不代表剩余工作量。跨整个内核的端到端源码证明尚未完成。
+以相同口径回看 `b9bc804`，源码合同为 **9/30（30.0%）**。M2、P5 和 M6 加入后为 **12/30（40.0%）**。M7 的生产求值、轮次推进与最小闭包已连上，源码合同达到 **13/30（43.3%）**。另有 6 项部分覆盖和 11 项未覆盖。各合同等权，这个比例不代表 Rust 行覆盖，也不代表剩余工作量。跨整个内核的端到端源码证明尚未完成。
 
 | 编号 | 核心行为合同 | 证据 |
 |---|---|---|
@@ -18,7 +18,7 @@
 | M4 | 从既定合法桶或全关系读完整候选列表 | [源码](../crates/compiler/src/v4_materialize/CandidatesProof.lean) |
 | M5 | 单原子全坐标绑定及回滚 | [源码](../crates/compiler/src/v4_materialize/BindingProof.lean) |
 | M6 | 多原子联接、规则过滤与推导头构造 | [源码](../crates/compiler/src/v4_materialize/JoinProof.lean)，成功与按位置穷举联接等价，覆盖过滤、头构造、结果并集及槽位回滚。标准容器适配器与外层轮次单列 |
-| M7 | Rust 增量物化调度终止并得到最小闭包 | [部分](../crates/compiler/src/v4_materialize/PivotProof.lean)，已证明实际遍历所有 pivot 无漏推，外层轮次仍只有[最小闭包模型](../crates/compiler/src/v4_materialize.lean) |
+| M7 | Rust 增量物化调度终止并得到最小闭包 | [源码](../crates/compiler/src/v4_materialize/SaturationProof.lean)，覆盖编码事实的装载与去重、整轮规则调度、delta 更新、终止与最小闭包。前提是合法槽位、容器契约和可容纳的有限闭合域；RDF／Rule IR 编译与 Pack 输出单列 |
 | P1 | 真实索引验收推出三组索引完整、有序 | [源码](../crates/pack/src/v4/matching_kernel/IndexProof.lean) |
 | P2 | 真实匹配等价全扫描，含视图、范围与游标 | [源码](../crates/pack/src/v4/matching_kernel/Proof.lean) |
 | P3 | 真实默认图 SPO 并集，跨图去重 | [源码](../crates/pack/src/v4/matching_kernel/UnionProof.lean) |

@@ -39,6 +39,7 @@ pub(super) struct IndexedRelation<S, P> {
     by_po: P,
 }
 
+#[cfg(test)]
 pub(super) type Relation =
     IndexedRelation<HashMap<u32, Vec<usize>>, HashMap<(u32, u32), Vec<usize>>>;
 
@@ -51,6 +52,10 @@ impl<S: BucketStore<u32>, P: BucketStore<(u32, u32)>> IndexedRelation<S, P> {
             by_sp: P::empty(),
             by_po: P::empty(),
         }
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.rows.len()
     }
 
     pub(super) fn insert(&mut self, quad: Quad) {
