@@ -14,6 +14,8 @@ use std::io::Write;
 use std::path::Path;
 use tempfile::NamedTempFile;
 
+#[path = "v4/dictionary.rs"]
+mod dictionary;
 mod matching;
 mod matching_kernel;
 #[path = "v4/wire_layout.rs"]
@@ -104,11 +106,7 @@ impl PackV4 {
         for pair in terms.windows(2) {
             ensure!(pair[0] < pair[1], "Pack v4 terms must be sorted and unique");
         }
-        let parsed = terms
-            .iter()
-            .map(|term| term.parse::<oxrdf::Term>())
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .context("invalid Pack v4 RDF term")?;
+        let parsed = parse_dictionary(&terms)?;
         let mut documents = HashSet::new();
         for document in &metadata.documents {
             ensure!(
@@ -462,12 +460,7 @@ impl PackV4 {
         let terms = if let Some(parsed) = parsed {
             parsed
         } else {
-            owned_terms = self
-                .terms
-                .iter()
-                .map(|t| t.parse::<oxrdf::Term>())
-                .collect::<std::result::Result<Vec<_>, _>>()
-                .context("invalid Pack v4 RDF dictionary")?;
+            owned_terms = parse_dictionary(&self.terms)?;
             &owned_terms
         };
         for (row, quad) in self.quads.iter().enumerate() {
@@ -556,6 +549,25 @@ impl PackV4 {
     }
 }
 
+// Both the builder and the loader use this gate. Reasoner lookup uses the
+// same term formatter, so accepting another spelling can lose matches.
+fn parse_dictionary(terms: &[String]) -> Result<Vec<oxrdf::Term>> {
+    use std::fmt::Write as _;
+    let mut parsed = Vec::with_capacity(terms.len());
+    let mut canonical = String::new();
+    for stored in terms {
+        let term: oxrdf::Term = stored.parse().context("invalid Pack v4 RDF dictionary")?;
+        canonical.clear();
+        write!(&mut canonical, "{term}")?;
+        ensure!(
+            dictionary::canonical_spelling(stored.as_bytes(), canonical.as_bytes()),
+            "noncanonical Pack v4 RDF term spelling"
+        );
+        parsed.push(term);
+    }
+    Ok(parsed)
+}
+
 fn sequence(len: usize) -> Result<Vec<u32>> {
     (0..len)
         .map(|n| u32::try_from(n).map_err(Into::into))
@@ -573,10 +585,8 @@ struct Input<'a> {
 }
 impl<'a> Input<'a> {
     fn take(&mut self, len: usize) -> Result<&'a [u8]> {
-        let end = self
-            .offset
-            .checked_add(len)
-            .context("Pack v4 section size overflow")?;
+        let end = wire_layout::section_end(self.offset, len, self.body.len())
+            .context("truncated Pack v4 section")?;
         let chunk = self
             .body
             .get(self.offset..end)
@@ -666,6 +676,32 @@ mod tests {
         wrong.spo.swap(0, 1);
         assert!(matches!(wrong.index_integrity(), IndexCheck::Order));
         assert!(wrong.validate().is_err());
+    }
+
+    #[test]
+    fn v4_rejects_noncanonical_dictionary_spelling_on_build_and_load() {
+        let terms = vec![r#""a""#.into(), "<urn:p>".into(), "<urn:s>".into()];
+        let records = vec![Statement {
+            quad: [DEFAULT_GRAPH, 2, 1, 0],
+            asserted: true,
+            sources: vec![],
+        }];
+        let metadata = Metadata::new("no-rules-v1", true);
+        let mut pack = PackV4::from_statements(terms, records.clone(), metadata.clone()).unwrap();
+        pack.terms[0] = r#""\u0061""#.into();
+        let err = PackV4::from_statements(pack.terms.clone(), records, metadata)
+            .err()
+            .expect("noncanonical dictionary rejected");
+        assert_eq!(err.to_string(), "noncanonical Pack v4 RDF term spelling");
+        // Saving supplies the standard metadata envelope so the reader test
+        // reaches the same dictionary gate instead of failing a header check.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("noncanonical.pack");
+        pack.save(&path).unwrap();
+        let err = PackV4::load(&path)
+            .err()
+            .expect("noncanonical dictionary rejected");
+        assert_eq!(err.to_string(), "noncanonical Pack v4 RDF term spelling");
     }
 
     #[test]

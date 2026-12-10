@@ -40,6 +40,8 @@ pub struct Materialization {
 #[path = "v4_materialize/binding.rs"]
 mod binding;
 use binding::{Cell, bind_atom, resolve, undo};
+#[path = "v4_materialize/bucket_key.rs"]
+mod bucket_key;
 #[path = "v4_materialize/candidates.rs"]
 mod candidates;
 use candidates::Candidates;
@@ -70,23 +72,31 @@ impl Relation {
     fn insert(&mut self, q: Quad) {
         let row = self.rows.len();
         self.rows.push(q);
-        self.by_p.entry(q[2]).or_default().push(row);
-        self.by_s.entry(q[1]).or_default().push(row);
-        self.by_sp.entry((q[1], q[2])).or_default().push(row);
-        self.by_po.entry((q[2], q[3])).or_default().push(row);
+        let keys = bucket_key::for_row(q);
+        self.by_p.entry(keys.predicate).or_default().push(row);
+        self.by_s.entry(keys.subject).or_default().push(row);
+        self.by_sp
+            .entry(keys.subject_predicate)
+            .or_default()
+            .push(row);
+        self.by_po
+            .entry(keys.predicate_object)
+            .or_default()
+            .push(row);
     }
     fn candidates(&self, pattern: [Option<u32>; 4]) -> impl Iterator<Item = &Quad> {
         let [_, s, p, o] = pattern;
-        let selected: Option<&[usize]> = if let (Some(s), Some(p)) = (s, p) {
-            Some(self.by_sp.get(&(s, p)).map_or(&[], Vec::as_slice))
-        } else if let (Some(p), Some(o)) = (p, o) {
-            Some(self.by_po.get(&(p, o)).map_or(&[], Vec::as_slice))
-        } else if let Some(p) = p {
-            Some(self.by_p.get(&p).map_or(&[], Vec::as_slice))
-        } else if let Some(s) = s {
-            Some(self.by_s.get(&s).map_or(&[], Vec::as_slice))
-        } else {
-            None
+        use bucket_key::Key;
+        let selected = match bucket_key::choose(s, p, o) {
+            Key::All => None,
+            Key::Predicate(p) => Some(self.by_p.get(&p).map_or(&[][..], Vec::as_slice)),
+            Key::Subject(s) => Some(self.by_s.get(&s).map_or(&[][..], Vec::as_slice)),
+            Key::SubjectPredicate(s, p) => {
+                Some(self.by_sp.get(&(s, p)).map_or(&[][..], Vec::as_slice))
+            }
+            Key::PredicateObject(p, o) => {
+                Some(self.by_po.get(&(p, o)).map_or(&[][..], Vec::as_slice))
+            }
         };
         Candidates::new(&self.rows, selected)
     }
@@ -735,6 +745,48 @@ pub(crate) fn materialize_compiled(
 mod tests {
     use super::*;
     use ontokiln_pack::v4::{Document, Metadata, Statement, View};
+
+    #[test]
+    fn actual_bucket_wiring_never_discards_a_full_scan_match() {
+        let quads = [
+            [DEFAULT_GRAPH, 1, 2, 3],
+            [4, 1, 2, 4],
+            [4, 3, 2, 4],
+            [DEFAULT_GRAPH, 1, 4, 3],
+            [4, 3, 4, 2],
+        ];
+        let mut relation = Relation::default();
+        for quad in quads {
+            relation.insert(quad);
+        }
+        let choices = [
+            None,
+            Some(1),
+            Some(2),
+            Some(3),
+            Some(4),
+            Some(DEFAULT_GRAPH),
+        ];
+        for g in choices {
+            for s in choices {
+                for p in choices {
+                    for o in choices {
+                        let pattern = [g, s, p, o];
+                        let eligible = |q: &&Quad| {
+                            pattern
+                                .iter()
+                                .zip(q.iter())
+                                .all(|(want, got)| want.is_none_or(|id| id == *got))
+                        };
+                        let expected: Vec<_> = quads.iter().filter(eligible).collect();
+                        let actual: Vec<_> =
+                            relation.candidates(pattern).filter(eligible).collect();
+                        assert_eq!(actual, expected, "pattern {pattern:?}");
+                    }
+                }
+            }
+        }
+    }
 
     fn fixture(facts: &[(&str, &str, &str)], graph: bool) -> PackV4 {
         let mut vocab = BTreeSet::new();

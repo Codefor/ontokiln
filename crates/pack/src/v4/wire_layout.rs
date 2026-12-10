@@ -33,9 +33,29 @@ pub(super) fn matches_body_size(
     length == observed
 }
 
+/// Compute the exclusive end without evaluating a potentially overflowing sum.
+#[inline]
+pub(super) fn section_end(start: usize, width: usize, body: usize) -> Option<usize> {
+    if start > body || width > body - start {
+        None
+    } else {
+        Some(start + width)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn section_endpoint_handles_exact_end_empty_and_maximum_offsets() {
+        assert_eq!(section_end(2, 3, 5), Some(5));
+        assert_eq!(section_end(5, 0, 5), Some(5));
+        assert_eq!(section_end(6, 0, 5), None);
+        assert_eq!(section_end(2, 4, 5), None);
+        assert_eq!(section_end(usize::MAX, 1, usize::MAX), None);
+        assert_eq!(section_end(0, usize::MAX, usize::MAX), Some(usize::MAX));
+    }
 
     #[test]
     fn requires_exact_size_including_partial_bitmap_byte() {

@@ -4,6 +4,16 @@ from pathlib import Path
 import subprocess
 
 cases = {
+    "bucket-key": (
+        "crates/compiler/src/v4_materialize/bucket_key.rs",
+        "Key::SubjectPredicate(s, p),",
+        "Key::SubjectPredicate(p, s),",
+    ),
+    "dictionary": (
+        "crates/pack/src/v4/dictionary.rs",
+        "if stored[i] != emitted[i] {",
+        "if stored[i] == emitted[i] {",
+    ),
     "binding": (
         "crates/compiler/src/v4_materialize/binding.rs",
         "Some(id) => {\n                if id == expected {",
@@ -23,6 +33,11 @@ cases = {
         "crates/compiler/src/v4/term_remap.rs",
         "mapped(quad[0], dictionary, sentinel)",
         "mapped(quad[1], dictionary, sentinel)",
+    ),
+    "section-end": (
+        "crates/pack/src/v4/wire_layout.rs",
+        "width > body - start",
+        "width >= body - start",
     ),
     "wire": (
         "crates/pack/src/v4/wire_layout.rs",
@@ -47,8 +62,8 @@ for kind, (filename, before, after) in cases.items():
     assert original.count(before) == 1
     check, envvar = (
         (["crates/compiler/src/v4_materialize/check.sh"], "RULE_PROOF_OUT")
-        if kind in {"binding", "candidate", "rollback"}
-        else (["scripts/check-lean-source.sh", kind], "CORE_PROOF_OUT")
+        if kind in {"binding", "bucket-key", "candidate", "rollback"}
+        else (["scripts/check-lean-source.sh", "wire" if kind == "section-end" else kind], "CORE_PROOF_OUT")
     )
     print(f"Require rejection of {kind} mutation", flush=True)
     try:

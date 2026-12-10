@@ -34,4 +34,31 @@ theorem matches_body_size_correct (terms quads sources strings metadata observed
 #guard_msgs in
 #print axioms matches_body_size_correct
 
+/-- The actual reader computes exactly the allowed exclusive endpoint,
+including zero-width sections, never wrapping or crossing the body. -/
+theorem section_end_correct (start width body : Usize) :
+    ontokiln_pack.v4.wire_layout.section_end start width body ⦃ result =>
+      SectionEnd start.val width.val body.val (result.map UScalar.val) ⦄ := by
+  unfold ontokiln_pack.v4.wire_layout.section_end
+  split
+  · rename_i past
+    rw [Aeneas.Std.WP.spec_ok]
+    have no : ¬start.val + width.val ≤ body.val := by scalar_tac
+    simp [SectionEnd, no]
+  · rename_i inside
+    step as ⟨available, avail⟩
+    split
+    · rename_i over
+      rw [Aeneas.Std.WP.spec_ok]
+      have no : ¬start.val + width.val ≤ body.val := by scalar_tac
+      simp [SectionEnd, no]
+    · rename_i enough
+      step as ⟨endPos, he⟩
+      have yes : start.val + width.val ≤ body.val := by scalar_tac
+      simp [SectionEnd, yes, he]
+
+/-- info: 'PackWire.section_end_correct' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms section_end_correct
+
 end PackWire

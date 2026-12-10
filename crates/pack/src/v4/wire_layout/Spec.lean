@@ -16,4 +16,8 @@ theorem bitmap_bytes_eq (n : Nat) : assertionBytes n = (n + 7) / 8 := by
 #guard bodyBytes 0 0 0 0 0 = 56
 #guard bodyBytes 1 9 3 7 11 = 420
 
+/-- A section occupies [start, start + width) within the observed body. -/
+def SectionEnd (start width body : Nat) (result : Option Nat) : Prop :=
+  result = if start + width ≤ body then some (start + width) else none
+
 end PackWire

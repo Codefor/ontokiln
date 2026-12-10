@@ -3,7 +3,8 @@
 # Exit 41 denotes a rejected proof after successful generation and elaboration.
 set -euo pipefail
 
-kind=${1:?Use compiler, wire, dataset, or shacl}
+kind=${1:?Use compiler, dictionary, wire, dataset, or shacl}
+symbols=()
 case "$kind" in
   compiler)
     pkg=ontokiln-compiler
@@ -12,9 +13,17 @@ case "$kind" in
     model=crates/compiler/src/v4/term_remap
     proof=crates/compiler/src/v4/TermRemapProof
     ;;
+  dictionary)
+    pkg=ontokiln-pack
+    symbol=ontokiln_pack::v4::dictionary::canonical_spelling
+    module=DictionaryRust
+    model=crates/pack/src/v4/dictionary/Spec
+    proof=crates/pack/src/v4/dictionary/Proof
+    ;;
   wire)
     pkg=ontokiln-pack
     symbol=ontokiln_pack::v4::wire_layout::matches_body_size
+    symbols+=(--start-from ontokiln_pack::v4::wire_layout::section_end)
     module=PackWireRust
     model=crates/pack/src/v4/wire_layout/Spec
     proof=crates/pack/src/v4/wire_layout/Proof
@@ -54,7 +63,7 @@ cd "$repo"
 RUSTUP_TOOLCHAIN="$nightly" LD_LIBRARY_PATH="$sysroot/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
   CARGO_TARGET_DIR="${PACK_CAPTURE_TARGET:-$out/cargo}" \
   "$PACK_AENEAS_DIR/charon" cargo --preset=aeneas --sysroot default \
-  --start-from "$symbol" --dest-file "$out/$module.llbc" -- -p "$pkg" --lib --locked
+  --start-from "$symbol" "${symbols[@]}" --dest-file "$out/$module.llbc" -- -p "$pkg" --lib --locked
 "$PACK_AENEAS_DIR/aeneas" -backend lean -loops-to-rec -dest "$out" "$out/$module.llbc"
 
 lake_paths=$(cd "${PACK_AENEAS_PROJECT:-$PACK_AENEAS_DIR/backends/lean}" && lake env printenv LEAN_PATH)

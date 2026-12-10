@@ -376,6 +376,26 @@ mod tests {
         EngineV4::new(pack)
     }
     #[test]
+    fn v4_escaped_query_literal_matches_the_canonical_dictionary() {
+        let pack = PackV4::from_statements(
+            vec![r#""a""#.into(), "<urn:p>".into(), "<urn:s>".into()],
+            vec![Statement {
+                quad: [DEFAULT_GRAPH, 2, 1, 0],
+                asserted: true,
+                sources: vec![],
+            }],
+            Metadata::new("no-rules-v1", true),
+        )
+        .unwrap();
+        let engine = EngineV4::new(pack);
+        let response = engine
+            .select_or_ask(r#"ASK { <urn:s> <urn:p> "\u0061" }"#, View::Closure)
+            .unwrap();
+        let result: serde_json::Value = serde_json::from_slice(&response).unwrap();
+        assert_eq!(result["boolean"], true);
+    }
+
+    #[test]
     fn v4_select_uses_deduplicated_union_and_named_graphs() {
         let engine = engine();
         let query = "SELECT (COUNT(?s) AS ?n) WHERE { ?s <urn:p> <urn:o> }";
