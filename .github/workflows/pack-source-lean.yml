@@ -60,9 +60,10 @@ jobs:
           lake update
           # Fetch the cached dependency closure for Aeneas and the Pack proofs.
           mapfile -t roots < <(
-            rg --no-filename '^(public )?(meta )?import (Mathlib|Batteries|Qq|Aesop|ProofWidgets)' Aeneas -g '*.lean' |
+            grep -rhE --include='*.lean' '^(public )?(meta )?import (Mathlib|Batteries|Qq|Aesop|ProofWidgets)' Aeneas |
               sed -E 's/^((public|meta) )*import ([^ ]+).*/\3/' | sort -u
           )
+          test "${#roots[@]}" -gt 0
           lake exe cache get "${roots[@]}" Mathlib.Data.List.Perm.Subperm
       - name: Prove production index validation, matching and default graph union
         run: crates/pack/src/v4/matching_kernel/check.sh
