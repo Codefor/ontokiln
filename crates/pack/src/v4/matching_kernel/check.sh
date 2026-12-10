@@ -9,7 +9,7 @@ repo=$(git -C "$here" rev-parse --show-toplevel)
 : "${PACK_AENEAS_LIB:?Path to the pinned Aeneas Lean release lib/lean directory}"
 : "${PACK_LEAN_BIN:?Path to Lean 4.36.0 bin directory}"
 out=${PACK_PROOF_OUT:-"$repo/target/pack-source-lean"}
-mkdir -p "$out/crates/pack/src/v4/matching_bounds"
+mkdir -p "$out/crates/pack/src/v4/"{matching_bounds,matching_kernel}
 out=$(cd "$out" && pwd)
 export PATH="$PACK_LEAN_BIN:$PATH"
 
@@ -20,6 +20,9 @@ RUSTUP_TOOLCHAIN="$nightly" LD_LIBRARY_PATH="$sysroot/lib${LD_LIBRARY_PATH:+:$LD
   CARGO_TARGET_DIR="${PACK_CAPTURE_TARGET:-$out/cargo}" \
   "$PACK_AENEAS_DIR/charon" cargo --preset=aeneas --sysroot default \
   --start-from 'ontokiln_pack::v4::PackV4::matching' \
+  --start-from 'ontokiln_pack::v4::PackV4::index_integrity' \
+  --start-from 'ontokiln_pack::v4::PackV4::union_triples' \
+  --start-from '{core::iter::traits::iterator::Iterator for ontokiln_pack::v4::matching_kernel::UnionTriples}::next' \
   --start-from '{core::iter::traits::iterator::Iterator for ontokiln_pack::v4::matching_kernel::Matches}::next' \
   --dest-file "$out/full_pack.llbc" -- -p ontokiln-pack --locked
 "$PACK_AENEAS_DIR/aeneas" -backend lean -loops-to-rec -dest "$out" "$out/full_pack.llbc"
@@ -27,7 +30,11 @@ RUSTUP_TOOLCHAIN="$nightly" LD_LIBRARY_PATH="$sysroot/lib${LD_LIBRARY_PATH:+:$LD
 lake_paths=$(cd "${PACK_AENEAS_PROJECT:-$PACK_AENEAS_DIR/backends/lean}" && lake env printenv LEAN_PATH)
 export LEAN_PATH="$out:$PACK_AENEAS_LIB:$lake_paths"
 (cd "$out" && lean -o FullPack.olean FullPack.lean)
-for model in crates/pack/src/v4/matching_bounds/OrderSpec crates/pack/src/v4/matching; do
+for model in crates/pack/src/v4/matching_bounds/OrderSpec crates/pack/src/v4/matching crates/pack/src/v4/dataset_union; do
   lean -o "$out/$model.olean" "$model.lean"
 done
-lean -DwarningAsError=true "$here/Proof.lean" || exit 41
+lean -DwarningAsError=true -o "$out/crates/pack/src/v4/matching_kernel/Proof.olean" \
+  "$here/Proof.lean" || exit 41
+lean -DwarningAsError=true -o "$out/crates/pack/src/v4/matching_kernel/IndexProof.olean" \
+  "$here/IndexProof.lean" || exit 41
+lean -DwarningAsError=true "$here/UnionProof.lean" || exit 41

@@ -156,6 +156,22 @@ fn native_matching_equals_scan() {
                                 actual, expected,
                                 "query {query:?}, {view:?}, assertion bits {asserted:04b}"
                             );
+                            if g.is_none() {
+                                let mut triples: Vec<_> = ROWS
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(id, _)| expected & (1 << id) != 0)
+                                    .map(|(_, &[_, s, p, o])| [s, p, o])
+                                    .collect();
+                                triples.sort_unstable();
+                                triples.dedup();
+                                let mut union: Vec<_> = pack.union_triples(s, p, o, view).collect();
+                                union.sort_unstable();
+                                assert_eq!(
+                                    union, triples,
+                                    "union {query:?}, {view:?}, assertion bits {asserted:04b}"
+                                );
+                            }
                         }
                     }
                 }

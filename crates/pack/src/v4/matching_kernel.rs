@@ -49,6 +49,44 @@ fn before(a: Quad, b: Quad, inclusive: bool) -> bool {
     }
 }
 
+/// A strict key chain has no repeated row ID. Checking its length and ID
+/// bounds also ensures that no physical row is missing.
+pub(crate) enum IndexCheck {
+    Valid,
+    Length,
+    RowId,
+    Order,
+}
+
+#[inline]
+fn increasing(previous: Option<Quad>, current: Quad) -> bool {
+    match previous {
+        Some(previous) => before(previous, current, false),
+        None => true,
+    }
+}
+
+pub(crate) fn check_index(quads: &[Quad], index: &[u32], order: usize) -> IndexCheck {
+    if index.len() != quads.len() {
+        return IndexCheck::Length;
+    }
+    let mut previous = None;
+    let mut position = 0;
+    while position < index.len() {
+        let row = index[position] as usize;
+        if row >= quads.len() {
+            return IndexCheck::RowId;
+        }
+        let current = key(quads[row], order);
+        if !increasing(previous, current) {
+            return IndexCheck::Order;
+        }
+        previous = Some(current);
+        position += 1;
+    }
+    IndexCheck::Valid
+}
+
 #[inline]
 fn probe(
     quads: &[Quad],
@@ -149,6 +187,51 @@ impl Iterator for Matches<'_> {
             }
         }
         None
+    }
+}
+
+type Triple = [u32; 3];
+
+pub(crate) struct UnionTriples<'a> {
+    matches: Matches<'a>,
+    previous: Option<Triple>,
+}
+
+impl<'a> UnionTriples<'a> {
+    pub(crate) fn new(matches: Matches<'a>) -> Self {
+        Self {
+            matches,
+            previous: None,
+        }
+    }
+}
+
+#[inline]
+fn same_triple(previous: Option<Triple>, current: Triple) -> bool {
+    match previous {
+        Some(previous) => {
+            previous[0] == current[0] && previous[1] == current[1] && previous[2] == current[2]
+        }
+        None => false,
+    }
+}
+
+impl Iterator for UnionTriples<'_> {
+    type Item = Triple;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            match self.matches.next() {
+                Some((_, quad)) => {
+                    let triple = [quad[1], quad[2], quad[3]];
+                    if !same_triple(self.previous, triple) {
+                        self.previous = Some(triple);
+                        return Some(triple);
+                    }
+                }
+                None => return None,
+            }
+        }
     }
 }
 

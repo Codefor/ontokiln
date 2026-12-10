@@ -115,13 +115,21 @@ lake build +crates.pack.src.v4.matching
 `Matches::next`，不替换生产迭代器。耗尽其证明预算会失败，定理证明合法输入不会耗尽预算。
 结果比较保留行 ID 和四元组的重数，不强加物理行顺序。
 
-**前提与信任边界。** 证明假设索引里的 ID 均可读，每个索引恰好包含全部物理行一次，
-并按相应键排序。它不证明真实 Pack 构造和解码建立这些前提，也不证明 Rust 编译器后端或 SPARQL。
+**索引验收怎样给出前提。** [IndexProof.lean](../crates/pack/src/v4/matching_kernel/IndexProof.lean)
+证明真实 `PackV4::index_integrity` 接受时，三个索引的长度都等于物理行数，ID 全在合法范围内，键严格递增。
+相同 ID 对应同一个键，因此不可能重复。长度相等意味着也不能漏掉任何行。
+`matching_after_acceptance` 把这个结论直接接到上面的匹配定理。Pack 构建和解码都通过同一个验收器，
+而 Lean 证明没有覆盖字节解码、校验和、其他验收项或 Rust 编译器后端。
+
+**默认图并集。** [UnionProof.lean](../crates/pack/src/v4/matching_kernel/UnionProof.lean) 证明
+实际 `PackV4::union_triples` 和它的迭代器在索引验收通过后终止。某个 SPO 出现在输出中，当且仅当
+所选视图中至少有一个符合绑定的物理四元组具有该 SPO。即使它存在于多个具名图中，也只返回一次。
+这是 Pack 的数据图边界，没有证明 SPARQL 或 SHACL 求值。
 可信基础包括固定版本的 Charon/Aeneas 翻译和它们的 Rust 标准库模型。
 最终定理的公理审计只允许 Lean 标准基础，不接受 `sorry`、未实现的外部函数公理或原生判定公理。
 
 [源码 CI](../.github/workflows/pack-source-lean.yml) 固定 Charon/Aeneas、Rust nightly 和 Lean 4.36.0，
-从当前 Rust 重建 LLBC 和 Lean。它还分别改坏公开入口的索引连线、二分区间的收缩和迭代器的增量。
+从当前 Rust 重建 LLBC 和 Lean。它还分别改坏索引严格性、公开入口的索引连线、二分区间的收缩、匹配游标和并集去重。
 反例必须先通过 Rust 捕获和生成模块的 Lean 编译，再由同一证明拒绝。生成产物不提交到 Git。
 根目录的 `lake build` 仍独立使用 Lean 4.35.0 检查算法模型。
 Anneal 的两个无污点单函数凭据与这条组合定理是独立证据。

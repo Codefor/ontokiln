@@ -272,17 +272,7 @@ impl PackV4 {
         o: Option<u32>,
         view: View,
     ) -> impl Iterator<Item = [u32; 3]> + '_ {
-        let mut previous = None;
-        self.matching(s, p, o, None, view)
-            .filter_map(move |(_, quad)| {
-                let triple = [quad[1], quad[2], quad[3]];
-                if previous == Some(triple) {
-                    None
-                } else {
-                    previous = Some(triple);
-                    Some(triple)
-                }
-            })
+        matching_kernel::UnionTriples::new(self.matching(s, p, o, None, view))
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -559,26 +549,12 @@ impl PackV4 {
                 }
             }
         }
-        for (order, permutation) in [(&self.spo, 0), (&self.pos, 1), (&self.osp, 2)] {
-            ensure!(
-                order.len() == self.quads.len(),
-                "invalid Pack v4 index length"
-            );
-            let mut visited = vec![false; self.quads.len()];
-            let mut last = None;
-            for &id in order {
-                ensure!(
-                    (id as usize) < self.quads.len(),
-                    "Pack v4 index ID out of bounds"
-                );
-                let index = id as usize;
-                ensure!(!visited[index], "duplicate Pack v4 index row");
-                visited[index] = true;
-                let current = key(self.quads[index], permutation);
-                if let Some(previous) = last {
-                    ensure!(previous < current, "Pack v4 index is out of order");
-                }
-                last = Some(current);
+        match self.index_integrity() {
+            matching_kernel::IndexCheck::Valid => {}
+            matching_kernel::IndexCheck::Length => anyhow::bail!("invalid Pack v4 index length"),
+            matching_kernel::IndexCheck::RowId => anyhow::bail!("Pack v4 index ID out of bounds"),
+            matching_kernel::IndexCheck::Order => {
+                anyhow::bail!("duplicate or out-of-order Pack v4 index row")
             }
         }
         Ok(())
@@ -668,6 +644,33 @@ mod tests {
             },
         ];
         PackV4::from_statements(terms, facts, metadata).unwrap()
+    }
+
+    #[test]
+    fn v4_validation_rejects_invalid_index_permutations() {
+        use matching_kernel::IndexCheck;
+        let pack = fixture();
+        assert!(matches!(pack.index_integrity(), IndexCheck::Valid));
+
+        let mut wrong = fixture();
+        wrong.spo.pop();
+        assert!(matches!(wrong.index_integrity(), IndexCheck::Length));
+        assert!(wrong.validate().is_err());
+
+        let mut wrong = fixture();
+        wrong.pos[0] = u32::MAX;
+        assert!(matches!(wrong.index_integrity(), IndexCheck::RowId));
+        assert!(wrong.validate().is_err());
+
+        let mut wrong = fixture();
+        wrong.osp[1] = wrong.osp[0];
+        assert!(matches!(wrong.index_integrity(), IndexCheck::Order));
+        assert!(wrong.validate().is_err());
+
+        let mut wrong = fixture();
+        wrong.spo.swap(0, 1);
+        assert!(matches!(wrong.index_integrity(), IndexCheck::Order));
+        assert!(wrong.validate().is_err());
     }
 
     #[test]

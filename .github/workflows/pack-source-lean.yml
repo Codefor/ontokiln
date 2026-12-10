@@ -1,4 +1,4 @@
-name: Pack matching source refinement
+name: Pack index, matching and default graph proofs
 
 on:
   pull_request:
@@ -58,22 +58,22 @@ jobs:
           export PATH="$PACK_LEAN_BIN:$PATH"
           cd "$PACK_AENEAS_DIR/backends/lean"
           lake update
-          # Fetch only the cached Mathlib/Batteries closure that Aeneas imports.
+          # Fetch the cached dependency closure for Aeneas and the Pack proofs.
           mapfile -t roots < <(
             rg --no-filename '^(public )?(meta )?import (Mathlib|Batteries|Qq|Aesop|ProofWidgets)' Aeneas -g '*.lean' |
               sed -E 's/^((public|meta) )*import ([^ ]+).*/\3/' | sort -u
           )
-          lake exe cache get "${roots[@]}"
-      - name: Prove production PackV4::matching and Matches::next
+          lake exe cache get "${roots[@]}" Mathlib.Data.List.Perm.Subperm
+      - name: Prove production index validation, matching and default graph union
         run: crates/pack/src/v4/matching_kernel/check.sh
-      - name: Reject Rust-only wrapper, search and iterator mutants
+      - name: Reject Rust-only index, wrapper, search and graph iterator mutants
         run: |
           directory=crates/pack/src/v4
           originals=$(mktemp -d)
           cp "$directory"/{matching,matching_kernel}.rs "$originals"
           restore() { cp "$originals"/{matching,matching_kernel}.rs "$directory"; }
           trap 'restore; rm -rf -- "$originals"' EXIT
-          for mutant in midpoint iterator adapter; do
+          for mutant in midpoint iterator adapter index union; do
             restore
             python3 - "$directory" "$mutant" <<'PY'
           from pathlib import Path
@@ -82,6 +82,16 @@ jobs:
           file, old, new = {
               "midpoint": ("matching_kernel.rs", "size -= half;", "size -= half - 1;"),
               "iterator": ("matching_kernel.rs", "self.cursor += 1;", "self.cursor += 2;"),
+              "index": (
+                  "matching_kernel.rs",
+                  "before(previous, current, false)",
+                  "before(previous, current, true)",
+              ),
+              "union": (
+                  "matching_kernel.rs",
+                  "if !same_triple(self.previous, triple) {",
+                  "if same_triple(self.previous, triple) {",
+              ),
               "adapter": (
                   "matching.rs",
                   "&self.pos,\n            &self.osp,",
@@ -100,7 +110,7 @@ jobs:
           done
       - uses: actions/upload-artifact@v4
         with:
-          name: pack-matching-translation
+          name: pack-kernel-translation
           path: |
             target/pack-source-lean/full_pack.llbc
             target/pack-source-lean/FullPack.lean

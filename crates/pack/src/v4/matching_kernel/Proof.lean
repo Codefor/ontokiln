@@ -83,7 +83,7 @@ private theorem chooseIndex (q : matching_kernel.Query) :
   cases s <;> cases p <;> cases o <;>
     simp [matching_kernel.index_selection.select_index, orderOf, PackMatching.selectOrder, decodeQuery]
 
-private theorem key_correct (q : RawQuad) (o : Usize) :
+theorem key_correct (q : RawQuad) (o : Usize) :
     ∃ k, matching_kernel.key q o = .ok k ∧
       decodeKey k = PackMatching.key (orderOf o.val) ⟨0, decodeQuad q, false⟩ := by
   unfold matching_kernel.key
@@ -97,7 +97,7 @@ private theorem compare_congr {p q : Prop} [Decidable p] [Decidable q] (h : p �
   · have hq : ¬q := fun yes => hp (h.mpr yes)
     simp [hp, hq]
 
-private theorem before_correct (a b : RawQuad) (inclusive : Bool) :
+theorem before_correct (a b : RawQuad) (inclusive : Bool) :
     matching_kernel.before a b inclusive =
       .ok (if inclusive
         then decide (rankKey (decodeKey a) ≤ rankKey (decodeKey b))
@@ -125,12 +125,12 @@ private theorem before_correct (a b : RawQuad) (inclusive : Bool) :
     apply Bool.eq_iff_iff.mpr
     simp [UScalar.eq_equiv, beq_iff_eq, Fin.ext_iff, word]
 
-private theorem get_slice {α : Type} (s : Slice α) (i : Usize)
+theorem get_slice {α : Type} (s : Slice α) (i : Usize)
     (h : i.val < s.val.length) :
     Slice.index_usize s i = .ok s.val[i.val] := by
   simp [Slice.index_usize, List.getElem?_eq_getElem h]
 
-@[simp] private theorem cast_row (i : U32) :
+@[simp] theorem cast_row (i : U32) :
     (UScalar.cast .Usize i).val = i.val := by
   have h : i.val ≤ UScalar.max .Usize := by scalar_tac
   have spec := UScalar.cast_inBounds_spec .Usize i h
@@ -337,7 +337,7 @@ def decodeItem (item : Item) : Nat × PackMatching.Quad :=
 def observe (row : PackMatching.Row) : Nat × PackMatching.Quad :=
   (row.id, row.quad)
 
-private def stepObservation (query : matching_kernel.Query) (rows : List PackMatching.Row) :
+def stepObservation (query : matching_kernel.Query) (rows : List PackMatching.Row) :
     Option (Nat × PackMatching.Quad) × List PackMatching.Row :=
   match PackMatching.step (matchesRow (decodeQuery query)) rows with
   | none => (none, [])
