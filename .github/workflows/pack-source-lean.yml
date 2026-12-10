@@ -23,10 +23,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      PACK_AENEAS_DIR: ${{ runner.temp }}/pack-verifier/aeneas
-      PACK_AENEAS_LIB: ${{ runner.temp }}/pack-verifier/aeneas-lean/lib/lean
-      PACK_LEAN_BIN: ${{ runner.temp }}/pack-verifier/lean/bin
-      PACK_CAPTURE_TARGET: ${{ runner.temp }}/pack-verifier/cargo
       MATHLIB_NO_CACHE_ON_UPDATE: '1'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -35,6 +31,13 @@ jobs:
           rustup toolchain install nightly-2026-11-25 --profile minimal \
             --component rustc-dev --component rust-src --component llvm-tools
           setup="$RUNNER_TEMP/pack-verifier"
+          PACK_AENEAS_DIR="$setup/aeneas"
+          PACK_AENEAS_LIB="$setup/aeneas-lean/lib/lean"
+          PACK_LEAN_BIN="$setup/lean/bin"
+          PACK_CAPTURE_TARGET="$setup/cargo"
+          printf '%s\n' \
+            "PACK_AENEAS_DIR=$PACK_AENEAS_DIR" "PACK_AENEAS_LIB=$PACK_AENEAS_LIB" \
+            "PACK_LEAN_BIN=$PACK_LEAN_BIN" "PACK_CAPTURE_TARGET=$PACK_CAPTURE_TARGET" >> "$GITHUB_ENV"
           mkdir -p "$setup"/{aeneas,aeneas-lean,lean}
           release=https://github.com/AeneasVerif/aeneas/releases/download/nightly-2026.12.09-0a8562f
           curl -fsSL --retry 3 "$release/aeneas-linux-x86_64.tar.gz" -o "$setup/aeneas.tgz"
