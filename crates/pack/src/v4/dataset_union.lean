@@ -1,4 +1,4 @@
-import PackMatching
+import crates.pack.src.v4.matching
 
 /-! Model the SPO projection and adjacent-row deduplication in
 `PackV4::union_triples`. Physical graph and view filtering stay separate. -/

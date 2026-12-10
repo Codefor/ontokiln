@@ -1,6 +1,6 @@
 /target/
 /data/
-/verification/lean/.lake/
+/.lake/
 *.pack
 __pycache__/
 *.pyc

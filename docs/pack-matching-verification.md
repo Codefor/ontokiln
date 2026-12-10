@@ -33,12 +33,12 @@ cargo kani -p ontokiln-pack --harness symbolic_default_graph_boundary \
   -Z concrete-playback --concrete-playback print
 ```
 
-1. **改错实现。** 在 `crates/pack/src/v4.rs` 中把结束位置的二分谓词从 `<= high` 改为 `< high`。对 `S=0, P=2, O=1, G=u32::MAX`，物理默认图的四元组恰好位于上界。在 `Closure` 视图下，不应丢掉它。
+1. **改错实现。** 在 `crates/pack/src/v4/matching_bounds.rs` 中把最后一列的比较从 `graph <= high_graph` 改为 `graph < high_graph`。对 `S=0, P=2, O=1, G=u32::MAX`，物理默认图的四元组恰好位于上界。在 `Closure` 视图下，不应丢掉它。
 2. **改错规格。** 还原实现。在 `crates/pack/src/v4/matching_verification.rs` 的 `scan` 中，只把 `View::Asserted => is_asserted` 改为 `View::Asserted => true`。没有显式位的推导行不能进入 `Asserted` 视图。此负对照展示的是实现与规格不一致，并不意味着工具能自动判定业务规格是否写对。
 
 ## Anneal / Lean 4 证明
 
-[Anneal](https://github.com/google/anneal) 捕获 `matching` 实际调用的 [`select_index`](../crates/pack/src/v4/index_selection.rs) 的 Rust MIR。它直接读取生产源码，不使用一份单独的 Rust 样例。独立的 [Lean 规格](../verification/anneal/pack-index-selection/Spec.lean) 分别计算 SPO、POS、OSP 的连续绑定前缀长度并选最长者。同长优先 SPO，其次 POS，再次 OSP。[证明](../verification/anneal/pack-index-selection/Proof.lean) 对三个布尔输入的全部八种组合检查正常返回与终止，并证明 Anneal 模型里的无故障义务。
+[Anneal](https://github.com/google/anneal) 捕获 `matching` 实际调用的 [`select_index`](../crates/pack/src/v4/index_selection.rs) 的 Rust MIR。它直接读取生产源码，不使用一份单独的 Rust 样例。独立的 [Lean 规格](../crates/pack/src/v4/index_selection/Spec.lean) 分别计算 SPO、POS、OSP 的连续绑定前缀长度并选最长者。同长优先 SPO，其次 POS，再次 OSP。[证明](../crates/pack/src/v4/index_selection/Proof.lean) 对三个布尔输入的全部八种组合检查正常返回与终止，并证明 Anneal 模型里的无故障义务。
 
 这是 **Profile v1 的单函数证明**，在 x86-64 Linux 上把该源文件独立捕获。它不验证调用方传入的绑定状态、索引构造、二分区间、图或视图过滤、或最终返回的行集合。固定 Pack 上的结果等价性仍由上面的 Kani 和原生测试覆盖。Anneal `0.2.0-alpha.16` 的 Cargo 快捷入口拒绝带常规依赖的 `ontokiln-pack`，这不是对整个 `PackV4::matching` 的验证。
 
@@ -50,7 +50,7 @@ cargo +1.100.1 install --locked cargo-anneal@0.2.0-alpha.16
 cargo +1.100.1 anneal setup
 mkdir -p target/anneal
 cargo +1.100.1 anneal verify \
-  --request verification/anneal/pack-index-selection/request.json \
+  --request crates/pack/src/v4/index_selection/request.json \
   --receipt-out target/anneal/pack-index-receipt.json
 cargo +1.100.1 anneal inspect target/anneal/pack-index-receipt.json \
   --check --require-containment
@@ -63,9 +63,33 @@ cargo +1.100.1 anneal inspect target/anneal/pack-index-receipt.json \
 1. **改错 Rust。** 在 `select_index` 的 `else if object` 分支把 `2` 改为 `1`。只绑定 O 时，正确结果是 OSP，不是 POS。
 2. **改错 Lean 规格。** 还原 Rust，把 `expectedIndex` 中的 `osp ≤ pos` 改成 `pos ≤ osp`。这会在 POS 前缀严格更短时错误地偏向 POS。
 
+## 生产上界的源码证明
+
+`PackV4::matching` 上界闭包在前三列与上界相等时直接调用生产函数
+[`upper_keeps`](../crates/pack/src/v4/matching_bounds.rs)。Anneal 捕获这一个函数，
+对任意两个 `u32` 证明它正常终止且恰好在图坐标小于等于上界时返回真。
+含默认图的最后一列用 `u32::MAX` 表示，相等必须保留。
+
+[OrderSpec.lean](../crates/pack/src/v4/matching_bounds/OrderSpec.lean) 是两套检查共享的独立规格。
+源码证明使用 `graphAtMost`，Lake 中的 `rankKey_le_iff_atMost` 证明它作为字典序最后一项时
+与算法模型的数值键上界相同。尚未机器证明 Rust 的前三列比较、调用接线、二分和迭代
+与模型一致。
+
+CI 对原源码要求 `inspect --check --require-containment` 通过。另复制源码和未改动的证明到临时目录，
+只把 `graph <= high_graph` 改为 `graph < high_graph`。CI 要求该副本确实返回 `proof_failed`，
+而不是把安装失败或捕获失败误认成反例。
+
+```bash
+mkdir -p target/anneal
+cargo +1.100.1 anneal verify \
+  --request crates/pack/src/v4/matching_bounds/request.json \
+  --receipt-out target/anneal/matching_bounds.json
+cargo +1.100.1 anneal inspect target/anneal/matching_bounds.json --check --require-containment
+```
+
 ## 完整查询算法的 Lean 模型
 
-[PackMatching.lean](../verification/lean/pack-matching/PackMatching.lean) 建模 `PackV4::matching` **和**后续反复调用 `Matches::next`，不限定 Pack 大小。它包含三种索引顺序、Rust 1.95 `partition_point` 的 `base/size` 二分算法、包含式上界、图和视图过滤，以及最终返回 `None` 的迭代过程。`None` 图过滤表示匹配所有物理图，不在这里做 SPARQL 默认图的 SPO 去重。
+[matching.lean](../crates/pack/src/v4/matching.lean) 建模 `PackV4::matching` **和**后续反复调用 `Matches::next`，不限定 Pack 大小。它包含三种索引顺序、Rust 1.95 `partition_point` 的 `base/size` 二分算法、包含式上界、图和视图过滤，以及最终返回 `None` 的迭代过程。`None` 图过滤表示匹配所有物理图，不在这里做 SPARQL 默认图的 SPO 去重。
 
 Lean 在合法索引的前提下证明了以下结论。前提具体是物理行 ID 唯一，每个索引按其键排序，而且恰好包含每个物理行一次。
 
@@ -76,8 +100,7 @@ Lean 在合法索引的前提下证明了以下结论。前提具体是物理行
 用 `elan` 在固定工具链上复现，或者查看单独的 GitHub `Lean core models` 工作流。
 
 ```bash
-cd verification/lean
-lake build PackMatching
+lake build +crates.pack.src.v4.matching
 ```
 
 **边界。** 这是完整算法模型的定理，不是生产 Rust 的精化证明。模型从已解析的四元组、行 ID、显式/推导标志和索引出发。尚未机器证明实际 Rust 的切片、位图位读取和迭代器状态与该模型等价，也不证明 Pack 解码器或索引构造函数建立了上述前提。

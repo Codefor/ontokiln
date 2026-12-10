@@ -1,19 +1,25 @@
-name: Anneal Pack index selection
+name: Anneal Pack source proofs
 
 on:
   pull_request:
     paths:
       - .github/workflows/anneal-pack-index.yml
       - crates/pack/src/v4.rs
+      - crates/pack/src/v4/matching.rs
       - crates/pack/src/v4/index_selection.rs
-      - verification/anneal/pack-index-selection/**
+      - crates/pack/src/v4/index_selection/**
+      - crates/pack/src/v4/matching_bounds.rs
+      - crates/pack/src/v4/matching_bounds/**
   push:
     branches: [main]
     paths:
       - .github/workflows/anneal-pack-index.yml
       - crates/pack/src/v4.rs
+      - crates/pack/src/v4/matching.rs
       - crates/pack/src/v4/index_selection.rs
-      - verification/anneal/pack-index-selection/**
+      - crates/pack/src/v4/index_selection/**
+      - crates/pack/src/v4/matching_bounds.rs
+      - crates/pack/src/v4/matching_bounds/**
 
 permissions:
   contents: read
@@ -33,16 +39,40 @@ jobs:
             sudo apt-get install -y bubblewrap
           fi
           cargo +1.100.1 anneal setup
-      - name: Verify select_index and inspect the receipt
+      - name: Verify both production predicates and inspect the receipts
         run: |
           mkdir -p target/anneal
+          for unit in index_selection matching_bounds; do
+            receipt="target/anneal/$unit.json"
+            cargo +1.100.1 anneal verify \
+              --request "crates/pack/src/v4/$unit/request.json" \
+              --receipt-out "$receipt"
+            cargo +1.100.1 anneal inspect "$receipt" --check --require-containment
+          done
+      - name: Reject a Rust-only exclusive upper-bound mutant
+        run: |
+          mutant=$(mktemp -d)
+          trap 'rm -rf -- "$mutant"' EXIT
+          cp crates/pack/src/v4/matching_bounds.rs "$mutant/"
+          cp -R crates/pack/src/v4/matching_bounds "$mutant/"
+          python3 - "$mutant/matching_bounds.rs" <<'PY'
+          from pathlib import Path
+          import sys
+
+          path = Path(sys.argv[1])
+          original = path.read_text()
+          assert original.count("graph <= high_graph") == 1
+          path.write_text(original.replace("graph <= high_graph", "graph < high_graph"))
+          PY
+          status=0
           cargo +1.100.1 anneal verify \
-            --request verification/anneal/pack-index-selection/request.json \
-            --receipt-out target/anneal/pack-index-receipt.json
-          cargo +1.100.1 anneal inspect target/anneal/pack-index-receipt.json \
-            --check --require-containment
+            --request "$mutant/matching_bounds/request.json" \
+            --receipt-out target/anneal/exclusive-upper-negative.json || status=$?
+          test "$status" -eq 1
+          jq -e '.status == "proof_failed" and .phase == "audit" and (.taint_reasons == [])' \
+            target/anneal/exclusive-upper-negative.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: anneal-pack-index-receipt
-          path: target/anneal/pack-index-receipt.json
+          name: anneal-pack-source-receipts
+          path: target/anneal/*.json

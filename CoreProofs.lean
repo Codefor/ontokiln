@@ -1,8 +1,12 @@
-import PackMatching
-import Materialization
-import DatasetUnion
+import crates.pack.src.v4.matching
+import crates.compiler.src.v4_materialize
+import crates.pack.src.v4.dataset_union
 
 /-! Fail CI if a public core theorem picks up additional axioms. -/
+
+/-- info: 'PackMatching.rankKey_le_iff_atMost' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms PackMatching.rankKey_le_iff_atMost
 
 /-- info: 'PackMatching.matchingAll_perm_fullScan' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in

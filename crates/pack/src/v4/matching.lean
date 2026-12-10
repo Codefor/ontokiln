@@ -1,4 +1,5 @@
 import Std
+import crates.pack.src.v4.matching_bounds.OrderSpec
 
 /-!
 An algorithm-level model of `PackV4::matching` and `Matches::next`.
@@ -147,7 +148,7 @@ def key (order : Order) (row : Row) : Key :=
 
 /-- Encode the four fixed-width unsigned digits as a natural number. -/
 def rankKey (k : Key) : Nat :=
-  ((k.a.val * 4294967296 + k.b.val) * 4294967296 + k.c.val) * 4294967296 + k.g.val
+  PackKeyOrder.rank k.a.val k.b.val k.c.val k.g.val
 
 def lexLess (a b : Key) : Prop :=
   a.a.val < b.a.val ∨ a.a.val = b.a.val ∧ (
@@ -161,7 +162,22 @@ theorem rankKey_lt_iff_lexLess (a b : Key) : rankKey a < rankKey b ↔ lexLess a
   have hbB := b.b.isLt
   have hbC := b.c.isLt
   have hbG := b.g.isLt
-  simp only [rankKey, lexLess, Nat.add_mul]
+  simp only [rankKey, PackKeyOrder.rank, lexLess, Nat.add_mul]
+  omega
+
+/-- The model's numeric sort key and the shared lexicographic upper bound agree. -/
+theorem rankKey_le_iff_atMost (k h : Key) :
+    rankKey k ≤ rankKey h ↔
+      PackKeyOrder.atMost k.a.val k.b.val k.c.val k.g.val
+        h.a.val h.b.val h.c.val h.g.val = true := by
+  have kb := k.b.isLt
+  have kc := k.c.isLt
+  have kg := k.g.isLt
+  have hb := h.b.isLt
+  have hc := h.c.isLt
+  have hg := h.g.isLt
+  simp only [rankKey, PackKeyOrder.rank, PackKeyOrder.atMost, PackKeyOrder.graphAtMost,
+    Nat.add_mul, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
   omega
 
 def rowRank (order : Order) (row : Row) : Nat := rankKey (key order row)
@@ -220,7 +236,7 @@ private theorem low_le_high_field (o : Option Word) :
 private theorem rankKey_mono {a b : Key}
     (ha : a.a.val ≤ b.a.val) (hb : a.b.val ≤ b.b.val)
     (hc : a.c.val ≤ b.c.val) (hg : a.g.val ≤ b.g.val) : rankKey a ≤ rankKey b := by
-  simp only [rankKey, Nat.add_mul]
+  simp only [rankKey, PackKeyOrder.rank, Nat.add_mul]
   omega
 
 private theorem low_le_high (order : Order) (q : Query) :
