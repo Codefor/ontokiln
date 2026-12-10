@@ -42,7 +42,7 @@ OntoKiln 是可嵌入的 **Rust 全内存 RDF 编译与推理内核**。当前�
 - 纯性能优化或重构保持原有语义规格不变。重跑受影响的证明、Rust 回归和性能基准，不能为迁就新实现而放宽规格。CLI、日志、接入层和探索性原型不要求先写 Lean，用适当测试验证即可。
 - [Lean 核心验证](docs/core-verification.md) 的模型、生产源码证明和对照测试是不同证据。PR 要交代证明对象、输入前提、未验证的实现或依赖。模型通过不等于生产 Rust 通过。已经绑定 Rust 源码的证明随对应源文件变更重跑。不要用 `sorry`、`admit` 或新增未说明的公理当作证明完成。
 - 手写 Lean 规格和证明放在所属 Rust 模块旁。小模块用同名 `.lean`，一组 Anneal 文件用同名子目录，根目录集中维护 Lake 入口。捕获的 MIR 和生成的 Lean 不作为第二份实现提交。
-- `OntoKiln production Lean proofs` 在核心源码变更时重新提取 Rust，检查索引验收、匹配、默认图并集、Pack 词典拼写、规则建桶、查桶、候选迭代、原子绑定与回滚、终端过滤、词项重映射、Pack 正文长度、Dataset 路由以及 SHACL 预算。新增核心源码证明要在模块旁标注关联入口、前提和依赖边界，并加入 CI。逐项以核心验证表和 [固定覆盖口径](docs/core-coverage.md) 为准，不得把字节编解码、规则级联接或上层求值算作已验证。
+- `OntoKiln production Lean proofs` 在核心源码变更时重新提取 Rust，检查索引验收、匹配、默认图并集、Pack 词典拼写、规则建桶、查桶、候选迭代、原子绑定与回滚、终端过滤、推导头、递归联接、词项重映射、Pack 正文长度、Dataset 路由以及 SHACL 预算。新增核心源码证明要在模块旁标注关联入口、前提和依赖边界，并加入 CI。逐项以核心验证表和 [固定覆盖口径](docs/core-coverage.md) 为准，不得把字节编解码、外层物化轮次或上层求值算作已验证。
 - 所有 PR 和 `main` 推送由 `Lean core models` 检查核心模型。`Anneal Pack source proofs` 单独验证生产索引选择与上界图坐标比较。这些检查都不替代原有 Rust 与 RDF/SPARQL/SHACL 基线。
 
 ## 功能与性能门禁

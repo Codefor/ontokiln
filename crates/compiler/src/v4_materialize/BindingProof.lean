@@ -186,7 +186,7 @@ private theorem coordinates_cons (atom : Atom) (quad : Quad) (i : Usize)
   rw [List.drop_eq_getElem_cons inZip]
   simp [coordinates]
 
-private def AtomPost (before after : Slots) (coords : List (Cell Usize U32 × U32))
+def AtomPost (before after : Slots) (coords : List (Cell Usize U32 × U32))
     (accepted : Bool) : Prop :=
   (accepted = true ↔ Unifiable (envOf before) coords) ∧
   (accepted = true → Exact (envOf before) (envOf after) coords)
@@ -462,16 +462,14 @@ private theorem bind_loop_frame (atom : Atom) (quad : Quad) (env : Slots)
 termination_by 4 - i.val
 decreasing_by scalar_decr_tac
 
-/-- Undoing the actual trail restores the original variable environment
-after either outcome. The evaluator can try another candidate independently. -/
-theorem bind_then_undo_correct (atom : Atom) (quad : Quad) (env : Slots) (valid : Valid atom env) :
-    (do
-      let ((_, trace), after) ← binding.bind_atom atom quad env
-      binding.undo trace after) ⦃ restored =>
-        restored.val.length = env.val.length ∧ envOf restored = envOf env ⦄ := by
+/-- The trail is valid, preserves slot count, and masks exactly the writes
+    made by the current call, including those made before a conflict. -/
+theorem bind_frame (atom : Atom) (quad : Quad) (env : Slots) (valid : Valid atom env) :
+    binding.bind_atom atom quad env ⦃ r =>
+      TrailValid r.1.2 r.2 ∧ r.2.val.length = env.val.length ∧
+        mask r.2 r.1.2.val = envOf env ⦄ := by
   unfold binding.bind_atom
   dsimp only
-  rw [Aeneas.Std.bind_assoc]
   let start : Trail := Aeneas.Std.Array.repeat 4#usize none
   have noneListed (j : Usize) : some j ∉ start.val := by simp [start, Aeneas.Std.Array.repeat]
   have safe : TrailValid start env := fun j h => (noneListed j h).elim
@@ -481,13 +479,38 @@ theorem bind_then_undo_correct (atom : Atom) (quad : Quad) (env : Slots) (valid 
     rcases casesJ with rfl | rfl | rfl | rfl <;> rfl
   apply Aeneas.Std.WP.spec_bind (bind_loop_frame atom quad env start 0#usize valid safe fresh)
   rintro ⟨accepted, trace, after⟩ ⟨safe, len, hm⟩
-  change Aeneas.Std.bind (Result.ok ((accepted, trace), after)) _ ⦃ _ ⦄
-  rw [Aeneas.Std.bind_ok]
-  apply Aeneas.Std.WP.spec_mono (undo_correct trace after safe)
-  rintro restored ⟨hLen, eq⟩
-  refine ⟨hLen.trans len, eq.trans (hm.trans ?_)⟩
+  change (Result.ok ((accepted, trace), after)) ⦃ _ ⦄
+  rw [Aeneas.Std.WP.spec_ok]
+  refine ⟨safe, len, hm.trans ?_⟩
   funext j
   simp [mask, noneListed]
+
+/-- Undoing the actual trail restores the original variable environment
+after either outcome. The evaluator can try another candidate independently. -/
+theorem bind_then_undo_correct (atom : Atom) (quad : Quad) (env : Slots) (valid : Valid atom env) :
+    (do
+      let ((_, trace), after) ← binding.bind_atom atom quad env
+      binding.undo trace after) ⦃ restored =>
+        restored.val.length = env.val.length ∧ envOf restored = envOf env ⦄ := by
+  apply Aeneas.Std.WP.spec_bind (bind_frame atom quad env valid)
+  rintro ⟨⟨_, trace⟩, after⟩ ⟨safe, len, hm⟩
+  apply Aeneas.Std.WP.spec_mono (undo_correct trace after safe)
+  rintro restored ⟨hLen, eq⟩
+  exact ⟨hLen.trans len, eq.trans hm⟩
+
+theorem slots_eq {a b : Slots} (size : a.val.length = b.val.length)
+    (bindings : envOf a = envOf b) : a = b := by
+  apply (Slice.eq_iff _ _).mpr
+  apply List.ext_getElem size
+  intro i ha hb
+  have room : i < Usize.max := by have := Slice.length_ineq a; omega
+  have below : i < 2^UScalarTy.Usize.numBits := by
+    rw [Usize.max_def, Usize.numBits_def] at room
+    omega
+  let j : Usize := Usize.ofNatCore i below
+  have ji : j.val = i := Usize.ofNatCore_val_eq below
+  simpa only [envOf, ji, List.getElem?_eq_getElem ha, List.getElem?_eq_getElem hb,
+    Option.join_some] using congrFun bindings j
 
 /-- info: 'RuleBinding.Source.bind_atom_correct' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in

@@ -14,7 +14,7 @@ pub(super) enum Decision {
 }
 
 #[inline]
-fn kind_at(kinds: &[u8], term: u32) -> u8 {
+pub(super) fn kind_at(kinds: &[u8], term: u32) -> u8 {
     let id = term as usize;
     if id < kinds.len() { kinds[id] } else { b'D' }
 }

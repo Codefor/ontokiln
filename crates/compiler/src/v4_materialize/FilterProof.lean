@@ -33,7 +33,7 @@ inductive Outcome (env : Slots) (kinds : Slice U8) :
   | pass {f : Entry} {tail} {out} (good : Satisfied env kinds f) (rest : Outcome env kinds tail out) :
       Outcome env kinds (f :: tail) out
 
-private theorem read_kind (kinds : Slice U8) (term : U32) :
+theorem read_kind (kinds : Slice U8) (term : U32) :
     filters.kind_at kinds term ⦃ actual => actual = tagOf kinds term ⦄ := by
   unfold filters.kind_at
   apply Aeneas.Std.WP.spec_bind (UScalar.cast_inBounds_spec .Usize term (by scalar_tac))
@@ -131,6 +131,38 @@ theorem accepts_exactly (env : Slots) (kinds : Slice U8) {entries : List Entry} 
   | pass good _ ih =>
     rw [ih]
     simp [good]
+
+theorem outcome_unique {env : Slots} {kinds : Slice U8} {checks : List Entry}
+    {a b : filters.Decision} (x : Outcome env kinds checks a) (y : Outcome env kinds checks b) :
+    a = b := by
+  induction x generalizing b with
+  | done => cases y; rfl
+  | unbound absent =>
+    cases y with
+    | unbound => rfl
+    | reject present _ => rw [absent] at present; cases present
+    | pass sat _ => obtain ⟨_, present, _⟩ := sat; rw [absent] at present; cases present
+  | reject present wrong =>
+    cases y with
+    | unbound absent => rw [absent] at present; cases present
+    | reject => rfl
+    | pass sat _ =>
+      obtain ⟨other, found, ok⟩ := sat
+      have := Option.some.inj (found.symm.trans present)
+      subst other
+      exact (wrong ok).elim
+  | pass sat _ ih =>
+    cases y with
+    | unbound absent =>
+      obtain ⟨_, present, _⟩ := sat
+      rw [absent] at present
+      cases present
+    | reject found wrong =>
+      obtain ⟨other, present, ok⟩ := sat
+      have := Option.some.inj (present.symm.trans found)
+      subst other
+      exact (wrong ok).elim
+    | pass _ rest => exact ih rest
 
 /-- info: 'MaterializationFilters.evaluates_first_failure' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in

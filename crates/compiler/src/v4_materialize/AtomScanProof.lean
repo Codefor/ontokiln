@@ -70,7 +70,7 @@ def Adequate (rows : Slice Quad) (bucket : Option (Slice Usize)) (atom : Atom) (
   ∀ q ∈ rows.val, Unifiable (envOf env) (coordinates atom q) →
     q ∈ RuleCandidates.selected rows bucket
 
-private theorem selected_subset (rows : Slice Quad) (bucket : Option (Slice Usize))
+theorem selected_subset (rows : Slice Quad) (bucket : Option (Slice Usize))
     (valid : RuleCandidates.Valid rows bucket) :
     RuleCandidates.selected rows bucket ⊆ rows.val := by
   cases bucket with
@@ -108,7 +108,7 @@ private theorem coord_at (atom : Atom) (q : Quad) (i : Fin 4) :
   refine ⟨i.val, List.getElem?_zip_eq_some.mpr ?_⟩
   simp [atCell, MaterializationBucket.field]
 
-private theorem unifiable_follows (pat : Pattern) (atom : Atom) (q : Quad) (env : Slots)
+theorem unifiable_follows (pat : Pattern) (atom : Atom) (q : Quad) (env : Slots)
     (resolved : ∀ i : Fin 4, atBinding pat i.val = valueOf env (atCell atom i.val))
     (valid : Unifiable (envOf env) (coordinates atom q)) : RuleRelation.Follows pat q := by
   obtain ⟨result, keeps, covers⟩ := valid

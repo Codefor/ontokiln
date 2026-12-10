@@ -9,6 +9,21 @@ cases = {
         "Check::Resource => tag == b'I' || tag == b'B',",
         "Check::Resource => tag == b'I' || tag == b'L',",
     ),
+    "rule-head": (
+        "crates/compiler/src/v4_materialize/head.rs",
+        "filters::kind_at(kinds, p) != b'I'",
+        "filters::kind_at(kinds, p) != b'B'",
+    ),
+    "rule-pivot": (
+        "crates/compiler/src/v4_materialize/join.rs",
+        "if index == pivot { delta } else { all }",
+        "if index != pivot { delta } else { all }",
+    ),
+    "rule-join-rollback": (
+        "crates/compiler/src/v4_materialize/join.rs",
+        "undo(trail, env);",
+        "undo([None, trail[1], trail[2], trail[3]], env);",
+    ),
     "bucket-insert": (
         "crates/compiler/src/v4_materialize/relation.rs",
         "self.by_s.append(keys.subject, row);",
@@ -71,13 +86,18 @@ cases = {
     ),
 }
 
+rule_cases = {
+    "binding", "bucket-insert", "bucket-key", "bucket-read", "candidate", "rollback",
+    "rule-filter", "rule-head", "rule-pivot", "rule-join-rollback",
+}
+
 for kind, (filename, before, after) in cases.items():
     path = Path(filename)
     original = path.read_text()
     assert original.count(before) == 1
     check, envvar = (
         (["crates/compiler/src/v4_materialize/check.sh"], "RULE_PROOF_OUT")
-        if kind in {"binding", "bucket-insert", "bucket-key", "bucket-read", "candidate", "rollback", "rule-filter"}
+        if kind in rule_cases
         else (["scripts/check-lean-source.sh", "wire" if kind == "section-end" else kind], "CORE_PROOF_OUT")
     )
     print(f"Require rejection of {kind} mutation", flush=True)

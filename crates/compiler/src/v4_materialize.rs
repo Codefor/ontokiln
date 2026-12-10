@@ -39,7 +39,7 @@ pub struct Materialization {
 
 #[path = "v4_materialize/binding.rs"]
 mod binding;
-use binding::{Cell, atom_pattern, bind_atom, resolve, undo};
+use binding::Cell;
 #[path = "v4_materialize/bucket_key.rs"]
 mod bucket_key;
 #[path = "v4_materialize/candidates.rs"]
@@ -51,6 +51,10 @@ use relation::Relation;
 #[path = "v4_materialize/filters.rs"]
 mod filters;
 use filters::Check;
+#[path = "v4_materialize/head.rs"]
+mod head;
+#[path = "v4_materialize/join.rs"]
+mod join;
 
 struct Program {
     head: [Cell; 4],
@@ -219,44 +223,24 @@ fn evaluate(
     context: &Evaluation<'_>,
     output: &mut HashSet<Quad>,
 ) -> Result<()> {
-    if index == rule.body.len() {
-        match filters::evaluate(&rule.filters, env, context.kind) {
-            filters::Decision::Accept => {}
-            filters::Decision::Reject => return Ok(()),
-            filters::Decision::Unbound => bail!("unbound term-kind filter"),
-        }
-        let result: Quad = rule
-            .head
-            .map(|cell| resolve(cell, env).expect("safe head variables were bound by the body"));
-        ensure!(
-            result[1] != DEFAULT_GRAPH && result[2] != DEFAULT_GRAPH && result[3] != DEFAULT_GRAPH,
-            "RULE_INVALID: DEFAULT only in graph position"
-        );
-        let term_kind = |id: u32| context.kind.get(id as usize).copied().unwrap_or(b'D');
-        ensure!(
-            term_kind(result[1]) != b'L'
-                && term_kind(result[2]) == b'I'
-                && (result[0] == DEFAULT_GRAPH || term_kind(result[0]) != b'L'),
-            "RULE_INVALID: derived quad has invalid RDF term kinds"
-        );
-        output.insert(result);
-        return Ok(());
+    match join::evaluate(
+        &rule.head,
+        &rule.body,
+        &rule.filters,
+        index,
+        pivot,
+        env,
+        context.all,
+        context.delta,
+        context.kind,
+        output,
+    ) {
+        join::Status::Done => Ok(()),
+        join::Status::UnboundFilter => bail!("unbound term-kind filter"),
+        join::Status::UnboundHead => bail!("unbound rule head"),
+        join::Status::DefaultInTerm => bail!("RULE_INVALID: DEFAULT only in graph position"),
+        join::Status::InvalidKind => bail!("RULE_INVALID: derived quad has invalid RDF term kinds"),
     }
-    let atom = &rule.body[index];
-    let bound = atom_pattern(atom, env);
-    let relation = if index == pivot {
-        context.delta
-    } else {
-        context.all
-    };
-    for &quad in relation.candidates(bound) {
-        let (compatible, trail) = bind_atom(atom, quad, env);
-        if compatible {
-            evaluate(rule, index + 1, pivot, env, context, output)?;
-        }
-        undo(trail, env);
-    }
-    Ok(())
 }
 
 fn build(id: &str, head: &[&str], body: &[&[&str]], filters: &[(&str, &str)]) -> Rule {
