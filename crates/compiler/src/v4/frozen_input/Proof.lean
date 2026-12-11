@@ -9,6 +9,7 @@ open scoped Aeneas
 namespace FrozenInput.Source
 
 set_option linter.unusedSimpArgs false
+set_option maxHeartbeats 800000
 
 open ontokiln_compiler.v4 ontokiln_compiler.v4.frozen_input
 
@@ -100,7 +101,7 @@ theorem verify_correct
           simp [retry_allowed, finish, answerOf, decode, externalBase, syntaxOf, ← hFirst, attemptOf, close]
         | Turtle | TriG =>
           simp only [syntaxOf] at hFirst
-          simp only [retry_allowed, ite_true]
+          simp only [retry_allowed, Aeneas.Std.bind_ok, ite_true]
           apply Aeneas.Std.WP.spec_bind (law.localBase ctx)
           intro localResult hBase
           cases localResult with
