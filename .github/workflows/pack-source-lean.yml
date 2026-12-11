@@ -79,15 +79,16 @@ jobs:
           lake exe cache get "${roots[@]}" Mathlib.Data.List.Perm.Subperm
       - name: Prove production index validation, matching, assertion bitmap and provenance
         run: crates/pack/src/v4/matching_kernel/check.sh
-      - name: Prove production rule slots, joins, frontiers and least closure
+      - name: Prove production Rule IR atoms, slots, joins and least closure
         run: crates/compiler/src/v4_materialize/check.sh
-      - name: Prove compiler remapping, Pack dictionary and wire layout, Dataset routing, and SHACL budget
+      - name: Prove compiler, Pack wire and Manifest binding, Dataset routing, and SHACL budget
         run: |
           scripts/check-lean-source.sh compiler
           scripts/check-lean-source.sh blank-scope
           scripts/check-lean-source.sh dictionary
           scripts/check-lean-source.sh wire
           scripts/check-lean-source.sh dataset
+          scripts/check-lean-source.sh manifest
           scripts/check-lean-source.sh shacl
       - name: Reject Rust-only index, wrapper, search and graph iterator mutants
         run: |
@@ -148,7 +149,9 @@ jobs:
             target/source-dictionary/DictionaryRust.llbc
             target/source-dictionary/DictionaryRust.lean
             target/source-wire/PackWireRust.llbc
+            target/source-manifest/ManifestRust.llbc
             target/source-wire/PackWireRust.lean
+            target/source-manifest/ManifestRust.lean
             target/source-dataset/DatasetRust.llbc
             target/source-dataset/DatasetRust.lean
             target/source-shacl/ShaclRust.llbc

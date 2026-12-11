@@ -243,6 +243,29 @@ fn malformed_or_incompatible_public_fields_are_rejected() {
 }
 
 #[test]
+fn valid_inventory_cannot_be_combined_with_metadata_from_another_pack() {
+    let root = tempdir().unwrap();
+    let first = root.path().join("first.pack");
+    let second = root.path().join("second.pack");
+    fs::write(&first, frozen_bytes()).unwrap();
+    let mut metadata = fixture()["metadata"].clone();
+    metadata["documents"][0]["base_iri"] = Value::Null;
+    let second_descriptor = write_raw_metadata(&second, &metadata);
+    let first_descriptor = manifest();
+    artifact::load_pack(&first, &first_descriptor).unwrap();
+    artifact::load_pack(&second, &second_descriptor).unwrap();
+
+    let mut mixed = first_descriptor;
+    mixed["pack"] = second_descriptor["pack"].clone();
+    artifact::validate_manifest(&mixed).unwrap();
+    let err = artifact::load_pack(&second, &mixed).err().unwrap();
+    assert_eq!(
+        err.to_string(),
+        "PACK_MANIFEST_MISMATCH|Pack metadata differ"
+    );
+}
+
+#[test]
 fn digest_length_metadata_and_checksums_are_verified_before_loading() {
     let root = tempdir().unwrap();
     let path = root.path().join("fixture.pack");

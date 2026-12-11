@@ -3,7 +3,7 @@
 # Exit 41 denotes a rejected proof after successful generation and elaboration.
 set -euo pipefail
 
-kind=${1:?Use compiler, blank-scope, dictionary, wire, dataset, or shacl}
+kind=${1:?Use compiler, blank-scope, dictionary, wire, dataset, manifest, or shacl}
 symbols=()
 case "$kind" in
   compiler)
@@ -42,6 +42,14 @@ case "$kind" in
     module=DatasetRust
     model=crates/reasoner/src/v4/dataset_route
     proof=crates/reasoner/src/v4/DatasetRouteProof
+    ;;
+  manifest)
+    pkg=ontokiln
+    symbol=ontokiln::artifact::binding::observe
+    symbols+=(--start-from ontokiln::artifact::binding::bind)
+    module=ManifestRust
+    model=src/artifact/binding
+    proof=src/artifact/BindingProof
     ;;
   shacl)
     pkg=ontokiln

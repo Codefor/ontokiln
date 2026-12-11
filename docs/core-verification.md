@@ -17,7 +17,9 @@ OntoKiln 先用独立规格说明结果应是什么，再验证查询与物化�
 | [推导头构造](../crates/compiler/src/v4_materialize/HeadProof.lean) | 过滤成功后才用绑定环境逐列生成推导头。区分未绑定、默认图放错位置、RDF 位置类型无效；合法时输出恰好这四个坐标 | 与当前 Rust 词项标签表的判定一致。不证明词项 ID 或标签表如何构造 |
 | [生产多原子联接](../crates/compiler/src/v4_materialize/JoinProof.lean) | 只在 pivot 原子用本轮新增关系。成功时输出等于初始输出并上穷举联接的所有合法推导，并且没有可达的无效叶子。失败时有对应错误的绑定见证，已插入结果仍来自合法推导；两种返回均恢复环境 | 假设所有变量槽位合法、索引维护不变量成立、容器符合查桶和集合插入合同。不承诺多个错误的报告顺序，不覆盖外层增量轮次 |
 | [生产规则 pivot 循环](../crates/compiler/src/v4_materialize/PivotProof.lean) | 对一条规则遍历所有原子位置，输出恰好覆盖至少有一个原子取自 delta 的合法推导。即使多个 pivot 得到同一个头，也用集合语义处理 | 假设 delta 是全关系的子集。不证明外层如何选 delta、去除已知事实及何时停止 |
-| [编码规则验收](../crates/compiler/src/v4_materialize/RuleContractProof.lean) · [变量槽分配](../crates/compiler/src/v4_materialize/SlotPlanProof.lean) | 源码验证变量名的 ASCII 语法、按照首次出现分配槽位、规则体行数与所有变量绑定。实际物化入口先验收，只有满足范围和绑定要求的编码规则才交给闭包循环 | 字符串相等提供显式契约。不覆盖完整 Rule IR 校验、RDF 标准化、词项字典或 Rule IR 到四元组数组的完整精化 |
+| [编码规则验收](../crates/compiler/src/v4_materialize/RuleContractProof.lean) · [变量槽分配](../crates/compiler/src/v4_materialize/SlotPlanProof.lean) | 源码验证变量名的 ASCII 语法、按照首次出现分配槽位、规则体行数与所有变量绑定。实际物化入口先验收，只有满足范围和绑定要求的编码规则才交给闭包循环 | 字符串相等提供显式契约。不覆盖完整 Rule IR 校验、RDF codec 或词项字典构造 |
+| [Rule IR Atom 源码](../crates/compiler/src/v4_materialize/RuleIRProof.lean) | 三元组左补物理默认图，四元组保留 GSPO 原序。证明 DEFAULT 与 RDF 常量的列位准入，并证明实际编码逐列用首个变量槽、给定词典 ID 或默认图哨兵。缺值时整条 Atom 不产出 | 文本分类与 RDF codec 的接线、HashMap 内部、外层规则遍历及规则 ID 唯一性仍需证明 |
+| [Manifest 字节绑定](../src/artifact/BindingProof.lean) | 生成描述和验收读取同一数据快照；载入的 Pack、描述长度、摘要与原始 JSON 元数据必须来自同一字节切片 | SHA-256 算法、Pack 格式解码及原生相等适配器是边界。不验证生产者声明、签名或防碰撞；Schema 准入和原子保存另列 |
 | [生产最小闭包](../crates/compiler/src/v4_materialize/SaturationProof.lean) | 真实 Rust 从编码四元组装载初始事实、遍历全部规则、剔除已知事实并更新 delta。只要继续，每轮至少新增一条不同事实。成功时结果是规则最小闭包；错误必须对应一个从种子可达的非法推导。满足合法推导前提时证明必定成功 | 输入为编码事实和带合法槽位的规则，有限闭合域能用机器整数表示。标准容器通过显式契约接入；不验证堆分配、RDF 编解码、规则编译或最终 Pack 写入 |
 | [规则候选迭代与单原子扫描](../crates/compiler/src/v4_materialize/AtomScanProof.lean) | 真实候选游标按顺序读完返回的桶，保留重数。与真实原子绑定组合后，若桶包含所有可匹配行，则单原子结果和扫描整个关系一致 | 桶内 ID 必须有效。哈希索引建桶与选桶正确性仍是前提，该单原子定理不含多原子调用 |
 | [跨文档空白节点命名](../crates/compiler/src/v4/blank_scope/Proof.lean) | 实际 Rust 把文档位置加到基准序号，再按既有 `f<document>n<ordinal>` 格式构造 ASCII 标签。从标签可唯一恢复文档号和节点号，同一批和不重叠的增量批之间不会串名 | 文件枚举及 RDF parser 保留各文档的局部作用域，标准 UTF-8 和 RDF 标签构造器保留 ASCII 字节，不证明 parser 或集合内部 |
@@ -76,4 +78,4 @@ OntoKiln 先用独立规格说明结果应是什么，再验证查询与物化�
 lake build
 ```
 
-`Lean core models` 在所有 PR 和 `main` 推送上运行，编译时把警告当错误，并审计核心定理没有引入 Lean 标准基础之外的公理。`Anneal Pack source proofs` 在相关源码和规格变更时重跑，单独产出两份源码凭据，并验证只改坏 Rust 上界谓词时证明失败。`OntoKiln production Lean proofs` 从实际 Rust 重新提取，验证表中的源码精化定理。CI 要求故意改坏索引、匹配、并集、断言位图、来源表、规则槽分配与验收、空白节点文档命名、规则候选游标、绑定、回滚、建桶、查桶、终端过滤、推导头类型、递归联接的 delta 选择与回滚、pivot 循环、种子去重、事实差集、规则调度、delta 推进、词项重映射、正文长度、查询路由或 SHACL 限制时在 Lean 阶段失败。不要把其中一个检查的绿灯解读成另一个范围的证明。
+`Lean core models` 在所有 PR 和 `main` 推送上运行，编译时把警告当错误，并审计核心定理没有引入 Lean 标准基础之外的公理。`Anneal Pack source proofs` 在相关源码和规格变更时重跑，单独产出两份源码凭据，并验证只改坏 Rust 上界谓词时证明失败。`OntoKiln production Lean proofs` 从实际 Rust 重新提取，验证表中的源码精化定理。CI 要求故意改坏索引、匹配、并集、断言位图、来源表、规则槽分配与验收、空白节点文档命名、规则候选游标、绑定、回滚、建桶、查桶、终端过滤、规则 Atom 列位/编码、Manifest 摘要/元数据匹配、推导头类型、递归联接的 delta 选择与回滚、pivot 循环、种子去重、事实差集、规则调度、delta 推进、词项重映射、正文长度、查询路由或 SHACL 限制时在 Lean 阶段失败。不要把其中一个检查的绿灯解读成另一个范围的证明。

@@ -58,6 +58,8 @@ mod head;
 mod join;
 #[path = "v4_materialize/rule_contract.rs"]
 mod rule_contract;
+#[path = "v4_materialize/rule_ir.rs"]
+mod rule_ir;
 #[path = "v4_materialize/saturation.rs"]
 mod saturation;
 #[path = "v4_materialize/slot_plan.rs"]
@@ -74,36 +76,38 @@ fn var(s: &str) -> bool {
     rule_contract::variable_name(s.as_bytes())
 }
 fn atom(values: &[String]) -> Result<[String; 4]> {
+    use rule_ir::Place::{Graph, Object, Predicate, Subject};
+    let mut inputs = [""; 4];
     ensure!(
-        values.len() == 3 || values.len() == 4,
+        values.len() <= inputs.len(),
         "RULE_INVALID: atoms need 3 or 4 terms"
     );
-    let cells: Vec<_> = if values.len() == 3 {
-        std::iter::once("DEFAULT".to_owned())
-            .chain(values.iter().cloned())
-            .collect()
-    } else {
-        values.to_vec()
-    };
+    for (target, value) in inputs.iter_mut().zip(values) {
+        *target = value;
+    }
+    let cells = rule_ir::frame(&inputs[..values.len()], "DEFAULT")
+        .context("RULE_INVALID: atoms need 3 or 4 terms")?;
     let mut canonical = Vec::with_capacity(4);
-    for (column, value) in cells.iter().enumerate() {
+    for (column, value) in [Graph, Subject, Predicate, Object].into_iter().zip(cells) {
         if value == "DEFAULT" {
-            ensure!(column == 0, "RULE_INVALID: DEFAULT only in graph position");
-            canonical.push(value.clone());
+            ensure!(
+                rule_ir::allows_default(column),
+                "RULE_INVALID: DEFAULT only in graph position"
+            );
+            canonical.push(value.to_owned());
         } else if var(value) {
-            canonical.push(value.clone());
+            canonical.push(value.to_owned());
         } else {
             ensure!(!value.starts_with('?'), "RULE_INVALID: invalid variable");
             let parsed = value
                 .parse::<Term>()
                 .context("RULE_INVALID: invalid RDF term")?;
             ensure!(
-                !(column == 0 || column == 1) || !matches!(parsed, Term::Literal(_)),
-                "RULE_INVALID: subject/graph cannot be a literal"
-            );
-            ensure!(
-                column != 2 || matches!(parsed, Term::NamedNode(_)),
-                "RULE_INVALID: predicate must be an IRI"
+                rule_ir::allows_constant(column, term_kind(&parsed)),
+                match column {
+                    Predicate => "RULE_INVALID: predicate must be an IRI",
+                    _ => "RULE_INVALID: subject/graph cannot be a literal",
+                }
             );
             canonical.push(parsed.to_string());
         }
@@ -165,27 +169,31 @@ fn compile_rules(rules: &[Rule], terms: &HashMap<&str, u32>) -> Result<Vec<Progr
             .collect();
         let vars = slot_plan::allocate::<_, slot_plan::Text>(&names);
         let encode = |cells: &[String]| -> Result<[Cell; 4]> {
-            cells
-                .iter()
-                .map(|value| {
-                    if var(value) {
-                        Ok(Cell::Var(
-                            slot_plan::find::<_, slot_plan::Text>(&vars, value.as_str())
-                                .context("UNSAFE_RULE: unbound variable")?,
-                        ))
-                    } else if value == "DEFAULT" {
-                        Ok(Cell::Fixed(DEFAULT_GRAPH))
-                    } else {
-                        Ok(Cell::Fixed(
-                            *terms
-                                .get(value.as_str())
-                                .context("missing normalized rule term")?,
-                        ))
-                    }
-                })
-                .collect::<Result<Vec<_>>>()?
+            let atom: &[String; 4] = cells
                 .try_into()
-                .map_err(|_| anyhow::anyhow!("invalid atom"))
+                .map_err(|_| anyhow::anyhow!("invalid atom"))?;
+            let token = |value| {
+                if var(value) {
+                    rule_ir::Token::Variable(value)
+                } else if value == "DEFAULT" {
+                    rule_ir::Token::Default
+                } else {
+                    rule_ir::Token::Constant(value)
+                }
+            };
+            let [g, s, p, o] = atom;
+            rule_ir::encode_atom::<_, slot_plan::Text, _>(
+                terms,
+                &vars,
+                &[
+                    token(g.as_str()),
+                    token(s.as_str()),
+                    token(p.as_str()),
+                    token(o.as_str()),
+                ],
+                DEFAULT_GRAPH,
+            )
+            .context("missing normalized rule term or variable")
         };
         let filters = rule
             .filters
@@ -1051,6 +1059,55 @@ mod tests {
         assert_eq!(stats.inferred_facts, 0);
         assert_eq!(pack.quad_count(), 2);
     }
+    #[test]
+    fn rule_ir_compiles_default_graph_and_explicit_gspo_without_permuting_terms() {
+        let rule = build(
+            "transport",
+            &["?o", "<urn:q>", "?s"],
+            &[&["<urn:g>", "?s", "<urn:p>", "?o"]],
+            &[("isResource", "?o")],
+        );
+        let normalized = normalize_rules(&[rule]).unwrap();
+        assert_eq!(normalized[0].head, ["DEFAULT", "?o", "<urn:q>", "?s"]);
+        assert_eq!(normalized[0].body[0], ["<urn:g>", "?s", "<urn:p>", "?o"]);
+        let dictionary = HashMap::from([("<urn:g>", 7), ("<urn:p>", 3), ("<urn:q>", 11)]);
+        let encoded = compile_rules(&normalized, &dictionary).unwrap();
+        assert_eq!(encoded[0].variables, 2);
+        assert!(matches!(
+            encoded[0].body[0],
+            [Cell::Fixed(7), Cell::Var(0), Cell::Fixed(3), Cell::Var(1)]
+        ));
+        assert!(matches!(
+            encoded[0].head,
+            [
+                Cell::Fixed(DEFAULT_GRAPH),
+                Cell::Var(1),
+                Cell::Fixed(11),
+                Cell::Var(0)
+            ]
+        ));
+        assert!(matches!(&encoded[0].filters[..], [(Check::Resource, 1)]));
+        assert!(compile_rules(&normalized, &HashMap::new()).is_err());
+    }
+
+    #[test]
+    fn rule_ir_constant_admission_depends_on_column_not_spelling() {
+        for terms in [
+            vec!["<urn:s>", "_:p", "<urn:o>"],
+            vec!["<urn:s>", "\"p\"", "<urn:o>"],
+            vec!["\"g\"", "<urn:s>", "<urn:p>", "<urn:o>"],
+            vec!["\"s\"", "<urn:p>", "<urn:o>"],
+            vec!["<urn:s>", "<urn:p>", "DEFAULT"],
+            vec!["?invalid-name", "<urn:p>", "<urn:o>"],
+            vec!["<urn:s>", "<urn:p>"],
+        ] {
+            let input = terms.iter().map(ToString::to_string).collect::<Vec<_>>();
+            assert!(atom(&input).is_err(), "invalid atom accepted: {terms:?}");
+        }
+        let input = ["DEFAULT", "_:s", "<urn:p>", "\"o\""].map(str::to_owned);
+        assert_eq!(atom(&input).unwrap(), input);
+    }
+
     #[test]
     fn rejects_invalid_or_unsafe_rule_without_publishing_pack() {
         let pack = fixture(&[("<urn:a>", "<urn:p>", "<urn:b>")], false);

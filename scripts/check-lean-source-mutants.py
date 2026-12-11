@@ -119,6 +119,26 @@ cases = {
         "decimal(&mut out, document);",
         "decimal(&mut out, ordinal);",
     ),
+    "rule-atom-frame": (
+        "crates/compiler/src/v4_materialize/rule_ir.rs",
+        "3 => Some([default, terms[0], terms[1], terms[2]])",
+        "3 => Some([terms[0], default, terms[1], terms[2]])",
+    ),
+    "rule-atom-encoding": (
+        "crates/compiler/src/v4_materialize/rule_ir.rs",
+        "Some([g, s, p, o])",
+        "Some([g, o, p, s])",
+    ),
+    "manifest-digest": (
+        "src/artifact/binding.rs",
+        "!F::same_digest(&F::digest(snapshot), expected_digest)",
+        "F::same_digest(&F::digest(snapshot), expected_digest)",
+    ),
+    "manifest-metadata": (
+        "src/artifact/binding.rs",
+        "if F::same_metadata(&metadata, expected_metadata)",
+        "if !F::same_metadata(&metadata, expected_metadata)",
+    ),
     "compiler": (
         "crates/compiler/src/v4/term_remap.rs",
         "mapped(quad[0], dictionary, sentinel)",
@@ -150,10 +170,12 @@ rule_cases = {
     "binding", "bucket-insert", "bucket-key", "bucket-read", "candidate", "rollback",
     "rule-filter", "rule-head", "rule-pivot", "rule-join-rollback", "rule-all-pivots",
     "rule-seed", "rule-fresh", "rule-round", "rule-frontier",
-    "rule-slot-plan", "rule-head-admission",
+    "rule-slot-plan", "rule-head-admission", "rule-atom-frame", "rule-atom-encoding",
 }
 
 pack_cases = {"bitmap-encode", "bitmap-padding", "provenance-duplicate", "provenance-inferred"}
+
+standalone = {"section-end": "wire", "manifest-digest": "manifest", "manifest-metadata": "manifest"}
 
 for kind, (filename, before, after) in cases.items():
     path = Path(filename)
@@ -164,7 +186,7 @@ for kind, (filename, before, after) in cases.items():
         if kind in rule_cases
         else (["crates/pack/src/v4/matching_kernel/check.sh"], "PACK_PROOF_OUT")
         if kind in pack_cases
-        else (["scripts/check-lean-source.sh", "wire" if kind == "section-end" else kind], "CORE_PROOF_OUT")
+        else (["scripts/check-lean-source.sh", standalone.get(kind, kind)], "CORE_PROOF_OUT")
     )
     print(f"Require rejection of {kind} mutation", flush=True)
     try:

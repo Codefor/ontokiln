@@ -6,6 +6,28 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, fs, path::Path};
 
+mod binding;
+
+struct PackFormat;
+
+impl binding::Format<PackV4, Value, String, anyhow::Error> for PackFormat {
+    fn digest(bytes: &[u8]) -> String {
+        format!("{:x}", Sha256::digest(bytes))
+    }
+
+    fn decode(bytes: &[u8]) -> Result<(PackV4, Value)> {
+        PackV4::from_bytes_with_metadata(bytes)
+    }
+
+    fn same_digest(actual: &String, expected: &String) -> bool {
+        actual == expected
+    }
+
+    fn same_metadata(actual: &Value, expected: &Value) -> bool {
+        actual == expected
+    }
+}
+
 pub const CONTRACT: &str = "pack-artifact-manifest/v1";
 pub const SCHEMA: &str = include_str!("../contracts/pack-artifact-manifest-v1.schema.json");
 
@@ -129,15 +151,15 @@ pub fn describe_pack(path: &Path, compiler: &Value) -> Result<PackManifest> {
     validate_compiler(compiler)?;
     let bytes = fs::read(path)
         .with_context(|| format!("PACK_MANIFEST_MISMATCH|read {}", path.display()))?;
-    let (_, metadata) =
-        PackV4::from_bytes_with_metadata(&bytes).context("PACK_MANIFEST_MISMATCH")?;
+    let observed =
+        binding::observe::<_, _, _, _, PackFormat>(&bytes).context("PACK_MANIFEST_MISMATCH")?;
     let manifest = PackManifest {
         pack_version: FORMAT_VERSION,
         compiler: compiler.clone(),
-        metadata,
+        metadata: observed.metadata,
         pack: PackInventory {
-            sha256: format!("{:x}", Sha256::digest(&bytes)),
-            bytes: bytes.len() as u64,
+            sha256: observed.digest,
+            bytes: observed.bytes as u64,
         },
     };
     validate_manifest(&serde_json::to_value(&manifest)?)?;
@@ -149,16 +171,21 @@ pub fn load_pack(path: &Path, manifest: &Value) -> Result<PackV4> {
     let manifest = validate_manifest(manifest)?;
     let bytes = fs::read(path)
         .with_context(|| format!("PACK_MANIFEST_MISMATCH|read {}", path.display()))?;
-    ensure!(
-        bytes.len() as u64 == manifest.pack.bytes
-            && format!("{:x}", Sha256::digest(&bytes)) == manifest.pack.sha256,
-        "PACK_MANIFEST_MISMATCH|Pack bytes or digest differ"
-    );
-    let (pack, metadata) =
-        PackV4::from_bytes_with_metadata(&bytes).context("PACK_MANIFEST_MISMATCH")?;
-    ensure!(
-        metadata == manifest.metadata,
-        "PACK_MANIFEST_MISMATCH|Pack metadata differ"
-    );
-    Ok(pack)
+    let expected = usize::try_from(manifest.pack.bytes)
+        .context("PACK_MANIFEST_MISMATCH|Pack bytes or digest differ")?;
+    match binding::bind::<_, _, _, _, PackFormat>(
+        &bytes,
+        expected,
+        &manifest.pack.sha256,
+        &manifest.metadata,
+    ) {
+        binding::Binding::InventoryMismatch => {
+            anyhow::bail!("PACK_MANIFEST_MISMATCH|Pack bytes or digest differ")
+        }
+        binding::Binding::DecodeFailed(error) => Err(error.context("PACK_MANIFEST_MISMATCH")),
+        binding::Binding::MetadataMismatch => {
+            anyhow::bail!("PACK_MANIFEST_MISMATCH|Pack metadata differ")
+        }
+        binding::Binding::Bound(pack) => Ok(pack),
+    }
 }
