@@ -5,6 +5,8 @@
 //! incomplete reasoned snapshot is never silently published as a complete one.
 #[path = "v4/blank_scope.rs"]
 mod blank_scope;
+#[path = "v4/frozen_input.rs"]
+mod frozen_input;
 #[path = "v4/term_remap.rs"]
 pub(crate) mod term_remap;
 
@@ -16,8 +18,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
-use std::fs::{self, File};
-use std::io::{BufReader, Read};
+use std::fs;
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -29,18 +30,6 @@ pub struct Source {
     pub expected_sha256: String,
     #[serde(default)]
     pub base_iri: Option<String>,
-}
-
-struct HashReader<R> {
-    reader: R,
-    hash: Sha256,
-}
-impl<R: Read> Read for HashReader<R> {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        let bytes = self.reader.read(buffer)?;
-        self.hash.update(&buffer[..bytes]);
-        Ok(bytes)
-    }
 }
 
 #[path = "v4_projection.rs"]
@@ -123,30 +112,7 @@ fn intern(terms: &mut HashMap<Term, u32>, term: Term) -> Result<u32> {
 }
 
 fn parse_source(source: &Source, document: usize) -> Result<ParsedSource> {
-    let parsed = parse_source_with_base(source, document, source.base_iri.as_deref());
-    if source.base_iri.is_none()
-        && matches!(source.format.as_str(), "turtle" | "trig")
-        && parsed.as_ref().err().is_some_and(|error| {
-            matches!(
-                error.downcast_ref::<oxrdfio::RdfParseError>(),
-                Some(oxrdfio::RdfParseError::Syntax(_))
-            )
-        })
-    {
-        let base = url::Url::from_file_path(source.path.canonicalize()?)
-            .map_err(|_| anyhow::anyhow!("invalid RDF source file URL"))?;
-        return parse_source_with_base(source, document, Some(base.as_str()));
-    }
-    parsed
-}
-
-fn parse_source_with_base(
-    source: &Source,
-    document: usize,
-    base: Option<&str>,
-) -> Result<ParsedSource> {
-    let mut terms = HashMap::new();
-    let mut quads = Vec::new();
+    use frozen_input::{Answer, Syntax};
     ensure!(
         source.expected_sha256.len() == 64
             && source
@@ -161,20 +127,96 @@ fn parse_source_with_base(
         metadata.file_type().is_file(),
         "source must be a regular non-symlink file"
     );
-    let format = match source.format.as_str() {
-        "turtle" => RdfFormat::Turtle,
-        "ntriples" => RdfFormat::NTriples,
-        "trig" => RdfFormat::TriG,
-        "nquads" => RdfFormat::NQuads,
+    let syntax = match source.format.as_str() {
+        "turtle" => Syntax::Turtle,
+        "ntriples" => Syntax::NTriples,
+        "trig" => Syntax::TriG,
+        "nquads" => Syntax::NQuads,
         _ => anyhow::bail!("unsupported RDF source format"),
     };
-    let file = File::open(&source.path)?;
-    let mut hash = HashReader {
-        reader: file,
-        hash: Sha256::new(),
-    };
+    // Both parser attempts use the same observed bytes. In particular a
+    // fallback must not reopen the path and use a different snapshot.
+    let bytes = fs::read(&source.path)
+        .with_context(|| format!("read RDF document {}", source.document_id))?;
+    let context = SourceContext { source, document };
+    match frozen_input::verify::<_, _, _, _, _, OxRdfInput>(
+        &context,
+        &bytes,
+        syntax,
+        source.base_iri.clone(),
+        &source.expected_sha256,
+    ) {
+        Answer::Accepted(parsed) => Ok(parsed),
+        Answer::DigestMismatch => {
+            anyhow::bail!("RDF source SHA-256 mismatch: {}", source.document_id)
+        }
+        Answer::Failed(error) => Err(error),
+    }
+}
+
+struct SourceContext<'a> {
+    source: &'a Source,
+    document: usize,
+}
+
+struct OxRdfInput;
+
+impl frozen_input::Decoder<SourceContext<'_>, String, String, ParsedSource, anyhow::Error>
+    for OxRdfInput
+{
+    fn digest(bytes: &[u8]) -> String {
+        format!("{:x}", Sha256::digest(bytes))
+    }
+
+    fn same_digest(actual: &String, expected: &String) -> bool {
+        actual == expected
+    }
+
+    fn decode(
+        context: &SourceContext<'_>,
+        bytes: &[u8],
+        syntax: frozen_input::Syntax,
+        base: Option<String>,
+    ) -> frozen_input::Attempt<ParsedSource, anyhow::Error> {
+        use frozen_input::{Attempt, Syntax};
+        let format = match syntax {
+            Syntax::Turtle => RdfFormat::Turtle,
+            Syntax::TriG => RdfFormat::TriG,
+            Syntax::NTriples => RdfFormat::NTriples,
+            Syntax::NQuads => RdfFormat::NQuads,
+        };
+        match parse_snapshot(context.source, context.document, bytes, format, base) {
+            Ok(parsed) => Attempt::Accepted(parsed),
+            Err(error)
+                if matches!(
+                    error.downcast_ref::<oxrdfio::RdfParseError>(),
+                    Some(oxrdfio::RdfParseError::Syntax(_))
+                ) =>
+            {
+                Attempt::SyntaxError(error)
+            }
+            Err(error) => Attempt::OtherError(error),
+        }
+    }
+
+    fn file_base(context: &SourceContext<'_>) -> Result<String> {
+        let base = url::Url::from_file_path(context.source.path.canonicalize()?)
+            .map_err(|_| anyhow::anyhow!("invalid RDF source file URL"))?;
+        Ok(base.into())
+    }
+}
+
+fn parse_snapshot(
+    source: &Source,
+    document: usize,
+    bytes: &[u8],
+    format: RdfFormat,
+    base: Option<String>,
+) -> Result<ParsedSource> {
+    let mut terms = HashMap::new();
+    let mut quads = Vec::new();
     let mut parser = RdfParser::from_format(format);
-    if let Some(base) = base {
+    if let Some(base) = &base {
         parser = parser.with_base_iri(base)?;
     }
     let mut blanks = HashMap::<BlankNode, BlankNode>::new();
@@ -187,8 +229,10 @@ fn parse_source_with_base(
         });
         Term::BlankNode(scoped.clone())
     };
-    for quad in parser.for_reader(BufReader::new(&mut hash)) {
-        let quad = quad.with_context(|| format!("parse RDF document {}", source.document_id))?;
+    for quad in parser.for_slice(bytes) {
+        let quad = quad
+            .map_err(oxrdfio::RdfParseError::Syntax)
+            .with_context(|| format!("parse RDF document {}", source.document_id))?;
         let graph = match quad.graph_name {
             GraphName::DefaultGraph => None,
             GraphName::NamedNode(name) => Some(Term::NamedNode(name)),
@@ -213,18 +257,12 @@ fn parse_source_with_base(
             intern(&mut terms, object)?,
         ]);
     }
-    let actual = format!("{:x}", hash.hash.finalize());
-    ensure!(
-        actual == source.expected_sha256,
-        "RDF source SHA-256 mismatch: {}",
-        source.document_id
-    );
     Ok(ParsedSource {
         document: Document {
             document_id: source.document_id.clone(),
-            sha256: actual,
+            sha256: source.expected_sha256.clone(),
             format: source.format.clone(),
-            base_iri: base.map(str::to_owned),
+            base_iri: base,
         },
         terms,
         quads,
@@ -409,7 +447,7 @@ fn compile_parsed(mut parsed_sources: Vec<ParsedSource>) -> Result<CompiledSourc
 mod tests {
     use super::*;
     use ontokiln_pack::v4::View;
-    use std::io::Write;
+    use std::{fs::File, io::Write};
 
     fn file(dir: &std::path::Path, name: &str, body: &str, format: &str) -> Source {
         let path = dir.join(name);
@@ -474,6 +512,31 @@ mod tests {
         );
         source.expected_sha256 = "0".repeat(64);
         assert!(compile_sources(&[source]).is_err());
+    }
+
+    #[test]
+    fn frozen_source_digest_precedes_syntax_and_fallback_only_changes_base() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut source = file(dir.path(), "relative.ttl", "<s> <p> <o> .\n", "turtle");
+        let from_path = parse_source(&source, 0).unwrap();
+        let file_url = url::Url::from_file_path(source.path.canonicalize().unwrap()).unwrap();
+        assert_eq!(
+            from_path.document.base_iri.as_deref(),
+            Some(file_url.as_str())
+        );
+        assert_eq!(from_path.document.sha256, source.expected_sha256);
+        assert_eq!(from_path.quads.len(), 1);
+        source.base_iri = Some("https://example.com/rdf/".into());
+        let explicit = parse_source(&source, 0).unwrap();
+        assert_eq!(explicit.document.base_iri, source.base_iri);
+        assert!(
+            explicit
+                .terms
+                .contains_key(&"<https://example.com/rdf/s>".parse::<Term>().unwrap())
+        );
+        fs::write(&source.path, b"malformed").unwrap();
+        let error = parse_source(&source, 0).err().unwrap();
+        assert!(error.to_string().contains("RDF source SHA-256 mismatch"));
     }
 
     #[test]

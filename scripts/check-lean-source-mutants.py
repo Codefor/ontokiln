@@ -114,6 +114,26 @@ cases = {
         "clear(env, variable, None);",
         "clear(env, variable, Some(0));",
     ),
+    "frozen-digest": (
+        "crates/compiler/src/v4/frozen_input.rs",
+        "!D::same_digest(&D::digest(bytes), expected)",
+        "D::same_digest(&D::digest(bytes), expected)",
+    ),
+    "frozen-base": (
+        "crates/compiler/src/v4/frozen_input.rs",
+        "matches!(syntax, Syntax::Turtle | Syntax::TriG)",
+        "matches!(syntax, Syntax::Turtle | Syntax::TriG | Syntax::NTriples)",
+    ),
+    "rule-filter-name": (
+        "crates/compiler/src/v4_materialize/rule_ir.rs",
+        "Some(Check::Iri)",
+        "Some(Check::Literal)",
+    ),
+    "rule-fresh-id": (
+        "crates/compiler/src/v4_materialize/rule_ir.rs",
+        "!Eq::same(id, empty) && ids.insert(id)",
+        "!Eq::same(id, empty) && !ids.insert(id)",
+    ),
     "blank-scope": (
         "crates/compiler/src/v4/blank_scope.rs",
         "decimal(&mut out, document);",
@@ -171,11 +191,18 @@ rule_cases = {
     "rule-filter", "rule-head", "rule-pivot", "rule-join-rollback", "rule-all-pivots",
     "rule-seed", "rule-fresh", "rule-round", "rule-frontier",
     "rule-slot-plan", "rule-head-admission", "rule-atom-frame", "rule-atom-encoding",
+    "rule-filter-name", "rule-fresh-id",
 }
 
 pack_cases = {"bitmap-encode", "bitmap-padding", "provenance-duplicate", "provenance-inferred"}
 
-standalone = {"section-end": "wire", "manifest-digest": "manifest", "manifest-metadata": "manifest"}
+standalone = {
+    "section-end": "wire",
+    "manifest-digest": "manifest",
+    "manifest-metadata": "manifest",
+    "frozen-digest": "frozen-input",
+    "frozen-base": "frozen-input",
+}
 
 for kind, (filename, before, after) in cases.items():
     path = Path(filename)

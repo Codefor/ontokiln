@@ -87,3 +87,39 @@ pub(super) fn encode_atom<K: Copy, Eq: slot_plan::Equality<K>, D: Vocabulary<K>>
     };
     Some([g, s, p, o])
 }
+
+pub(super) fn filter_kind<K: Copy, Eq: slot_plan::Equality<K>>(
+    value: K,
+    iri: K,
+    resource: K,
+    literal: K,
+) -> Option<super::filters::Check> {
+    use super::filters::Check;
+    if Eq::same(value, iri) {
+        Some(Check::Iri)
+    } else if Eq::same(value, resource) {
+        Some(Check::Resource)
+    } else if Eq::same(value, literal) {
+        Some(Check::Literal)
+    } else {
+        None
+    }
+}
+
+pub(super) trait Ids<K> {
+    fn insert(&mut self, id: K) -> bool;
+}
+
+impl<'a> Ids<&'a str> for std::collections::HashSet<&'a str> {
+    fn insert(&mut self, id: &'a str) -> bool {
+        self.insert(id)
+    }
+}
+
+pub(super) fn fresh_id<K: Copy, Eq: slot_plan::Equality<K>, S: Ids<K>>(
+    ids: &mut S,
+    id: K,
+    empty: K,
+) -> bool {
+    !Eq::same(id, empty) && ids.insert(id)
+}

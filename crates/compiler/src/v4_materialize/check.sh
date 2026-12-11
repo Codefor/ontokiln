@@ -34,6 +34,8 @@ RUSTUP_TOOLCHAIN="$nightly" LD_LIBRARY_PATH="$sysroot/lib${LD_LIBRARY_PATH:+:$LD
   --start-from 'ontokiln_compiler::v4_materialize::rule_ir::allows_default' \
   --start-from 'ontokiln_compiler::v4_materialize::rule_ir::allows_constant' \
   --start-from 'ontokiln_compiler::v4_materialize::rule_ir::encode_atom' \
+  --start-from 'ontokiln_compiler::v4_materialize::rule_ir::filter_kind' \
+  --start-from 'ontokiln_compiler::v4_materialize::rule_ir::fresh_id' \
   --start-from 'ontokiln_compiler::v4_materialize::bucket_key::choose' \
   --start-from 'ontokiln_compiler::v4_materialize::bucket_key::for_row' \
   --start-from 'ontokiln_compiler::v4_materialize::relation::IndexedRelation::new' \
@@ -51,7 +53,7 @@ export LEAN_PATH="$out:$PACK_AENEAS_LIB:$lake_paths"
 for spec in "$model" "${model%/*}/bucket_key" "${model%/*}/relation" "${model%/*}/filters" "${model%/*}/rule_ir"; do
   lean -DwarningAsError=true -o "$out/$spec.olean" "$spec.lean"
 done
-for proof in BindingProof CandidatesProof BucketKeyProof RelationProof FilterProof AtomScanProof HeadProof JoinProof PivotProof FrontierProof RoundProof SaturationProof RuleContractProof SlotPlanProof RuleIRProof; do
+for proof in BindingProof CandidatesProof BucketKeyProof RelationProof FilterProof AtomScanProof HeadProof JoinProof PivotProof FrontierProof RoundProof SaturationProof RuleContractProof SlotPlanProof RuleIRProof RuleNamesProof; do
   lean -DwarningAsError=true -o "$out/crates/compiler/src/v4_materialize/$proof.olean" \
     "$here/$proof.lean" || exit 41
 done

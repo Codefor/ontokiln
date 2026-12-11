@@ -3,7 +3,7 @@
 # Exit 41 denotes a rejected proof after successful generation and elaboration.
 set -euo pipefail
 
-kind=${1:?Use compiler, blank-scope, dictionary, wire, dataset, manifest, or shacl}
+kind=${1:?Use compiler, blank-scope, frozen-input, dictionary, wire, dataset, manifest, or shacl}
 symbols=()
 case "$kind" in
   compiler)
@@ -20,6 +20,13 @@ case "$kind" in
     module=BlankScopeRust
     model=crates/compiler/src/v4/blank_scope/Spec
     proof=crates/compiler/src/v4/blank_scope/Proof
+    ;;
+  frozen-input)
+    pkg=ontokiln-compiler
+    symbol=ontokiln_compiler::v4::frozen_input::verify
+    module=FrozenInputRust
+    model=crates/compiler/src/v4/frozen_input/Spec
+    proof=crates/compiler/src/v4/frozen_input/Proof
     ;;
   dictionary)
     pkg=ontokiln-pack

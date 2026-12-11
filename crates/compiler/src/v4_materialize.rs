@@ -115,12 +115,16 @@ fn atom(values: &[String]) -> Result<[String; 4]> {
     Ok(canonical.try_into().expect("exactly four cells"))
 }
 
+fn filter_kind(op: &str) -> Option<Check> {
+    rule_ir::filter_kind::<_, slot_plan::Text>(op, "isIRI", "isResource", "isLiteral")
+}
+
 fn normalize_rules(rules: &[Rule]) -> Result<Vec<Rule>> {
     let mut ids = HashSet::new();
     let mut result = Vec::with_capacity(rules.len());
     for rule in rules {
         ensure!(
-            !rule.rule_id.is_empty() && ids.insert(rule.rule_id.as_str()),
+            rule_ir::fresh_id::<_, slot_plan::Text, _>(&mut ids, rule.rule_id.as_str(), ""),
             "RULE_INVALID: duplicate or empty rule id"
         );
         ensure!(
@@ -143,7 +147,7 @@ fn normalize_rules(rules: &[Rule]) -> Result<Vec<Rule>> {
                 "UNSUPPORTED_RULE_PROFILE: unbound filter variable"
             );
             ensure!(
-                ["isIRI", "isResource", "isLiteral"].contains(&f.op.as_str()),
+                filter_kind(&f.op).is_some(),
                 "UNSUPPORTED_RULE_PROFILE: unsupported term-kind filter"
             );
         }
@@ -200,12 +204,7 @@ fn compile_rules(rules: &[Rule], terms: &HashMap<&str, u32>) -> Result<Vec<Progr
             .iter()
             .map(|f| {
                 Ok((
-                    match f.op.as_str() {
-                        "isIRI" => Check::Iri,
-                        "isResource" => Check::Resource,
-                        "isLiteral" => Check::Literal,
-                        _ => bail!("unsupported filter"),
-                    },
+                    filter_kind(&f.op).context("unsupported filter")?,
                     slot_plan::find::<_, slot_plan::Text>(&vars, f.var.as_str())
                         .context("missing filter variable")?,
                 ))
@@ -1106,6 +1105,29 @@ mod tests {
         }
         let input = ["DEFAULT", "_:s", "<urn:p>", "\"o\""].map(str::to_owned);
         assert_eq!(atom(&input).unwrap(), input);
+    }
+
+    #[test]
+    fn rule_ir_requires_nonempty_unique_ids_and_exact_filter_names() {
+        let rule = build(
+            "rule",
+            &["?s", "<urn:q>", "?o"],
+            &[&["?s", "<urn:p>", "?o"]],
+            &[("isIRI", "?s")],
+        );
+        assert!(normalize_rules(std::slice::from_ref(&rule)).is_ok());
+        assert!(normalize_rules(&[rule.clone(), rule.clone()]).is_err());
+        let empty = Rule {
+            rule_id: String::new(),
+            ..rule.clone()
+        };
+        assert!(normalize_rules(&[empty]).is_err());
+        assert!(matches!(filter_kind("isIRI"), Some(Check::Iri)));
+        assert!(matches!(filter_kind("isResource"), Some(Check::Resource)));
+        assert!(matches!(filter_kind("isLiteral"), Some(Check::Literal)));
+        for text in ["isIri", "isLiteral ", " isResource", "isBlank", ""] {
+            assert!(filter_kind(text).is_none());
+        }
     }
 
     #[test]

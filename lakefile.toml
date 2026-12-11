@@ -18,6 +18,7 @@ roots = [
   "crates.pack.src.v4.dictionary.Spec",
   "crates.compiler.src.v4.term_remap",
   "crates.compiler.src.v4.blank_scope.Spec",
+  "crates.compiler.src.v4.frozen_input.Spec",
   "crates.pack.src.v4.wire_layout.Spec",
   "crates.reasoner.src.v4.dataset_route",
   "src.shacl.budget",

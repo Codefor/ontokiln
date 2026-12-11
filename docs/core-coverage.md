@@ -4,15 +4,15 @@
 
 「源码」指该行所列合同已由当前生产 Rust 的提取结果与独立规格连上，经 CI 重验。只证明子步骤为「部分」，只有独立 Lean 数学模型为「模型」，仅有 Rust 测试或语料回归为「无」。只有「源码」项计入分子。一个合同只计一次，例如匹配里的索引选择不会另计。
 
-以相同口径回看 `b9bc804`，源码合同为 **9/30（30.0%）**。M2、P5、M6 和 M7 加入后为 **13/30（43.3%）**。连上 C2 空白节点隔离、P6 断言位图与 P7 来源表验收后为 **16/30（53.3%）**。本轮连上 P9 Manifest 与 Pack 字节绑定，达到 **17/30（56.7%）**。M1 新增 Atom 列位和编码证明，仍是部分覆盖。另有 7 项部分覆盖、6 项未覆盖。各合同等权，这个比例不代表 Rust 行覆盖，也不代表剩余工作量。跨整个内核的端到端源码证明尚未完成。
+以相同口径回看 `b9bc804`，源码合同为 **9/30（30.0%）**。M2、P5、M6 和 M7 加入后为 **13/30（43.3%）**。连上 C2 空白节点隔离、P6 断言位图与 P7 来源表验收后为 **16/30（53.3%）**。连上 P9 Manifest 与 Pack 字节绑定后为 **17/30（56.7%）**。本轮连上 C1 冻结 RDF 读入，达到 **18/30（60.0%）**。M1 已新增规则名准入和过滤映射证明，仍是部分覆盖。另有 7 项部分覆盖、5 项未覆盖。各合同等权，这个比例不代表 Rust 行覆盖，也不代表剩余工作量。跨整个内核的端到端源码证明尚未完成。
 
 | 编号 | 核心行为合同 | 证据 |
 |---|---|---|
-| C1 | 冻结 RDF 源字节与摘要核验、解析输入构造 | 无 |
+| C1 | 冻结 RDF 源字节与摘要核验、解析输入构造 | [源码](../crates/compiler/src/v4/frozen_input/Proof.lean)，实际读取的一份不可变字节先校验摘要，再按选定格式和基址解析。只有无基址的 Turtle／TriG 语法错误才可用文件基址重试，重试不会重新读文件。依赖标准文件 I/O、SHA-256、RDF 解析器和 URL 适配器 |
 | C2 | 多文档空白节点之间的隔离 | [源码](../crates/compiler/src/v4/blank_scope/Proof.lean)，实际文档序号及标签编码保持文档与节点序号，互不重叠的文档编号区间不会命名同一节点；解析、并行枚举和 ASCII 到 RDF 标签转换是依赖边界 |
 | C3 | 词典与事实 ID、来源映射的构造 | 部分 |
 | C4 | 对既定词典映射逐列重编号，保留默认图 ID | [源码](../crates/compiler/src/v4/TermRemapProof.lean) |
-| M1 | Rule IR 校验、标准化与变量槽分配 | [部分](../crates/compiler/src/v4_materialize/RuleContractProof.lean)，已验证变量词法及槽位、[三／四列格式、常量位置和逐列编码](../crates/compiler/src/v4_materialize/RuleIRProof.lean)，以及编码规则到物化前提的连接；仍未验证外层遍历、文本分类／RDF 规范化接线、过滤枚举或规则 ID 去重 |
+| M1 | Rule IR 校验、标准化与变量槽分配 | [部分](../crates/compiler/src/v4_materialize/RuleContractProof.lean)，已验证变量词法及槽位、[三／四列格式、常量位置和逐列编码](../crates/compiler/src/v4_materialize/RuleIRProof.lean)，以及编码规则到物化前提的连接；[规则 ID 准入与过滤映射](../crates/compiler/src/v4_materialize/RuleNamesProof.lean)也已验证；仍未验证整个外层遍历和常量文本分类／RDF 规范化接线 |
 | M2 | 桶键按正确坐标投影并选择已有绑定数最多的可用索引，无误排除 | [源码](../crates/compiler/src/v4_materialize/BucketKeyProof.lean) |
 | M3 | 真实哈希桶构建、存取和所有候选的覆盖 | [部分](../crates/compiler/src/v4_materialize/AtomScanProof.lean)，证明生产索引编排和单原子扫描，依赖标准 `HashMap` 适配器的形式契约 |
 | M4 | 从既定合法桶或全关系读完整候选列表 | [源码](../crates/compiler/src/v4_materialize/CandidatesProof.lean) |
