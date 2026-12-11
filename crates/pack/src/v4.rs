@@ -14,16 +14,26 @@ use std::io::Write;
 use std::path::Path;
 use tempfile::NamedTempFile;
 
+#[path = "v4/bitmap.rs"]
+mod bitmap;
+#[path = "v4/dictionary.rs"]
+mod dictionary;
+mod matching;
+mod matching_kernel;
+#[path = "v4/provenance.rs"]
+mod provenance;
+#[path = "v4/wire_layout.rs"]
+mod wire_layout;
+
+pub use matching_kernel::{Matches, Quad, View};
+use matching_kernel::{is_asserted, key};
+
 /// Reserved graph ID representing the physical default graph. All other graph
 /// IDs refer to terms in the same dictionary as subjects and objects.
 pub const DEFAULT_GRAPH: u32 = u32::MAX;
 pub const FORMAT_VERSION: u32 = 4;
 const MAGIC: &[u8; 8] = b"ONTOKILN";
 const HEADER_BYTES: usize = 8 + 4 + 8 + 32;
-
-/// The four columns are (graph, subject, predicate, object).
-/// IDs are *local* to a Pack. They must never be compared between builds.
-pub type Quad = [u32; 4];
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Document {
@@ -68,13 +78,6 @@ pub struct Statement {
     pub sources: Vec<u32>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum View {
-    Asserted,
-    Inferred,
-    Closure,
-}
-
 /// All arrays use integer IDs; neither source RDF text nor a second decoded
 /// graph is retained in the runtime representation.
 pub struct PackV4 {
@@ -107,11 +110,7 @@ impl PackV4 {
         for pair in terms.windows(2) {
             ensure!(pair[0] < pair[1], "Pack v4 terms must be sorted and unique");
         }
-        let parsed = terms
-            .iter()
-            .map(|term| term.parse::<oxrdf::Term>())
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .context("invalid Pack v4 RDF term")?;
+        let parsed = parse_dictionary(&terms)?;
         let mut documents = HashSet::new();
         for document in &metadata.documents {
             ensure!(
@@ -175,20 +174,20 @@ impl PackV4 {
         }
         let count = merged.len();
         let mut quads = Vec::with_capacity(count);
-        let mut asserted = vec![0u8; count.div_ceil(8)];
+        let mut flags = Vec::with_capacity(count);
         let mut source_offsets = Vec::with_capacity(count + 1);
         let mut source_ids = Vec::new();
         source_offsets.push(0);
-        for (i, mut record) in merged.into_iter().enumerate() {
+        for mut record in merged {
             quads.push(record.quad);
-            if record.asserted {
-                asserted[i / 8] |= 1 << (i % 8);
-            }
+            flags.push(record.asserted);
             record.sources.sort_unstable();
             record.sources.dedup();
             source_ids.extend(record.sources);
             source_offsets.push(source_ids.len() as u64);
         }
+        let asserted = bitmap::build(&flags);
+        drop(flags);
         let mut spo = sequence(count)?;
         let mut pos = spo.clone();
         let mut osp = spo.clone();
@@ -259,78 +258,12 @@ impl PackV4 {
         self.quads.get(row).copied()
     }
     pub fn is_asserted(&self, row: usize) -> bool {
-        self.asserted
-            .get(row / 8)
-            .is_some_and(|v| v & (1 << (row % 8)) != 0)
+        is_asserted(&self.asserted, row)
     }
     pub fn sources(&self, row: usize) -> Option<&[u32]> {
         let start = *self.source_offsets.get(row)? as usize;
         let end = *self.source_offsets.get(row + 1)? as usize;
         self.source_ids.get(start..end)
-    }
-
-    /// Indexed physical quad access. The caller chooses whether to request a
-    /// physical named/default graph or the union of all graphs.
-    pub fn matching(
-        &self,
-        subject: Option<u32>,
-        predicate: Option<u32>,
-        object: Option<u32>,
-        graph: Option<u32>,
-        view: View,
-    ) -> Matches<'_> {
-        // Pick the index with the longest bound prefix. Choosing POS merely
-        // because P is bound forces an O(N_p) scan for every S+P lookup in
-        // joins: use SPO for S+P, POS for P+O and OSP for O+S.
-        let (permutation, order) = if subject.is_some() && predicate.is_some()
-            || subject.is_some() && object.is_none()
-            || subject.is_none() && predicate.is_none() && object.is_none()
-        {
-            (&self.spo, 0)
-        } else if predicate.is_some() && object.is_some()
-            || predicate.is_some() && subject.is_none()
-        {
-            (&self.pos, 1)
-        } else {
-            (&self.osp, 2)
-        };
-        let bound = match order {
-            1 => [predicate, object, subject],
-            2 => [object, subject, predicate],
-            _ => [subject, predicate, object],
-        };
-        let prefix = bound.iter().take_while(|value| value.is_some()).count();
-        let low = [
-            bound[0].unwrap_or(0),
-            bound[1].unwrap_or(0),
-            bound[2].unwrap_or(0),
-            0,
-        ];
-        let high = [
-            bound[0].unwrap_or(u32::MAX),
-            bound[1].unwrap_or(u32::MAX),
-            bound[2].unwrap_or(u32::MAX),
-            u32::MAX,
-        ];
-        let (start, end) = if prefix == 0 {
-            (0, permutation.len())
-        } else {
-            (
-                permutation.partition_point(|&row| key(self.quads[row as usize], order) < low),
-                permutation.partition_point(|&row| key(self.quads[row as usize], order) <= high),
-            )
-        };
-        Matches {
-            pack: self,
-            permutation,
-            next: start,
-            end,
-            subject,
-            predicate,
-            object,
-            graph,
-            view,
-        }
     }
 
     /// The SPARQL default graph and SHACL data graph are the distinct SPO union
@@ -343,17 +276,7 @@ impl PackV4 {
         o: Option<u32>,
         view: View,
     ) -> impl Iterator<Item = [u32; 3]> + '_ {
-        let mut previous = None;
-        self.matching(s, p, o, None, view)
-            .filter_map(move |(_, quad)| {
-                let triple = [quad[1], quad[2], quad[3]];
-                if previous == Some(triple) {
-                    None
-                } else {
-                    previous = Some(triple);
-                    Some(triple)
-                }
-            })
+        matching_kernel::UnionTriples::new(self.matching(s, p, o, None, view))
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -462,22 +385,15 @@ impl PackV4 {
         // Check the exact wire layout *before* reserving any vector capacity.
         // A correctly checksummed but structurally invalid header must not
         // trigger arbitrarily large allocations during Pack loading.
-        let expected_size = [
-            Some(5_usize * 8),
-            n_terms.checked_add(1).and_then(|v| v.checked_mul(8)),
-            Some(string_bytes),
-            n_quads.checked_mul(16),
-            Some(n_quads.div_ceil(8)),
-            n_quads.checked_mul(12),
-            n_quads.checked_add(1).and_then(|v| v.checked_mul(8)),
-            n_sources.checked_mul(4),
-            Some(metadata_bytes),
-        ]
-        .into_iter()
-        .try_fold(0_usize, |total, part| total.checked_add(part?))
-        .context("Pack v4 section size overflow")?;
         ensure!(
-            expected_size == body.len(),
+            wire_layout::matches_body_size(
+                n_terms,
+                n_quads,
+                n_sources,
+                string_bytes,
+                metadata_bytes,
+                body.len(),
+            ),
             "Pack v4 section lengths do not match the checksummed body"
         );
         let mut term_offsets =
@@ -548,12 +464,7 @@ impl PackV4 {
         let terms = if let Some(parsed) = parsed {
             parsed
         } else {
-            owned_terms = self
-                .terms
-                .iter()
-                .map(|t| t.parse::<oxrdf::Term>())
-                .collect::<std::result::Result<Vec<_>, _>>()
-                .context("invalid Pack v4 RDF dictionary")?;
+            owned_terms = parse_dictionary(&self.terms)?;
             &owned_terms
         };
         for (row, quad) in self.quads.iter().enumerate() {
@@ -582,22 +493,12 @@ impl PackV4 {
                     self.metadata.fixpoint_reached,
                     "incomplete inferred Pack v4"
                 );
-                ensure!(
-                    self.sources(row).is_some_and(|s| s.is_empty()),
-                    "inferred quad has asserted sources"
-                );
             }
         }
-        ensure!(
-            self.asserted.len() == self.quads.len().div_ceil(8),
-            "invalid Pack v4 assertion bitmap"
-        );
-        if !self.quads.len().is_multiple_of(8) && !self.asserted.is_empty() {
-            let used = self.quads.len() % 8;
-            ensure!(
-                self.asserted.last().is_some_and(|v| v >> used == 0),
-                "nonzero Pack v4 unused assertion bits"
-            );
+        match bitmap::check(&self.asserted, self.quads.len()) {
+            bitmap::Check::Valid => {}
+            bitmap::Check::Length => anyhow::bail!("invalid Pack v4 assertion bitmap"),
+            bitmap::Check::Padding => anyhow::bail!("nonzero Pack v4 unused assertion bits"),
         }
         let mut seen = HashSet::new();
         for document in &self.metadata.documents {
@@ -606,95 +507,55 @@ impl PackV4 {
                 "duplicate or empty Pack v4 document ID"
             );
         }
-        ensure!(
-            self.source_offsets.len() == self.quads.len() + 1
-                && self.source_offsets.first() == Some(&0)
-                && self.source_offsets.last() == Some(&(self.source_ids.len() as u64)),
-            "invalid Pack v4 provenance offsets"
-        );
-        for (row, offsets) in self.source_offsets.windows(2).enumerate() {
-            let (a, b) = (usize::try_from(offsets[0])?, usize::try_from(offsets[1])?);
-            ensure!(a <= b && b <= self.source_ids.len(), "invalid source range");
-            let source_ids = &self.source_ids[a..b];
-            ensure!(
-                self.is_asserted(row) || source_ids.is_empty(),
-                "inferred quad has asserting sources"
-            );
-            for (i, source) in source_ids.iter().enumerate() {
-                ensure!(
-                    (*source as usize) < self.metadata.documents.len(),
-                    "Pack v4 provenance document out of bounds"
-                );
-                if i > 0 {
-                    ensure!(source_ids[i - 1] < *source, "duplicate provenance source");
-                }
+        match provenance::check(
+            &self.source_offsets,
+            &self.source_ids,
+            self.quads.len(),
+            self.metadata.documents.len(),
+            &self.asserted,
+        ) {
+            provenance::Check::Valid => {}
+            provenance::Check::Offsets => anyhow::bail!("invalid Pack v4 provenance offsets"),
+            provenance::Check::Range => anyhow::bail!("invalid source range"),
+            provenance::Check::InferredSources => {
+                anyhow::bail!("inferred quad has asserting sources")
             }
+            provenance::Check::Document => {
+                anyhow::bail!("Pack v4 provenance document out of bounds")
+            }
+            provenance::Check::Order => anyhow::bail!("duplicate provenance source"),
         }
-        for (order, permutation) in [(&self.spo, 0), (&self.pos, 1), (&self.osp, 2)] {
-            ensure!(
-                order.len() == self.quads.len(),
-                "invalid Pack v4 index length"
-            );
-            let mut visited = vec![false; self.quads.len()];
-            let mut last = None;
-            for &id in order {
-                ensure!(
-                    (id as usize) < self.quads.len(),
-                    "Pack v4 index ID out of bounds"
-                );
-                let index = id as usize;
-                ensure!(!visited[index], "duplicate Pack v4 index row");
-                visited[index] = true;
-                let current = key(self.quads[index], permutation);
-                if let Some(previous) = last {
-                    ensure!(previous < current, "Pack v4 index is out of order");
-                }
-                last = Some(current);
+        match self.index_integrity() {
+            matching_kernel::IndexCheck::Valid => {}
+            matching_kernel::IndexCheck::Length => anyhow::bail!("invalid Pack v4 index length"),
+            matching_kernel::IndexCheck::RowId => anyhow::bail!("Pack v4 index ID out of bounds"),
+            matching_kernel::IndexCheck::Order => {
+                anyhow::bail!("duplicate or out-of-order Pack v4 index row")
             }
         }
         Ok(())
     }
 }
 
-pub struct Matches<'a> {
-    pack: &'a PackV4,
-    permutation: &'a [u32],
-    next: usize,
-    end: usize,
-    subject: Option<u32>,
-    predicate: Option<u32>,
-    object: Option<u32>,
-    graph: Option<u32>,
-    view: View,
-}
-impl Iterator for Matches<'_> {
-    type Item = (usize, Quad);
-    fn next(&mut self) -> Option<Self::Item> {
-        while self.next < self.end {
-            let i = self.permutation[self.next] as usize;
-            self.next += 1;
-            let q = self.pack.quads[i];
-            if self.subject.is_some_and(|s| q[1] != s)
-                || self.predicate.is_some_and(|p| q[2] != p)
-                || self.object.is_some_and(|o| q[3] != o)
-                || self.graph.is_some_and(|g| q[0] != g)
-                || (self.view == View::Asserted && !self.pack.is_asserted(i))
-                || (self.view == View::Inferred && self.pack.is_asserted(i))
-            {
-                continue;
-            }
-            return Some((i, q));
-        }
-        None
+// Both the builder and the loader use this gate. Reasoner lookup uses the
+// same term formatter, so accepting another spelling can lose matches.
+fn parse_dictionary(terms: &[String]) -> Result<Vec<oxrdf::Term>> {
+    use std::fmt::Write as _;
+    let mut parsed = Vec::with_capacity(terms.len());
+    let mut canonical = String::new();
+    for stored in terms {
+        let term: oxrdf::Term = stored.parse().context("invalid Pack v4 RDF dictionary")?;
+        canonical.clear();
+        write!(&mut canonical, "{term}")?;
+        ensure!(
+            dictionary::canonical_spelling(stored.as_bytes(), canonical.as_bytes()),
+            "noncanonical Pack v4 RDF term spelling"
+        );
+        parsed.push(term);
     }
+    Ok(parsed)
 }
-fn key(quad: Quad, order: usize) -> [u32; 4] {
-    match order {
-        1 => [quad[2], quad[3], quad[1], quad[0]],
-        2 => [quad[3], quad[1], quad[2], quad[0]],
-        _ => [quad[1], quad[2], quad[3], quad[0]],
-    }
-}
+
 fn sequence(len: usize) -> Result<Vec<u32>> {
     (0..len)
         .map(|n| u32::try_from(n).map_err(Into::into))
@@ -712,10 +573,8 @@ struct Input<'a> {
 }
 impl<'a> Input<'a> {
     fn take(&mut self, len: usize) -> Result<&'a [u8]> {
-        let end = self
-            .offset
-            .checked_add(len)
-            .context("Pack v4 section size overflow")?;
+        let end = wire_layout::section_end(self.offset, len, self.body.len())
+            .context("truncated Pack v4 section")?;
         let chunk = self
             .body
             .get(self.offset..end)
@@ -737,6 +596,9 @@ impl<'a> Input<'a> {
         Ok(values)
     }
 }
+
+#[cfg(any(test, kani))]
+mod matching_verification;
 
 #[cfg(test)]
 mod tests {
@@ -775,6 +637,59 @@ mod tests {
             },
         ];
         PackV4::from_statements(terms, facts, metadata).unwrap()
+    }
+
+    #[test]
+    fn v4_validation_rejects_invalid_index_permutations() {
+        use matching_kernel::IndexCheck;
+        let pack = fixture();
+        assert!(matches!(pack.index_integrity(), IndexCheck::Valid));
+
+        let mut wrong = fixture();
+        wrong.spo.pop();
+        assert!(matches!(wrong.index_integrity(), IndexCheck::Length));
+        assert!(wrong.validate().is_err());
+
+        let mut wrong = fixture();
+        wrong.pos[0] = u32::MAX;
+        assert!(matches!(wrong.index_integrity(), IndexCheck::RowId));
+        assert!(wrong.validate().is_err());
+
+        let mut wrong = fixture();
+        wrong.osp[1] = wrong.osp[0];
+        assert!(matches!(wrong.index_integrity(), IndexCheck::Order));
+        assert!(wrong.validate().is_err());
+
+        let mut wrong = fixture();
+        wrong.spo.swap(0, 1);
+        assert!(matches!(wrong.index_integrity(), IndexCheck::Order));
+        assert!(wrong.validate().is_err());
+    }
+
+    #[test]
+    fn v4_rejects_noncanonical_dictionary_spelling_on_build_and_load() {
+        let terms = vec![r#""a""#.into(), "<urn:p>".into(), "<urn:s>".into()];
+        let records = vec![Statement {
+            quad: [DEFAULT_GRAPH, 2, 1, 0],
+            asserted: true,
+            sources: vec![],
+        }];
+        let metadata = Metadata::new("no-rules-v1", true);
+        let mut pack = PackV4::from_statements(terms, records.clone(), metadata.clone()).unwrap();
+        pack.terms[0] = r#""\u0061""#.into();
+        let err = PackV4::from_statements(pack.terms.clone(), records, metadata)
+            .err()
+            .expect("noncanonical dictionary rejected");
+        assert_eq!(err.to_string(), "noncanonical Pack v4 RDF term spelling");
+        // Saving supplies the standard metadata envelope so the reader test
+        // reaches the same dictionary gate instead of failing a header check.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("noncanonical.pack");
+        pack.save(&path).unwrap();
+        let err = PackV4::load(&path)
+            .err()
+            .expect("noncanonical dictionary rejected");
+        assert_eq!(err.to_string(), "noncanonical Pack v4 RDF term spelling");
     }
 
     #[test]

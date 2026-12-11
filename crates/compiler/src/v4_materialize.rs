@@ -37,18 +37,33 @@ pub struct Materialization {
     pub executed_rule_evaluations: usize,
 }
 
-#[derive(Clone, Copy)]
-enum Cell {
-    Fixed(u32),
-    Var(usize),
-}
+#[path = "v4_materialize/binding.rs"]
+mod binding;
+use binding::Cell;
+#[path = "v4_materialize/bucket_key.rs"]
+mod bucket_key;
+#[path = "v4_materialize/candidates.rs"]
+mod candidates;
+#[path = "v4_materialize/relation.rs"]
+mod relation;
 
-#[derive(Clone, Copy)]
-enum Check {
-    Iri,
-    Resource,
-    Literal,
-}
+#[path = "v4_materialize/filters.rs"]
+mod filters;
+use filters::Check;
+#[path = "v4_materialize/frontier.rs"]
+mod frontier;
+#[path = "v4_materialize/head.rs"]
+mod head;
+#[path = "v4_materialize/join.rs"]
+mod join;
+#[path = "v4_materialize/rule_contract.rs"]
+mod rule_contract;
+#[path = "v4_materialize/rule_ir.rs"]
+mod rule_ir;
+#[path = "v4_materialize/saturation.rs"]
+mod saturation;
+#[path = "v4_materialize/slot_plan.rs"]
+mod slot_plan;
 
 struct Program {
     head: [Cell; 4],
@@ -57,88 +72,42 @@ struct Program {
     variables: usize,
 }
 
-#[derive(Default)]
-struct Relation {
-    rows: Vec<Quad>,
-    by_p: HashMap<u32, Vec<usize>>,
-    by_s: HashMap<u32, Vec<usize>>,
-    by_sp: HashMap<(u32, u32), Vec<usize>>,
-    by_po: HashMap<(u32, u32), Vec<usize>>,
-}
-impl Relation {
-    fn insert(&mut self, q: Quad) {
-        let row = self.rows.len();
-        self.rows.push(q);
-        self.by_p.entry(q[2]).or_default().push(row);
-        self.by_s.entry(q[1]).or_default().push(row);
-        self.by_sp.entry((q[1], q[2])).or_default().push(row);
-        self.by_po.entry((q[2], q[3])).or_default().push(row);
-    }
-    fn candidates(&self, pattern: [Option<u32>; 4]) -> impl Iterator<Item = &Quad> {
-        let [_, s, p, o] = pattern;
-        let selected: Option<&[usize]> = if let (Some(s), Some(p)) = (s, p) {
-            Some(self.by_sp.get(&(s, p)).map_or(&[], Vec::as_slice))
-        } else if let (Some(p), Some(o)) = (p, o) {
-            Some(self.by_po.get(&(p, o)).map_or(&[], Vec::as_slice))
-        } else if let Some(p) = p {
-            Some(self.by_p.get(&p).map_or(&[], Vec::as_slice))
-        } else if let Some(s) = s {
-            Some(self.by_s.get(&s).map_or(&[], Vec::as_slice))
-        } else {
-            None
-        };
-        selected
-            .into_iter()
-            .flatten()
-            .map(|&row| &self.rows[row])
-            .chain(
-                if selected.is_none() {
-                    self.rows.as_slice()
-                } else {
-                    &[]
-                }
-                .iter(),
-            )
-    }
-}
 fn var(s: &str) -> bool {
-    s.starts_with('?')
-        && s.len() > 1
-        && s[1..]
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    rule_contract::variable_name(s.as_bytes())
 }
 fn atom(values: &[String]) -> Result<[String; 4]> {
+    use rule_ir::Place::{Graph, Object, Predicate, Subject};
+    let mut inputs = [""; 4];
     ensure!(
-        values.len() == 3 || values.len() == 4,
+        values.len() <= inputs.len(),
         "RULE_INVALID: atoms need 3 or 4 terms"
     );
-    let cells: Vec<_> = if values.len() == 3 {
-        std::iter::once("DEFAULT".to_owned())
-            .chain(values.iter().cloned())
-            .collect()
-    } else {
-        values.to_vec()
-    };
+    for (target, value) in inputs.iter_mut().zip(values) {
+        *target = value;
+    }
+    let cells = rule_ir::frame(&inputs[..values.len()], "DEFAULT")
+        .context("RULE_INVALID: atoms need 3 or 4 terms")?;
     let mut canonical = Vec::with_capacity(4);
-    for (column, value) in cells.iter().enumerate() {
+    for (column, value) in [Graph, Subject, Predicate, Object].into_iter().zip(cells) {
         if value == "DEFAULT" {
-            ensure!(column == 0, "RULE_INVALID: DEFAULT only in graph position");
-            canonical.push(value.clone());
+            ensure!(
+                rule_ir::allows_default(column),
+                "RULE_INVALID: DEFAULT only in graph position"
+            );
+            canonical.push(value.to_owned());
         } else if var(value) {
-            canonical.push(value.clone());
+            canonical.push(value.to_owned());
         } else {
             ensure!(!value.starts_with('?'), "RULE_INVALID: invalid variable");
             let parsed = value
                 .parse::<Term>()
                 .context("RULE_INVALID: invalid RDF term")?;
             ensure!(
-                !(column == 0 || column == 1) || !matches!(parsed, Term::Literal(_)),
-                "RULE_INVALID: subject/graph cannot be a literal"
-            );
-            ensure!(
-                column != 2 || matches!(parsed, Term::NamedNode(_)),
-                "RULE_INVALID: predicate must be an IRI"
+                rule_ir::allows_constant(column, term_kind(&parsed)),
+                match column {
+                    Predicate => "RULE_INVALID: predicate must be an IRI",
+                    _ => "RULE_INVALID: subject/graph cannot be a literal",
+                }
             );
             canonical.push(parsed.to_string());
         }
@@ -146,16 +115,20 @@ fn atom(values: &[String]) -> Result<[String; 4]> {
     Ok(canonical.try_into().expect("exactly four cells"))
 }
 
+fn filter_kind(op: &str) -> Option<Check> {
+    rule_ir::filter_kind::<_, slot_plan::Text>(op, "isIRI", "isResource", "isLiteral")
+}
+
 fn normalize_rules(rules: &[Rule]) -> Result<Vec<Rule>> {
     let mut ids = HashSet::new();
     let mut result = Vec::with_capacity(rules.len());
     for rule in rules {
         ensure!(
-            !rule.rule_id.is_empty() && ids.insert(rule.rule_id.as_str()),
+            rule_ir::fresh_id::<_, slot_plan::Text, _>(&mut ids, rule.rule_id.as_str(), ""),
             "RULE_INVALID: duplicate or empty rule id"
         );
         ensure!(
-            !rule.body.is_empty() && rule.body.len() <= 16,
+            rule_contract::body_size(rule.body.len()),
             "RULE_INVALID: rule requires 1..16 atoms"
         );
         let body = rule
@@ -174,7 +147,7 @@ fn normalize_rules(rules: &[Rule]) -> Result<Vec<Rule>> {
                 "UNSUPPORTED_RULE_PROFILE: unbound filter variable"
             );
             ensure!(
-                ["isIRI", "isResource", "isLiteral"].contains(&f.op.as_str()),
+                filter_kind(&f.op).is_some(),
                 "UNSUPPORTED_RULE_PROFILE: unsupported term-kind filter"
             );
         }
@@ -191,45 +164,49 @@ fn normalize_rules(rules: &[Rule]) -> Result<Vec<Rule>> {
 fn compile_rules(rules: &[Rule], terms: &HashMap<&str, u32>) -> Result<Vec<Program>> {
     let mut output = Vec::new();
     for rule in rules {
-        let mut vars = HashMap::<String, usize>::new();
-        for term in rule.body.iter().flatten().filter(|v| var(v)) {
-            let next = vars.len();
-            vars.entry(term.clone()).or_insert(next);
-        }
+        let names: Vec<_> = rule
+            .body
+            .iter()
+            .flatten()
+            .filter(|v| var(v))
+            .map(String::as_str)
+            .collect();
+        let vars = slot_plan::allocate::<_, slot_plan::Text>(&names);
         let encode = |cells: &[String]| -> Result<[Cell; 4]> {
-            cells
-                .iter()
-                .map(|value| {
-                    if var(value) {
-                        Ok(Cell::Var(
-                            *vars.get(value).context("UNSAFE_RULE: unbound variable")?,
-                        ))
-                    } else if value == "DEFAULT" {
-                        Ok(Cell::Fixed(DEFAULT_GRAPH))
-                    } else {
-                        Ok(Cell::Fixed(
-                            *terms
-                                .get(value.as_str())
-                                .context("missing normalized rule term")?,
-                        ))
-                    }
-                })
-                .collect::<Result<Vec<_>>>()?
+            let atom: &[String; 4] = cells
                 .try_into()
-                .map_err(|_| anyhow::anyhow!("invalid atom"))
+                .map_err(|_| anyhow::anyhow!("invalid atom"))?;
+            let token = |value| {
+                if var(value) {
+                    rule_ir::Token::Variable(value)
+                } else if value == "DEFAULT" {
+                    rule_ir::Token::Default
+                } else {
+                    rule_ir::Token::Constant(value)
+                }
+            };
+            let [g, s, p, o] = atom;
+            rule_ir::encode_atom::<_, slot_plan::Text, _>(
+                terms,
+                &vars,
+                &[
+                    token(g.as_str()),
+                    token(s.as_str()),
+                    token(p.as_str()),
+                    token(o.as_str()),
+                ],
+                DEFAULT_GRAPH,
+            )
+            .context("missing normalized rule term or variable")
         };
         let filters = rule
             .filters
             .iter()
             .map(|f| {
                 Ok((
-                    match f.op.as_str() {
-                        "isIRI" => Check::Iri,
-                        "isResource" => Check::Resource,
-                        "isLiteral" => Check::Literal,
-                        _ => bail!("unsupported filter"),
-                    },
-                    *vars.get(&f.var).context("missing filter variable")?,
+                    filter_kind(&f.op).context("unsupported filter")?,
+                    slot_plan::find::<_, slot_plan::Text>(&vars, f.var.as_str())
+                        .context("missing filter variable")?,
                 ))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -247,95 +224,14 @@ fn compile_rules(rules: &[Rule], terms: &HashMap<&str, u32>) -> Result<Vec<Progr
     Ok(output)
 }
 
-fn resolve(cell: Cell, env: &[Option<u32>]) -> Option<u32> {
-    match cell {
-        Cell::Fixed(id) => Some(id),
-        Cell::Var(i) => env[i],
+fn rule_status(status: join::Status) -> Result<()> {
+    match status {
+        join::Status::Done => Ok(()),
+        join::Status::UnboundFilter => bail!("unbound term-kind filter"),
+        join::Status::UnboundHead => bail!("unbound rule head"),
+        join::Status::DefaultInTerm => bail!("RULE_INVALID: DEFAULT only in graph position"),
+        join::Status::InvalidKind => bail!("RULE_INVALID: derived quad has invalid RDF term kinds"),
     }
-}
-struct Evaluation<'a> {
-    all: &'a Relation,
-    delta: &'a Relation,
-    kind: &'a [u8],
-}
-
-fn evaluate(
-    rule: &Program,
-    index: usize,
-    pivot: usize,
-    env: &mut [Option<u32>],
-    context: &Evaluation<'_>,
-    output: &mut HashSet<Quad>,
-) -> Result<()> {
-    if index == rule.body.len() {
-        for (check, variable) in &rule.filters {
-            let id = env[*variable].context("unbound term-kind filter")?;
-            let tag = context.kind.get(id as usize).copied().unwrap_or(b'D');
-            if !match check {
-                Check::Iri => tag == b'I',
-                Check::Resource => tag == b'I' || tag == b'B',
-                Check::Literal => tag == b'L',
-            } {
-                return Ok(());
-            }
-        }
-        let result: Quad = rule
-            .head
-            .map(|cell| resolve(cell, env).expect("safe head variables were bound by the body"));
-        ensure!(
-            result[1] != DEFAULT_GRAPH && result[2] != DEFAULT_GRAPH && result[3] != DEFAULT_GRAPH,
-            "RULE_INVALID: DEFAULT only in graph position"
-        );
-        let term_kind = |id: u32| context.kind.get(id as usize).copied().unwrap_or(b'D');
-        ensure!(
-            term_kind(result[1]) != b'L'
-                && term_kind(result[2]) == b'I'
-                && (result[0] == DEFAULT_GRAPH || term_kind(result[0]) != b'L'),
-            "RULE_INVALID: derived quad has invalid RDF term kinds"
-        );
-        output.insert(result);
-        return Ok(());
-    }
-    let atom = &rule.body[index];
-    let bound = atom.map(|cell| resolve(cell, env));
-    let relation = if index == pivot {
-        context.delta
-    } else {
-        context.all
-    };
-    for &quad in relation.candidates(bound) {
-        let mut assigned = [0usize; 4];
-        let mut assigned_len = 0;
-        let mut compatible = true;
-        for (position, cell) in atom.iter().enumerate() {
-            match cell {
-                Cell::Fixed(id) if *id != quad[position] => {
-                    compatible = false;
-                    break;
-                }
-                Cell::Var(i) => match env[*i] {
-                    Some(id) if id != quad[position] => {
-                        compatible = false;
-                        break;
-                    }
-                    None => {
-                        env[*i] = Some(quad[position]);
-                        assigned[assigned_len] = *i;
-                        assigned_len += 1;
-                    }
-                    _ => {}
-                },
-                _ => {}
-            }
-        }
-        if compatible {
-            evaluate(rule, index + 1, pivot, env, context, output)?;
-        }
-        for variable in &assigned[..assigned_len] {
-            env[*variable] = None;
-        }
-    }
-    Ok(())
 }
 
 fn build(id: &str, head: &[&str], body: &[&[&str]], filters: &[(&str, &str)]) -> Rule {
@@ -692,13 +588,7 @@ pub(crate) fn materialize_compiled(
             words.push(constant);
         }
         for quad in &mut quads {
-            *quad = quad.map(|id| {
-                if id == DEFAULT_GRAPH {
-                    id
-                } else {
-                    mapping[id as usize]
-                }
-            });
+            *quad = crate::v4::term_remap::remap_quad(*quad, &mapping, DEFAULT_GRAPH);
         }
         (words, kinds)
     };
@@ -708,58 +598,20 @@ pub(crate) fn materialize_compiled(
         .map(|(id, term)| (term.as_str(), id as u32))
         .collect();
     let program = compile_rules(&rules, &dictionary)?;
-    let mut all = Relation::default();
-    let mut known = HashSet::<Quad>::with_capacity(quads.len());
-    for &quad in &quads {
-        if known.insert(quad) {
-            all.insert(quad);
-        }
-    }
-    let mut delta = None;
-    let mut stats = Materialization {
-        explicit_facts: known.len(),
-        ..Materialization::default()
+    let (result, explicit_facts) =
+        saturation::checked::<_, HashSet<Quad>, HashMap<_, _>, HashMap<_, _>>(
+            &program, &kind, &quads,
+        )
+        .context("RULE_INVALID: inconsistent encoded rule program")?;
+    rule_status(result.status)?;
+    let inferred = result.inferred;
+    let stats = Materialization {
+        explicit_facts,
+        inferred_facts: inferred.len(),
+        fixpoint_iterations: result.rounds,
+        executed_rule_evaluations: result.evaluations,
     };
-    let mut inferred = Vec::new();
-    if !program.is_empty() {
-        loop {
-            stats.fixpoint_iterations += 1;
-            let mut next = HashSet::new();
-            for rule in &program {
-                for pivot in 0..rule.body.len() {
-                    stats.executed_rule_evaluations += 1;
-                    let context = Evaluation {
-                        all: &all,
-                        delta: delta.as_ref().unwrap_or(&all),
-                        kind: &kind,
-                    };
-                    evaluate(
-                        rule,
-                        0,
-                        pivot,
-                        &mut vec![None; rule.variables],
-                        &context,
-                        &mut next,
-                    )?;
-                }
-            }
-            let mut new: Vec<_> = next.into_iter().filter(|q| !known.contains(q)).collect();
-            if new.is_empty() {
-                break;
-            }
-            new.sort_unstable();
-            let mut upcoming = Relation::default();
-            for q in new {
-                known.insert(q);
-                all.insert(q);
-                upcoming.insert(q);
-                inferred.push(q);
-                stats.inferred_facts += 1;
-            }
-            delta = Some(upcoming);
-        }
-    }
-    drop((all, delta, known, program, kind, dictionary));
+    drop((program, kind, dictionary));
     let mut rows = source_statements(quads, input.source_offsets, input.source_ids);
     rows.reserve_exact(inferred.len());
     rows.extend(inferred.into_iter().map(|quad| Statement {
@@ -780,8 +632,51 @@ pub(crate) fn materialize_compiled(
 
 #[cfg(test)]
 mod tests {
+    use super::relation::Relation;
     use super::*;
     use ontokiln_pack::v4::{Document, Metadata, Statement, View};
+
+    #[test]
+    fn actual_bucket_wiring_never_discards_a_full_scan_match() {
+        let quads = [
+            [DEFAULT_GRAPH, 1, 2, 3],
+            [4, 1, 2, 4],
+            [4, 3, 2, 4],
+            [DEFAULT_GRAPH, 1, 4, 3],
+            [4, 3, 4, 2],
+        ];
+        let mut relation = Relation::new();
+        for quad in quads {
+            relation.insert(quad);
+        }
+        let choices = [
+            None,
+            Some(1),
+            Some(2),
+            Some(3),
+            Some(4),
+            Some(DEFAULT_GRAPH),
+        ];
+        for g in choices {
+            for s in choices {
+                for p in choices {
+                    for o in choices {
+                        let pattern = [g, s, p, o];
+                        let eligible = |q: &&Quad| {
+                            pattern
+                                .iter()
+                                .zip(q.iter())
+                                .all(|(want, got)| want.is_none_or(|id| id == *got))
+                        };
+                        let expected: Vec<_> = quads.iter().filter(eligible).collect();
+                        let actual: Vec<_> =
+                            relation.candidates(pattern).filter(eligible).collect();
+                        assert_eq!(actual, expected, "pattern {pattern:?}");
+                    }
+                }
+            }
+        }
+    }
 
     fn fixture(facts: &[(&str, &str, &str)], graph: bool) -> PackV4 {
         let mut vocab = BTreeSet::new();
@@ -1163,6 +1058,78 @@ mod tests {
         assert_eq!(stats.inferred_facts, 0);
         assert_eq!(pack.quad_count(), 2);
     }
+    #[test]
+    fn rule_ir_compiles_default_graph_and_explicit_gspo_without_permuting_terms() {
+        let rule = build(
+            "transport",
+            &["?o", "<urn:q>", "?s"],
+            &[&["<urn:g>", "?s", "<urn:p>", "?o"]],
+            &[("isResource", "?o")],
+        );
+        let normalized = normalize_rules(&[rule]).unwrap();
+        assert_eq!(normalized[0].head, ["DEFAULT", "?o", "<urn:q>", "?s"]);
+        assert_eq!(normalized[0].body[0], ["<urn:g>", "?s", "<urn:p>", "?o"]);
+        let dictionary = HashMap::from([("<urn:g>", 7), ("<urn:p>", 3), ("<urn:q>", 11)]);
+        let encoded = compile_rules(&normalized, &dictionary).unwrap();
+        assert_eq!(encoded[0].variables, 2);
+        assert!(matches!(
+            encoded[0].body[0],
+            [Cell::Fixed(7), Cell::Var(0), Cell::Fixed(3), Cell::Var(1)]
+        ));
+        assert!(matches!(
+            encoded[0].head,
+            [
+                Cell::Fixed(DEFAULT_GRAPH),
+                Cell::Var(1),
+                Cell::Fixed(11),
+                Cell::Var(0)
+            ]
+        ));
+        assert!(matches!(&encoded[0].filters[..], [(Check::Resource, 1)]));
+        assert!(compile_rules(&normalized, &HashMap::new()).is_err());
+    }
+
+    #[test]
+    fn rule_ir_constant_admission_depends_on_column_not_spelling() {
+        for terms in [
+            vec!["<urn:s>", "_:p", "<urn:o>"],
+            vec!["<urn:s>", "\"p\"", "<urn:o>"],
+            vec!["\"g\"", "<urn:s>", "<urn:p>", "<urn:o>"],
+            vec!["\"s\"", "<urn:p>", "<urn:o>"],
+            vec!["<urn:s>", "<urn:p>", "DEFAULT"],
+            vec!["?invalid-name", "<urn:p>", "<urn:o>"],
+            vec!["<urn:s>", "<urn:p>"],
+        ] {
+            let input = terms.iter().map(ToString::to_string).collect::<Vec<_>>();
+            assert!(atom(&input).is_err(), "invalid atom accepted: {terms:?}");
+        }
+        let input = ["DEFAULT", "_:s", "<urn:p>", "\"o\""].map(str::to_owned);
+        assert_eq!(atom(&input).unwrap(), input);
+    }
+
+    #[test]
+    fn rule_ir_requires_nonempty_unique_ids_and_exact_filter_names() {
+        let rule = build(
+            "rule",
+            &["?s", "<urn:q>", "?o"],
+            &[&["?s", "<urn:p>", "?o"]],
+            &[("isIRI", "?s")],
+        );
+        assert!(normalize_rules(std::slice::from_ref(&rule)).is_ok());
+        assert!(normalize_rules(&[rule.clone(), rule.clone()]).is_err());
+        let empty = Rule {
+            rule_id: String::new(),
+            ..rule.clone()
+        };
+        assert!(normalize_rules(&[empty]).is_err());
+        assert!(matches!(filter_kind("isIRI"), Some(Check::Iri)));
+        assert!(matches!(filter_kind("isResource"), Some(Check::Resource)));
+        assert!(matches!(filter_kind("isLiteral"), Some(Check::Literal)));
+        for text in ["isIri", "isLiteral ", " isResource", "isBlank", ""] {
+            assert!(filter_kind(text).is_none());
+        }
+    }
+
     #[test]
     fn rejects_invalid_or_unsafe_rule_without_publishing_pack() {
         let pack = fixture(&[("<urn:a>", "<urn:p>", "<urn:b>")], false);

@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Re-extract production Rust and check its neighboring Lean specification.
+# Exit 41 denotes a rejected proof after successful generation and elaboration.
+set -euo pipefail
+
+kind=${1:?Use compiler, blank-scope, frozen-input, dictionary, wire, dataset, manifest, or shacl}
+symbols=()
+case "$kind" in
+  compiler)
+    pkg=ontokiln-compiler
+    symbol=ontokiln_compiler::v4::term_remap::remap_quad
+    module=CompilerRust
+    model=crates/compiler/src/v4/term_remap
+    proof=crates/compiler/src/v4/TermRemapProof
+    ;;
+  blank-scope)
+    pkg=ontokiln-compiler
+    symbol=ontokiln_compiler::v4::blank_scope::label
+    symbols+=(--start-from ontokiln_compiler::v4::blank_scope::source_number)
+    module=BlankScopeRust
+    model=crates/compiler/src/v4/blank_scope/Spec
+    proof=crates/compiler/src/v4/blank_scope/Proof
+    ;;
+  frozen-input)
+    pkg=ontokiln-compiler
+    symbol=ontokiln_compiler::v4::frozen_input::verify
+    module=FrozenInputRust
+    model=crates/compiler/src/v4/frozen_input/Spec
+    proof=crates/compiler/src/v4/frozen_input/Proof
+    ;;
+  dictionary)
+    pkg=ontokiln-pack
+    symbol=ontokiln_pack::v4::dictionary::canonical_spelling
+    module=DictionaryRust
+    model=crates/pack/src/v4/dictionary/Spec
+    proof=crates/pack/src/v4/dictionary/Proof
+    ;;
+  wire)
+    pkg=ontokiln-pack
+    symbol=ontokiln_pack::v4::wire_layout::matches_body_size
+    symbols+=(--start-from ontokiln_pack::v4::wire_layout::section_end)
+    module=PackWireRust
+    model=crates/pack/src/v4/wire_layout/Spec
+    proof=crates/pack/src/v4/wire_layout/Proof
+    ;;
+  dataset)
+    pkg=ontokiln-reasoner
+    symbol=ontokiln_reasoner::v4::dataset_route::route
+    module=DatasetRust
+    model=crates/reasoner/src/v4/dataset_route
+    proof=crates/reasoner/src/v4/DatasetRouteProof
+    ;;
+  manifest)
+    pkg=ontokiln
+    symbol=ontokiln::artifact::binding::observe
+    symbols+=(--start-from ontokiln::artifact::binding::bind)
+    module=ManifestRust
+    model=src/artifact/binding
+    proof=src/artifact/BindingProof
+    ;;
+  shacl)
+    pkg=ontokiln
+    symbol=ontokiln::shacl::budget::admit
+    module=ShaclRust
+    model=src/shacl/budget
+    proof=src/shacl/BudgetProof
+    ;;
+  *)
+    echo "Unknown proof: $kind" >&2
+    exit 2
+    ;;
+esac
+
+repo=$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
+: "${PACK_AENEAS_DIR:?Path to the pinned Aeneas release directory}"
+: "${PACK_AENEAS_LIB:?Path to the pinned Aeneas Lean release lib/lean directory}"
+: "${PACK_LEAN_BIN:?Path to Lean 4.36.0 bin directory}"
+out=${CORE_PROOF_OUT:-"$repo/target/source-$kind"}
+mkdir -p "$out/$(dirname "$model")"
+out=$(cd "$out" && pwd)
+export PATH="$PACK_LEAN_BIN:$PATH"
+
+nightly=nightly-2026-11-25
+sysroot=$(rustc "+$nightly" --print sysroot)
+cd "$repo"
+RUSTUP_TOOLCHAIN="$nightly" LD_LIBRARY_PATH="$sysroot/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+  CARGO_TARGET_DIR="${PACK_CAPTURE_TARGET:-$out/cargo}" \
+  "$PACK_AENEAS_DIR/charon" cargo --preset=aeneas --sysroot default \
+  --start-from "$symbol" "${symbols[@]}" --dest-file "$out/$module.llbc" -- -p "$pkg" --lib --locked
+"$PACK_AENEAS_DIR/aeneas" -backend lean -loops-to-rec -dest "$out" "$out/$module.llbc"
+
+lake_paths=$(cd "${PACK_AENEAS_PROJECT:-$PACK_AENEAS_DIR/backends/lean}" && lake env printenv LEAN_PATH)
+export LEAN_PATH="$out:$PACK_AENEAS_LIB:$lake_paths"
+(cd "$out" && lean -o "$module.olean" "$module.lean")
+lean -DwarningAsError=true -o "$out/$model.olean" "$model.lean"
+lean -DwarningAsError=true "$proof.lean" || exit 41

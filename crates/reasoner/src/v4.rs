@@ -4,6 +4,10 @@
 //! the existing Spareval engine and reads the same SPO/POS/OSP indices consumed
 //! by the public Pack API. Query semantics are protected by frozen SPARQL
 //! golden cases, explicit dataset-view tests, and independent SHACL oracles.
+#[path = "v4/dataset_route.rs"]
+mod dataset_route;
+use dataset_route::{Route, Scope, route};
+
 use anyhow::{Result, ensure};
 use ontokiln_pack::v4::{DEFAULT_GRAPH, PackV4, View};
 use oxrdf::Term;
@@ -277,16 +281,25 @@ impl<'a> QueryableDataset<'a> for Dataset<'a> {
                     graph_name: None,
                 })
             });
-        let (Some(s), Some(p), Some(o)) = (bound(subject), bound(predicate), bound(object)) else {
-            if graph == Some(None) {
-                return Box::new(overlay_rows) as Rows<'a>;
-            }
-            return Box::new(std::iter::empty()) as Rows<'a>;
+        let packed = match (bound(subject), bound(predicate), bound(object)) {
+            (Some(s), Some(p), Some(o)) => Some([s, p, o]),
+            _ => None,
         };
+        let scope = match graph {
+            Some(None) => Scope::DefaultGraph,
+            None => Scope::AllNamed,
+            Some(Some(Encoded::Stored(id))) => {
+                Scope::Named(*id, packed.is_some() && self.names.contains(id))
+            }
+            Some(Some(Encoded::External(_))) => Scope::AbsentNamed,
+        };
+        let [s, p, o] = packed.unwrap_or_default();
         let pack = self.pack;
         let view = self.view;
-        match graph {
-            Some(None) => {
+        match route(scope, packed.is_some()) {
+            Route::OverlayOnly => Box::new(overlay_rows) as Rows<'a>,
+            Route::Empty => Box::new(std::iter::empty()) as Rows<'a>,
+            Route::DefaultUnion => {
                 let base = pack
                     .union_triples(s, p, o, view)
                     .filter(move |row| {
@@ -306,11 +319,8 @@ impl<'a> QueryableDataset<'a> for Dataset<'a> {
                     });
                 Box::new(base.chain(overlay_rows)) as Rows<'a>
             }
-            Some(Some(Encoded::Stored(graph_id))) => {
-                if !self.names.contains(graph_id) {
-                    return Box::new(std::iter::empty()) as Rows<'a>;
-                }
-                Box::new(pack.matching(s, p, o, Some(*graph_id), view).map(|(_, q)| {
+            Route::OneNamed(graph_id) => {
+                Box::new(pack.matching(s, p, o, Some(graph_id), view).map(|(_, q)| {
                     Ok(InternalQuad {
                         subject: Encoded::Stored(q[1]),
                         predicate: Encoded::Stored(q[2]),
@@ -319,8 +329,7 @@ impl<'a> QueryableDataset<'a> for Dataset<'a> {
                     })
                 })) as Rows<'a>
             }
-            Some(Some(Encoded::External(_))) => Box::new(std::iter::empty()) as Rows<'a>,
-            None => Box::new(
+            Route::AllNamed => Box::new(
                 pack.matching(s, p, o, None, view)
                     .filter(|(_, q)| q[0] != DEFAULT_GRAPH)
                     .map(|(_, q)| {
@@ -366,6 +375,26 @@ mod tests {
         .unwrap();
         EngineV4::new(pack)
     }
+    #[test]
+    fn v4_escaped_query_literal_matches_the_canonical_dictionary() {
+        let pack = PackV4::from_statements(
+            vec![r#""a""#.into(), "<urn:p>".into(), "<urn:s>".into()],
+            vec![Statement {
+                quad: [DEFAULT_GRAPH, 2, 1, 0],
+                asserted: true,
+                sources: vec![],
+            }],
+            Metadata::new("no-rules-v1", true),
+        )
+        .unwrap();
+        let engine = EngineV4::new(pack);
+        let response = engine
+            .select_or_ask(r#"ASK { <urn:s> <urn:p> "\u0061" }"#, View::Closure)
+            .unwrap();
+        let result: serde_json::Value = serde_json::from_slice(&response).unwrap();
+        assert_eq!(result["boolean"], true);
+    }
+
     #[test]
     fn v4_select_uses_deduplicated_union_and_named_graphs() {
         let engine = engine();

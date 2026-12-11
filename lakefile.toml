@@ -1,0 +1,26 @@
+name = "ontokiln-verification"
+defaultTargets = ["CoreProofs"]
+moreLeanArgs = ["-DwarningAsError=true"]
+
+[[lean_lib]]
+name = "CoreProofs"
+roots = [
+  "CoreProofs",
+  "crates.pack.src.v4.matching",
+  "crates.pack.src.v4.matching_bounds.OrderSpec",
+  "crates.pack.src.v4.dataset_union",
+  "crates.compiler.src.v4_materialize",
+  "crates.compiler.src.v4_materialize.binding",
+  "crates.compiler.src.v4_materialize.bucket_key",
+  "crates.compiler.src.v4_materialize.relation",
+  "crates.compiler.src.v4_materialize.filters",
+  "crates.compiler.src.v4_materialize.rule_ir",
+  "crates.pack.src.v4.dictionary.Spec",
+  "crates.compiler.src.v4.term_remap",
+  "crates.compiler.src.v4.blank_scope.Spec",
+  "crates.compiler.src.v4.frozen_input.Spec",
+  "crates.pack.src.v4.wire_layout.Spec",
+  "crates.reasoner.src.v4.dataset_route",
+  "src.shacl.budget",
+  "src.artifact.binding",
+]

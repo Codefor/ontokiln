@@ -1,0 +1,161 @@
+name: OntoKiln production Lean proofs
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/pack-source-lean.yml
+      - Cargo.toml
+      - Cargo.lock
+      - crates/pack/**
+      - crates/compiler/**
+      - crates/reasoner/**
+      - src/**
+      - scripts/check-lean-source.sh
+      - scripts/check-lean-source-mutants.py
+      - vendor/**
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/pack-source-lean.yml
+      - Cargo.toml
+      - Cargo.lock
+      - crates/pack/**
+      - crates/compiler/**
+      - crates/reasoner/**
+      - src/**
+      - scripts/check-lean-source.sh
+      - scripts/check-lean-source-mutants.py
+      - vendor/**
+
+permissions:
+  contents: read
+
+jobs:
+  pack-source-refinement:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      MATHLIB_NO_CACHE_ON_UPDATE: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install pinned Rust, Lean and Aeneas
+        run: |
+          rustup toolchain install nightly-2026-11-25 --profile minimal \
+            --component rustc-dev --component rust-src --component llvm-tools
+          setup="$RUNNER_TEMP/pack-verifier"
+          PACK_AENEAS_DIR="$setup/aeneas"
+          PACK_AENEAS_LIB="$setup/aeneas-lean/lib/lean"
+          PACK_LEAN_BIN="$setup/lean/bin"
+          PACK_CAPTURE_TARGET="$setup/cargo"
+          printf '%s\n' \
+            "PACK_AENEAS_DIR=$PACK_AENEAS_DIR" "PACK_AENEAS_LIB=$PACK_AENEAS_LIB" \
+            "PACK_LEAN_BIN=$PACK_LEAN_BIN" "PACK_CAPTURE_TARGET=$PACK_CAPTURE_TARGET" >> "$GITHUB_ENV"
+          mkdir -p "$setup"/{aeneas,aeneas-lean,lean}
+          release=https://github.com/AeneasVerif/aeneas/releases/download/nightly-2026.12.09-0a8562f
+          curl -fsSL --retry 3 "$release/aeneas-linux-x86_64.tar.gz" -o "$setup/aeneas.tgz"
+          curl -fsSL --retry 3 "$release/lean-build-aeneas-x86_64-unknown-linux-gnu.tar.gz" -o "$setup/aeneas-lean.tgz"
+          curl -fsSL --retry 3 https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-linux.tar.zst -o "$setup/lean.tar.zst"
+          (
+            cd "$setup"
+            sha256sum -c <<'SUMS'
+          f12b4bab3fbc08a1f021432a8dd00a819aaf9e7f533d47b087e0d83f6e55a829  aeneas.tgz
+          d235a0108ea60df5271eb52d58f11cf79098df29fdb7ef78249ab2dd407b9146  aeneas-lean.tgz
+          2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb  lean.tar.zst
+          SUMS
+            tar -xzf aeneas.tgz -C aeneas
+            tar -xzf aeneas-lean.tgz -C aeneas-lean
+            tar --zstd -xf lean.tar.zst -C lean --strip-components=1
+            rm aeneas.tgz aeneas-lean.tgz lean.tar.zst
+          )
+          export PATH="$PACK_LEAN_BIN:$PATH"
+          cd "$PACK_AENEAS_DIR/backends/lean"
+          lake update
+          # Fetch the cached dependency closure for Aeneas and the Pack proofs.
+          mapfile -t roots < <(
+            grep -rhE --include='*.lean' '^(public )?(meta )?import (Mathlib|Batteries|Qq|Aesop|ProofWidgets)' Aeneas |
+              sed -E 's/^((public|meta) )*import ([^ ]+).*/\3/' | sort -u
+          )
+          test "${#roots[@]}" -gt 0
+          lake exe cache get "${roots[@]}" Mathlib.Data.List.Perm.Subperm
+      - name: Prove production index validation, matching, assertion bitmap and provenance
+        run: crates/pack/src/v4/matching_kernel/check.sh
+      - name: Prove production Rule IR atoms, slots, joins and least closure
+        run: crates/compiler/src/v4_materialize/check.sh
+      - name: Prove compiler, Pack wire and Manifest binding, Dataset routing, and SHACL budget
+        run: |
+          scripts/check-lean-source.sh compiler
+          scripts/check-lean-source.sh blank-scope
+          scripts/check-lean-source.sh frozen-input
+          scripts/check-lean-source.sh dictionary
+          scripts/check-lean-source.sh wire
+          scripts/check-lean-source.sh dataset
+          scripts/check-lean-source.sh manifest
+          scripts/check-lean-source.sh shacl
+      - name: Reject Rust-only index, wrapper, search and graph iterator mutants
+        run: |
+          directory=crates/pack/src/v4
+          originals=$(mktemp -d)
+          cp "$directory"/{matching,matching_kernel}.rs "$originals"
+          restore() { cp "$originals"/{matching,matching_kernel}.rs "$directory"; }
+          trap 'restore; rm -rf -- "$originals"' EXIT
+          for mutant in midpoint iterator adapter index union; do
+            restore
+            python3 - "$directory" "$mutant" <<'PY'
+          from pathlib import Path
+          import sys
+
+          file, old, new = {
+              "midpoint": ("matching_kernel.rs", "size -= half;", "size -= half - 1;"),
+              "iterator": ("matching_kernel.rs", "self.cursor += 1;", "self.cursor += 2;"),
+              "index": (
+                  "matching_kernel.rs",
+                  "before(previous, current, false)",
+                  "before(previous, current, true)",
+              ),
+              "union": (
+                  "matching_kernel.rs",
+                  "if !same_triple(self.previous, triple) {",
+                  "if same_triple(self.previous, triple) {",
+              ),
+              "adapter": (
+                  "matching.rs",
+                  "&self.pos,\n            &self.osp,",
+                  "&self.osp,\n            &self.pos,",
+              ),
+          }[sys.argv[2]]
+          path = Path(sys.argv[1]) / file
+          source = path.read_text()
+          assert source.count(old) == 1
+          path.write_text(source.replace(old, new))
+          PY
+            status=0
+            PACK_PROOF_OUT="$PWD/target/pack-source-$mutant" \
+              crates/pack/src/v4/matching_kernel/check.sh || status=$?
+            test "$status" -eq 41
+          done
+      - name: Reject Rust-only rule, compiler, wire, Dataset and SHACL mutants
+        run: python3 scripts/check-lean-source-mutants.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ontokiln-kernel-translations
+          path: |
+            target/pack-source-lean/full_pack.llbc
+            target/pack-source-lean/FullPack.lean
+            target/rule-source-lean/RuleRust.llbc
+            target/rule-source-lean/RuleRust.lean
+            target/source-compiler/CompilerRust.llbc
+            target/source-blank-scope/BlankScopeRust.llbc
+            target/source-frozen-input/FrozenInputRust.llbc
+            target/source-blank-scope/BlankScopeRust.lean
+            target/source-frozen-input/FrozenInputRust.lean
+            target/source-compiler/CompilerRust.lean
+            target/source-dictionary/DictionaryRust.llbc
+            target/source-dictionary/DictionaryRust.lean
+            target/source-wire/PackWireRust.llbc
+            target/source-manifest/ManifestRust.llbc
+            target/source-wire/PackWireRust.lean
+            target/source-manifest/ManifestRust.lean
+            target/source-dataset/DatasetRust.llbc
+            target/source-dataset/DatasetRust.lean
+            target/source-shacl/ShaclRust.llbc
+            target/source-shacl/ShaclRust.lean

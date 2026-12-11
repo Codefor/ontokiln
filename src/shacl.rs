@@ -1,5 +1,8 @@
 //! SHACL Core plus local SELECT constraints from the pinned shapes graph.
 //! Evaluates immutable in-memory Pack data; no SQLite or worker process.
+#[path = "shacl/budget.rs"]
+mod budget;
+
 use crate::rdf_graph::{
     Graph, IndexedGraph, PreparedQueries, RDF, SH, ShaclBudgetExceeded, ValidationData, iri, value,
 };
@@ -483,15 +486,20 @@ impl Composed<'_, '_, '_> {
             self.active.insert(key.clone()),
             "recursive SHACL shape evaluation is unsupported"
         );
-        ensure!(
-            self.active.len() <= self.max_depth,
-            ShaclBudgetExceeded("SHACL validation depth budget exceeded")
-        );
-        self.visits += 1;
-        ensure!(
-            self.visits <= self.work_budget,
-            ShaclBudgetExceeded("SHACL evaluation budget exceeded")
-        );
+        match budget::admit(
+            self.active.len(),
+            self.max_depth,
+            self.visits,
+            self.work_budget,
+        ) {
+            budget::Admission::DepthExceeded => {
+                return Err(ShaclBudgetExceeded("SHACL validation depth budget exceeded").into());
+            }
+            budget::Admission::WorkExceeded => {
+                return Err(ShaclBudgetExceeded("SHACL evaluation budget exceeded").into());
+            }
+            budget::Admission::Visit(next) => self.visits = next,
+        }
         let result = self.evaluate_inner(shape, focus)?;
         self.active.remove(&key);
         self.cache.insert(key, result.clone());
