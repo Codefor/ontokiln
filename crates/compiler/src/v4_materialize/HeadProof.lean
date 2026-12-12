@@ -19,8 +19,8 @@ def GraphPlacement (s p o : U32) : Prop :=
   s ≠ defaultGraph ∧ p ≠ defaultGraph ∧ o ≠ defaultGraph
 
 def KindValid (kinds : Slice U8) (g s p : U32) : Prop :=
-  tagOf kinds s ≠ 76#u8 ∧ tagOf kinds p = 73#u8 ∧
-    (g = defaultGraph ∨ tagOf kinds g ≠ 76#u8)
+  Holds .resource (tagOf kinds s).val ∧ tagOf kinds p = 73#u8 ∧
+    (g = defaultGraph ∨ Holds .resource (tagOf kinds g).val)
 
 def HeadOutcome (kinds : Slice U8) (a b c d : Option U32) :
     head.Decision → Prop
@@ -50,8 +50,13 @@ private theorem instantiate_bound (kinds : Slice U8) (g s p o : U32) :
   apply Aeneas.Std.WP.spec_bind (read_kind kinds s)
   intro st hst
   subst st
-  split <;> rename_i ks
-  · simp [HeadOutcome, placed, KindValid, ks]
+  apply Aeneas.Std.WP.spec_bind (holds_correct .Resource (tagOf kinds s))
+  intro subject hsubject
+  cases subject
+  case false => simp [HeadOutcome, placed, KindValid, ← show false = true ↔
+        Holds .resource (tagOf kinds s).val from hsubject]
+  have ks : Holds .resource (tagOf kinds s).val := hsubject.mp rfl
+  simp only [↓reduceIte]
   apply Aeneas.Std.WP.spec_bind (read_kind kinds p)
   intro pt hpt
   subst pt
@@ -63,11 +68,15 @@ private theorem instantiate_bound (kinds : Slice U8) (g s p o : U32) :
   · apply Aeneas.Std.WP.spec_bind (read_kind kinds g)
     intro gt hgt
     subst gt
-    split <;> rename_i kg
-    · rw [Aeneas.Std.WP.spec_ok]
+    apply Aeneas.Std.WP.spec_bind (holds_correct .Resource (tagOf kinds g))
+    intro graph hgraph
+    cases graph
+    · have kg : ¬ Holds .resource (tagOf kinds g).val := fun h => Bool.false_ne_true (hgraph.mpr h)
+      simp only [Bool.false_eq_true, ↓reduceIte, Aeneas.Std.WP.spec_ok]
       exact ⟨g, s, p, o, rfl, rfl, rfl, rfl, placed, fun kind =>
-        kind.2.2.elim hg (fun ok => ok kg)⟩
-    · rw [Aeneas.Std.WP.spec_ok]
+        kind.2.2.elim hg (fun ok => kg ok)⟩
+    · have kg : Holds .resource (tagOf kinds g).val := hgraph.mp rfl
+      simp only [↓reduceIte, Aeneas.Std.WP.spec_ok]
       exact ⟨g, s, p, o, rfl, rfl, rfl, rfl, placed, ⟨ks, isIri, .inr kg⟩, rfl⟩
   · rw [Aeneas.Std.WP.spec_ok]
     exact ⟨g, s, p, o, rfl, rfl, rfl, rfl, placed,

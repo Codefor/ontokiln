@@ -40,9 +40,9 @@ fn instantiate(
     if s == u32::MAX || p == u32::MAX || o == u32::MAX {
         return Decision::DefaultInTerm;
     }
-    if filters::kind_at(kinds, s) == b'L'
+    if !filters::holds(filters::Check::Resource, filters::kind_at(kinds, s))
         || filters::kind_at(kinds, p) != b'I'
-        || (g != u32::MAX && filters::kind_at(kinds, g) == b'L')
+        || (g != u32::MAX && !filters::holds(filters::Check::Resource, filters::kind_at(kinds, g)))
     {
         return Decision::InvalidKind;
     }

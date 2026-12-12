@@ -25,7 +25,7 @@ pub(super) fn allows_default(place: Place) -> bool {
 
 pub(super) fn allows_constant(place: Place, kind: u8) -> bool {
     match place {
-        Place::Graph | Place::Subject => kind != b'L',
+        Place::Graph | Place::Subject => kind == b'I' || kind == b'B',
         Place::Predicate => kind == b'I',
         Place::Object => true,
     }

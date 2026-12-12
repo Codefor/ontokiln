@@ -21,7 +21,10 @@ def Framed {T : Type} (physicalDefault : T) (terms : List T) (answer : Option (L
 
 def Accepts (place : Place) (kind : Kind) : Prop :=
   (place = .predicate → kind = .iri) ∧
-    ((place = .graph ∨ place = .subject) → kind ≠ .literal)
+    ((place = .graph ∨ place = .subject) → kind = .iri ∨ kind = .blank)
+
+theorem triple_object_only (p : Place) : Accepts p .other ↔ p = .object := by
+  cases p <;> simp [Accepts]
 
 def LexicalDefault (place : Place) : Prop := place = .graph
 

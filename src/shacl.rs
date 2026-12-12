@@ -113,6 +113,14 @@ pub(crate) fn validate_with_native_cache(
     )
 }
 
+const TARGETS: [&str; 5] = [
+    "targetClass",
+    "targetNode",
+    "targetObjectsOf",
+    "targetSubjectsOf",
+    "target",
+];
+
 struct TargetGraph<'a, 's, 'd> {
     shapes: &'a IndexedGraph<'s>,
     data: &'a ValidationData<'d>,
@@ -125,6 +133,14 @@ impl targets::Graph<String, BTreeSet<String>, anyhow::Error> for TargetGraph<'_,
     }
     fn property_shape(&self, s: &String) -> bool {
         self.shapes.has_type(s, &iri(&format!("{SH}PropertyShape")))
+    }
+    fn targeted(&self, s: &String) -> bool {
+        TARGETS.iter().any(|local| {
+            self.shapes
+                .object_terms(s, &iri(&format!("{SH}{local}")))
+                .next()
+                .is_some()
+        })
     }
     fn is_class(&self, s: &String) -> bool {
         self.shapes
@@ -639,13 +655,6 @@ impl Composed<'_, '_, '_> {
                 "qualifiedMaxCount",
                 "qualifiedValueShapesDisjoint",
             ];
-            let targets = [
-                "targetClass",
-                "targetNode",
-                "targetObjectsOf",
-                "targetSubjectsOf",
-                "target",
-            ];
             let compile = || {
                 let mut graph = Graph {
                     triples: self
@@ -654,7 +663,7 @@ impl Composed<'_, '_, '_> {
                         .iter()
                         .filter(|t| {
                             self.reachable.contains(&t[0])
-                                && !targets.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
+                                && !TARGETS.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
                                 && !delegated.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
                         })
                         .cloned()

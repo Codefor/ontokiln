@@ -215,6 +215,32 @@ impl<'a> IndexedGraph<'a> {
     }
 }
 
+impl crate::shacl::targets::Inventory<BTreeSet<String>> for IndexedGraph<'_> {
+    fn typed(&self, class: &str) -> BTreeSet<String> {
+        self.instances_of(&iri(&format!("{SH}{class}")))
+    }
+
+    fn subjects_of(&self, predicate: &str) -> BTreeSet<String> {
+        let predicate = iri(&format!("{SH}{predicate}"));
+        // Embedded shapes reuse the Pack's POS index, including on hot requests.
+        match self.pack {
+            Some(pack) => ValidationData::Pack {
+                pack,
+                graph: self.graph,
+            }
+            .predicate_terms(&predicate, None, 0),
+            None => self
+                .with_predicate(&predicate)
+                .map(|t| t[0].clone())
+                .collect(),
+        }
+    }
+
+    fn merge(selected: &mut BTreeSet<String>, more: BTreeSet<String>) {
+        selected.extend(more);
+    }
+}
+
 /// SHACL consumes only the immutable in-memory graph.
 pub(crate) enum ValidationData<'a> {
     Memory(IndexedGraph<'a>),

@@ -18,8 +18,8 @@ def placeOf : rule_ir.Place → Place
   | .Object => .object
 
 def tagOf (x : U8) : Kind :=
-  if x = 73#u8 then .iri else if x = 76#u8 then .literal
-  else if x = 66#u8 then .blank else .other
+  if x = 73#u8 then .iri else if x = 66#u8 then .blank
+  else if x = 76#u8 then .literal else .other
 
 theorem default_correct (place : rule_ir.Place) :
     rule_ir.allows_default place ⦃ yes => yes = true ↔ LexicalDefault (placeOf place) ⦄ := by

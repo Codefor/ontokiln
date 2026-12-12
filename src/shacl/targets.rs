@@ -17,6 +17,7 @@ pub(super) enum Kind {
 pub(super) trait Graph<T, S, E> {
     fn node_shape(&self, s: &T) -> bool;
     fn property_shape(&self, s: &T) -> bool;
+    fn targeted(&self, s: &T) -> bool;
     fn is_class(&self, s: &T) -> bool;
     fn nodes(&self, s: &T) -> S;
     fn keys(&self, s: &T, kind: Kind) -> Vec<T>;
@@ -75,11 +76,28 @@ pub(super) fn choose<T, S, E, G: Graph<T, S, E>>(
     shape: &T,
     focus: Option<&T>,
 ) -> Result<S, E> {
-    if !graph.node_shape(shape) && !graph.property_shape(shape) {
+    if !graph.node_shape(shape) && !graph.property_shape(shape) && !graph.targeted(shape) {
         return Err(G::missing());
     }
     if let Some(node) = focus {
         return Ok(G::single(node));
     }
     automatic(graph, shape)
+}
+
+pub(crate) trait Inventory<S> {
+    fn typed(&self, class: &str) -> S;
+    fn subjects_of(&self, predicate: &str) -> S;
+    fn merge(selected: &mut S, more: S);
+}
+
+pub(crate) fn discover<S, G: Inventory<S>>(graph: &G) -> S {
+    let mut selected = graph.typed("NodeShape");
+    G::merge(&mut selected, graph.typed("PropertyShape"));
+    G::merge(&mut selected, graph.subjects_of("targetClass"));
+    G::merge(&mut selected, graph.subjects_of("targetNode"));
+    G::merge(&mut selected, graph.subjects_of("targetSubjectsOf"));
+    G::merge(&mut selected, graph.subjects_of("targetObjectsOf"));
+    G::merge(&mut selected, graph.subjects_of("target"));
+    selected
 }

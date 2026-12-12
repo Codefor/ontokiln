@@ -56,11 +56,38 @@ def validate(entries, document, rust_files, modules, previous=None):
         raise ValueError(f"Review Rust module registration {rust_files ^ owners}")
     if modules != entries.keys() | ANNEAL:
         raise ValueError(f"Review Lean proof registration {modules ^ (entries.keys() | ANNEAL)}")
-    historical = {(k, n) for k, _, _, names in (previous or {}).values() for n in names}
-    current = {(k, n) for k, _, _, names in entries.values() for n in names}
+    # Two M6 modules both export evaluate_correct. Preserve each obligation.
+    historical = {(k, m, n) for m, (k, _, _, names) in (previous or {}).items() for n in names}
+    current = {(k, m, n) for m, (k, _, _, names) in entries.items() for n in names}
     if historical - current:
         raise ValueError(f"Removed registered contract theorems {historical - current}")
     return ids
+
+
+def fresh(output, module, owners, root=ROOT):
+    """Check local source timestamps, including transitive Lean specs.
+
+    Generated and external modules are rebuilt by the production job. This
+    local check does not replace extraction or authenticate compiled files.
+    """
+    if not output.is_file() or not output.stat().st_size:
+        return False
+    compiled = output.stat().st_mtime_ns
+    todo = [module]
+    seen = set()
+    while todo:
+        name = todo.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        if name in owners and (root / owners[name]).stat().st_mtime_ns > compiled:
+            return False
+        source = root / (name + ".lean")
+        if not source.is_file() or source.stat().st_mtime_ns > compiled:
+            return False
+        imports = re.findall(r"^import\s+((?:src|crates)\.[\w.]+)", source.read_text(), re.M)
+        todo.extend(dep.replace(".", "/") for dep in imports)
+    return True
 
 
 def main():
@@ -82,9 +109,10 @@ def main():
     rust = {str(p) for root in roots for p in root.rglob("*.rs")}
     proofs = {str(p.with_suffix("")) for root in roots for p in root.rglob("*Proof.lean")}
     ids = validate(entries, Path("docs/core-coverage.md").read_text(), rust, proofs, previous)
+    owners = {m: e[2] for m, e in entries.items()}
     complete = set(ids)
     missing = []
-    for module, (key, capture, owner, names) in entries.items():
+    for module, (key, capture, _, names) in entries.items():
         proof = Path(module + ".lean")
         source = proof.read_text()
         declarations = set(re.findall(r"^theorem\s+([\w.']+)", source, re.M))
@@ -93,9 +121,7 @@ def main():
         if args.compiled:
             folder = f"{capture}-source-lean" if capture in ("pack", "rule") else f"source-{capture}"
             output = Path("target") / folder / (module + ".olean")
-            if not output.is_file() or not output.stat().st_size or output.stat().st_mtime_ns < max(
-                proof.stat().st_mtime_ns, Path(owner).stat().st_mtime_ns
-            ):
+            if not fresh(output, module, owners):
                 missing.append(str(output))
                 complete.discard(key)
     label = "Compiled source contracts" if args.compiled else "Registered source contracts"

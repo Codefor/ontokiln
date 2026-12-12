@@ -35,6 +35,7 @@ structure Reads (api : targets.Graph G T S E) (g : G) (spec : Graph T E)
     (see : S → Nodes T) : Prop where
   node : ∀ s, api.node_shape g s ⦃ r => r = spec.nodeShape s ⦄
   prop : ∀ s, api.property_shape g s ⦃ r => r = spec.propertyShape s ⦄
+  target : ∀ s, api.targeted g s ⦃ r => r = spec.targeted s ⦄
   cls : ∀ s, api.is_class g s ⦃ r => r = spec.isClass s ⦄
   nodes : ∀ s, api.nodes g s ⦃ r => see r = spec.nodes s ⦄
   args : ∀ s k, api.keys g s k ⦃ r => r.val = keys spec s k ⦄
@@ -188,9 +189,21 @@ theorem choose_correct (law : Reads api g spec see) (s : T) (focus : Option T) :
     rw [← same]
     cases prop with
     | false =>
-      apply Aeneas.Std.WP.spec_bind law.missing
-      intro e h
-      simp [value, h]
+      apply Aeneas.Std.WP.spec_bind (law.target s)
+      intro targeted sameTarget
+      rw [← sameTarget]
+      cases targeted with
+      | false =>
+        apply Aeneas.Std.WP.spec_bind law.missing
+        intro e h
+        simp [value, h]
+      | true =>
+        cases focus with
+        | none => exact automatic_correct law s
+        | some x =>
+          apply Aeneas.Std.WP.spec_bind (law.single x)
+          intro r ok
+          simp [value, ok]
     | true =>
       cases focus with
       | none => exact automatic_correct law s
@@ -199,9 +212,21 @@ theorem choose_correct (law : Reads api g spec see) (s : T) (focus : Option T) :
         intro r ok
         simp [value, ok]
 
+theorem discover_correct (inventory : targets.Inventory G S) (graph : G)
+    (observe : S → Nodes T) (typed subjects : String → S) (merge : S → S → S)
+    (types : ∀ (s : String) (h : s.toByteArray.size ≤ U32.max),
+      inventory.typed graph (toStr s h) = .ok (typed s))
+    (targetsLaw : ∀ (s : String) (h : s.toByteArray.size ≤ U32.max),
+      inventory.subjects_of graph (toStr s h) = .ok (subjects s))
+    (combine : ∀ x y, inventory.merge x y = .ok (merge x y))
+    (members : ∀ x y t, observe (merge x y) t ↔ observe x t ∨ observe y t) :
+    targets.discover inventory graph ⦃ result => ∀ t, observe result t ↔
+      discovered (fun k => observe (typed k)) (fun k => observe (subjects k)) t ⦄ := by
+  simp [targets.discover, types, targetsLaw, combine, members, discovered, or_assoc]
+
 open Lean in
 run_cmd do
-  for n in [``choose_correct, ``member, ``data_closure] do
+  for n in [``discover_correct, ``choose_correct, ``member, ``data_closure] do
     for a in ← Lean.collectAxioms n do
       unless a ∈ [``propext, ``Classical.choice, ``Quot.sound] do
         throwError "{n} uses unexpected axiom {a}"

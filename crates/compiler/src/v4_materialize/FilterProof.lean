@@ -50,7 +50,7 @@ theorem read_kind (kinds : Slice U8) (term : U32) :
     have h : kinds.val.length ≤ id.val := by scalar_tac
     simp [tagOf, ← same, List.getElem?_eq_none h]
 
-private theorem holds_correct (check : filters.Check) (tag : U8) :
+theorem holds_correct (check : filters.Check) (tag : U8) :
     filters.holds check tag ⦃ ok => ok = true ↔ Holds (decode check) tag.val ⦄ := by
   cases check with
   | Iri => simp [filters.holds, decode, Holds, UScalar.eq_equiv]

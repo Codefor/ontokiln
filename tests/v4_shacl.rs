@@ -224,3 +224,72 @@ fn custom_constraint_visits_the_last_pair_of_rdf_parameters() {
     let valid = shapes.replace("ex:right 3, 4", "ex:right 3");
     assert_eq!(validate(root.path(), &engine, &valid)["conforms"], true);
 }
+
+#[test]
+fn target_declarations_without_explicit_shape_types_are_enforced() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        "<urn:a> <urn:p> <urn:b> .",
+        "turtle",
+        "no-rules-v1",
+    );
+    let shapes = r#"
+      @prefix sh: <http://www.w3.org/ns/shacl#> .
+      <urn:node> sh:targetNode <urn:a>; sh:hasValue <urn:missing> .
+      <urn:prop> sh:targetSubjectsOf <urn:p>; sh:path <urn:p>; sh:hasValue <urn:missing> .
+    "#;
+    let report = validate(root.path(), &engine, shapes);
+    assert_eq!(report["conforms"], false, "{report}");
+    assert_eq!(report["checked_shapes"], 2);
+    assert_eq!(report["violations"], 2);
+}
+
+#[test]
+fn embedded_targets_deduplicate_shapes_and_respect_explicit_selection() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        r#"
+      @prefix sh: <http://www.w3.org/ns/shacl#> .
+      <urn:a> a <urn:C>; <urn:p> <urn:b> .
+      <urn:typed> a sh:NodeShape; sh:targetClass <urn:C>; sh:targetNode <urn:a>;
+          sh:hasValue <urn:a> .
+      <urn:implicit> sh:targetObjectsOf <urn:p>; sh:hasValue <urn:a> .
+    "#,
+        "turtle",
+        "no-rules-v1",
+    );
+    let all = engine.validate(None, None, None, 64).unwrap();
+    assert_eq!(all["checked_shapes"], 2, "{all}");
+    assert_eq!(all["report"]["target_count"], 2);
+    assert_eq!(all["violations"], 1);
+    let selected = std::collections::BTreeSet::from(["<urn:implicit>".to_owned()]);
+    let one = engine.validate(None, Some(&selected), None, 64).unwrap();
+    assert_eq!(one["checked_shapes"], 1);
+    assert_eq!(one["violations"], 1);
+    let focused = engine
+        .validate(None, Some(&selected), Some("<urn:a>"), 64)
+        .unwrap();
+    assert_eq!(focused["conforms"], true);
+}
+
+#[test]
+fn external_shapes_scope_blank_nodes_inside_triple_terms_per_document() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        "<urn:a> <urn:p> <urn:b> .",
+        "turtle",
+        "no-rules-v1",
+    );
+    let shape = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:s> a sh:NodeShape; sh:targetNode <<( _:x <urn:p> _:x )>> .
+    "#;
+    let shapes = ["one.ttl", "two.ttl"].map(|name| source(root.path(), name, "turtle", shape));
+    let report = engine
+        .validate_shape_sources(&shapes, None, None, 64)
+        .unwrap();
+    assert_eq!(report["report"]["target_count"], 2, "{report}");
+}

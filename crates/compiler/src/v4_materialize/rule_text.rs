@@ -15,7 +15,7 @@ pub(super) enum Invalid<E> {
     Variable,
     Term(E),
     Predicate,
-    Literal,
+    NotResource,
 }
 
 fn starts_variable(bytes: &[u8]) -> bool {
@@ -50,7 +50,7 @@ pub(super) fn normalize<K: Copy, P, O, E, Eq: slot_plan::Equality<K>, C: Codec<K
     } else if matches!(place, Place::Predicate) {
         Err(Invalid::Predicate)
     } else {
-        Err(Invalid::Literal)
+        Err(Invalid::NotResource)
     }
 }
 

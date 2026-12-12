@@ -12,6 +12,8 @@ private def group (names : List String) (edges : List Edge) : Layout :=
   names.map (·, edges)
 
 def required : Layout :=
+  group ["bind_tables"] [("query","walk")] ++
+  group ["template"] [("slot","cells")] ++
   group ["Root"] [("dataset?Some.0.default[]","iri"), ("dataset?Some.0.named?Some.0[]","iri"),
     ("self","query")] ++
   group ["Cells"] [("self[][]?Some.0","cell")] ++

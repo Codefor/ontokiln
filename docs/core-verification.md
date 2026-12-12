@@ -44,13 +44,13 @@ OntoKiln 先用独立规格说明结果应是什么，再验证查询与物化�
 | [构建、保存和加载](../src/engine/LifecycleProof.lean) | 从生产物化成功结果证明合并后的事实集保持最小闭包，读回原构建正文并发布后十个字段和闭包保持一致 | [E1 前提](core-coverage.md#最后三项的成立条件)包含排序、原字节交付与字段适配器，不验证外来 Pack 的生成历史 |
 | [SHACL 预算](../src/shacl/BudgetProof.lean) | 未命中缓存的一次组合求值只在深度和工作量都未超预算时通过，并准确递增访问次数，不发生溢出 | 只验预算决策。活跃节点集合的维护、缓存、内层求值和报告另验 |
 | [查询准入与投影](../src/query/RequestProof.lean) | 对全部词元核对外部查询关键字和前缀例外，按请求种类和数据集判断准入，逐行隐藏绑定列，保留顺序和重复行，首个错误中止 | 依赖词法拆分、关键字判断、Spargebra 分类和单行 JSON 列过滤，未证明词法检查覆盖全部 SPARQL 文法 |
-| [参数访问器](../crates/reasoner/src/parameters/TraversalProof.lean) · [请求执行](../src/query/RequestProof.lean) | 按具体 AST 字段顺序访问参数，保留左右操作数、可选分支和全部列表元素。请求传递解析后的初始绑定，按内部查询执行，恢复公开列，任一步错误阻断返回 | 字段投影由受限的 syn 提取器生成。依赖解析、词项转换、单步调用和 JSON 适配器 |
+| [参数访问器](../crates/reasoner/src/parameters/TraversalProof.lean) · [请求执行](../src/query/RequestProof.lean) | 核对 bind_tables 和 VALUES 模板进入访问器的调用，按具体 AST 字段顺序访问参数，保留左右操作数、可选分支和全部列表元素。请求传递解析后的初始绑定，按内部查询执行，恢复公开列。派生 SELECT 按原始投影判断 s、p、o 是否齐全。任一步错误阻断返回 | 字段投影由受限的 syn 提取器生成。依赖解析、词项转换、单步调用和 JSON 适配器 |
 | [参数和 VALUES](../crates/reasoner/src/parameters/PolicyProof.lean) | IRI 位置及主语拒绝字面量，语言和类型不能并用。检查已使用参数计数、变量列与表的唯一性、每行宽度。外部表仅能写空槽，不再作为模板访问，不改变已用参数集合 | 依赖声明集计数、表名匹配、词项转换和模板访问器。原生测试覆盖同名 IRI 分别作为数据和模板、重复行及 UNDEF |
 | [Manifest 绑定与发布的组合](../src/engine/PublicationProof.lean) | `original_or_collision` 串联 P9 和 E1 两个生产函数。给定原始字节与其对应的 Manifest，若接收的字节通过绑定且发布成功，要么原 Pack 标记完成且得到的就是该 Pack 与对应的 Engine，要么两份不同的等长字节有相同摘要 | 未假设 SHA-256 是单射。外部 Manifest 的真实性、原始构建的闭包正确性、文件读取及两个函数之间的接线仍是边界 |
 | [SHACL 属性路径](../src/shacl/PathProof.lean) | 按剩余深度对 IRI、反向、零次以上、一次以上、可选、备选与顺序路径递归生成 SPARQL 表达式。子路径共用相同的剩余层数，按列表顺序读取，首个错误中止 | 已核对读取的路径谓词与优先级。依赖首个对象查询、RDF 列表解析及字符串拼接。根调用给 32 层额度，不验证下游 SPARQL 求值器 |
 | [SHACL 组合约束](../src/shacl/ConstraintsProof.lean) | 对任意有状态的子形状求值器，核对全部子项的成功计数或首次命中即止及错误传播。证明 or、and、xone、排除兄弟和限定计数的边界，ASK 必须为真、SELECT 必须为空才通过，类型混用拒绝 | 单次子形状求值依赖图与回调。参数、Core 和查询调用见下一项 |
 | [Core 与扩展约束](../src/shacl/EvaluationProof.lean) | 核对何时向 Core 提交当前焦点、参数组合及上限、this/currentShape/value 绑定、直接 SELECT 每行报告和自定义校验每值至多一份违规，拒绝错误结果类型 | 依赖图枚举、键值操作、查询、原生 Core 和单条报告构造。原生测试同时检查多值的最后一组参数和错误的 ASK/SELECT 声明 |
-| [SHACL 目标与视图](../src/shacl/TargetsProof.lean) | 核对闭包视图、所选 Shape 的准入与焦点覆盖，按实际目标列表逐项组合，成功时集合成员精确，单个求值错误使整体失败 | 输入为已经选出的 Shape。依赖图索引和子类查询、标准集合语义、RDF 谓词映射与每个 SPARQL target 的求值。图查询实际接线由原生回归核对 |
+| [SHACL 目标与视图](../src/shacl/TargetsProof.lean) | 核对闭包视图、按类型或目标声明自动发现 Shape、所选 Shape 的准入与焦点覆盖，按实际目标列表逐项组合，成功时集合成员精确，单个求值错误使整体失败 | 依赖图索引和子类查询、标准集合语义、RDF 谓词映射与每个 SPARQL target 的求值。图查询实际接线由原生回归核对 |
 | [SHACL 汇总](../src/shacl/ReportProof.lean) · [模型](../src/shacl/report.lean) | 按 Shape 和焦点逐次传递求值状态，错误中止，不丢失延迟错误。每组只计自身目标，重复违规只输出一次，conforms 当且仅当原始违规为空 | 依赖单次求值、可表示的目标总数和每个成功前缀的累计违规数，以及标准 Vec 操作。按规范 JSON 字符串排序使相同违规相邻，最终 JSON 字段装配由原生回归核对 |
 | [Pack 上界源码证明](pack-matching-verification.md#生产上界的源码证明) | 当前缀等于上界，实际调用的图坐标比较包含相等项，覆盖全部 `u32 × u32` 输入 | 不覆盖三列前缀比较、边界二分或迭代器 |
 | [索引选择源码证明](pack-matching-verification.md#anneal--lean-4-证明) | Anneal 捕获 Rust `select_index`，用 Lean 验证选中最长绑定前缀，平局顺序确定 | 单函数凭据，不覆盖二分边界和结果迭代 |
@@ -61,12 +61,12 @@ OntoKiln 先用独立规格说明结果应是什么，再验证查询与物化�
 
 | 模块 | 尚未连接到 Lean 的生产行为 |
 |---|---|
-| [编译](../crates/compiler/src/v4.rs) | 文档枚举、并行排序、外层重映射与 Statement 适配器接线。已证明源字节绑定摘要与解析、空白节点的数字命名隔离，RDF 外部解析边界另列 |
+| [编译](../crates/compiler/src/v4.rs) | 文档枚举、嵌套三元组内部空白节点遍历、并行排序、外层重映射与 Statement 适配器接线。已证明源字节绑定摘要与解析、空白节点的数字命名隔离，RDF 外部解析边界另列 |
 | [物化](../crates/compiler/src/v4_materialize.rs) | Rule IR 分段证明之间的闭包和字段投影、标准集合原语、扩展词典及最终 Pack 输出接线。编码后的物化循环已经连接到最小闭包定理 |
 | [Pack](../crates/pack/src/v4.rs) | 数值与切片原语、字典字符串边界、UTF-8、JSON 和文件操作适配器接线。位图与来源表的数值校验、Manifest 绑定另验 |
-| [查询适配](../crates/reasoner/src/v4.rs) | 词法拆分、AST 单个槽位转换、初始绑定词项解析、投影变量增补、结果序列化与外部求值契约。Q2、Q4 的词典、集合及流接口依赖由原生测试核对 |
+| [查询适配](../crates/reasoner/src/v4.rs) | 词法拆分、AST 单个槽位转换、初始绑定词项解析、投影变量增补、CONSTRUCT 模板与已绑定空白节点的区分、结果序列化与外部求值契约。Q2、Q4 的词典、集合及流接口依赖由原生测试核对 |
 | [引擎](../src/engine.rs) | 排序和 Statement 转接、字段装配、外部生产者可信性、共享图初始化、配置键生成和请求回调装配 |
-| [校验](../src/shacl.rs) · [数据图](../src/rdf_graph.rs) | 自动发现候选 Shape、图索引和子类遍历、RDF 列表解码、预算调用与请求级状态、报告 JSON 装配，以及 SHACL 外部求值契约。Pack 提供的默认图投影已单独证明 |
+| [校验](../src/shacl.rs) · [数据图](../src/rdf_graph.rs) | 候选 Shape 与索引的接线、图索引和子类遍历、RDF 列表解码、预算调用与请求级状态、报告 JSON 装配，以及 SHACL 外部求值契约。Pack 提供的默认图投影已单独证明 |
 
 ## 物化规则覆盖的假设
 

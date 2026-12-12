@@ -9,15 +9,15 @@
 | 编号 | 核心行为合同 | 证据 |
 |---|---|---|
 | C1 | 冻结 RDF 源字节与摘要核验、解析输入构造 | [源码](../crates/compiler/src/v4/frozen_input/Proof.lean)，实际读取的一份不可变字节先校验摘要，再按选定格式和基址解析。只有无基址的 Turtle／TriG 语法错误才可用文件基址重试，重试不会重新读文件。依赖标准文件 I/O、SHA-256、RDF 解析器和 URL 适配器 |
-| C2 | 多文档空白节点之间的隔离 | [源码](../crates/compiler/src/v4/blank_scope/Proof.lean)，实际文档序号及标签编码保持文档与节点序号，互不重叠的文档编号区间不会命名同一节点；解析、并行枚举和 ASCII 到 RDF 标签转换是依赖边界 |
+| C2 | 多文档空白节点之间的隔离 | [源码](../crates/compiler/src/v4/blank_scope/Proof.lean)，实际文档序号及标签编码保持文档与节点序号，互不重叠的文档编号区间不会命名同一节点；解析、并行枚举和 ASCII 到 RDF 标签转换是依赖边界。普通 RDF 和外部 Shapes 共用的嵌套三元组遍历由 Rust 回归覆盖 |
 | C3 | 词典与事实 ID、来源映射的构造 | [源码](../crates/compiler/src/v4/SourceIdsProof.lean)，本地 ID、跨文档词典、来源行与[重复事实合并](../crates/pack/src/v4/CompileRowsProof.lean)。已有本地 ID 保持不变，按规范拼写顺序给全局词项编号。每个合法的唯一文档槽位能读回原拼写。合并保留任一断言与各文档来源，构造四元组、标志、偏移及来源列。依赖下列排序与容器约定 |
 | C4 | 对既定词典映射逐列重编号，保留默认图 ID | [源码](../crates/compiler/src/v4/TermRemapProof.lean) |
-| M1 | Rule IR 校验、标准化与变量槽分配 | [源码](../crates/compiler/src/v4_materialize/RuleAdmissionProof.lean)，[整批遍历](../crates/compiler/src/v4_materialize/RuleBatchProof.lean)按序保留状态，空或重复 ID、非法规则体和单条错误使整批失败。[常量规范化](../crates/compiler/src/v4_materialize/RuleTextProof.lean)核对变量语法、DEFAULT 与 RDF 列位及解析后输出。[规则编译](../crates/compiler/src/v4_materialize/RulePlanProof.lean)核对槽位、未绑定头、过滤器、头与规则体逐列编码及变量数。分段证明的依赖见表后 |
+| M1 | Rule IR 校验、标准化与变量槽分配 | [源码](../crates/compiler/src/v4_materialize/RuleAdmissionProof.lean)，[整批遍历](../crates/compiler/src/v4_materialize/RuleBatchProof.lean)按序保留状态，空或重复 ID、非法规则体和单条错误使整批失败。[常量规范化](../crates/compiler/src/v4_materialize/RuleTextProof.lean)核对变量语法、DEFAULT 与 RDF 列位及解析后输出。主语与非默认图名限 IRI 或空白节点，三元组词项只允许出现在宾语位置。[规则编译](../crates/compiler/src/v4_materialize/RulePlanProof.lean)核对槽位、未绑定头、过滤器、头与规则体逐列编码及变量数。分段证明的依赖见表后 |
 | M2 | 桶键按正确坐标投影并选择已有绑定数最多的可用索引，无误排除 | [源码](../crates/compiler/src/v4_materialize/BucketKeyProof.lean) |
 | M3 | 真实哈希桶构建、存取和所有候选的覆盖 | [源码](../crates/compiler/src/v4_materialize/BucketsProof.lean)，从标准 Map 操作推出桶内行号顺序、缺键为空与其他键不变，接到[全扫描等价定理](../crates/compiler/src/v4_materialize/AtomScanProof.lean) |
 | M4 | 从既定合法桶或全关系读完整候选列表 | [源码](../crates/compiler/src/v4_materialize/CandidatesProof.lean) |
 | M5 | 单原子全坐标绑定及回滚 | [源码](../crates/compiler/src/v4_materialize/BindingProof.lean) |
-| M6 | 多原子联接、规则过滤与推导头构造 | [源码](../crates/compiler/src/v4_materialize/JoinProof.lean)，成功与按位置穷举联接等价，覆盖过滤、头构造、结果并集及槽位回滚。标准容器适配器与外层轮次单列 |
+| M6 | 多原子联接、规则过滤与推导头构造 | [源码](../crates/compiler/src/v4_materialize/JoinProof.lean)，成功与按位置穷举联接等价，覆盖过滤、头构造、结果并集及槽位回滚。规则头变量绑定后也要满足 RDF 列位限制。标准容器适配器与外层轮次单列 |
 | M7 | Rust 增量物化调度终止并得到最小闭包 | [源码](../crates/compiler/src/v4_materialize/SaturationProof.lean)，覆盖编码事实的装载与去重、整轮规则调度、delta 更新、终止与最小闭包。前提是合法槽位、容器契约和可容纳的有限闭合域；RDF／Rule IR 编译与 Pack 输出单列 |
 | P1 | 真实索引验收推出三组索引完整、有序 | [源码](../crates/pack/src/v4/matching_kernel/IndexProof.lean) |
 | P2 | 真实匹配等价全扫描，含视图、范围与游标 | [源码](../crates/pack/src/v4/matching_kernel/Proof.lean) |
@@ -30,12 +30,12 @@
 | P9 | Manifest 字段与同一 Pack 字节的绑定 | [源码](../src/artifact/BindingProof.lean)，生成描述观察同一字节切片，载入返回 Pack 当且仅当长度、摘要及同一切片解析出的元数据一致且解码成功。依赖 SHA-256、Pack 解码和字段相等的适配器；不验证 JSON Schema 或证明编译器身份真实性 |
 | Q1 | Dataset 图作用域和来源路径的路由决策 | [源码](../crates/reasoner/src/v4/DatasetRouteProof.lean) |
 | Q2 | 词项转换、请求 Overlay 合并与去重 | [源码](../crates/reasoner/src/v4/OverlayProof.lean)，已知词项查 ID 并回读，未知词项保留原值。请求集合由当前输入构建，按 SPO 约束匹配，默认图重合行只保留一份。依赖规范词典读写、相等、集合及迭代语义 |
-| Q3 | SPARQL 请求准入、参数绑定与结果契约 | [源码](../src/query/RequestProof.lean) · [参数与表格](../crates/reasoner/src/parameters/PolicyProof.lean) · [AST 遍历](../crates/reasoner/src/parameters/TraversalProof.lean)。检查词元、查询类型和数据集准入、变量位置、表格校验与替换、逐分支参数访问顺序。验证绑定项传递给内部查询，只有带绑定的 SELECT 扩展投影，返回结果按原列逐行过滤，错误中止 |
+| Q3 | SPARQL 请求准入、参数绑定与结果契约 | [源码](../src/query/RequestProof.lean) · [参数与表格](../crates/reasoner/src/parameters/PolicyProof.lean) · [AST 遍历](../crates/reasoner/src/parameters/TraversalProof.lean)。检查词元、查询类型和数据集准入、变量位置、表格校验与替换、访问器入口和逐分支参数访问顺序。派生 SELECT 的原始投影须包含 s、p、o。验证绑定项传递给内部查询，只有带绑定的 SELECT 扩展投影，返回结果按原列逐行过滤，错误中止 |
 | Q4 | Dataset 构造及向外部 SPARQL 求值器提供正确的行 | [源码](../crates/reasoner/src/v4/DeliveryProof.lean)，按视图登记、选择和查询图名，区分未绑定、已存储和外部词项，转交正确的 SPO、视图和图约束。具名行排除物理默认图并保留图 ID。依赖下方迭代器合同 |
 | E1 | 可信构建和原字节交付下，构建及加载后只发布完整闭包的 Engine | [源码](../src/engine/LifecycleProof.lean) · [发布检查](../src/engine/PublicationProof.lean)。从 M7 的最小闭包经 C3 合并、P8 正文编解码及 Engine 发布推出原始和加载的十个字段一致，加载后事实集仍为最小闭包。上游失败或标记未完成均拒绝。外部替换文件的[反例](../src/engine/publication.lean)仍成立 |
 | E2 | 并发缓存正确性和跨请求状态隔离 | [源码](../src/engine/IsolationProof.lean)，配置变化时整表清空，缓存命中等价于本次编译，错误不写入，任意串行化的请求次序保持这一条件。每次校验使用空的运行器表、结果表、活跃集合和零计数。派生查询从空 Overlay 开始，按序只看到之前完成的结果，失败不返回部分 Overlay。依赖锁、配置指纹和单次求值的约定 |
 | S1 | 组合 SHACL 的深度与访问次数预算决策 | [源码](../src/shacl/BudgetProof.lean) |
-| S2 | SHACL target/focus 和数据视图的选择 | [源码](../src/shacl/TargetsProof.lean)，逐个已选 Shape 检查可用性，显式 focus 覆盖自动目标，否则取指定节点、指定和隐式类的实例、谓词两端及自定义目标的并集。Pack 数据统一选择 Closure，任何目标错误都中止。依赖图查询、子类遍历、集合操作及 S3 单个自定义目标的求值 |
+| S2 | SHACL target/focus 和数据视图的选择 | [源码](../src/shacl/TargetsProof.lean)，自动候选集合为两类显式 Shape 及五种目标声明的主语的并集。逐个已选 Shape 检查可用性，显式 focus 覆盖自动目标，否则取指定节点、指定和隐式类的实例、谓词两端及自定义目标的并集。Pack 数据统一选择 Closure，任何目标错误都中止。依赖图查询、子类遍历、集合操作及 S3 单个自定义目标的求值 |
 | S3 | SHACL 属性路径、Core 约束和 SPARQL 扩展求值 | [源码](../src/shacl/PathProof.lean) · [约束判断](../src/shacl/ConstraintsProof.lean) · [求值与报告](../src/shacl/EvaluationProof.lean)。从 RDF 谓词决定路径并递归渲染，核对逻辑计数、兄弟排除与限定边界。验证调用原生 Core 的条件和焦点，直接 SELECT 的逐行报告、参数笛卡尔积、预绑定以及 ASK/SELECT 每值判定、错误与违规装配 |
 | S4 | SHACL 结果与报告聚合 | [源码](../src/shacl/ReportProof.lean)，按所选 Shape 和各自的焦点列表顺序调用求值器，保留空组，累计目标对，违规排序去重，输出一致的数量和 conforms。任一次求值或最终数据检查失败均不发布报告。前提是目标总数和各成功前缀累计的违规行数可表示，单次求值符合 S3 约定，Vec 追加、按 JSON 字符串稳定排序及相邻去重符合标准语义。JSON 字段序列化另由原生测试核对 |
 
@@ -51,10 +51,10 @@ E2 的并发结论以标准 Mutex 的互斥性和 OnceLock 的一次初始化语
 
 ## 最后三项的成立条件
 
-- Q3 的树遍历由 [syn 提取器](../scripts/ast-edges/src/main.rs)从生产访问器投影到字段与动作序列。它识别受限的 Rust 语法，未知控制流直接报错。Lean 对照独立的构造器表，并证明任意有限子树按槽位顺序执行，包含状态变化与首次错误。依赖提取器、模式匹配、字段和列表投影、词项读写、Spargebra 解析、初始绑定解析、投影变量增补、JSON 读写和外部求值器的单步语义。请求执行和策略判断使用 Aeneas。树访问证明没有验证整个 Rust 编译器。
+- Q3 的树遍历由 [syn 提取器](../scripts/ast-edges/src/main.rs)从生产访问器投影到字段与动作序列。覆盖 bind_tables 与 VALUES 模板进入访问器的调用，以及递归访问器的受限 Rust 语法。入口的表格校验、Slots 创建及参数消费检查内部不由此投影展开。Lean 对照独立的构造器表，并证明任意有限子树按槽位顺序执行，包含状态变化与首次错误。依赖提取器、模式匹配、字段和列表投影、词项读写、Spargebra 解析、初始绑定解析、投影变量增补、JSON 读写和外部求值器的单步语义。请求执行和策略判断使用 Aeneas。树访问证明没有验证整个 Rust 编译器。
 - E1 的 `trusted_build` 适用于合法程序成功达到不动点的路径。假设排序和 Statement 转接给出原始与推导事实的排列，四元组列按原样进入正文，标记完成，P8 的容量、长度与读写前提成立，字段和 Engine 适配器保留可观察值。交付前提仅是读取原始构建字节，不预设读回的事实闭合。SCM 版本用于定位构建。凭版本号、事实数量或完成位无法验证任意外来文件。普通 Loader 无需 Lean 或重复物化。
 - S3 使用图索引首个对象、RDF 列表解码和字符串连接的约定。单个约束调用以实际选定的 Shape、焦点、参数和查询为输入。依赖参数名与 RDF 词项解析、映射插入、图和子形状枚举、原生验证器及 SPARQL 求值器、回调与 JSON 单行构造。外层图遍历、缓存与这些原语之间的具体接线由 Rust 回归补充。
 
 ## 自动核对
 
-[合同清单](../scripts/core-contracts.txt)为每项登记生产模块、提取组和必需的定理。同一合同涉及多份证明时只计一次。`python3 scripts/check-core-coverage.py` 核对表格和登记。生产验证分片运行 `--compiled`，只有对应模块的 Lean 编译产物齐全才计入。CI 还要求所有反向对照通过。源码所有者列用于定位改动，不表示覆盖对应文件所有函数。CLI、单独的源数据投影导出接口、外部库内部实现及尚未证明的适配器不进入这 30 项。新增独立核心行为需要增加编号和分母，不能静默塞入已有合同。
+[合同清单](../scripts/core-contracts.txt)为每项登记生产模块、提取组和必需的定理。同一合同涉及多份证明时只计一次。`python3 scripts/check-core-coverage.py` 核对表格和登记。生产验证分片运行 `--compiled`，检查各证明的编译产物及其相对已登记 Rust 文件、本地 Lean 直接与间接导入的时间戳。登记按合同、模块和定理名核对，同名定理不能相互替代。时间戳只辅助发现过期输出，CI 仍从头提取。CI 还要求所有反向对照通过。源码所有者列用于定位改动，不表示覆盖对应文件所有函数。CLI、单独的源数据投影导出接口、外部库内部实现及尚未证明的适配器不进入这 30 项。新增独立核心行为需要增加编号和分母，不能静默塞入已有合同。

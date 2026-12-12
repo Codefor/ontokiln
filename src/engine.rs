@@ -4,7 +4,7 @@
 pub(crate) mod isolation;
 mod publication;
 
-use crate::rdf_graph::{Graph, SH, iri};
+use crate::rdf_graph::Graph;
 use anyhow::{Context, Result, ensure};
 use ontokiln_compiler::{
     v4::{PreparedSources, Source, prepare_sources},
@@ -235,7 +235,13 @@ impl OntologyEngine {
                 )?;
                 let is_select = matches!(prepared, spargebra::Query::Select { .. });
                 if is_select && !rdf_bindings.is_empty() {
-                    crate::query::expose_bindings(&mut prepared, rdf_bindings.keys().cloned())?;
+                    let columns =
+                        crate::query::expose_bindings(&mut prepared, rdf_bindings.keys().cloned())?
+                            .context("INVALID_QUERY|missing derived SELECT projection")?;
+                    ensure!(
+                        crate::query::request::derived_columns(&columns),
+                        "INVALID_QUERY|derived SELECT requires s, p and o columns"
+                    );
                 }
                 let mut next = Vec::new();
                 self.reasoner
@@ -346,10 +352,7 @@ impl OntologyEngine {
                         term => term.to_string(),
                     },
                     quad.predicate.to_string(),
-                    match quad.object {
-                        Term::BlankNode(blank) => scope(blank).to_string(),
-                        term => term.to_string(),
-                    },
+                    ontokiln_compiler::v4::scope_object(quad.object, &mut scope).to_string(),
                 ]);
             }
         }
@@ -375,9 +378,7 @@ impl OntologyEngine {
             } else {
                 shapes.indexed()
             };
-            let mut selected = indexed.instances_of(&iri(&format!("{SH}NodeShape")));
-            selected.extend(indexed.instances_of(&iri(&format!("{SH}PropertyShape"))));
-            selected
+            crate::shacl::targets::discover(&indexed)
         });
         let report = crate::shacl::validate_with_native_cache(
             data,
@@ -404,7 +405,7 @@ impl OntologyEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rdf_graph::RDF;
+    use crate::rdf_graph::{RDF, SH, iri};
     use sha2::{Digest, Sha256};
     use std::fs;
     use tempfile::tempdir;

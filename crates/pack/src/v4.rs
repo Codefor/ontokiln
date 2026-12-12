@@ -95,6 +95,10 @@ pub struct PackV4 {
     metadata: Metadata,
 }
 
+fn resource(term: &oxrdf::Term) -> bool {
+    matches!(term, oxrdf::Term::NamedNode(_) | oxrdf::Term::BlankNode(_))
+}
+
 impl PackV4 {
     pub fn from_statements(
         terms: Vec<String>,
@@ -133,8 +137,8 @@ impl PackV4 {
                 );
             }
             ensure!(
-                !matches!(parsed[s as usize], oxrdf::Term::Literal(_)),
-                "RDF subject cannot be a literal"
+                resource(&parsed[s as usize]),
+                "RDF subject must be an IRI or blank node"
             );
             ensure!(
                 matches!(parsed[p as usize], oxrdf::Term::NamedNode(_)),
@@ -142,8 +146,8 @@ impl PackV4 {
             );
             if g != DEFAULT_GRAPH {
                 ensure!(
-                    !matches!(parsed[g as usize], oxrdf::Term::Literal(_)),
-                    "RDF graph cannot be a literal"
+                    resource(&parsed[g as usize]),
+                    "RDF graph must be an IRI or blank node"
                 );
             }
             ensure!(
@@ -421,10 +425,9 @@ impl PackV4 {
                 ensure!((id as usize) < terms.len(), "invalid Pack v4 quad term ID");
             }
             ensure!(
-                !matches!(terms[s as usize], oxrdf::Term::Literal(_))
+                resource(&terms[s as usize])
                     && matches!(terms[p as usize], oxrdf::Term::NamedNode(_))
-                    && (g == DEFAULT_GRAPH
-                        || !matches!(terms[g as usize], oxrdf::Term::Literal(_))),
+                    && (g == DEFAULT_GRAPH || resource(&terms[g as usize])),
                 "invalid Pack v4 RDF quad"
             );
             if !self.is_asserted(row) {

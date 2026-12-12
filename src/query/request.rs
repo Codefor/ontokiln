@@ -80,3 +80,17 @@ pub(crate) fn run<Q, B, C, D, E, A: Execution<Q, B, C, D, E>>(request: &A) -> Re
         None => Ok(bytes),
     }
 }
+
+pub(crate) trait Columns {
+    fn has(&self, name: &str) -> bool;
+}
+
+impl Columns for Vec<String> {
+    fn has(&self, name: &str) -> bool {
+        self.iter().any(|column| column == name)
+    }
+}
+
+pub(crate) fn derived_columns<C: Columns>(columns: &C) -> bool {
+    columns.has("s") && columns.has("p") && columns.has("o")
+}

@@ -20,7 +20,7 @@ pub(super) fn kind_at(kinds: &[u8], term: u32) -> u8 {
 }
 
 #[inline]
-fn holds(check: Check, tag: u8) -> bool {
+pub(super) fn holds(check: Check, tag: u8) -> bool {
     match check {
         Check::Iri => tag == b'I',
         Check::Resource => tag == b'I' || tag == b'B',

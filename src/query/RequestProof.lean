@@ -178,9 +178,17 @@ theorem run_correct {api : request.Execution A Q B C D E} {a : A} {p : Plan Q B 
       | error => simp
       | ok b => simp; cases p.execute q b <;> simp
 
+theorem derived_columns_correct {C : Type} (api : request.Columns C) (cols : C)
+    (has : String → Bool)
+    (law : ∀ (s : String) (h : s.toByteArray.size ≤ U32.max),
+      api.has cols (toStr s h) = .ok (has s)) :
+    request.derived_columns api cols ⦃ b => b = true ↔ derivedColumns has ⦄ := by
+  simp [request.derived_columns, law, derivedColumns]
+  cases has "s" <;> cases has "p" <;> simp
+
 open Lean in
 run_cmd do
-  for n in [``accepted_correct, ``local_correct, ``project_correct, ``run_correct] do
+  for n in [``accepted_correct, ``local_correct, ``project_correct, ``run_correct, ``derived_columns_correct] do
     for a in ← Lean.collectAxioms n do
       unless a ∈ [``propext, ``Classical.choice, ``Quot.sound] do
         throwError "{n} uses unexpected axiom {a}"

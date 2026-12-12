@@ -55,6 +55,16 @@ cases = {
         "Some(ids) => ids,",
         "Some(_) => &[],",
     ),
+    "rule-quoted": (
+        "crates/compiler/src/v4_materialize/rule_ir.rs",
+        "kind == b'I' || kind == b'B'",
+        "kind != b'L'",
+    ),
+    "rule-subject": (
+        "crates/compiler/src/v4_materialize/head.rs",
+        "!filters::holds(filters::Check::Resource, filters::kind_at(kinds, s))",
+        "filters::kind_at(kinds, s) == b'L'",
+    ),
     "rule-filter": (
         "crates/compiler/src/v4_materialize/filters.rs",
         "Check::Resource => tag == b'I' || tag == b'B',",
@@ -355,6 +365,21 @@ cases = {
         "&& !token.qualified(source)",
         "&& token.qualified(source)",
     ),
+    "walk-entry": (
+        "crates/reasoner/src/parameters.rs",
+        "slots.walk(&mut query)?;",
+        "",
+    ),
+    "walk-template": (
+        "crates/reasoner/src/parameters.rs",
+        "self.cells(&mut slot)?;",
+        "",
+    ),
+    "query-derived-projection": (
+        "src/query/request.rs",
+        'columns.has("o")',
+        'columns.has("s")',
+    ),
     "walk-branch": (
         "crates/reasoner/src/parameters.rs",
         "self.expr(t)?;\n                self.expr(f)?",
@@ -590,6 +615,16 @@ cases = {
         "A::empty(), 0)",
         "A::empty(), 1)",
     ),
+    "targets-discovery": (
+        "src/shacl/targets.rs",
+        'graph.subjects_of("targetNode")',
+        'graph.subjects_of("targetClass")',
+    ),
+    "targets-untyped": (
+        "src/shacl/targets.rs",
+        "&& !graph.targeted(shape)",
+        "&& graph.targeted(shape)",
+    ),
     "targets-view": (
         "src/shacl/targets.rs",
         "View::Closure",
@@ -628,6 +663,7 @@ cases = {
 }
 
 rule_cases = {
+    "rule-quoted", "rule-subject",
     "rule-admission-size", "rule-plan-arity", "rule-plan-body",
     "rule-batch-start", "rule-batch-error", "rule-canonical", "rule-text-column",
     "rule-text-token", "bucket-append-row", "bucket-existing",

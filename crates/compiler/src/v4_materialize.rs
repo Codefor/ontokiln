@@ -120,7 +120,7 @@ fn atom(values: &[String]) -> Result<[String; 4]> {
             Invalid::Term(source) =>
                 return anyhow::Error::new(source).context("RULE_INVALID: invalid RDF term"),
             Invalid::Predicate => "RULE_INVALID: predicate must be an IRI",
-            Invalid::Literal => "RULE_INVALID: subject/graph cannot be a literal",
+            Invalid::NotResource => "RULE_INVALID: subject/graph must be an IRI or blank node",
         })
     })
 }

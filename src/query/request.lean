@@ -26,10 +26,6 @@ def project {R E : Type} (restrict : R → Except E R) : List R → Except E (Li
     let tail ← project restrict rows
     return r :: tail
 
-end Request
-
-namespace Request
-
 /-- A request fixes the text, view, overlay, parameter tables and original
 RDF bindings. Only a SELECT with input bindings can widen its projection. -/
 structure Plan (Q B C D E : Type) where
@@ -50,5 +46,9 @@ def run {Q B C D E : Type} (p : Plan Q B C D E) : Except E D := do
   match columns with
   | some keep => p.restrict output keep
   | none => pure output
+
+/-- A hidden initial binding cannot complete a derived SELECT projection. -/
+def derivedColumns (columns : String → Bool) : Prop :=
+  ∀ name ∈ ["s", "p", "o"], columns name = true
 
 end Request

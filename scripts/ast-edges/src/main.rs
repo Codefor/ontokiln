@@ -177,25 +177,87 @@ fn lower(e: &Expr, env: &Env, edges: &mut Edges) {
     }
 }
 
+// Follow the two calls into the visitor as well as the recursive edges.
+// Table validation, Slots construction and the consumption check are
+// outside this projection. Require an unconditional call on the returned value.
+fn entry(stmts: &[Stmt], receiver: &str, value: &str) -> Edges {
+    let (tail, body) = stmts.split_last().unwrap();
+    let Stmt::Expr(Expr::Call(ok), None) = tail else {
+        panic!("expected a returned value")
+    };
+    assert!(name(&ok.func) == "Ok" && ok.args.len() == 1 && name(&ok.args[0]) == value);
+    let mut edges = vec![];
+    for stmt in body {
+        let Stmt::Expr(Expr::Try(t), Some(_)) = stmt else {
+            panic!("expected an unconditional visitor call")
+        };
+        let Expr::MethodCall(call) = &*t.expr else {
+            panic!("expected a visitor method")
+        };
+        assert!(name(&call.receiver) == receiver && call.args.len() == 1);
+        let Expr::Reference(arg) = &call.args[0] else {
+            panic!("expected a mutable reference")
+        };
+        assert!(arg.mutability.is_some());
+        edges.push((name(&arg.expr), call.method.to_string()));
+    }
+    edges
+}
+
 fn main() {
     let input = fs::read_to_string("crates/reasoner/src/parameters.rs").unwrap();
     let file = syn::parse_file(&input).unwrap();
     let mut methods = BTreeMap::new();
+    let mut bind_tables = None;
+    let mut template = None;
     for item in &file.items {
+        if let Item::Fn(f) = item
+            && f.sig.ident == "bind_tables"
+        {
+            assert!(bind_tables.replace(f).is_none());
+        }
         let Item::Impl(imp) = item else { continue };
         let syn::Type::Path(ty) = &*imp.self_ty else {
             continue;
         };
-        if imp.trait_.is_some() || ty.path.segments.last().unwrap().ident != "Slots" {
+        if ty.path.segments.last().unwrap().ident != "Slots" {
             continue;
         }
         for member in &imp.items {
             if let ImplItem::Fn(f) = member {
-                assert!(methods.insert(f.sig.ident.to_string(), f).is_none());
+                if let Some((_, path, _)) = &imp.trait_ {
+                    if path.segments.last().unwrap().ident == "Values" && f.sig.ident == "template"
+                    {
+                        assert!(template.replace(f).is_none());
+                    }
+                } else {
+                    assert!(methods.insert(f.sig.ident.to_string(), f).is_none());
+                }
             }
         }
     }
-    let mut rows = vec![];
+    let [
+        Stmt::Local(_),
+        Stmt::Expr(Expr::ForLoop(_), _),
+        Stmt::Local(init),
+        rest @ ..,
+        Stmt::Macro(check),
+        tail,
+    ] = bind_tables.unwrap().block.stmts.as_slice()
+    else {
+        panic!("unexpected bind_tables control flow")
+    };
+    assert!(matches!(&init.pat, Pat::Ident(v) if v.ident == "slots"));
+    assert!(check.mac.path.is_ident("ensure"));
+    let mut calls = rest.to_vec();
+    calls.push(tail.clone());
+    let mut rows = vec![
+        ("bind_tables".to_owned(), entry(&calls, "slots", "query")),
+        (
+            "template".to_owned(),
+            entry(&template.unwrap().block.stmts, "self", "slot"),
+        ),
+    ];
     for op in [
         "walk", "cells", "query", "triple", "path", "expr", "pattern",
     ] {

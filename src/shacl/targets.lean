@@ -36,6 +36,7 @@ theorem member (lookup : T → Except E (Nodes T)) (base : Nodes T) (xs : List T
 structure Graph (T E : Type) where
   nodeShape : T → Bool
   propertyShape : T → Bool
+  targeted : T → Bool
   isClass : T → Bool
   nodes : T → Nodes T
   classes : T → List T
@@ -59,10 +60,16 @@ def automatic (g : Graph T E) (s : T) : Except E (Nodes T) := do
   collect g.custom d (g.customTargets s)
 
 def expected (g : Graph T E) (s : T) (focus : Option T) : Except E (Nodes T) :=
-  if g.nodeShape s || g.propertyShape s then
+  if g.nodeShape s || g.propertyShape s || g.targeted s then
     match focus with
     | some n => .ok (fun x => x = n)
     | none => automatic g s
   else .error g.missing
+
+/-- Target predicates identify a shape even without an explicit type.
+Include declared types independently so zero-target coverage is retained. -/
+def discovered {T : Type} (typed targeted : String → Nodes T) (s : T) : Prop :=
+  (∃ t ∈ ["NodeShape", "PropertyShape"], typed t s) ∨
+  ∃ p ∈ ["targetClass", "targetNode", "targetSubjectsOf", "targetObjectsOf", "target"], targeted p s
 
 end Targets

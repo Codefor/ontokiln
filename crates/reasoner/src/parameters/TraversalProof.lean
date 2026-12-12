@@ -1,5 +1,6 @@
 import Lean.Util.CollectAxioms
 import Lean.Elab.Command
+import crates.reasoner.src.parameters.traversal
 import VisitorRust
 
 namespace ParameterWalk

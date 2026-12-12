@@ -179,14 +179,11 @@ impl EngineV4 {
                     }
                 }
                 QueryResults::Graph(rows) => {
-                    let mut blanks = std::collections::HashMap::<oxrdf::BlankNode, oxrdf::BlankNode>::new();
+                    // The evaluator allocates fresh template blanks per solution.
+                    // A blank from a variable must still join with its source.
                     for row in rows {
                         let row = row?;
-                        let triple = [row.subject.into(), row.predicate.into(), row.object]
-                            .map(|term| if let Term::BlankNode(blank) = term {
-                                Term::BlankNode(blanks.entry(blank).or_default().clone())
-                            } else { term });
-                        visit(triple)?;
+                        visit([row.subject.into(), row.predicate.into(), row.object])?;
                     }
                 }
                 QueryResults::Boolean(_) => anyhow::bail!("INVALID_QUERY|derived query requires SELECT or CONSTRUCT"),

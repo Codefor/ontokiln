@@ -83,6 +83,7 @@ case "$kind" in
     symbols+=(--start-from ontokiln::query::request::local_tokens)
     symbols+=(--start-from ontokiln::query::request::project)
     symbols+=(--start-from ontokiln::query::request::run)
+    symbols+=(--start-from ontokiln::query::request::derived_columns)
     module=QueryRust
     model=src/query/request
     proof=src/query/RequestProof
@@ -91,6 +92,7 @@ case "$kind" in
     pkg=ontokiln
     symbol=ontokiln::shacl::budget::admit
     symbols+=(--start-from ontokiln::shacl::report::aggregate)
+    symbols+=(--start-from ontokiln::shacl::targets::discover)
     symbols+=(--start-from ontokiln::shacl::targets::choose)
     symbols+=(--start-from ontokiln::shacl::targets::data_view)
     symbols+=(--start-from ontokiln::shacl::path::render)

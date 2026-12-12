@@ -212,6 +212,25 @@ impl frozen_input::Decoder<SourceContext<'_>, String, String, ParsedSource, anyh
     }
 }
 
+/// Apply the document's existing blank-node mapping throughout an RDF
+/// object. Shared by source compilation and external SHACL parsing.
+#[doc(hidden)]
+pub fn scope_object(mut object: Term, mut scope: impl FnMut(BlankNode) -> BlankNode) -> Term {
+    // A triple term may contain a blank subject and another triple
+    // in object position. Share the outer document's map at every level.
+    let mut cursor = &mut object;
+    while let Term::Triple(triple) = cursor {
+        if let NamedOrBlankNode::BlankNode(blank) = &mut triple.subject {
+            *blank = scope(blank.clone());
+        }
+        cursor = &mut triple.object;
+    }
+    if let Term::BlankNode(blank) = cursor {
+        *blank = scope(blank.clone());
+    }
+    object
+}
+
 fn parse_snapshot(
     source: &Source,
     document: usize,
@@ -233,7 +252,7 @@ fn parse_snapshot(
             let label = String::from_utf8(bytes).expect("generated blank-node label is ASCII");
             BlankNode::new_unchecked(label)
         });
-        Term::BlankNode(scoped.clone())
+        scoped.clone()
     };
     for quad in parser.for_slice(bytes) {
         let quad = quad
@@ -242,17 +261,14 @@ fn parse_snapshot(
         let graph = match quad.graph_name {
             GraphName::DefaultGraph => None,
             GraphName::NamedNode(name) => Some(Term::NamedNode(name)),
-            GraphName::BlankNode(blank) => Some(scope(blank)),
+            GraphName::BlankNode(blank) => Some(Term::BlankNode(scope(blank))),
         };
         let subject = match quad.subject {
             NamedOrBlankNode::NamedNode(name) => Term::NamedNode(name),
-            NamedOrBlankNode::BlankNode(blank) => scope(blank),
+            NamedOrBlankNode::BlankNode(blank) => Term::BlankNode(scope(blank)),
         };
         let predicate = Term::NamedNode(quad.predicate);
-        let object = match quad.object {
-            Term::BlankNode(blank) => scope(blank),
-            other => other,
-        };
+        let object = scope_object(quad.object, &mut scope);
         quads.push([
             graph
                 .map(|value| intern(&mut terms, value))
