@@ -32,7 +32,9 @@ OntoKiln 先用独立规格说明结果应是什么，再验证查询与物化�
 | [Pack 来源表](../crates/pack/src/v4/matching_kernel/ProvenanceProof.lean) | 实际验收当且仅当来源偏移量覆盖事实行，区间顺序、边界和文档序号合法，每行来源严格递增，推导行没有来源 | 证明构建和加载共同使用的数值表验收，不证明 metadata 文档字符串或原始 RDF 的来源语义 |
 | [Pack 正文长度验收](../crates/pack/src/v4/wire_layout/Proof.lean) | 读入的正文长度当且仅当等于规范中各段长度之和时通过。加宽后的中间运算不会溢出 | 解码在分配向量前调用。未覆盖摘要、各段内容与 IO |
 | [Pack 节读取边界](../crates/pack/src/v4/wire_layout/Proof.lean) | 真实读取器的端点计算仅接受恰好落在正文内的区间，接受合法空节，不会发生无符号回绕 | 不证明实际字节切片、整数解码和持久化，这一项归入 P8 的部分覆盖 |
-| [Dataset 路由](../crates/reasoner/src/v4/DatasetRouteProof.lean) | 默认图才含请求 Overlay。具名图请求只查询指定的已知图或全部具名图，且保留其图 ID。Pack 未知词项排除所有基础行路径 | 词项编码、已知图集合、Overlay 合并和 SPARQL 求值仍需单独证明 |
+| [Dataset 路由](../crates/reasoner/src/v4/DatasetRouteProof.lean) | 默认图才含请求 Overlay。具名图请求只查询指定的已知图或全部具名图，且保留其图 ID。Pack 未知词项排除所有基础行路径 | 后两项连接路由输入与输出。SPARQL 求值库内部另列 |
+| [请求词项与 Overlay](../crates/reasoner/src/v4/OverlayProof.lean) | 规范词典下，词项转成内部值再读回得到原词项。缺失词项保留原值。实际集合构造只收当前请求，过滤检查三列，Pack 默认图与请求的交集仅从请求中返回，结果无重复 | 前提为词典成功查找可回读、词项相等、集合及标准迭代语义。默认图输入需满足 P3 的匹配和去重合同 |
+| [Dataset 供行](../crates/reasoner/src/v4/DeliveryProof.lean) | 逐行建立断言与推导图目录，闭包目录取并集。实际视图选择、词项绑定、路由和分派共同决定供行，具名图保留图 ID 并排除物理默认图 | 读入行和断言位符合 P2、P6。流接口的前提见 `StreamLaw`，包含迭代器装配与向外部求值器构造行。不同提取单元间未做端到端链接 |
 | [SHACL 预算](../src/shacl/BudgetProof.lean) | 未命中缓存的一次组合求值只在深度和工作量都未超预算时通过，并准确递增访问次数，不发生溢出 | 只验预算决策。活跃节点集合的维护、缓存、内层求值和报告另验 |
 | [Pack 上界源码证明](pack-matching-verification.md#生产上界的源码证明) | 当前缀等于上界，实际调用的图坐标比较包含相等项，覆盖全部 `u32 × u32` 输入 | 不覆盖三列前缀比较、边界二分或迭代器 |
 | [索引选择源码证明](pack-matching-verification.md#anneal--lean-4-证明) | Anneal 捕获 Rust `select_index`，用 Lean 验证选中最长绑定前缀，平局顺序确定 | 单函数凭据，不覆盖二分边界和结果迭代 |
@@ -46,7 +48,7 @@ OntoKiln 先用独立规格说明结果应是什么，再验证查询与物化�
 | [编译](../crates/compiler/src/v4.rs) | `prepare_sources` 的词项表构造和来源合并。已证明源字节绑定摘要与解析、空白节点的数字命名隔离，RDF 外部解析边界另列 |
 | [物化](../crates/compiler/src/v4_materialize.rs) | Rule IR 分段证明之间的闭包和字段投影、标准集合原语、扩展词典及最终 Pack 输出接线。编码后的物化循环已经连接到最小闭包定理 |
 | [Pack](../crates/pack/src/v4.rs) | 保存、字节转换与解码组装、位图和来源表校验、Manifest 与文件完整性 |
-| [查询适配](../crates/reasoner/src/v4.rs) | `Dataset::internal_quads_for_pattern` 的路由参数构造与迭代拼接、词项转换、请求级 Overlay 集合与 SPARQL 外部求值契约 |
+| [查询适配](../crates/reasoner/src/v4.rs) | SPARQL 准入、绑定、结果序列化与外部求值契约。Q2、Q4 的词典、集合及流接口依赖由原生测试核对 |
 | [引擎](../src/engine.rs) | 构建/加载后发布完整闭包、派生状态隔离、只读缓存 |
 | [校验](../src/shacl.rs) · [数据图](../src/rdf_graph.rs) | 目标节点选择、属性路径、预算调用与请求级状态、报告，以及 SHACL 外部求值契约。Pack 提供的默认图投影已单独证明 |
 
@@ -82,7 +84,7 @@ OntoKiln 先用独立规格说明结果应是什么，再验证查询与物化�
 lake build
 ```
 
-`Lean core models` 在所有 PR 和 `main` 推送上运行，编译时把警告当错误，并审计核心定理没有引入 Lean 标准基础之外的公理。`Anneal Pack source proofs` 在相关源码和规格变更时重跑，单独产出两份源码凭据，并验证只改坏 Rust 上界谓词时证明失败。`OntoKiln production Lean proofs` 从实际 Rust 重新提取，验证表中的源码精化定理。CI 要求故意改坏索引、匹配、并集、断言位图、来源表、规则槽分配与验收、空白节点文档命名、规则候选游标、绑定、回滚、建桶、查桶、终端过滤、规则 Atom 列位/编码、Manifest 摘要/元数据匹配、RDF 源摘要/基址回退、规则 ID 与过滤名称、批次起点和错误传播、常量规范化、列位、变量分类、规则体遍历和槽数、桶追加与已有键读取、推导头类型、递归联接的 delta 选择与回滚、pivot 循环、种子去重、事实差集、规则调度、delta 推进、词项重映射、正文长度、查询路由或 SHACL 限制时在 Lean 阶段失败。不要把其中一个检查的绿灯解读成另一个范围的证明。
+`Lean core models` 在所有 PR 和 `main` 推送上运行，编译时把警告当错误，并审计核心定理没有引入 Lean 标准基础之外的公理。`Anneal Pack source proofs` 在相关源码和规格变更时重跑，单独产出两份源码凭据，并验证只改坏 Rust 上界谓词时证明失败。`OntoKiln production Lean proofs` 从实际 Rust 重新提取，验证表中的源码精化定理。CI 要求故意改坏索引、匹配、并集、断言位图、来源表、规则槽分配与验收、空白节点文档命名、规则候选游标、绑定、回滚、建桶、查桶、终端过滤、规则 Atom 列位/编码、Manifest 摘要/元数据匹配、RDF 源摘要/基址回退、规则 ID 与过滤名称、批次起点和错误传播、常量规范化、列位、变量分类、规则体遍历和槽数、桶追加与已有键读取、推导头类型、递归联接的 delta 选择与回滚、pivot 循环、种子去重、事实差集、规则调度、delta 推进、词项重映射、正文长度、查询路由、请求行合并、词项回读、图目录、视图选择、图约束、行投影、流分派或 SHACL 限制时在 Lean 阶段失败。不要把其中一个检查的绿灯解读成另一个范围的证明。
 
 
 生产源码工作流把 Python 故障对照按序号分到四个独立工作区。正向证明和五个 Pack 对照在另一工作区运行，汇总检查要求全部通过。仍可用 `python3 scripts/check-lean-source-mutants.py` 串行复现全部 Python 对照。对照必须先通过 Rust 编译和源码提取，再在 Lean 证明阶段失败。

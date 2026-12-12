@@ -46,6 +46,10 @@ case "$kind" in
   dataset)
     pkg=ontokiln-reasoner
     symbol=ontokiln_reasoner::v4::dataset_route::route
+    symbols+=(--start-from ontokiln_reasoner::v4::delivery)
+    for entry in build externalize matches base; do
+      symbols+=(--start-from "ontokiln_reasoner::v4::overlay::$entry")
+    done
     module=DatasetRust
     model=crates/reasoner/src/v4/dataset_route
     proof=crates/reasoner/src/v4/DatasetRouteProof
@@ -94,3 +98,7 @@ export LEAN_PATH="$out:$PACK_AENEAS_LIB:$lake_paths"
 (cd "$out" && lean -o "$module.olean" "$module.lean")
 lean -DwarningAsError=true -o "$out/$model.olean" "$model.lean"
 lean -DwarningAsError=true "$proof.lean" || exit 41
+if [[ "$kind" == dataset ]]; then
+  lean -DwarningAsError=true crates/reasoner/src/v4/OverlayProof.lean || exit 41
+  lean -DwarningAsError=true crates/reasoner/src/v4/DeliveryProof.lean || exit 41
+fi

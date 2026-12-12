@@ -6,7 +6,7 @@
 //! golden cases, explicit dataset-view tests, and independent SHACL oracles.
 #[path = "v4/dataset_route.rs"]
 mod dataset_route;
-use dataset_route::{Route, Scope, route};
+mod delivery;
 
 use anyhow::{Result, ensure};
 use ontokiln_pack::v4::{DEFAULT_GRAPH, PackV4, View};
@@ -18,10 +18,46 @@ use std::collections::{BTreeSet, HashSet};
 use std::io::{self, Write};
 use std::path::Path;
 
-#[derive(Clone, Eq, PartialEq, Hash)]
-enum Encoded {
-    Stored(u32),
-    External(Term),
+mod overlay;
+type Encoded = overlay::Encoded<Term>;
+
+impl overlay::Terms<Term, io::Error> for PackV4 {
+    fn lookup(&self, term: &Term) -> Option<u32> {
+        self.term_id(&term.to_string())
+    }
+    fn read(&self, id: u32) -> io::Result<Term> {
+        self.term(id)
+            .ok_or_else(|| io::Error::other("invalid Pack v4 term ID"))?
+            .parse::<Term>()
+            .map_err(io::Error::other)
+    }
+    fn copy(term: &Term) -> Term {
+        term.clone()
+    }
+}
+
+impl delivery::Names for BTreeSet<u32> {
+    fn insert_graph(&mut self, graph: u32) {
+        self.insert(graph);
+    }
+}
+
+impl overlay::Equal for Term {
+    fn same(left: &Term, right: &Term) -> bool {
+        left == right
+    }
+}
+
+impl overlay::Rows<Term> for HashSet<[Encoded; 3]> {
+    fn empty() -> Self {
+        Self::new()
+    }
+    fn add(&mut self, row: [Encoded; 3]) {
+        self.insert(row);
+    }
+    fn contains_row(&self, row: &[Encoded; 3]) -> bool {
+        self.contains(row)
+    }
 }
 
 /// Ready-to-query immutable dataset. No graph copies or SQLite files are
@@ -37,14 +73,13 @@ impl EngineV4 {
         let mut asserted = BTreeSet::new();
         let mut inferred = BTreeSet::new();
         for (row, quad) in pack.matching(None, None, None, None, View::Closure) {
-            if quad[0] == DEFAULT_GRAPH {
-                continue;
-            }
-            if pack.is_asserted(row) {
-                asserted.insert(quad[0]);
-            } else {
-                inferred.insert(quad[0]);
-            }
+            delivery::register(
+                &mut asserted,
+                &mut inferred,
+                quad[0],
+                pack.is_asserted(row),
+                DEFAULT_GRAPH,
+            );
         }
         let named_closure: Vec<_> = asserted.union(&inferred).copied().collect();
         Self {
@@ -174,20 +209,13 @@ impl EngineV4 {
             self.pack.metadata().fixpoint_reached || view == View::Asserted,
             "inferred/closure view requires completed materialization"
         );
-        let names = match view {
-            View::Asserted => &self.named_asserted,
-            View::Inferred => &self.named_inferred,
-            View::Closure => &self.named_closure,
-        };
-        let encode = |term: &Term| {
-            self.pack
-                .term_id(&term.to_string())
-                .map_or_else(|| Encoded::External(term.clone()), Encoded::Stored)
-        };
-        let overlay: HashSet<[Encoded; 3]> = added
-            .iter()
-            .map(|[s, p, o]| [encode(s), encode(p), encode(o)])
-            .collect();
+        let names = delivery::names_for(
+            view,
+            &self.named_asserted,
+            &self.named_inferred,
+            &self.named_closure,
+        );
+        let overlay = overlay::build(&self.pack, added);
         let graph = Dataset {
             pack: &self.pack,
             view,
@@ -225,27 +253,16 @@ impl<'a> QueryableDataset<'a> for Dataset<'a> {
     type Error = io::Error;
 
     fn internalize_term(&self, term: Term) -> io::Result<Encoded> {
-        Ok(self
-            .pack
-            .term_id(&term.to_string())
-            .map_or(Encoded::External(term), Encoded::Stored))
+        Ok(overlay::internalize(self.pack, &term))
     }
     fn externalize_term(&self, term: Encoded) -> io::Result<Term> {
-        match term {
-            Encoded::Stored(id) => self
-                .pack
-                .term(id)
-                .ok_or_else(|| io::Error::other("invalid Pack v4 term ID"))?
-                .parse::<Term>()
-                .map_err(io::Error::other),
-            Encoded::External(t) => Ok(t),
-        }
+        overlay::externalize(self.pack, term)
     }
     fn internal_named_graphs(&self) -> impl Iterator<Item = io::Result<Encoded>> + use<'a> {
         self.names.iter().copied().map(|id| Ok(Encoded::Stored(id)))
     }
     fn contains_internal_graph_name(&self, graph: &Encoded) -> io::Result<bool> {
-        Ok(matches!(graph, Encoded::Stored(id) if self.names.contains(id)))
+        Ok(delivery::listed(self.names, graph))
     }
     fn internal_quads_for_pattern(
         &self,
@@ -254,25 +271,12 @@ impl<'a> QueryableDataset<'a> for Dataset<'a> {
         object: Option<&Encoded>,
         graph: Option<Option<&Encoded>>,
     ) -> impl Iterator<Item = io::Result<InternalQuad<Encoded>>> + use<'a> {
-        type Rows<'b> = Box<dyn Iterator<Item = io::Result<InternalQuad<Encoded>>> + 'b>;
-        let bound = |term: Option<&Encoded>| -> Option<Option<u32>> {
-            match term {
-                None => Some(None),
-                Some(Encoded::Stored(id)) => Some(Some(*id)),
-                Some(Encoded::External(_)) => None,
-            }
-        };
-        let subject_bound = subject.cloned();
-        let predicate_bound = predicate.cloned();
-        let object_bound = object.cloned();
+        let scan = delivery::plan(self.names, subject, predicate, object, graph);
+        let pattern = [subject.cloned(), predicate.cloned(), object.cloned()];
         let overlay = self.overlay;
         let overlay_rows = overlay
             .iter()
-            .filter(move |row| {
-                subject_bound.as_ref().is_none_or(|s| s == &row[0])
-                    && predicate_bound.as_ref().is_none_or(|p| p == &row[1])
-                    && object_bound.as_ref().is_none_or(|o| o == &row[2])
-            })
+            .filter(move |row| overlay::matches(&pattern, row))
             .map(|row| {
                 Ok(InternalQuad {
                     subject: row[0].clone(),
@@ -281,67 +285,54 @@ impl<'a> QueryableDataset<'a> for Dataset<'a> {
                     graph_name: None,
                 })
             });
-        let packed = match (bound(subject), bound(predicate), bound(object)) {
-            (Some(s), Some(p), Some(o)) => Some([s, p, o]),
-            _ => None,
-        };
-        let scope = match graph {
-            Some(None) => Scope::DefaultGraph,
-            None => Scope::AllNamed,
-            Some(Some(Encoded::Stored(id))) => {
-                Scope::Named(*id, packed.is_some() && self.names.contains(id))
-            }
-            Some(Some(Encoded::External(_))) => Scope::AbsentNamed,
-        };
-        let [s, p, o] = packed.unwrap_or_default();
-        let pack = self.pack;
-        let view = self.view;
-        match route(scope, packed.is_some()) {
-            Route::OverlayOnly => Box::new(overlay_rows) as Rows<'a>,
-            Route::Empty => Box::new(std::iter::empty()) as Rows<'a>,
-            Route::DefaultUnion => {
-                let base = pack
-                    .union_triples(s, p, o, view)
-                    .filter(move |row| {
-                        !overlay.contains(&[
-                            Encoded::Stored(row[0]),
-                            Encoded::Stored(row[1]),
-                            Encoded::Stored(row[2]),
-                        ])
-                    })
-                    .map(|[s, p, o]| {
-                        Ok(InternalQuad {
-                            subject: Encoded::Stored(s),
-                            predicate: Encoded::Stored(p),
-                            object: Encoded::Stored(o),
-                            graph_name: None,
-                        })
-                    });
-                Box::new(base.chain(overlay_rows)) as Rows<'a>
-            }
-            Route::OneNamed(graph_id) => {
-                Box::new(pack.matching(s, p, o, Some(graph_id), view).map(|(_, q)| {
+        delivery::dispatch(self, scan, self.view, overlay_rows)
+    }
+}
+
+type Rows<'a> = Box<dyn Iterator<Item = io::Result<InternalQuad<Encoded>>> + 'a>;
+
+impl<'a, A: Iterator<Item = io::Result<InternalQuad<Encoded>>> + 'a> delivery::Streams<A, Rows<'a>>
+    for Dataset<'a>
+{
+    fn empty() -> Rows<'a> {
+        Box::new(std::iter::empty())
+    }
+
+    fn added(extra: A) -> Rows<'a> {
+        Box::new(extra)
+    }
+
+    fn union(&self, [s, p, o]: [Option<u32>; 3], view: View, extra: A) -> Rows<'a> {
+        let overlay = self.overlay;
+        let base = self
+            .pack
+            .union_triples(s, p, o, view)
+            .filter_map(move |row| overlay::base(overlay, row))
+            .map(|[subject, predicate, object]| {
+                Ok(InternalQuad {
+                    subject,
+                    predicate,
+                    object,
+                    graph_name: None,
+                })
+            });
+        Box::new(base.chain(extra))
+    }
+
+    fn named(&self, [s, p, o]: [Option<u32>; 3], graph: Option<u32>, view: View) -> Rows<'a> {
+        Box::new(
+            self.pack
+                .matching(s, p, o, graph, view)
+                .filter_map(|(_, q)| delivery::project(&q, DEFAULT_GRAPH))
+                .map(|([subject, predicate, object], graph)| {
                     Ok(InternalQuad {
-                        subject: Encoded::Stored(q[1]),
-                        predicate: Encoded::Stored(q[2]),
-                        object: Encoded::Stored(q[3]),
-                        graph_name: Some(Encoded::Stored(q[0])),
+                        subject,
+                        predicate,
+                        object,
+                        graph_name: Some(graph),
                     })
-                })) as Rows<'a>
-            }
-            Route::AllNamed => Box::new(
-                pack.matching(s, p, o, None, view)
-                    .filter(|(_, q)| q[0] != DEFAULT_GRAPH)
-                    .map(|(_, q)| {
-                        Ok(InternalQuad {
-                            subject: Encoded::Stored(q[1]),
-                            predicate: Encoded::Stored(q[2]),
-                            object: Encoded::Stored(q[3]),
-                            graph_name: Some(Encoded::Stored(q[0])),
-                        })
-                    }),
-            ) as Rows<'a>,
-        }
+                }),
+        )
     }
 }
 
@@ -442,6 +433,86 @@ mod tests {
         )
         .unwrap();
         assert_eq!(response["boolean"], false);
+    }
+
+    #[test]
+    fn overlapping_and_repeated_local_facts_preserve_exact_solution_counts() {
+        let engine = engine();
+        let triple = |s: &str, p: &str, o: &str| [s, p, o].map(|v| v.parse::<Term>().unwrap());
+        let old = triple("<urn:s>", "<urn:p>", "<urn:o>");
+        let new = triple("<urn:s>", "<urn:p>", "\"outside\"");
+        let rows = [
+            old.clone(),
+            old,
+            new.clone(),
+            new,
+            triple("<urn:t>", "<urn:q>", "<urn:o>"),
+        ];
+        for (pattern, view, count) in [
+            ("?s ?p ?o", View::Closure, "3"),
+            ("<urn:s> <urn:p> ?o", View::Asserted, "2"),
+            ("?s <urn:p> <urn:o>", View::Closure, "1"),
+            ("?s <urn:p> \"outside\"", View::Closure, "1"),
+            ("?s <urn:q> \"outside\"", View::Closure, "0"),
+            ("GRAPH ?g { ?s ?p ?o }", View::Closure, "1"),
+            ("GRAPH <urn:g> { ?s ?p ?o }", View::Closure, "1"),
+            ("GRAPH <urn:g> { ?s ?p ?o }", View::Inferred, "0"),
+            ("GRAPH <urn:t> { ?s ?p ?o }", View::Closure, "0"),
+        ] {
+            let query = SparqlParser::new()
+                .parse_query(&format!("SELECT (COUNT(*) AS ?n) WHERE {{ {pattern} }}"))
+                .unwrap();
+            let response = engine
+                .execute_bound_overlay(&query, view, &[], &rows)
+                .unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(
+                json["results"]["bindings"][0]["n"]["value"], count,
+                "{pattern}"
+            );
+        }
+        assert_eq!(engine.pack().quad_count(), 2);
+        assert!(overlay::externalize(engine.pack(), Encoded::Stored(u32::MAX)).is_err());
+    }
+
+    #[test]
+    fn named_scans_keep_physical_identity_in_each_view() {
+        let pack = PackV4::from_statements(
+            ["<urn:a>", "<urn:b>", "<urn:o>", "<urn:p>", "<urn:s>"]
+                .map(String::from)
+                .into(),
+            [(0, true), (1, false), (DEFAULT_GRAPH, true)]
+                .map(|(g, asserted)| Statement {
+                    quad: [g, 4, 3, 2],
+                    asserted,
+                    sources: vec![],
+                })
+                .into(),
+            Metadata::new("datalog-v1", true),
+        )
+        .unwrap();
+        let engine = EngineV4::new(pack);
+        for (view, expected) in [
+            (View::Asserted, vec!["urn:a"]),
+            (View::Inferred, vec!["urn:b"]),
+            (View::Closure, vec!["urn:a", "urn:b"]),
+        ] {
+            let result = engine
+                .select_or_ask(
+                    "SELECT ?g ?s ?p ?o WHERE { GRAPH ?g { ?s ?p ?o } } ORDER BY ?g",
+                    view,
+                )
+                .unwrap();
+            let response: serde_json::Value = serde_json::from_slice(&result).unwrap();
+            let bindings = response["results"]["bindings"].as_array().unwrap();
+            assert_eq!(bindings.len(), expected.len());
+            for (binding, graph) in bindings.iter().zip(expected) {
+                assert_eq!(binding["g"]["value"], graph);
+                assert_eq!(binding["s"]["value"], "urn:s");
+                assert_eq!(binding["p"]["value"], "urn:p");
+                assert_eq!(binding["o"]["value"], "urn:o");
+            }
+        }
     }
 
     #[test]

@@ -225,6 +225,51 @@ cases = {
         "quads * 12",
         "quads * 8",
     ),
+    "overlay-skip": (
+        "crates/reasoner/src/v4/overlay.rs",
+        "let mut i = 0;",
+        "let mut i = 1;",
+    ),
+    "overlay-decode": (
+        "crates/reasoner/src/v4/overlay.rs",
+        "Encoded::Stored(id) => dictionary.read(id),",
+        "Encoded::Stored(_) => dictionary.read(0),",
+    ),
+    "overlay-match": (
+        "crates/reasoner/src/v4/overlay.rs",
+        "agrees(at(pattern, 2), at(row, 2))",
+        "agrees(at(pattern, 2), at(row, 1))",
+    ),
+    "overlay-overlap": (
+        "crates/reasoner/src/v4/overlay.rs",
+        "if added.contains_row(&triple) {",
+        "if !added.contains_row(&triple) {",
+    ),
+    "dataset-catalog": (
+        "crates/reasoner/src/v4/delivery.rs",
+        "if graph != default {",
+        "if graph == default {",
+    ),
+    "dataset-view": (
+        "crates/reasoner/src/v4/delivery.rs",
+        "View::Inferred => inferred,",
+        "View::Inferred => asserted,",
+    ),
+    "dataset-graph": (
+        "crates/reasoner/src/v4/delivery.rs",
+        "Route::OneNamed(id) => Scan::Named([s, p, o], Some(id)),",
+        "Route::OneNamed(_) => Scan::Named([s, p, o], None),",
+    ),
+    "dataset-project": (
+        "crates/reasoner/src/v4/delivery.rs",
+        "Encoded::Stored(row[3]),",
+        "Encoded::Stored(row[1]),",
+    ),
+    "dataset-dispatch": (
+        "crates/reasoner/src/v4/delivery.rs",
+        "Scan::Named(keys, graph) => dataset.named(keys, graph, view),",
+        "Scan::Named(keys, _) => dataset.named(keys, None, view),",
+    ),
     "dataset": (
         "crates/reasoner/src/v4/dataset_route.rs",
         "Scope::AllNamed if pack_terms => Route::AllNamed,",
@@ -251,6 +296,7 @@ rule_cases = {
 pack_cases = {"bitmap-encode", "bitmap-padding", "provenance-duplicate", "provenance-inferred"}
 
 standalone = {
+    **{k: "dataset" for k in cases if k.startswith(("overlay-", "dataset-"))},
     "section-end": "wire",
     "manifest-digest": "manifest",
     "manifest-metadata": "manifest",
