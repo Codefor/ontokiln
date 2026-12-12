@@ -12,6 +12,7 @@ import crates.compiler.src.v4.blank_scope.Spec
 import crates.pack.src.v4.wire_layout.Spec
 import crates.reasoner.src.v4.dataset_route
 import src.shacl.budget
+import src.shacl.report
 
 /-! Fail CI if a public core theorem picks up additional axioms. -/
 

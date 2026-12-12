@@ -275,6 +275,36 @@ cases = {
         "Scope::AllNamed if pack_terms => Route::AllNamed,",
         "Scope::AllNamed if pack_terms => Route::DefaultUnion,",
     ),
+    "report-visit": (
+        "src/shacl/report.rs",
+        "let mut j = 0;",
+        "let mut j = 1;",
+    ),
+    "report-count": (
+        "src/shacl/report.rs",
+        "targets += group.nodes.len();",
+        "targets += 1;",
+    ),
+    "report-late-error": (
+        "src/shacl/report.rs",
+        "context.check()?;",
+        "let _ = context.check();",
+    ),
+    "report-duplicates": (
+        "src/shacl/report.rs",
+        "R::dedup(&mut violations);",
+        "R::sort(&mut violations);",
+    ),
+    "report-conforms": (
+        "src/shacl/report.rs",
+        "conforms: violations.is_empty(),",
+        "conforms: !violations.is_empty(),",
+    ),
+    "report-status": (
+        "src/shacl/report.rs",
+        "count: violations.len(),",
+        "count: groups.len(),",
+    ),
     "shacl": (
         "src/shacl/budget.rs",
         "depth > max_depth",
@@ -296,6 +326,7 @@ rule_cases = {
 pack_cases = {"bitmap-encode", "bitmap-padding", "provenance-duplicate", "provenance-inferred"}
 
 standalone = {
+    **{k: "shacl" for k in cases if k.startswith("report-")},
     **{k: "dataset" for k in cases if k.startswith(("overlay-", "dataset-"))},
     "section-end": "wire",
     "manifest-digest": "manifest",

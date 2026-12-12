@@ -341,10 +341,10 @@ impl OntologyEngine {
             },
         )?;
         Ok(json!({
-            "conforms":report["conforms"],
-            "checked_shapes":selected.len(),
-            "violations":report["violations"].as_array().map_or(0,Vec::len),
-            "report":report
+            "conforms":report.conforms,
+            "checked_shapes":report.checked,
+            "violations":report.count,
+            "report":report.report
         }))
     }
 }
@@ -577,6 +577,40 @@ mod tests {
             "SHACL rebuilt the resident native graph"
         );
     }
+    #[test]
+    fn validation_summary_counts_shape_focus_pairs_and_preserves_empty_shapes() {
+        let dir = tempdir().unwrap();
+        let (engine, _) = OntologyEngine::build(
+            &[source(dir.path(), "data.ttl", "<urn:p> <urn:q> <urn:r> .")],
+            "no-rules-v1",
+            &[],
+        )
+        .unwrap();
+        let shapes = format!(
+            "@prefix sh: <{SH}> .
+            <urn:c> a sh:NodeShape ; sh:targetNode <urn:p> .
+            <urn:b> a sh:NodeShape .
+            <urn:a> a sh:NodeShape ; sh:targetNode <urn:p> ; sh:targetSubjectsOf <urn:q> ."
+        );
+        let report = engine
+            .validate_shape_sources(&[source(dir.path(), "shapes.ttl", &shapes)], None, None, 64)
+            .unwrap();
+        assert_eq!(report["checked_shapes"], 3);
+        assert_eq!(report["violations"], 0);
+        assert_eq!(report["conforms"], true);
+        assert_eq!(report["report"]["conforms"], true);
+        assert_eq!(report["report"]["violations"], json!([]));
+        assert_eq!(report["report"]["target_count"], 2);
+        assert_eq!(
+            report["report"]["coverage"],
+            json!([
+                {"shape":"urn:a","target_count":1,"focus_nodes":["<urn:p>"]},
+                {"shape":"urn:b","target_count":0,"focus_nodes":[]},
+                {"shape":"urn:c","target_count":1,"focus_nodes":["<urn:p>"]}
+            ])
+        );
+    }
+
     #[test]
     fn external_shapes_are_loaded_and_digest_checked() {
         let dir = tempdir().unwrap();

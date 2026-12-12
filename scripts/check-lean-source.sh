@@ -65,6 +65,7 @@ case "$kind" in
   shacl)
     pkg=ontokiln
     symbol=ontokiln::shacl::budget::admit
+    symbols+=(--start-from ontokiln::shacl::report::aggregate)
     module=ShaclRust
     model=src/shacl/budget
     proof=src/shacl/BudgetProof
@@ -101,4 +102,8 @@ lean -DwarningAsError=true "$proof.lean" || exit 41
 if [[ "$kind" == dataset ]]; then
   lean -DwarningAsError=true crates/reasoner/src/v4/OverlayProof.lean || exit 41
   lean -DwarningAsError=true crates/reasoner/src/v4/DeliveryProof.lean || exit 41
+fi
+if [[ "$kind" == shacl ]]; then
+  lean -DwarningAsError=true -o "$out/src/shacl/report.olean" src/shacl/report.lean
+  lean -DwarningAsError=true src/shacl/ReportProof.lean || exit 41
 fi

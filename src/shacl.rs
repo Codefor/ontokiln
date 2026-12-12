@@ -2,6 +2,7 @@
 //! Evaluates immutable in-memory Pack data; no SQLite or worker process.
 #[path = "shacl/budget.rs"]
 mod budget;
+mod report;
 
 use crate::rdf_graph::{
     Graph, IndexedGraph, PreparedQueries, RDF, SH, ShaclBudgetExceeded, ValidationData, iri, value,
@@ -63,14 +64,15 @@ pub fn validate_with_depth(
     focus: Option<&str>,
     max_depth: usize,
 ) -> Result<Value> {
-    validate_data(
+    Ok(validate_data(
         ValidationData::Memory(data.indexed()),
         shapes,
         selected,
         focus,
         max_depth,
         None,
-    )
+    )?
+    .report)
 }
 
 /// Reuse the immutable native SHACL graph across validations on one Engine.
@@ -81,7 +83,7 @@ pub(crate) fn validate_with_native_cache(
     focus: Option<&str>,
     max_depth: usize,
     caches: ValidationCaches<'_>,
-) -> Result<Value> {
+) -> Result<Validation> {
     validate_data(
         ValidationData::Pack {
             pack: caches.pack,
@@ -102,7 +104,7 @@ fn validate_data(
     focus: Option<&str>,
     max_depth: usize,
     caches: Option<ValidationCaches<'_>>,
-) -> Result<Value> {
+) -> Result<Validation> {
     let work_budget = usize::MAX;
     ensure!(max_depth > 0, "invalid SHACL validation depth");
     if let Some(cache) = caches.filter(|cache| cache.embedded) {
@@ -121,7 +123,7 @@ fn validate_data(
         shapes.indexed()
     };
     let queries = data.prepare_queries()?;
-    let mut foci = BTreeMap::new();
+    let mut foci = Vec::with_capacity(selected.len());
     for shape in selected {
         ensure!(
             shapes.has_type(shape, &iri(&format!("{SH}NodeShape")))
@@ -188,7 +190,10 @@ fn validate_data(
             nodes.len() <= work_budget,
             ShaclBudgetExceeded("SHACL focus budget exceeded")
         );
-        foci.insert(shape.clone(), nodes);
+        foci.push(report::Group {
+            shape: shape.clone(),
+            nodes: nodes.into_iter().collect(),
+        });
     }
     // Remove unrelated targets while retaining the selected shape dependency
     // closure. Rudof executes Core; published sh:sparql SELECTs execute below.
@@ -257,7 +262,7 @@ fn validate_data(
             );
         }
     }
-    let mut result = validate_composed(
+    validate_composed(
         &data,
         &queries,
         &shapes,
@@ -268,12 +273,7 @@ fn validate_data(
             work_budget,
         },
         caches,
-    )?;
-    data.check_error()?;
-    result["coverage"] = json!(foci.iter().map(|(shape,nodes)|json!({"shape":value(shape),"target_count":nodes.len(),"focus_nodes":nodes})).collect::<Vec<_>>());
-    result["target_count"] = json!(foci.values().map(BTreeSet::len).sum::<usize>());
-    result["kernel"] = crate::identity::kernel();
-    Ok(result)
+    )
 }
 
 fn admit_shapes(shapes: &Graph) -> Result<()> {
@@ -888,15 +888,43 @@ struct ValidationLimits {
     work_budget: usize,
 }
 
+pub(crate) struct Validation {
+    pub report: Value,
+    pub checked: usize,
+    pub count: usize,
+    pub conforms: bool,
+}
+
+impl report::Row for Value {
+    fn extend(rows: &mut Vec<Self>, more: Vec<Self>) {
+        rows.extend(more);
+    }
+    fn sort(rows: &mut Vec<Self>) {
+        rows.sort_by_key(Value::to_string);
+    }
+    fn dedup(rows: &mut Vec<Self>) {
+        rows.dedup();
+    }
+}
+
+impl report::Evaluation<String, Value, anyhow::Error> for Composed<'_, '_, '_> {
+    fn visit(&mut self, shape: &String, node: &String) -> Result<Vec<Value>> {
+        self.evaluate(shape, node)
+    }
+    fn check(&self) -> Result<()> {
+        self.data.check_error()
+    }
+}
+
 fn validate_composed(
     data: &ValidationData<'_>,
     queries: &PreparedQueries<'_>,
     shapes: &IndexedGraph<'_>,
     reachable: &BTreeSet<String>,
-    foci: &BTreeMap<String, BTreeSet<String>>,
+    foci: &[report::Group<String>],
     limits: ValidationLimits,
     caches: Option<ValidationCaches<'_>>,
-) -> Result<Value> {
+) -> Result<Validation> {
     let schema_configuration = if caches.is_some() {
         let mut hash = Sha256::new();
         if caches.is_some_and(|cache| cache.embedded) {
@@ -917,7 +945,7 @@ fn validate_composed(
     } else {
         String::new()
     };
-    let mut context = Composed {
+    let context = Composed {
         data,
         queries,
         shapes,
@@ -933,15 +961,29 @@ fn validate_composed(
         max_depth: limits.max_depth,
         work_budget: limits.work_budget,
     };
-    let mut violations = vec![];
-    for (shape, nodes) in foci {
-        for node in nodes {
-            violations.extend(context.evaluate(shape, node)?);
-        }
-    }
-    violations.sort_by_key(Value::to_string);
-    violations.dedup();
-    Ok(
-        json!({"conforms":violations.is_empty(),"violations":violations,"engine":{"name":"ontokiln-rust-shacl","version":env!("CARGO_PKG_VERSION")}}),
-    )
+    let result = report::aggregate(foci, context)?;
+    let coverage = result
+        .coverage
+        .iter()
+        .map(|group| {
+            json!({
+                "shape": value(&group.shape),
+                "target_count": group.nodes.len(),
+                "focus_nodes": group.nodes
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(Validation {
+        checked: result.checked,
+        count: result.count,
+        conforms: result.conforms,
+        report: json!({
+            "conforms": result.conforms,
+            "violations": result.violations,
+            "coverage": coverage,
+            "target_count": result.targets,
+            "kernel": crate::identity::kernel(),
+            "engine": {"name": "ontokiln-rust-shacl", "version": env!("CARGO_PKG_VERSION")}
+        }),
+    })
 }
