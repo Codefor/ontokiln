@@ -14,6 +14,9 @@ def accepted (mode : Mode) (kind : Kind) (dataset : Bool) : Prop :=
   dataset = false ∧ (kind = .select ∨ (mode = .publicQuery ∧ kind = .ask) ∨
     (mode = .derived ∧ kind = .construct))
 
+/-- For ambiguous spellings, use tokens after prefix expansion. An IRI
+    named service:label is data, while SERVICE :endpoint is an operator.
+    The parser and token classification are adapter assumptions. -/
 def localTokens {T : Type} (keyword qualified : T → Bool) (tokens : List T) : Prop :=
   ∀ t ∈ tokens, keyword t = true → qualified t = true
 

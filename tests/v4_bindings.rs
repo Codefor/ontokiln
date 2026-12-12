@@ -599,3 +599,31 @@ fn local_query_modes_and_template_table_errors() {
     ragged.rows.push(vec![]);
     assert!(run(empty, &[ragged]).is_err());
 }
+
+#[test]
+fn local_query_distinguishes_prefixed_names_from_remote_operators() {
+    use ontokiln::query::{local_derived_query, local_query, local_select};
+    for text in [
+        "PREFIX service: <urn:> SELECT ?s WHERE { ?s service:label ?o }",
+        "PREFIX from: <urn:> SELECT ?s WHERE { ?s from:label ?o }",
+        "PREFIX ex: <urn:> SELECT ?s WHERE { ?s ex:derived-from ?o }",
+        "PREFIX ex: <urn:> SELECT ?s WHERE { ?s ex:my-service ?o }",
+    ] {
+        for check in [local_query, local_select, local_derived_query] {
+            check(text).unwrap_or_else(|err| panic!("{text}: {err}"));
+        }
+    }
+    let prefixes = "PREFIX service: <urn:> PREFIX : <urn:>";
+    for clause in [
+        "FROM :g WHERE { ?s ?p ?o }",
+        "WHERE { SERVICE :endpoint { ?s ?p ?o } }",
+        "WHERE { SERVICE:remote { ?s ?p ?o } }",
+        "WHERE { ?s ?p ?o FILTER EXISTS { SERVICE SILENT ?s { ?s ?p ?o } } }",
+    ] {
+        let text = format!("{prefixes} SELECT * {clause}");
+        spargebra::SparqlParser::new().parse_query(&text).unwrap();
+        for check in [local_query, local_select, local_derived_query] {
+            assert!(check(&text).is_err(), "{text}");
+        }
+    }
+}

@@ -132,11 +132,18 @@ impl request::Row<std::collections::BTreeSet<String>, anyhow::Error> for Value {
 }
 
 fn local(text: &str, mode: request::Mode, message: &str) -> Result<()> {
-    ensure!(
-        request::local_tokens(text, &tokens(text)),
-        "external query I/O is disabled"
-    );
     let parsed = spargebra::SparqlParser::new().parse_query(text)?;
+    // A spelling like service:label or ex:derived-from can contain a
+    // keyword. Resolve ambiguous tokens with the parser, which expands
+    // prefixed names and keeps operators (including SERVICE:remote).
+    // Never execute the rendered text or render ordinary local queries.
+    if !request::local_tokens(text, &tokens(text)) {
+        let expanded = parsed.to_string();
+        ensure!(
+            request::local_tokens(expanded.as_str(), &tokens(&expanded)),
+            "external query I/O is disabled"
+        );
+    }
     let kind = match parsed {
         spargebra::Query::Select { .. } => request::Kind::Select,
         spargebra::Query::Construct { .. } => request::Kind::Construct,
