@@ -150,12 +150,7 @@ impl OntologyEngine {
             let rows = reply["results"]["bindings"]
                 .as_array_mut()
                 .ok_or_else(|| anyhow::anyhow!("SELECT result is missing bindings"))?;
-            for row in rows {
-                let row = row
-                    .as_object_mut()
-                    .ok_or_else(|| anyhow::anyhow!("invalid SELECT result row"))?;
-                row.retain(|name, _| keep.contains(name));
-            }
+            crate::query::request::project(rows, &keep)?;
             reply["head"]["vars"] = json!(columns);
             return Ok(serde_json::to_vec(&reply)?);
         }

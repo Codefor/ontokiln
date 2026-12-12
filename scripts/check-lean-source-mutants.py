@@ -310,6 +310,56 @@ cases = {
         "input.check(terms, count, sources, strings, metadata)?;",
         "input.check(terms, count, sources, metadata, strings)?;",
     ),
+    "policy-language": (
+        "crates/reasoner/src/parameters/policy.rs",
+        "!(language && datatype)",
+        "!(language || datatype)",
+    ),
+    "policy-literal": (
+        "crates/reasoner/src/parameters/policy.rs",
+        "Slot::Subject | Slot::Iri => !literal,",
+        "Slot::Subject | Slot::Iri => literal,",
+    ),
+    "policy-used": (
+        "crates/reasoner/src/parameters/policy.rs",
+        "used == supplied",
+        "used <= supplied",
+    ),
+    "policy-width": (
+        "crates/reasoner/src/parameters/policy.rs",
+        "rows[i].len() != width",
+        "rows[i].len() > width",
+    ),
+    "policy-values": (
+        "crates/reasoner/src/parameters/policy.rs",
+        "B::parse(t)",
+        "binder.template(B::parse(t)?)",
+    ),
+    "policy-conflict": (
+        "crates/reasoner/src/parameters/policy.rs",
+        "if !B::empty(&slot) {",
+        "if B::empty(&slot) {",
+    ),
+    "query-mode": (
+        "src/query/request.rs",
+        "Kind::Ask => matches!(mode, Mode::Public),",
+        "Kind::Ask => matches!(mode, Mode::Derived),",
+    ),
+    "query-dataset": (
+        "src/query/request.rs",
+        "if dataset {",
+        "if !dataset {",
+    ),
+    "query-local": (
+        "src/query/request.rs",
+        "&& !token.qualified(source)",
+        "&& token.qualified(source)",
+    ),
+    "query-columns": (
+        "src/query/request.rs",
+        "rows[i].restrict(keep)?;",
+        "rows[0].restrict(keep)?;",
+    ),
     "compiler": (
         "crates/compiler/src/v4/term_remap.rs",
         "mapped(quad[0], dictionary, sentinel)",
@@ -500,7 +550,8 @@ standalone = {
     **{k: "wire" for k in cases if k.startswith(("compact-", "frame-", "body-"))},
     **{k: "manifest" for k in cases if k.startswith(("publication-", "isolation-"))},
     **{k: "shacl" for k in cases if k.startswith(("report-", "targets-"))},
-    **{k: "dataset" for k in cases if k.startswith(("overlay-", "dataset-"))},
+    **{k: "dataset" for k in cases if k.startswith(("overlay-", "dataset-", "policy-"))},
+    **{k: "query" for k in cases if k.startswith("query-")},
     "section-end": "wire",
     "manifest-digest": "manifest",
     "manifest-metadata": "manifest",

@@ -491,3 +491,111 @@ fn lateral_optional_binds_parameter_slots_without_changing_scopes_or_bags() {
             .is_err()
     );
 }
+
+#[test]
+fn supplied_values_are_rdf_data_even_when_they_look_like_template_slots() {
+    let engine = engine();
+    let marker = "urn:ontokiln:param:chosen";
+    let table = ValuesTable {
+        variables: vec!["x".into()],
+        rows: vec![
+            vec![Some(Parameter::Iri {
+                value: marker.into(),
+            })],
+            vec![None],
+            vec![Some(Parameter::Iri {
+                value: marker.into(),
+            })],
+        ],
+    };
+    let bytes = engine
+        .query_bound(
+            "SELECT ?x WHERE { VALUES ?x {} }",
+            View::Asserted,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &[table],
+        )
+        .unwrap();
+    let reply: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        reply["results"]["bindings"],
+        json!([{"x": uri(marker)}, {}, {"x": uri(marker)}])
+    );
+    // The same spelling in the declared query still denotes a slot.
+    let params = BTreeMap::from([(
+        "chosen".into(),
+        Parameter::Iri {
+            value: "urn:replacement".into(),
+        },
+    )]);
+    let bytes = engine
+        .query_bound(
+            "SELECT ?x WHERE { VALUES ?x { <urn:ontokiln:param:chosen> } }",
+            View::Asserted,
+            &params,
+            &BTreeMap::new(),
+            &[],
+        )
+        .unwrap();
+    let reply: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        reply["results"]["bindings"],
+        json!([{"x": uri("urn:replacement")}])
+    );
+}
+
+#[test]
+fn local_query_modes_and_template_table_errors() {
+    use ontokiln::query::{local_derived_query, local_query, local_select};
+    let select = "PREFIX ex: <urn:> SELECT ?x WHERE { ?x ex:SERVICE 'FROM' } # SERVICE";
+    let ask = "ASK { ?s ?p ?o }";
+    let construct = "CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o }";
+    for (text, expected) in [
+        (select, [true, true, true]),
+        (ask, [true, false, false]),
+        (construct, [false, false, true]),
+        ("DESCRIBE <urn:item>", [false; 3]),
+        ("SELECT * FROM <urn:g> WHERE { ?s ?p ?o }", [false; 3]),
+        (
+            "SELECT * WHERE { SERVICE <urn:s> { ?s ?p ?o } }",
+            [false; 3],
+        ),
+    ] {
+        assert_eq!(
+            [
+                local_query(text).is_ok(),
+                local_select(text).is_ok(),
+                local_derived_query(text).is_ok()
+            ],
+            expected,
+            "{text}"
+        );
+    }
+    let engine = engine();
+    let table = ValuesTable {
+        variables: vec!["x".into()],
+        rows: vec![vec![None]],
+    };
+    let run = |text: &str, tables: &[ValuesTable]| {
+        engine.query_bound(
+            text,
+            View::Asserted,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            tables,
+        )
+    };
+    assert!(
+        run(
+            "SELECT ?x WHERE { VALUES ?x { 1 } }",
+            std::slice::from_ref(&table)
+        )
+        .is_err()
+    );
+    let empty = "SELECT ?x WHERE { VALUES ?x {} }";
+    assert!(run(empty, &[table.clone(), table.clone()]).is_err());
+    let mut ragged = table;
+    ragged.rows.push(vec![]);
+    assert!(run(empty, &[ragged]).is_err());
+}

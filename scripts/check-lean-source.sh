@@ -3,7 +3,7 @@
 # Exit 41 denotes a rejected proof after successful generation and elaboration.
 set -euo pipefail
 
-kind=${1:?Use compiler, blank-scope, frozen-input, dictionary, wire, dataset, manifest, or shacl}
+kind=${1:?Use compiler, blank-scope, frozen-input, dictionary, wire, dataset, manifest, query, or shacl}
 symbols=()
 case "$kind" in
   compiler)
@@ -58,6 +58,9 @@ case "$kind" in
     for entry in build externalize matches base; do
       symbols+=(--start-from "ontokiln_reasoner::v4::overlay::$entry")
     done
+    for entry in accepts literal_valid consumed table_valid fill; do
+      symbols+=(--start-from "ontokiln_reasoner::parameters::policy::$entry")
+    done
     module=DatasetRust
     model=crates/reasoner/src/v4/dataset_route
     proof=crates/reasoner/src/v4/DatasetRouteProof
@@ -73,6 +76,15 @@ case "$kind" in
     module=ManifestRust
     model=src/artifact/binding
     proof=src/artifact/BindingProof
+    ;;
+  query)
+    pkg=ontokiln
+    symbol=ontokiln::query::request::accepted
+    symbols+=(--start-from ontokiln::query::request::local_tokens)
+    symbols+=(--start-from ontokiln::query::request::project)
+    module=QueryRust
+    model=src/query/request
+    proof=src/query/RequestProof
     ;;
   shacl)
     pkg=ontokiln
@@ -116,6 +128,10 @@ lean -DwarningAsError=true "$proof.lean" || exit 41
 if [[ "$kind" == dataset ]]; then
   lean -DwarningAsError=true crates/reasoner/src/v4/OverlayProof.lean || exit 41
   lean -DwarningAsError=true crates/reasoner/src/v4/DeliveryProof.lean || exit 41
+  mkdir -p "$out/crates/reasoner/src/parameters"
+  model=crates/reasoner/src/parameters/policy
+  lean -DwarningAsError=true -o "$out/$model.olean" "$model.lean"
+  lean -DwarningAsError=true crates/reasoner/src/parameters/PolicyProof.lean || exit 41
 fi
 if [[ "$kind" == shacl ]]; then
   lean -DwarningAsError=true -o "$out/src/shacl/report.olean" src/shacl/report.lean

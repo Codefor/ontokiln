@@ -99,6 +99,7 @@ jobs:
           scripts/check-lean-source.sh wire
           scripts/check-lean-source.sh dataset
           scripts/check-lean-source.sh manifest
+          scripts/check-lean-source.sh query
           scripts/check-lean-source.sh shacl
       - name: Reject Rust-only index, wrapper, search and graph iterator mutants
         if: matrix.shard == 0
@@ -169,6 +170,8 @@ jobs:
             target/source-manifest/ManifestRust.lean
             target/source-dataset/DatasetRust.llbc
             target/source-dataset/DatasetRust.lean
+            target/source-query/QueryRust.llbc
+            target/source-query/QueryRust.lean
             target/source-shacl/ShaclRust.llbc
             target/source-shacl/ShaclRust.lean
 

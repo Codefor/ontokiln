@@ -1,5 +1,6 @@
 //! Parameters are RDF terms placed at explicit IRI slots in the parsed algebra.
 //! Variables retain SPARQL's lexical scope, including inside SELECT and EXISTS.
+mod policy;
 use anyhow::{Result, bail, ensure};
 use oxrdf::{Literal, NamedNode};
 use serde::{Deserialize, Serialize};
@@ -34,15 +35,18 @@ impl Parameter {
                 value,
                 language,
                 datatype,
-            } => match (language, datatype) {
-                (None, None) => Literal::new_simple_literal(value.clone()),
-                (Some(lang), None) => {
+            } => {
+                ensure!(
+                    policy::literal_valid(language.is_some(), datatype.is_some()),
+                    "literal accepts either language or datatype"
+                );
+                if let Some(lang) = language {
                     Literal::new_language_tagged_literal(value.clone(), lang.clone())?
-                }
-                (None, Some(ty)) => {
+                } else if let Some(ty) = datatype {
                     Literal::new_typed_literal(value.clone(), NamedNode::new(ty.clone())?)
+                } else {
+                    Literal::new_simple_literal(value.clone())
                 }
-                _ => bail!("literal accepts either language or datatype"),
             }
             .into(),
         })
@@ -74,13 +78,12 @@ pub fn bind_tables(
     let mut declarations = BTreeSet::new();
     for table in tables {
         ensure!(
-            !table.variables.is_empty()
-                && table.variables.iter().collect::<BTreeSet<_>>().len() == table.variables.len()
-                && declarations.insert(table.variables.clone())
-                && table
-                    .rows
-                    .iter()
-                    .all(|row| row.len() == table.variables.len()),
+            policy::table_valid(
+                table.variables.len(),
+                table.variables.iter().collect::<BTreeSet<_>>().len(),
+                declarations.insert(table.variables.clone()),
+                &table.rows,
+            ),
             "invalid VALUES table"
         );
         for name in &table.variables {
@@ -121,7 +124,7 @@ pub fn bind_tables(
     };
     slots.pattern(pattern)?;
     ensure!(
-        slots.used.len() == params.len(),
+        policy::consumed(slots.used.len(), params.len()),
         "undeclared template parameter"
     );
     Ok(query)
@@ -139,6 +142,10 @@ impl Slots<'_> {
     }
     fn iri(&mut self, node: &mut NamedNode) -> Result<()> {
         if let Some(value) = self.lookup(node)? {
+            ensure!(
+                policy::accepts(policy::Slot::Iri, matches!(value, GroundTerm::Literal(_))),
+                "IRI parameter required at {node}"
+            );
             let GroundTerm::NamedNode(iri) = value else {
                 bail!("IRI parameter required at {node}")
             };
@@ -150,12 +157,18 @@ impl Slots<'_> {
         if let TermPattern::NamedNode(n) = t
             && let Some(value) = self.lookup(n)?
         {
+            let slot = if subject {
+                policy::Slot::Subject
+            } else {
+                policy::Slot::Term
+            };
+            ensure!(
+                policy::accepts(slot, matches!(value, GroundTerm::Literal(_))),
+                "subject requires an IRI"
+            );
             *t = match value {
                 GroundTerm::NamedNode(n) => n.into(),
-                GroundTerm::Literal(l) => {
-                    ensure!(!subject, "subject requires an IRI");
-                    l.into()
-                }
+                GroundTerm::Literal(l) => l.into(),
                 #[allow(unreachable_patterns)]
                 _ => bail!("parameters require an IRI or literal"),
             };
@@ -305,35 +318,13 @@ impl Slots<'_> {
                 bindings,
             } => {
                 let names = variables.iter().map(|v| v.as_str()).collect::<Vec<_>>();
-                if let Some(table) = self.tables.iter().find(|t| {
+                let table = self.tables.iter().find(|t| {
                     t.variables
                         .iter()
                         .map(String::as_str)
                         .eq(names.iter().copied())
-                }) {
-                    ensure!(
-                        bindings.is_empty(),
-                        "VALUES table requires an empty declared slot"
-                    );
-                    *bindings = table
-                        .rows
-                        .iter()
-                        .map(|row| {
-                            row.iter()
-                                .map(|cell| cell.as_ref().map(Parameter::term).transpose())
-                                .collect::<Result<Vec<_>>>()
-                        })
-                        .collect::<Result<Vec<_>>>()?;
-                }
-                for row in bindings {
-                    for cell in row.iter_mut().flatten() {
-                        if let GroundTerm::NamedNode(n) = cell
-                            && let Some(v) = self.lookup(n)?
-                        {
-                            *cell = v
-                        }
-                    }
-                }
+                });
+                *bindings = policy::fill(self, std::mem::take(bindings), table)?;
             }
             G::Lateral { left, right } => {
                 self.pattern(left)?;
@@ -343,5 +334,42 @@ impl Slots<'_> {
             _ => bail!("unsupported SPARQL graph pattern"),
         }
         Ok(())
+    }
+}
+
+type Rows = Vec<Vec<Option<GroundTerm>>>;
+
+impl policy::Values<Rows, ValuesTable, anyhow::Error> for Slots<'_> {
+    fn empty(slot: &Rows) -> bool {
+        slot.is_empty()
+    }
+
+    fn conflict() -> anyhow::Error {
+        anyhow::anyhow!("VALUES table requires an empty declared slot")
+    }
+
+    fn parse(table: &ValuesTable) -> Result<Rows> {
+        table
+            .rows
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(|cell| cell.as_ref().map(Parameter::term).transpose())
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn template(&mut self, mut slot: Rows) -> Result<Rows> {
+        for row in &mut slot {
+            for cell in row.iter_mut().flatten() {
+                if let GroundTerm::NamedNode(n) = cell
+                    && let Some(v) = self.lookup(n)?
+                {
+                    *cell = v;
+                }
+            }
+        }
+        Ok(slot)
     }
 }

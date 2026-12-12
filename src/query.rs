@@ -1,4 +1,5 @@
 //! Read-only SPARQL helpers shared by Full and standard SHACL constraints.
+pub(crate) mod request;
 use anyhow::{Context, Result, ensure};
 use oxigraph::model::Term;
 use oxigraph::sparql::QueryResults;
@@ -112,24 +113,49 @@ fn tokens(text: &str) -> Vec<Token> {
     result
 }
 
-pub fn local_query(text: &str) -> Result<()> {
-    let ts = tokens(text);
+impl request::Lexeme<str> for Token {
+    fn keyword(&self) -> bool {
+        self.word.eq_ignore_ascii_case("FROM") || self.word.eq_ignore_ascii_case("SERVICE")
+    }
+    fn qualified(&self, source: &str) -> bool {
+        source.as_bytes().get(self.start.wrapping_sub(1)) == Some(&b':')
+    }
+}
+
+impl request::Row<std::collections::BTreeSet<String>, anyhow::Error> for Value {
+    fn restrict(&mut self, keep: &std::collections::BTreeSet<String>) -> Result<()> {
+        self.as_object_mut()
+            .context("invalid SELECT result row")?
+            .retain(|name, _| keep.contains(name));
+        Ok(())
+    }
+}
+
+fn local(text: &str, mode: request::Mode, message: &str) -> Result<()> {
     ensure!(
-        !ts.iter().any(|t| ["FROM", "SERVICE"]
-            .iter()
-            .any(|w| t.word.eq_ignore_ascii_case(w))
-            && text.as_bytes().get(t.start.wrapping_sub(1)) != Some(&b':')),
+        request::local_tokens(text, &tokens(text)),
         "external query I/O is disabled"
     );
+    let parsed = spargebra::SparqlParser::new().parse_query(text)?;
+    let kind = match parsed {
+        spargebra::Query::Select { .. } => request::Kind::Select,
+        spargebra::Query::Construct { .. } => request::Kind::Construct,
+        spargebra::Query::Ask { .. } => request::Kind::Ask,
+        spargebra::Query::Describe { .. } => request::Kind::Describe,
+    };
     ensure!(
-        matches!(
-            spargebra::SparqlParser::new().parse_query(text)?,
-            spargebra::Query::Select { dataset: None, .. }
-                | spargebra::Query::Ask { dataset: None, .. }
-        ),
-        "only local SELECT/ASK queries are supported"
+        request::accepted(mode, kind, parsed.dataset().is_some()),
+        "{message}"
     );
     Ok(())
+}
+
+pub fn local_query(text: &str) -> Result<()> {
+    local(
+        text,
+        request::Mode::Public,
+        "only local SELECT/ASK queries are supported",
+    )
 }
 
 pub fn contains_variable(text: &str, name: &str) -> bool {
@@ -139,42 +165,19 @@ pub fn contains_variable(text: &str, name: &str) -> bool {
 }
 
 pub fn local_select(text: &str) -> Result<()> {
-    let ts = tokens(text);
-    ensure!(
-        !ts.iter().any(|t| ["FROM", "SERVICE"]
-            .iter()
-            .any(|w| t.word.eq_ignore_ascii_case(w))
-            && text.as_bytes().get(t.start.wrapping_sub(1)) != Some(&b':')),
-        "external query I/O is disabled"
-    );
-    ensure!(
-        matches!(
-            spargebra::SparqlParser::new().parse_query(text)?,
-            spargebra::Query::Select { dataset: None, .. }
-        ),
-        "profile requires a local SELECT query"
-    );
-    Ok(())
+    local(
+        text,
+        request::Mode::SelectOnly,
+        "profile requires a local SELECT query",
+    )
 }
 
 pub fn local_derived_query(text: &str) -> Result<()> {
-    let ts = tokens(text);
-    ensure!(
-        !ts.iter().any(|t| ["FROM", "SERVICE"]
-            .iter()
-            .any(|w| t.word.eq_ignore_ascii_case(w))
-            && text.as_bytes().get(t.start.wrapping_sub(1)) != Some(&b':')),
-        "external query I/O is disabled"
-    );
-    ensure!(
-        matches!(
-            spargebra::SparqlParser::new().parse_query(text)?,
-            spargebra::Query::Select { dataset: None, .. }
-                | spargebra::Query::Construct { dataset: None, .. }
-        ),
-        "derived data requires a local SELECT s p o or CONSTRUCT query"
-    );
-    Ok(())
+    local(
+        text,
+        request::Mode::Derived,
+        "derived data requires a local SELECT s p o or CONSTRUCT query",
+    )
 }
 
 pub fn shacl_path(text: &str, path: Option<&str>) -> Result<String> {
