@@ -87,6 +87,6 @@ SHACL 的隐式类目标与显式 `targetClass` 使用相同的子类实例语�
 
 跨环境分发时，从可信渠道取得**原始构建制品的 Manifest**，调用
 `load_pack_with_manifest`。原始摘要会拦截上述替换。针对收到的文件重新
-生成 Manifest 无法提供这一保证。运行
+生成 Manifest 无法提供这一保证。Lean 的 [组合定理](../src/engine/PublicationProof.lean) 保留了摘要碰撞这一例外，不对摘要函数作单射假设。运行
 `cargo test --lib completed_producer_manifest_rejects_reencoded_pack_missing_entailment`
 可核对原始制品、替换制品与未完成标记三种情况。

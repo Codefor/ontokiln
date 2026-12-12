@@ -106,3 +106,55 @@ fn shacl_data_graph_includes_named_graph_facts() {
     assert_eq!(report["conforms"], true);
     assert_eq!(report["violations"], 0);
 }
+
+#[test]
+fn alternative_inverse_and_repeated_paths_use_the_same_focus() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        "<urn:a> <urn:p> <urn:b> . <urn:b> <urn:p> <urn:c> . <urn:c> <urn:q> <urn:a> .",
+        "turtle",
+        "no-rules-v1",
+    );
+    let shapes = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:Shape> a sh:NodeShape; sh:targetNode <urn:a>;
+          sh:property [ sh:path [ sh:alternativePath ( <urn:missing> [ sh:inversePath <urn:q> ] ) ];
+                        sh:hasValue <urn:c> ];
+          sh:property [ sh:path [ sh:zeroOrMorePath <urn:p> ]; sh:hasValue <urn:a> ];
+          sh:property [ sh:path [ sh:oneOrMorePath <urn:p> ]; sh:hasValue <urn:c> ];
+          sh:property [ sh:path [ sh:zeroOrOnePath <urn:p> ]; sh:hasValue <urn:b> ] .
+    "#;
+    let result = validate(root.path(), &engine, shapes);
+    assert_eq!(result["conforms"], true, "{result}");
+    let changed = shapes.replace("sh:zeroOrMorePath", "sh:oneOrMorePath");
+    assert_eq!(validate(root.path(), &engine, &changed)["conforms"], false);
+}
+
+#[test]
+fn logical_shapes_distinguish_one_hit_from_two_and_require_every_conjunct() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        "<urn:a> <urn:p> <urn:b> .",
+        "turtle",
+        "no-rules-v1",
+    );
+    for (kind, second, expected) in [
+        ("xone", "a", false),
+        ("xone", "b", true),
+        ("or", "b", true),
+        ("and", "b", false),
+        ("and", "a", true),
+    ] {
+        let shapes = format!(
+            r#"
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            <urn:Shape> a sh:NodeShape; sh:targetNode <urn:a>;
+               sh:{kind} ( [ sh:hasValue <urn:a> ] [ sh:hasValue <urn:{second}> ] ) .
+        "#
+        );
+        let result = validate(root.path(), &engine, &shapes);
+        assert_eq!(result["conforms"], expected, "{kind} {second} {result}");
+    }
+}

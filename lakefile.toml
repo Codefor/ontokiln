@@ -27,6 +27,8 @@ roots = [
   "crates.reasoner.src.v4.dataset_route",
   "crates.reasoner.src.parameters.policy",
   "src.query.request",
+  "src.shacl.constraints",
+  "src.shacl.path",
   "src.shacl.budget",
   "src.shacl.report",
   "src.shacl.targets",

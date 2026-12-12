@@ -2,6 +2,8 @@
 //! Evaluates immutable in-memory Pack data; no SQLite or worker process.
 #[path = "shacl/budget.rs"]
 mod budget;
+mod constraints;
+mod path;
 mod report;
 pub(crate) mod targets;
 
@@ -10,6 +12,7 @@ use crate::rdf_graph::{
     Graph, IndexedGraph, PreparedQueries, RDF, SH, ShaclBudgetExceeded, ValidationData, iri, value,
 };
 use anyhow::{Result, ensure};
+use constraints::Logical;
 use rudof_rdf::rdf_impl::InMemoryGraph;
 use rudof_rdf::{rdf_core::RDFFormat, rdf_impl::ReaderMode};
 use serde_json::{Value, json};
@@ -454,55 +457,48 @@ fn rdf_list(shapes: &IndexedGraph<'_>, head: &str) -> Result<Vec<String>> {
     }
     Ok(result)
 }
-fn path_expression(shapes: &IndexedGraph<'_>, path: &str, depth: usize) -> Result<String> {
-    ensure!(
-        depth < 32,
-        ShaclBudgetExceeded("SHACL path depth budget exceeded")
-    );
-    if path.starts_with('<') {
-        return Ok(path.into());
-    }
-    for (local, prefix, suffix) in [
-        ("inversePath", "^(", ")"),
-        ("zeroOrMorePath", "(", ")*"),
-        ("oneOrMorePath", "(", ")+"),
-        ("zeroOrOnePath", "(", ")?"),
-    ] {
-        if let Some(child) = shapes
-            .objects(path, &iri(&format!("{SH}{local}")))
+
+impl path::Graph<String, anyhow::Error> for IndexedGraph<'_> {
+    fn get_path(&self, path: &String) -> Result<path::Node<String>> {
+        use path::{Node, Op};
+        if path.starts_with('<') {
+            return Ok(Node::Iri);
+        }
+        for (local, op) in [
+            ("inversePath", Op::Inverse),
+            ("zeroOrMorePath", Op::Star),
+            ("oneOrMorePath", Op::Plus),
+            ("zeroOrOnePath", Op::Optional),
+        ] {
+            if let Some(child) = self
+                .objects(path, &iri(&format!("{SH}{local}")))
+                .into_iter()
+                .next()
+            {
+                return Ok(Node::Apply(op, vec![child]));
+            }
+        }
+        if let Some(head) = self
+            .objects(path, &iri(&format!("{SH}alternativePath")))
             .iter()
             .next()
         {
-            return Ok(format!(
-                "{}{}{}",
-                prefix,
-                path_expression(shapes, child, depth + 1)?,
-                suffix
-            ));
+            return Ok(Node::Apply(Op::Alternative, rdf_list(self, head)?));
         }
+        Ok(Node::Apply(Op::Sequence, rdf_list(self, path)?))
     }
-    if let Some(head) = shapes
-        .objects(path, &iri(&format!("{SH}alternativePath")))
-        .iter()
-        .next()
-    {
-        return Ok(format!(
-            "({})",
-            rdf_list(shapes, head)?
-                .iter()
-                .map(|p| path_expression(shapes, p, depth + 1))
-                .collect::<Result<Vec<_>>>()?
-                .join("|")
-        ));
+
+    fn copy(key: &String) -> String {
+        key.clone()
     }
-    Ok(format!(
-        "({})",
-        rdf_list(shapes, path)?
-            .iter()
-            .map(|p| path_expression(shapes, p, depth + 1))
-            .collect::<Result<Vec<_>>>()?
-            .join("/")
-    ))
+
+    fn limit() -> anyhow::Error {
+        ShaclBudgetExceeded("SHACL path depth budget exceeded").into()
+    }
+
+    fn join(before: &str, between: &str, after: &str, children: Vec<String>) -> String {
+        format!("{before}{}{after}", children.join(between))
+    }
 }
 
 struct Composed<'a, 'data, 'shapes> {
@@ -564,7 +560,7 @@ impl Composed<'_, '_, '_> {
             .objects(shape, &iri(&format!("{SH}path")))
             .iter()
             .next()
-            .map(|p| path_expression(self.shapes, p, 0))
+            .map(|p| path::render(self.shapes, p, 32))
             .transpose()?;
         let values = if let Some(path) = &path {
             if path.starts_with('<') {
@@ -762,24 +758,27 @@ impl Composed<'_, '_, '_> {
                 for validator in &validators {
                     let ask = self.shapes.objects(validator, &iri(&format!("{SH}ask")));
                     let select = self.shapes.objects(validator, &iri(&format!("{SH}select")));
-                    ensure!(
-                        ask.len() + select.len() == 1,
-                        "SHACL validator must declare one ASK or SELECT"
-                    );
+                    let form =
+                        constraints::declaration(ask.len(), select.len()).ok_or_else(|| {
+                            anyhow::anyhow!("SHACL validator must declare one ASK or SELECT")
+                        })?;
                     let text = value(ask.iter().chain(select.iter()).next().expect("one query"));
                     let text = prefixed_query(self.shapes, validator, &text)?;
                     let text = crate::query::shacl_path(&text, path.as_deref())?;
                     for node in &values {
                         bindings.insert("value".into(), node.clone());
                         let (boolean, rows) = self.queries.query_bindings(&text, &bindings)?;
-                        let failed = if !ask.is_empty() {
-                            !boolean.ok_or_else(|| {
-                                anyhow::anyhow!("SHACL ASK validator requires ASK")
-                            })?
-                        } else {
-                            ensure!(boolean.is_none(), "SHACL SELECT validator requires SELECT");
-                            !rows.is_empty()
-                        };
+                        let failed =
+                            constraints::violation(form, boolean, rows.len()).ok_or_else(|| {
+                                match form {
+                                    constraints::Form::Ask => {
+                                        anyhow::anyhow!("SHACL ASK validator requires ASK")
+                                    }
+                                    constraints::Form::Select => {
+                                        anyhow::anyhow!("SHACL SELECT validator requires SELECT")
+                                    }
+                                }
+                            })?;
                         if failed {
                             let mut report = violation("SPARQLConstraintComponent");
                             report["source_constraint_component"] = json!(value(&component));
@@ -809,25 +808,18 @@ impl Composed<'_, '_, '_> {
                 }
             }
         }
-        for (local, component) in [
-            ("or", "OrConstraintComponent"),
-            ("and", "AndConstraintComponent"),
-            ("xone", "XoneConstraintComponent"),
+        for (local, component, kind) in [
+            ("or", "OrConstraintComponent", Logical::Any),
+            ("and", "AndConstraintComponent", Logical::All),
+            ("xone", "XoneConstraintComponent", Logical::ExactlyOne),
         ] {
             for head in self.shapes.objects(shape, &iri(&format!("{SH}{local}"))) {
                 let children = rdf_list(self.shapes, &head)?;
                 for node in &values {
-                    let mut passed = 0;
-                    for child in &children {
-                        if self.evaluate(child, node)?.is_empty() {
-                            passed += 1;
-                        }
-                    }
-                    if match local {
-                        "or" => passed == 0,
-                        "and" => passed != children.len(),
-                        _ => passed != 1,
-                    } {
+                    let passed = constraints::tally(&children, false, |child: &String| {
+                        self.evaluate(child, node).map(|rows| rows.is_empty())
+                    })?;
+                    if constraints::failed(kind, children.len(), passed) {
                         violations.push(violation(component));
                     }
                 }
@@ -855,17 +847,14 @@ impl Composed<'_, '_, '_> {
                     }
                 }
             }
+            let siblings: Vec<_> = siblings.into_iter().collect();
             let mut count = 0;
             for node in &values {
                 if self.evaluate(&child, node)?.is_empty() {
-                    let mut shared = false;
-                    for sibling in &siblings {
-                        if self.evaluate(sibling, node)?.is_empty() {
-                            shared = true;
-                            break;
-                        }
-                    }
-                    if !shared {
+                    let shared = constraints::tally(&siblings, true, |sibling: &String| {
+                        self.evaluate(sibling, node).map(|rows| rows.is_empty())
+                    })?;
+                    if !constraints::failed(Logical::None, siblings.len(), shared) {
                         count += 1u64;
                     }
                 }
@@ -876,9 +865,7 @@ impl Composed<'_, '_, '_> {
             ] {
                 for bound in self.shapes.objects(shape, &iri(&format!("{SH}{local}"))) {
                     let bound = value(&bound).parse::<u64>()?;
-                    if (local == "qualifiedMinCount" && count < bound)
-                        || (local == "qualifiedMaxCount" && count > bound)
-                    {
+                    if constraints::outside(local == "qualifiedMinCount", count, bound) {
                         violations.push(violation(component));
                     }
                 }

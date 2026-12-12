@@ -92,6 +92,10 @@ case "$kind" in
     symbols+=(--start-from ontokiln::shacl::report::aggregate)
     symbols+=(--start-from ontokiln::shacl::targets::choose)
     symbols+=(--start-from ontokiln::shacl::targets::data_view)
+    symbols+=(--start-from ontokiln::shacl::path::render)
+    for entry in failed outside declaration violation tally; do
+      symbols+=(--start-from "ontokiln::shacl::constraints::$entry")
+    done
     module=ShaclRust
     model=src/shacl/budget
     proof=src/shacl/BudgetProof
@@ -124,7 +128,7 @@ lake_paths=$(cd "${PACK_AENEAS_PROJECT:-$PACK_AENEAS_DIR/backends/lean}" && lake
 export LEAN_PATH="$out:$PACK_AENEAS_LIB:$lake_paths"
 (cd "$out" && lean -o "$module.olean" "$module.lean")
 lean -DwarningAsError=true -o "$out/$model.olean" "$model.lean"
-lean -DwarningAsError=true "$proof.lean" || exit 41
+lean -DwarningAsError=true -o "$out/$proof.olean" "$proof.lean" || exit 41
 if [[ "$kind" == dataset ]]; then
   lean -DwarningAsError=true crates/reasoner/src/v4/OverlayProof.lean || exit 41
   lean -DwarningAsError=true crates/reasoner/src/v4/DeliveryProof.lean || exit 41
@@ -138,6 +142,10 @@ if [[ "$kind" == shacl ]]; then
   lean -DwarningAsError=true src/shacl/ReportProof.lean || exit 41
   lean -DwarningAsError=true -o "$out/src/shacl/targets.olean" src/shacl/targets.lean
   lean -DwarningAsError=true src/shacl/TargetsProof.lean || exit 41
+  lean -DwarningAsError=true -o "$out/src/shacl/path.olean" src/shacl/path.lean
+  lean -DwarningAsError=true src/shacl/PathProof.lean || exit 41
+  lean -DwarningAsError=true -o "$out/src/shacl/constraints.olean" src/shacl/constraints.lean
+  lean -DwarningAsError=true src/shacl/ConstraintsProof.lean || exit 41
 fi
 if [[ "$kind" == manifest ]]; then
   mkdir -p "$out/src/engine"

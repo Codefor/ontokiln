@@ -360,6 +360,56 @@ cases = {
         "rows[i].restrict(keep)?;",
         "rows[0].restrict(keep)?;",
     ),
+    "path-sequence": (
+        "src/shacl/path.rs",
+        'G::join("(", "/", ")", children)',
+        'G::join("(", "|", ")", children)',
+    ),
+    "path-depth": (
+        "src/shacl/path.rs",
+        '&keys[i], fuel - 1',
+        '&keys[i], fuel',
+    ),
+    "path-order": (
+        "src/shacl/path.rs",
+        '&keys[i], fuel - 1',
+        '&keys[0], fuel - 1',
+    ),
+    "constraint-bound": (
+        "src/shacl/constraints.rs",
+        'count < bound',
+        'count <= bound',
+    ),
+    "constraint-xone": (
+        "src/shacl/constraints.rs",
+        'Logical::ExactlyOne => passed != 1',
+        'Logical::ExactlyOne => passed == 0',
+    ),
+    "constraint-query": (
+        "src/shacl/constraints.rs",
+        '(1, 0) => Some(Form::Ask)',
+        '(1, 0) => Some(Form::Select)',
+    ),
+    "constraint-ask": (
+        "src/shacl/constraints.rs",
+        'Some(!value)',
+        'Some(value)',
+    ),
+    "constraint-select": (
+        "src/shacl/constraints.rs",
+        'Some(rows > 0)',
+        'Some(rows == 0)',
+    ),
+    "constraint-stop": (
+        "src/shacl/constraints.rs",
+        'if first {',
+        'if !first {',
+    ),
+    "constraint-count": (
+        "src/shacl/constraints.rs",
+        'passed += 1;',
+        'passed += 2;',
+    ),
     "compiler": (
         "crates/compiler/src/v4/term_remap.rs",
         "mapped(quad[0], dictionary, sentinel)",
@@ -549,7 +599,7 @@ standalone = {
     **{k: "compiler" for k in cases if k.startswith("ids-")},
     **{k: "wire" for k in cases if k.startswith(("compact-", "frame-", "body-"))},
     **{k: "manifest" for k in cases if k.startswith(("publication-", "isolation-"))},
-    **{k: "shacl" for k in cases if k.startswith(("report-", "targets-"))},
+    **{k: "shacl" for k in cases if k.startswith(("report-", "targets-", "path-", "constraint-"))},
     **{k: "dataset" for k in cases if k.startswith(("overlay-", "dataset-", "policy-"))},
     **{k: "query" for k in cases if k.startswith("query-")},
     "section-end": "wire",
