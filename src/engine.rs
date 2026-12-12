@@ -1,6 +1,8 @@
 //! Embeddable, immutable in-memory ontology engine.
 //! Compilation returns a live Reasoner and a persistable Pack, not a service.
 //! SHACL shares a lazily built validation graph across requests.
+mod publication;
+
 use crate::rdf_graph::{Graph, SH, iri};
 use anyhow::{Context, Result, ensure};
 use ontokiln_compiler::{
@@ -37,6 +39,22 @@ pub struct OntologyEngine {
     native_graph: OnceLock<std::result::Result<InMemoryGraph, String>>,
     shacl_schemas: crate::shacl::SchemaCache,
 }
+impl publication::Reader<PackV4, anyhow::Error> for OntologyEngine {
+    fn marked(pack: &PackV4) -> bool {
+        pack.metadata().fixpoint_reached
+    }
+    fn incomplete() -> anyhow::Error {
+        anyhow::anyhow!("complete materialization required for OntologyEngine")
+    }
+    fn initialize(pack: PackV4) -> Self {
+        Self {
+            reasoner: EngineV4::new(pack),
+            validation_graph: OnceLock::new(),
+            native_graph: OnceLock::new(),
+            shacl_schemas: crate::shacl::SchemaCache::default(),
+        }
+    }
+}
 impl OntologyEngine {
     /// Build and fully materialize a new ontology. Failure never publishes Pack.
     pub fn build(
@@ -44,8 +62,7 @@ impl OntologyEngine {
         profile: &str,
         rules: &[Rule],
     ) -> Result<(Self, Materialization)> {
-        let (pack, stats) = prepare_sources(sources)?.build(&[], profile, rules)?;
-        Ok((Self::from_pack(pack)?, stats))
+        publication::built(prepare_sources(sources).and_then(|p| p.build(&[], profile, rules)))
     }
     /// Finish a frozen preparation with additional sources and the same rule semantics.
     pub fn build_prepared(
@@ -54,27 +71,21 @@ impl OntologyEngine {
         profile: &str,
         rules: &[Rule],
     ) -> Result<(Self, Materialization)> {
-        let (pack, stats) = prepared.build(additional_sources, profile, rules)?;
-        Ok((Self::from_pack(pack)?, stats))
+        publication::built(prepared.build(additional_sources, profile, rules))
     }
+    /// Load a trusted producer's bytes. The file checksum is not evidence
+    /// of provenance. Use a separately trusted manifest for distributed Packs.
     pub fn load_pack(path: &Path) -> Result<Self> {
-        Self::from_pack(PackV4::load(path)?)
+        publication::publish(PackV4::load(path))
     }
     /// Verify the shared artifact descriptor without requiring producer/reader equality.
     pub fn load_pack_with_manifest(path: &Path, manifest: &Value) -> Result<Self> {
-        Self::from_pack(crate::artifact::load_pack(path, manifest)?)
+        publication::publish(crate::artifact::load_pack(path, manifest))
     }
+    /// For an already authenticated producer. The completion bit does
+    /// not independently establish semantic closure of arbitrary statements.
     pub fn from_pack(pack: PackV4) -> Result<Self> {
-        ensure!(
-            pack.metadata().fixpoint_reached,
-            "complete materialization required for OntologyEngine"
-        );
-        Ok(Self {
-            reasoner: EngineV4::new(pack),
-            validation_graph: OnceLock::new(),
-            native_graph: OnceLock::new(),
-            shacl_schemas: crate::shacl::SchemaCache::default(),
-        })
+        publication::publish(Ok(pack))
     }
     /// Saving does not evict or rebuild the live Reasoner.
     pub fn save_pack(&self, path: &Path) -> Result<()> {
@@ -399,6 +410,58 @@ mod tests {
         let restored = OntologyEngine::load_pack(&path).unwrap();
         assert_eq!(before, restored.query(query, View::Closure).unwrap());
     }
+    #[test]
+    fn completed_producer_manifest_rejects_reencoded_pack_missing_entailment() {
+        let dir = tempdir().unwrap();
+        let rdf = concat!(
+            "<urn:Dog> <http://www.w3.org/2000/01/rdf-schema#subClassOf> <urn:Animal> .\n",
+            "<urn:Fido> a <urn:Dog> .\n"
+        );
+        let (engine, stats) = OntologyEngine::build(
+            &[source(dir.path(), "data.ttl", rdf)],
+            "rdfs-supported-v1",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(stats.inferred_facts, 1);
+        let ask = "ASK { <urn:Fido> a <urn:Animal> }";
+        let answer = |e: &OntologyEngine| {
+            let response: Value =
+                serde_json::from_slice(&e.query(ask, View::Closure).unwrap()).unwrap();
+            response["boolean"].as_bool().unwrap()
+        };
+        let good = dir.path().join("closed.pack");
+        engine.save_pack(&good).unwrap();
+        let manifest = serde_json::to_value(
+            crate::artifact::describe_pack(&good, &crate::identity::kernel()).unwrap(),
+        )
+        .unwrap();
+        assert!(answer(
+            &OntologyEngine::load_pack_with_manifest(&good, &manifest).unwrap()
+        ));
+
+        // Re-encode only the asserted statements. All Pack structural checks
+        // and the body's new SHA-256 succeed, with the original completion bit.
+        let pack = engine.pack();
+        let statements = || pack.statements().filter(|r| r.asserted).collect();
+        let incomplete = dir.path().join("incomplete.pack");
+        PackV4::from_statements(pack.terms().to_vec(), statements(), pack.metadata().clone())
+            .unwrap()
+            .save(&incomplete)
+            .unwrap();
+        let structural = PackV4::load(&incomplete).unwrap();
+        assert_eq!(structural.metadata(), pack.metadata());
+        assert!(structural.statements().all(|s| s.asserted));
+        assert_eq!(structural.quad_count() + 1, pack.quad_count());
+        assert!(OntologyEngine::load_pack_with_manifest(&incomplete, &manifest).is_err());
+
+        let mut metadata = pack.metadata().clone();
+        metadata.fixpoint_reached = false;
+        let unmarked =
+            PackV4::from_statements(pack.terms().to_vec(), statements(), metadata).unwrap();
+        assert!(OntologyEngine::from_pack(unmarked).is_err());
+    }
+
     #[test]
     fn construct_asset_executes_without_mutating_pack() {
         let dir = tempdir().unwrap();

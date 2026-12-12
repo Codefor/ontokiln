@@ -305,6 +305,16 @@ cases = {
         "count: violations.len(),",
         "count: groups.len(),",
     ),
+    "publication-unmarked": (
+        "src/engine/publication.rs",
+        "if O::marked(&pack) {",
+        "if !O::marked(&pack) {",
+    ),
+    "publication-build": (
+        "src/engine/publication.rs",
+        "Ok(engine) => Ok((engine, stats)),",
+        "Ok(_engine) => Err(O::incomplete()),",
+    ),
     "shacl": (
         "src/shacl/budget.rs",
         "depth > max_depth",
@@ -326,6 +336,7 @@ rule_cases = {
 pack_cases = {"bitmap-encode", "bitmap-padding", "provenance-duplicate", "provenance-inferred"}
 
 standalone = {
+    **{k: "manifest" for k in cases if k.startswith("publication-")},
     **{k: "shacl" for k in cases if k.startswith("report-")},
     **{k: "dataset" for k in cases if k.startswith(("overlay-", "dataset-"))},
     "section-end": "wire",

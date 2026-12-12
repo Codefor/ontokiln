@@ -24,4 +24,5 @@ roots = [
   "src.shacl.budget",
   "src.shacl.report",
   "src.artifact.binding",
+  "src.engine.publication",
 ]

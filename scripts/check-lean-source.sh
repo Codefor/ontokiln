@@ -58,6 +58,7 @@ case "$kind" in
     pkg=ontokiln
     symbol=ontokiln::artifact::binding::observe
     symbols+=(--start-from ontokiln::artifact::binding::bind)
+    symbols+=(--start-from ontokiln::engine::publication::built)
     module=ManifestRust
     model=src/artifact/binding
     proof=src/artifact/BindingProof
@@ -106,4 +107,9 @@ fi
 if [[ "$kind" == shacl ]]; then
   lean -DwarningAsError=true -o "$out/src/shacl/report.olean" src/shacl/report.lean
   lean -DwarningAsError=true src/shacl/ReportProof.lean || exit 41
+fi
+if [[ "$kind" == manifest ]]; then
+  mkdir -p "$out/src/engine"
+  lean -DwarningAsError=true -o "$out/src/engine/publication.olean" src/engine/publication.lean
+  lean -DwarningAsError=true src/engine/PublicationProof.lean || exit 41
 fi
