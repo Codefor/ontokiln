@@ -7,6 +7,7 @@
 mod blank_scope;
 #[path = "v4/frozen_input.rs"]
 mod frozen_input;
+mod source_ids;
 #[path = "v4/term_remap.rs"]
 pub(crate) mod term_remap;
 
@@ -100,15 +101,20 @@ struct ParsedSource {
     quads: Vec<[u32; 4]>,
 }
 
-fn intern(terms: &mut HashMap<Term, u32>, term: Term) -> Result<u32> {
-    let next = terms.len();
-    match terms.entry(term) {
-        std::collections::hash_map::Entry::Occupied(entry) => Ok(*entry.get()),
-        std::collections::hash_map::Entry::Vacant(entry) => {
-            ensure!(next < u32::MAX as usize, "Pack v4 term ID space exhausted");
-            Ok(*entry.insert(u32::try_from(next)?))
-        }
+impl source_ids::Local<Term> for HashMap<Term, u32> {
+    fn len(&self) -> usize {
+        self.len()
     }
+    fn get(&self, text: &Term) -> Option<u32> {
+        self.get(text).copied()
+    }
+    fn get_or_insert(&mut self, text: Term, id: u32) -> u32 {
+        *self.entry(text).or_insert(id)
+    }
+}
+
+fn intern(terms: &mut HashMap<Term, u32>, term: Term) -> Result<u32> {
+    source_ids::intern(terms, term).context("Pack v4 term ID space exhausted")
 }
 
 fn parse_source(source: &Source, document: usize) -> Result<ParsedSource> {
@@ -355,8 +361,41 @@ pub fn compile_sources(sources: &[Source]) -> Result<PackV4> {
     prepare_sources(sources)?.compile(&[])
 }
 
+struct Dictionary {
+    vocabulary: Vec<String>,
+    kind: Vec<u8>,
+    mappings: Vec<Vec<u32>>,
+}
+
+impl source_ids::Table<String> for Dictionary {
+    fn last_is(&self, text: &String) -> bool {
+        self.vocabulary.last() == Some(text)
+    }
+    fn append(&mut self, text: String, tag: u8) {
+        self.vocabulary.push(text);
+        self.kind.push(tag);
+    }
+    fn write(&mut self, document: usize, local: u32, id: u32) {
+        self.mappings[document][local as usize] = id;
+    }
+}
+
+struct Facts {
+    quads: Vec<Quad>,
+    source_ids: Vec<u32>,
+}
+
+impl source_ids::Columns<Quad> for Facts {
+    fn repeat(&mut self, document: u32, count: usize) {
+        self.source_ids.extend(std::iter::repeat_n(document, count));
+    }
+    fn extend(&mut self, rows: Vec<Quad>) {
+        self.quads.extend(rows);
+    }
+}
+
 fn compile_parsed(mut parsed_sources: Vec<ParsedSource>) -> Result<CompiledSources> {
-    let mut mappings = parsed_sources
+    let mappings = parsed_sources
         .iter()
         .map(|parsed| vec![DEFAULT_GRAPH; parsed.terms.len()])
         .collect::<Vec<_>>();
@@ -366,27 +405,28 @@ fn compile_parsed(mut parsed_sources: Vec<ParsedSource>) -> Result<CompiledSourc
         .flat_map(|(document, parsed)| {
             std::mem::take(&mut parsed.terms)
                 .into_iter()
-                .map(move |(term, local)| (term.to_string(), document, local, term_kind(&term)))
+                .map(move |(term, local)| source_ids::Word {
+                    text: term.to_string(),
+                    document,
+                    local,
+                    tag: term_kind(&term),
+                })
         })
         .collect::<Vec<_>>();
-    words.par_sort_unstable_by(|left, right| left.0.cmp(&right.0));
-    let mut vocabulary = Vec::new();
-    let mut kind = Vec::new();
-    for (term, document, local, tag) in words {
-        if vocabulary.last() != Some(&term) {
-            ensure!(
-                vocabulary.len() < u32::MAX as usize,
-                "Pack v4 term ID space exhausted"
-            );
-            vocabulary.push(term);
-            kind.push(tag);
-        }
-        mappings[document][local as usize] = u32::try_from(vocabulary.len() - 1)?;
-    }
-    ensure!(
-        vocabulary.len() < u32::MAX as usize,
-        "Pack v4 term ID space exhausted"
-    );
+    words.par_sort_unstable_by(|left, right| left.text.cmp(&right.text));
+    let Dictionary {
+        vocabulary,
+        kind,
+        mappings,
+    } = source_ids::allocate(
+        words.into_iter(),
+        Dictionary {
+            vocabulary: Vec::new(),
+            kind: Vec::new(),
+            mappings,
+        },
+    )
+    .context("Pack v4 term ID space exhausted")?;
     let mut meta = Metadata::new("no-rules-v1", true);
     meta.documents = parsed_sources
         .iter()
@@ -419,12 +459,13 @@ fn compile_parsed(mut parsed_sources: Vec<ParsedSource>) -> Result<CompiledSourc
         .try_fold(0usize, |total, (quads, _)| total.checked_add(quads.len()))
         .context("Pack v4 row count overflow")?;
     ensure!(count < u32::MAX as usize, "Pack v4 row ID space exhausted");
-    let mut quads = Vec::with_capacity(count);
-    let mut source_ids = Vec::with_capacity(count);
-    for (rows, document) in remapped {
-        source_ids.extend(std::iter::repeat_n(document, rows.len()));
-        quads.extend(rows);
-    }
+    let Facts { quads, source_ids } = source_ids::flatten(
+        remapped.into_iter(),
+        Facts {
+            quads: Vec::with_capacity(count),
+            source_ids: Vec::with_capacity(count),
+        },
+    );
     // These identities describe this specific Pack v4 source/recipe contract.
     // They do not pretend to be the existing Full manifest's digest formula.
     let serialized = serde_json::to_vec(&meta.documents)?;
@@ -460,6 +501,41 @@ mod tests {
             expected_sha256: format!("{:x}", Sha256::digest(body.as_bytes())),
             base_iri: None,
         }
+    }
+
+    #[test]
+    fn compiled_ids_follow_spelling_and_sources_follow_input_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let pack = compile_sources(&[
+            file(
+                dir.path(),
+                "z.ttl",
+                r#"<urn:s> <urn:p> "a" . <urn:s> <urn:p> "a" ."#,
+                "turtle",
+            ),
+            file(dir.path(), "empty.ttl", "", "turtle"),
+            file(
+                dir.path(),
+                "a.trig",
+                r#"<urn:g> { <urn:s> <urn:p> "a" . }
+                                          <urn:s> <urn:p> "\u0061" ."#,
+                "trig",
+            ),
+        ])
+        .unwrap();
+        assert_eq!(pack.terms(), [r#""a""#, "<urn:g>", "<urn:p>", "<urn:s>"]);
+        assert_eq!(pack.quad_count(), 2);
+        assert_eq!(pack.quad(0), Some([1, 3, 2, 0]));
+        assert_eq!(pack.sources(0), Some(&[2][..]));
+        assert_eq!(pack.quad(1), Some([DEFAULT_GRAPH, 3, 2, 0]));
+        assert_eq!(pack.sources(1), Some(&[0, 2][..]));
+        let docs: Vec<_> = pack
+            .metadata()
+            .documents
+            .iter()
+            .map(|d| d.document_id.as_str())
+            .collect();
+        assert_eq!(docs, ["z.ttl", "empty.ttl", "a.trig"]);
     }
 
     #[test]

@@ -210,6 +210,46 @@ cases = {
         "if F::same_metadata(&metadata, expected_metadata)",
         "if !F::same_metadata(&metadata, expected_metadata)",
     ),
+    "ids-intern": (
+        "crates/compiler/src/v4/source_ids.rs",
+        "map.get_or_insert(term, next as u32)",
+        "map.get_or_insert(term, 0)",
+    ),
+    "ids-slot": (
+        "crates/compiler/src/v4/source_ids.rs",
+        "word.local, size - 1",
+        "word.local, size",
+    ),
+    "ids-text": (
+        "crates/compiler/src/v4/source_ids.rs",
+        "!table.last_is(&word.text)",
+        "table.last_is(&word.text)",
+    ),
+    "ids-source": (
+        "crates/compiler/src/v4/source_ids.rs",
+        "columns.repeat(document, rows.len());",
+        "columns.repeat(0, rows.len());",
+    ),
+    "compact-last": (
+        "crates/pack/src/v4/compile_rows.rs",
+        "emit::<I>(&mut columns, pending);\n    columns",
+        "columns",
+    ),
+    "compact-flag": (
+        "crates/pack/src/v4/compile_rows.rs",
+        "pending.asserted |= row.asserted;",
+        "pending.asserted &= row.asserted;",
+    ),
+    "compact-offset": (
+        "crates/pack/src/v4/compile_rows.rs",
+        "columns.ids.len() as u64",
+        "columns.quads.len() as u64",
+    ),
+    "compact-merge": (
+        "crates/pack/src/v4/compile_rows.rs",
+        "if I::equal(&pending.quad, &row.quad)",
+        "if !I::equal(&pending.quad, &row.quad)",
+    ),
     "compiler": (
         "crates/compiler/src/v4/term_remap.rs",
         "mapped(quad[0], dictionary, sentinel)",
@@ -336,6 +376,8 @@ rule_cases = {
 pack_cases = {"bitmap-encode", "bitmap-padding", "provenance-duplicate", "provenance-inferred"}
 
 standalone = {
+    **{k: "compiler" for k in cases if k.startswith("ids-")},
+    **{k: "wire" for k in cases if k.startswith("compact-")},
     **{k: "manifest" for k in cases if k.startswith("publication-")},
     **{k: "shacl" for k in cases if k.startswith("report-")},
     **{k: "dataset" for k in cases if k.startswith(("overlay-", "dataset-"))},

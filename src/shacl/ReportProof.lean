@@ -42,7 +42,8 @@ variable [BEq R] {key : R → _root_.String}
 /-- Standard Vec operations. After stable sorting by canonical JSON, equal
     rows are adjacent. The dedup premise only applies to this sorted input. -/
 structure Vector (rows : report.Row R) (key : R → _root_.String) : Prop where
-  extend : ∀ v w, rows.extend v w ⦃ r => r.val = v.val ++ w.val ⦄
+  extend : ∀ (v w : alloc.vec.Vec R), v.val.length + w.val.length ≤ Usize.max →
+    rows.extend v w ⦃ r => r.val = v.val ++ w.val ⦄
   sort : ∀ v, rows.sort v ⦃ r =>
     r.val = v.val.mergeSort (fun a b => decide (key a ≤ key b)) ⦄
   dedup : ∀ (v : alloc.vec.Vec R) (xs : List R),
@@ -83,6 +84,23 @@ private theorem run_append (f : Visit T S R E) (s : S) (acc : List R) (a b : Lis
     | error => rfl
     | ok p => exact ih _ _
 
+/-- Every successful prefix must fit, even when a later visit fails.
+    No assumption about the success or the contents of any visit. -/
+def Fits (f : Visit T S R E) (s : S) (acc : List R) (todo : List (T × T)) : Prop :=
+  ∀ a b, todo = a ++ b → ∀ vs last, run f s acc a = .ok (vs, last) → vs.length ≤ Usize.max
+
+omit [BEq R] in
+private theorem fits_append {s : S} {acc : List R} {a b : List (T × T)}
+    (ok : Fits visit s acc (a ++ b)) :
+    Fits visit s acc a ∧ ∀ vs last, run visit s acc a = .ok (vs, last) → Fits visit last vs b := by
+  constructor
+  · intro l r h
+    exact ok l (r ++ b) (by rw [h, List.append_assoc])
+  · intro vs last h l r eq
+    rw [eq] at ok
+    exact ok (a ++ l) r (by rw [List.append_assoc]) |> fun part xs final result =>
+      part xs final (by rw [run_append, h]; exact result)
+
 def visited (see : C → S) (p : core.result.Result Unit E × C × alloc.vec.Vec R) :
     Except E (List R × S) :=
   match p.1 with
@@ -90,27 +108,37 @@ def visited (see : C → S) (p : core.result.Result Unit E × C × alloc.vec.Vec
   | .Err e => .error e
 
 private theorem group_loop (v : Visits ctx see visit check) (vec : Vector rows key)
-    (t : T) (c : C) (out : alloc.vec.Vec R) (nodes : Slice T) (j : Usize) :
+    (t : T) (c : C) (out : alloc.vec.Vec R) (nodes : Slice T) (j : Usize)
+    (cap : Fits visit (see c) out.val ((nodes.val.drop j.val).map (t, ·))) :
     report.visit_group_loop rows ctx t c out nodes j ⦃ r =>
       visited see r = run visit (see c) out.val ((nodes.val.drop j.val).map (t, ·)) ⦄ := by
   rw [report.visit_group_loop.eq_def]
   dsimp only
   split
   · have fits : j.val < nodes.val.length := by scalar_tac
-    rw [List.drop_eq_getElem_cons fits, List.map_cons, run_cons]
+    rw [List.drop_eq_getElem_cons fits, List.map_cons] at cap ⊢
+    rw [run_cons]
     apply Aeneas.Std.WP.spec_bind (Slice.index_usize_spec nodes j fits)
     intro node read
-    rw [← read]
+    rw [← read] at cap ⊢
     apply Aeneas.Std.WP.spec_bind (v.one c t node)
     rintro ⟨res,next⟩ hit
     rw [← hit]
     cases res with
     | Err => simp [answer, visited]
     | Ok more =>
-      apply Aeneas.Std.WP.spec_bind (vec.extend out more)
+      have first : run visit (see c) out.val [(t,node)] = .ok (out.val ++ more.val, see next) := by
+        rw [run_cons, ← hit]
+        simp [answer, run, evaluate, Except.map]
+      have bound := cap [(t,node)] ((nodes.val.drop (j.val+1)).map (t, ·)) rfl _ _ first
+      rw [List.length_append] at bound
+      apply Aeneas.Std.WP.spec_bind (vec.extend out more bound)
       intro longer appended
       step as ⟨k, advanced⟩
-      apply Aeneas.Std.WP.spec_mono (group_loop v vec t next longer nodes k)
+      apply Aeneas.Std.WP.spec_mono (group_loop v vec t next longer nodes k (by
+        rw [appended, advanced]
+        exact (fits_append (a := [(t,node)]) (b := (nodes.val.drop (j.val + 1)).map (t, ·))
+          cap).2 _ _ first))
       intro r h
       rw [h, appended, advanced]
       rfl
@@ -134,7 +162,8 @@ private def pending (gs : Slice (report.Group T)) (i : Usize) :=
 
 private theorem collect_loop (v : Visits ctx see visit check) (vec : Vector rows key)
     (gs : Slice (report.Group T)) (c : C) (out : alloc.vec.Vec R) (n i : Usize)
-    (room : n.val + (pending gs i).length ≤ Usize.max) :
+    (room : n.val + (pending gs i).length ≤ Usize.max)
+    (cap : Fits visit (see c) out.val (pending gs i)) :
     report.collect_loop rows ctx gs c out n i ⦃ r =>
       collected r = finish check (n.val + (pending gs i).length)
         (run visit (see c) out.val (pending gs i)) ⦄ := by
@@ -150,12 +179,15 @@ private theorem collect_loop (v : Visits ctx see visit check) (vec : Vector rows
       rw [List.drop_eq_getElem_cons fits, ← read]
       rfl
     rw [parts, List.length_append, List.length_map] at room ⊢
+    rw [parts] at cap
+    obtain ⟨front,back⟩ := fits_append cap
     rw [run_append]
     have single : report.visit_group rows ctx g c out ⦃ r =>
         visited see r = run visit (see c) out.val (g.nodes.val.map (g.shape, ·)) ⦄ := by
       have zero : (0#usize).val = 0 := by decide
       simpa only [report.visit_group, alloc.vec.Vec.deref, Slice.from_val, zero, List.drop_zero]
-        using group_loop v vec g.shape c out (alloc.vec.Vec.deref g.nodes) 0#usize
+        using group_loop v vec g.shape c out (alloc.vec.Vec.deref g.nodes) 0#usize (by
+          simpa only [alloc.vec.Vec.deref, Slice.from_val, zero, List.drop_zero] using front)
     apply Aeneas.Std.WP.spec_bind single
     rintro ⟨result,next,longer⟩ h
     rw [← h]
@@ -172,7 +204,10 @@ private theorem collect_loop (v : Visits ctx see visit check) (vec : Vector rows
       step as ⟨k, advanced⟩
       apply Aeneas.Std.WP.spec_mono (collect_loop v vec gs next longer m k (by
         unfold pending
-        rw [advanced, counted, size]; omega))
+        rw [advanced, counted, size]; omega) (by
+        unfold pending
+        rw [advanced]
+        exact back longer.val (see next) h.symm))
       intro r eq
       rw [eq]
       unfold pending
@@ -195,13 +230,14 @@ decreasing_by scalar_decr_tac
     assumption about shape counts, target totals or successful completion. -/
 theorem aggregate_correct (v : Visits ctx see visit check) (vec : Vector rows key)
     (gs : Slice (report.Group T)) (c : C)
-    (room : (jobs (gs.val.map group)).length ≤ Usize.max) :
+    (room : (jobs (gs.val.map group)).length ≤ Usize.max)
+    (cap : Fits visit (see c) [] (jobs (gs.val.map group))) :
     report.aggregate rows ctx gs c ⦃ r =>
       view r = expected key visit check (see c) (gs.val.map group) ⦄ := by
   have zero : (0#usize).val = 0 := by decide
   have empty : (alloc.vec.Vec.new R).val = [] := rfl
   have all := collect_loop v vec gs c (alloc.vec.Vec.new R) 0#usize 0#usize (by
-    simpa [pending, zero] using room)
+    simpa [pending, zero] using room) (by simpa [pending, zero, empty] using cap)
   simp only [pending, zero, empty, List.drop_zero, Nat.zero_add] at all
   unfold report.aggregate
   apply Aeneas.Std.WP.spec_bind all

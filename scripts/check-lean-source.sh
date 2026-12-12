@@ -9,6 +9,9 @@ case "$kind" in
   compiler)
     pkg=ontokiln-compiler
     symbol=ontokiln_compiler::v4::term_remap::remap_quad
+    symbols+=(--start-from ontokiln_compiler::v4::source_ids::allocate)
+    symbols+=(--start-from ontokiln_compiler::v4::source_ids::flatten)
+    symbols+=(--start-from ontokiln_compiler::v4::source_ids::intern)
     module=CompilerRust
     model=crates/compiler/src/v4/term_remap
     proof=crates/compiler/src/v4/TermRemapProof
@@ -39,6 +42,7 @@ case "$kind" in
     pkg=ontokiln-pack
     symbol=ontokiln_pack::v4::wire_layout::matches_body_size
     symbols+=(--start-from ontokiln_pack::v4::wire_layout::section_end)
+    symbols+=(--start-from ontokiln_pack::v4::compile_rows::compact)
     module=PackWireRust
     model=crates/pack/src/v4/wire_layout/Spec
     proof=crates/pack/src/v4/wire_layout/Proof
@@ -112,4 +116,14 @@ if [[ "$kind" == manifest ]]; then
   mkdir -p "$out/src/engine"
   lean -DwarningAsError=true -o "$out/src/engine/publication.olean" src/engine/publication.lean
   lean -DwarningAsError=true src/engine/PublicationProof.lean || exit 41
+fi
+if [[ "$kind" == compiler ]]; then
+  model=crates/compiler/src/v4/source_ids
+  lean -DwarningAsError=true -o "$out/$model.olean" "$model.lean"
+  lean -DwarningAsError=true crates/compiler/src/v4/SourceIdsProof.lean || exit 41
+fi
+if [[ "$kind" == wire ]]; then
+  model=crates/pack/src/v4/compile_rows
+  lean -DwarningAsError=true -o "$out/$model.olean" "$model.lean"
+  lean -DwarningAsError=true crates/pack/src/v4/CompileRowsProof.lean || exit 41
 fi

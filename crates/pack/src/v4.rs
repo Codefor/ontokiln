@@ -16,6 +16,7 @@ use tempfile::NamedTempFile;
 
 #[path = "v4/bitmap.rs"]
 mod bitmap;
+mod compile_rows;
 #[path = "v4/dictionary.rs"]
 mod dictionary;
 mod matching;
@@ -155,36 +156,31 @@ impl PackV4 {
             }
         }
         statements.par_sort_unstable_by_key(|record| record.quad);
-        let mut merged: Vec<Statement> = Vec::with_capacity(statements.len());
-        for statement in statements {
-            if let Some(previous) = merged.last_mut()
-                && previous.quad == statement.quad
-            {
-                previous.asserted |= statement.asserted;
-                previous.sources.extend(statement.sources);
-            } else {
-                merged.push(statement);
-            }
-        }
-        if merged.iter().any(|record| !record.asserted) {
-            ensure!(
-                metadata.fixpoint_reached,
-                "Pack v4 inferred facts require a completed rule fixpoint"
-            );
-        }
-        let count = merged.len();
-        let mut quads = Vec::with_capacity(count);
-        let mut flags = Vec::with_capacity(count);
-        let mut source_offsets = Vec::with_capacity(count + 1);
-        let mut source_ids = Vec::new();
-        source_offsets.push(0);
-        for mut record in merged {
-            quads.push(record.quad);
-            flags.push(record.asserted);
-            record.sources.sort_unstable();
-            record.sources.dedup();
-            source_ids.extend(record.sources);
-            source_offsets.push(source_ids.len() as u64);
+        let capacity = statements.len();
+        let compile_rows::Columns {
+            mut quads,
+            flags,
+            offsets: mut source_offsets,
+            ids: source_ids,
+        } = compile_rows::compact(
+            statements.into_iter(),
+            compile_rows::Columns {
+                quads: Vec::with_capacity(capacity),
+                flags: Vec::with_capacity(capacity),
+                offsets: Vec::with_capacity(capacity + 1),
+                ids: Vec::new(),
+            },
+        );
+        ensure!(
+            metadata.fixpoint_reached || !flags.contains(&false),
+            "Pack v4 inferred facts require a completed rule fixpoint"
+        );
+        let count = quads.len();
+        // Reserve for the worst case during the pass, but don't keep spare
+        // space proportional to the duplicate input in the resident Pack.
+        if count < capacity / 2 {
+            quads.shrink_to_fit();
+            source_offsets.shrink_to_fit();
         }
         let asserted = bitmap::build(&flags);
         drop(flags);
@@ -637,6 +633,43 @@ mod tests {
             },
         ];
         PackV4::from_statements(terms, facts, metadata).unwrap()
+    }
+
+    #[test]
+    fn repeated_assertions_merge_without_losing_other_documents_or_the_final_row() {
+        let base = fixture();
+        let mut metadata = base.metadata().clone();
+        metadata.documents.push(Document {
+            document_id: "b.ttl".into(),
+            ..metadata.documents[0].clone()
+        });
+        let common = [0, 3, 2, 1];
+        let other = [DEFAULT_GRAPH, 3, 2, 1];
+        let mut rows = vec![
+            Statement {
+                quad: other,
+                asserted: false,
+                sources: vec![],
+            },
+            Statement {
+                quad: common,
+                asserted: false,
+                sources: vec![],
+            },
+        ];
+        for sources in [vec![1, 1], vec![0], vec![1, 0], vec![1], vec![0]] {
+            rows.push(Statement {
+                quad: common,
+                asserted: true,
+                sources,
+            });
+        }
+        let pack = PackV4::from_statements(base.terms().to_vec(), rows, metadata).unwrap();
+        assert_eq!(pack.quads, [common, other]);
+        assert_eq!(pack.source_ids, [0, 1]);
+        assert_eq!(pack.source_offsets, [0, 2, 2]);
+        assert!(pack.is_asserted(0));
+        assert!(!pack.is_asserted(1));
     }
 
     #[test]
