@@ -176,7 +176,7 @@ impl<'a> IndexedGraph<'a> {
                 return BTreeSet::new();
             };
             return pack
-                .union_triples(None, Some(p), Some(o), ontokiln_pack::v4::View::Closure)
+                .union_triples(None, Some(p), Some(o), crate::shacl::targets::data_view())
                 .map(|triple| {
                     pack.term(triple[0])
                         .expect("validated Pack term")
@@ -250,9 +250,12 @@ impl ValidationData<'_> {
             }
             Self::Pack { pack, .. } => {
                 if let (Some(s), Some(p)) = (pack.term_id(subject), pack.term_id(predicate)) {
-                    for triple in
-                        pack.union_triples(Some(s), Some(p), None, ontokiln_pack::v4::View::Closure)
-                    {
+                    for triple in pack.union_triples(
+                        Some(s),
+                        Some(p),
+                        None,
+                        crate::shacl::targets::data_view(),
+                    ) {
                         visit(pack.term(triple[2]).expect("validated Pack term"))?;
                     }
                 }
@@ -286,7 +289,7 @@ impl ValidationData<'_> {
                     }
                     None => None,
                 };
-                pack.union_triples(None, Some(p), o, ontokiln_pack::v4::View::Closure)
+                pack.union_triples(None, Some(p), o, crate::shacl::targets::data_view())
                     .map(|triple| {
                         pack.term(triple[column])
                             .expect("validated Pack term")

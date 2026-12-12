@@ -74,6 +74,8 @@ case "$kind" in
     pkg=ontokiln
     symbol=ontokiln::shacl::budget::admit
     symbols+=(--start-from ontokiln::shacl::report::aggregate)
+    symbols+=(--start-from ontokiln::shacl::targets::choose)
+    symbols+=(--start-from ontokiln::shacl::targets::data_view)
     module=ShaclRust
     model=src/shacl/budget
     proof=src/shacl/BudgetProof
@@ -114,6 +116,8 @@ fi
 if [[ "$kind" == shacl ]]; then
   lean -DwarningAsError=true -o "$out/src/shacl/report.olean" src/shacl/report.lean
   lean -DwarningAsError=true src/shacl/ReportProof.lean || exit 41
+  lean -DwarningAsError=true -o "$out/src/shacl/targets.olean" src/shacl/targets.lean
+  lean -DwarningAsError=true src/shacl/TargetsProof.lean || exit 41
 fi
 if [[ "$kind" == manifest ]]; then
   mkdir -p "$out/src/engine"

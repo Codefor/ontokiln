@@ -241,7 +241,7 @@ impl OntologyEngine {
             let pack = self.pack();
             Graph {
                 triples: pack
-                    .union_triples(None, None, None, View::Closure)
+                    .union_triples(None, None, None, crate::shacl::targets::data_view())
                     .map(|[s, p, o]| {
                         [
                             pack.term(s).expect("validated Pack subject ID").to_owned(),
@@ -702,6 +702,72 @@ mod tests {
             "SHACL rebuilt the resident native graph"
         );
     }
+    #[test]
+    fn shacl_combines_targets_on_closure_and_explicit_focus_overrides_them() {
+        let dir = tempdir().unwrap();
+        let data = r#"@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+            <urn:a> a <urn:Child> . <urn:Child> rdfs:subClassOf <urn:Class> .
+            <urn:b> a <urn:Shape> .
+            <urn:c> <urn:p> <urn:d> . <urn:p> rdfs:subPropertyOf <urn:q> .
+            <urn:h> a <urn:Class> . <urn:e> <urn:r> <urn:e> ."#;
+        let (engine, _) = OntologyEngine::build(
+            &[source(dir.path(), "data.ttl", data)],
+            "rdfs-supported-v1",
+            &[],
+        )
+        .unwrap();
+        let shapes = format!(
+            r#"@prefix sh: <{SH}> .
+            <urn:Shape> a sh:NodeShape, <http://www.w3.org/2000/01/rdf-schema#Class> ;
+              sh:targetNode <urn:f>, <urn:h> ;
+              sh:targetClass <urn:Class> ;
+              sh:targetSubjectsOf <urn:p> ;
+              sh:targetObjectsOf <urn:q> ;
+              sh:target [ a sh:SPARQLTarget ; sh:select "SELECT ?this WHERE {{ ?this <urn:r> ?this }}" ] ."#
+        );
+        let shapes = [source(dir.path(), "shape.ttl", &shapes)];
+        let check = |focus| {
+            engine
+                .validate_shape_sources(&shapes, None, focus, 64)
+                .unwrap()
+        };
+        let all = check(None);
+        assert_eq!(
+            all["report"]["coverage"][0]["focus_nodes"],
+            json!([
+                "<urn:a>", "<urn:b>", "<urn:c>", "<urn:d>", "<urn:e>", "<urn:f>", "<urn:h>"
+            ])
+        );
+        assert_eq!(all["report"]["target_count"], 7);
+        let one = check(Some("<urn:g>"));
+        assert_eq!(
+            one["report"]["coverage"][0]["focus_nodes"],
+            json!(["<urn:g>"])
+        );
+        assert_eq!(one["report"]["target_count"], 1);
+        let unknown = BTreeSet::from(["<urn:missing>".to_owned()]);
+        assert!(
+            engine
+                .validate_shape_sources(&shapes, Some(&unknown), Some("<urn:g>"), 64)
+                .is_err()
+        );
+        let invalid = [source(
+            dir.path(),
+            "bad.ttl",
+            &format!("@prefix sh: <{SH}> . <urn:Shape> a sh:NodeShape ; sh:target <urn:missing> ."),
+        )];
+        assert!(
+            engine
+                .validate_shape_sources(&invalid, None, None, 64)
+                .is_err()
+        );
+        assert!(
+            engine
+                .validate_shape_sources(&invalid, None, Some("<urn:g>"), 64)
+                .is_ok()
+        );
+    }
+
     #[test]
     fn validation_summary_counts_shape_focus_pairs_and_preserves_empty_shapes() {
         let dir = tempdir().unwrap();

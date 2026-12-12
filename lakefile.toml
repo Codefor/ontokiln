@@ -25,6 +25,7 @@ roots = [
   "crates.reasoner.src.v4.dataset_route",
   "src.shacl.budget",
   "src.shacl.report",
+  "src.shacl.targets",
   "src.artifact.binding",
   "src.engine.publication",
   "src.engine.isolation",

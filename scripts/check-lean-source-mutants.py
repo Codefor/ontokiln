@@ -385,6 +385,36 @@ cases = {
         "A::empty(), 0)",
         "A::empty(), 1)",
     ),
+    "targets-view": (
+        "src/shacl/targets.rs",
+        "View::Closure",
+        "View::Asserted",
+    ),
+    "targets-shape": (
+        "src/shacl/targets.rs",
+        "!graph.node_shape(shape) && !graph.property_shape(shape)",
+        "!graph.node_shape(shape) || !graph.property_shape(shape)",
+    ),
+    "targets-focus": (
+        "src/shacl/targets.rs",
+        "Ok(G::single(node))",
+        "Ok(G::single(shape))",
+    ),
+    "targets-class": (
+        "src/shacl/targets.rs",
+        "if graph.is_class(shape)",
+        "if !graph.is_class(shape)",
+    ),
+    "targets-objects": (
+        "src/shacl/targets.rs",
+        "Kind::Objects => graph.objects(key)",
+        "Kind::Objects => graph.subjects(key)",
+    ),
+    "targets-custom": (
+        "src/shacl/targets.rs",
+        "expand(graph, shape, nodes, Kind::Custom)",
+        "expand(graph, shape, nodes, Kind::Class)",
+    ),
     "shacl": (
         "src/shacl/budget.rs",
         "depth > max_depth",
@@ -409,7 +439,7 @@ standalone = {
     **{k: "compiler" for k in cases if k.startswith("ids-")},
     **{k: "wire" for k in cases if k.startswith("compact-")},
     **{k: "manifest" for k in cases if k.startswith(("publication-", "isolation-"))},
-    **{k: "shacl" for k in cases if k.startswith("report-")},
+    **{k: "shacl" for k in cases if k.startswith(("report-", "targets-"))},
     **{k: "dataset" for k in cases if k.startswith(("overlay-", "dataset-"))},
     "section-end": "wire",
     "manifest-digest": "manifest",

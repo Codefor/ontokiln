@@ -3,6 +3,7 @@
 #[path = "shacl/budget.rs"]
 mod budget;
 mod report;
+pub(crate) mod targets;
 
 use crate::engine::isolation;
 use crate::rdf_graph::{
@@ -108,6 +109,93 @@ pub(crate) fn validate_with_native_cache(
     )
 }
 
+struct TargetGraph<'a, 's, 'd> {
+    shapes: &'a IndexedGraph<'s>,
+    data: &'a ValidationData<'d>,
+    queries: &'a PreparedQueries<'a>,
+}
+
+impl targets::Graph<String, BTreeSet<String>, anyhow::Error> for TargetGraph<'_, '_, '_> {
+    fn node_shape(&self, s: &String) -> bool {
+        self.shapes.has_type(s, &iri(&format!("{SH}NodeShape")))
+    }
+    fn property_shape(&self, s: &String) -> bool {
+        self.shapes.has_type(s, &iri(&format!("{SH}PropertyShape")))
+    }
+    fn is_class(&self, s: &String) -> bool {
+        self.shapes
+            .has_type(s, &iri("http://www.w3.org/2000/01/rdf-schema#Class"))
+    }
+    fn nodes(&self, s: &String) -> BTreeSet<String> {
+        self.shapes.objects(s, &iri(&format!("{SH}targetNode")))
+    }
+    fn keys(&self, s: &String, kind: targets::Kind) -> Vec<String> {
+        let predicate = match kind {
+            targets::Kind::Class => "targetClass",
+            targets::Kind::Subjects => "targetSubjectsOf",
+            targets::Kind::Objects => "targetObjectsOf",
+            targets::Kind::Custom => "target",
+        };
+        self.shapes
+            .objects(s, &iri(&format!("{SH}{predicate}")))
+            .into_iter()
+            .collect()
+    }
+    fn instances(&self, k: &String) -> Result<BTreeSet<String>> {
+        self.data.instances_of(k)
+    }
+    fn subjects(&self, k: &String) -> Result<BTreeSet<String>> {
+        self.data.predicate_subjects(k)
+    }
+    fn objects(&self, k: &String) -> Result<BTreeSet<String>> {
+        self.data.predicate_objects(k)
+    }
+    fn custom(&self, target: &String) -> Result<BTreeSet<String>> {
+        let (shapes, queries) = (self.shapes, self.queries);
+        let mut nodes = BTreeSet::new();
+        let mut declarations = BTreeSet::new();
+        if shapes.has_type(target, &iri(&format!("{SH}SPARQLTarget"))) {
+            declarations.insert(target.clone());
+        }
+        declarations.extend(
+            shapes
+                .objects(target, &iri(&format!("{RDF}type")))
+                .into_iter()
+                .filter(|kind| shapes.has_type(kind, &iri(&format!("{SH}SPARQLTargetType")))),
+        );
+        ensure!(!declarations.is_empty(), "unsupported SHACL custom target");
+        for declaration in declarations {
+            let text = value(&shapes.one(&declaration, &iri(&format!("{SH}select")))?);
+            let text = prefixed_query(shapes, &declaration, &text)?;
+            crate::query::local_select(&text)?;
+            let bindings = if &declaration == target {
+                vec![BTreeMap::new()]
+            } else {
+                parameter_bindings(shapes, &declaration, target, true)?
+            };
+            for bindings in bindings {
+                for row in queries.query_bindings(&text, &bindings)?.1 {
+                    nodes.insert(
+                        row.get("this")
+                            .ok_or_else(|| anyhow::anyhow!("SPARQL target must return this"))?
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        Ok(nodes)
+    }
+    fn union(nodes: &mut BTreeSet<String>, more: BTreeSet<String>) {
+        nodes.extend(more);
+    }
+    fn single(node: &String) -> BTreeSet<String> {
+        BTreeSet::from([node.clone()])
+    }
+    fn missing() -> anyhow::Error {
+        anyhow::anyhow!("selected SHACL shape is unavailable")
+    }
+}
+
 fn validate_data(
     data: ValidationData<'_>,
     shapes: &Graph,
@@ -134,69 +222,15 @@ fn validate_data(
         shapes.indexed()
     };
     let queries = data.prepare_queries()?;
+    let graph = TargetGraph {
+        shapes: &shapes,
+        data: &data,
+        queries: &queries,
+    };
+    let focus = focus.map(str::to_owned);
     let mut foci = Vec::with_capacity(selected.len());
     for shape in selected {
-        ensure!(
-            shapes.has_type(shape, &iri(&format!("{SH}NodeShape")))
-                || shapes.has_type(shape, &iri(&format!("{SH}PropertyShape"))),
-            "selected SHACL shape is unavailable"
-        );
-        let mut nodes = BTreeSet::new();
-        if let Some(focus) = focus {
-            nodes.insert(focus.to_owned());
-        } else {
-            nodes.extend(shapes.objects(shape, &iri(&format!("{SH}targetNode"))));
-            for class in shapes.objects(shape, &iri(&format!("{SH}targetClass"))) {
-                nodes.extend(data.instances_of(&class)?);
-            }
-            if shapes.has_type(shape, &iri("http://www.w3.org/2000/01/rdf-schema#Class")) {
-                nodes.extend(data.instances_of(shape)?);
-            }
-            for p in shapes.objects(shape, &iri(&format!("{SH}targetSubjectsOf"))) {
-                nodes.extend(data.predicate_subjects(&p)?);
-            }
-            for p in shapes.objects(shape, &iri(&format!("{SH}targetObjectsOf"))) {
-                nodes.extend(data.predicate_objects(&p)?);
-            }
-        }
-        if focus.is_none() {
-            for target in shapes.objects(shape, &iri(&format!("{SH}target"))) {
-                let mut declarations = BTreeSet::new();
-                if shapes.has_type(&target, &iri(&format!("{SH}SPARQLTarget"))) {
-                    declarations.insert(target.clone());
-                }
-                declarations.extend(
-                    shapes
-                        .objects(&target, &iri(&format!("{RDF}type")))
-                        .into_iter()
-                        .filter(|kind| {
-                            shapes.has_type(kind, &iri(&format!("{SH}SPARQLTargetType")))
-                        }),
-                );
-                ensure!(!declarations.is_empty(), "unsupported SHACL custom target");
-                for declaration in declarations {
-                    let text = value(&shapes.one(&declaration, &iri(&format!("{SH}select")))?);
-                    let text = prefixed_query(&shapes, &declaration, &text)?;
-                    crate::query::local_select(&text)?;
-                    let bindings = if declaration == target {
-                        vec![BTreeMap::new()]
-                    } else {
-                        parameter_bindings(&shapes, &declaration, &target, true)?
-                    };
-                    for bindings in bindings {
-                        for row in queries.query_bindings(&text, &bindings)?.1 {
-                            nodes.insert(
-                                row.get("this")
-                                    .ok_or_else(|| {
-                                        anyhow::anyhow!("SPARQL target must return this")
-                                    })?
-                                    .to_string(),
-                            );
-                        }
-                    }
-                }
-            }
-        }
+        let nodes = targets::choose(&graph, shape, focus.as_ref())?;
         ensure!(
             nodes.len() <= work_budget,
             ShaclBudgetExceeded("SHACL focus budget exceeded")

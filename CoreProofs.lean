@@ -15,6 +15,7 @@ import crates.pack.src.v4.wire_layout.Spec
 import crates.reasoner.src.v4.dataset_route
 import src.shacl.budget
 import src.shacl.report
+import src.shacl.targets
 import src.engine.publication
 import src.engine.isolation
 
