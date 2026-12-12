@@ -31,7 +31,13 @@ permissions:
   contents: read
 
 jobs:
-  pack-source-refinement:
+  source-checks:
+    strategy:
+      fail-fast: false
+      matrix:
+        # 0 checks the positive proofs and the five Pack controls. The
+        # other runners partition every case in check-lean-source-mutants.
+        shard: [0, 1, 2, 3, 4]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -78,10 +84,13 @@ jobs:
           test "${#roots[@]}" -gt 0
           lake exe cache get "${roots[@]}" Mathlib.Data.List.Perm.Subperm
       - name: Prove production index validation, matching, assertion bitmap and provenance
+        if: matrix.shard == 0
         run: crates/pack/src/v4/matching_kernel/check.sh
-      - name: Prove production Rule IR atoms, slots, joins and least closure
+      - name: Prove rule batches, RDF spelling, program lowering, bucket stores and least closure
+        if: matrix.shard == 0
         run: crates/compiler/src/v4_materialize/check.sh
       - name: Prove compiler, Pack wire and Manifest binding, Dataset routing, and SHACL budget
+        if: matrix.shard == 0
         run: |
           scripts/check-lean-source.sh compiler
           scripts/check-lean-source.sh blank-scope
@@ -92,6 +101,7 @@ jobs:
           scripts/check-lean-source.sh manifest
           scripts/check-lean-source.sh shacl
       - name: Reject Rust-only index, wrapper, search and graph iterator mutants
+        if: matrix.shard == 0
         run: |
           directory=crates/pack/src/v4
           originals=$(mktemp -d)
@@ -134,8 +144,10 @@ jobs:
             test "$status" -eq 41
           done
       - name: Reject Rust-only rule, compiler, wire, Dataset and SHACL mutants
-        run: python3 scripts/check-lean-source-mutants.py
+        if: matrix.shard != 0
+        run: python3 scripts/check-lean-source-mutants.py --shard ${{ matrix.shard }} 4
       - uses: actions/upload-artifact@v4
+        if: matrix.shard == 0
         with:
           name: ontokiln-kernel-translations
           path: |
@@ -159,3 +171,11 @@ jobs:
             target/source-dataset/DatasetRust.lean
             target/source-shacl/ShaclRust.llbc
             target/source-shacl/ShaclRust.lean
+
+  pack-source-refinement:
+    if: always()
+    needs: source-checks
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require all production proofs and negative controls
+        run: test "${{ needs.source-checks.result }}" = success

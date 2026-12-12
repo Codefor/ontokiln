@@ -1,9 +1,60 @@
 """Require Lean to reject incompatible changes to current production Rust."""
+import argparse
 import os
 from pathlib import Path
 import subprocess
 
 cases = {
+    "rule-admission-size": (
+        "crates/compiler/src/v4_materialize/rule_admission.rs",
+        "!rule_contract::body_size(rule.body_len())",
+        "rule_contract::body_size(rule.body_len())",
+    ),
+    "rule-plan-arity": (
+        "crates/compiler/src/v4_materialize/rule_plan.rs",
+        "variables: slots.len(),",
+        "variables: 0,",
+    ),
+    "rule-plan-body": (
+        "crates/compiler/src/v4_materialize/rule_plan.rs",
+        "let mut rows = Vec::new();\n    let mut i = 0;",
+        "let mut rows = Vec::new();\n    let mut i = 1;",
+    ),
+    "rule-batch-start": (
+        "crates/compiler/src/v4_materialize/rule_batch.rs",
+        "let mut i = 0;",
+        "let mut i = 1;",
+    ),
+    "rule-batch-error": (
+        "crates/compiler/src/v4_materialize/rule_batch.rs",
+        "Err(error) => return Err(error),",
+        "Err(_) => return Ok(output),",
+    ),
+    "rule-canonical": (
+        "crates/compiler/src/v4_materialize/rule_text.rs",
+        "Ok(C::emit(&term))",
+        "Ok(C::copy(value))",
+    ),
+    "rule-text-column": (
+        "crates/compiler/src/v4_materialize/rule_text.rs",
+        "Place::Predicate, cells[2], default",
+        "Place::Object, cells[2], default",
+    ),
+    "rule-text-token": (
+        "crates/compiler/src/v4_materialize/rule_text.rs",
+        "rule_ir::Token::Variable(value)",
+        "rule_ir::Token::Constant(value)",
+    ),
+    "bucket-append-row": (
+        "crates/compiler/src/v4_materialize/buckets.rs",
+        "self.entry_or_default(key).push(row);",
+        "self.entry_or_default(key).push(0);",
+    ),
+    "bucket-existing": (
+        "crates/compiler/src/v4_materialize/buckets.rs",
+        "Some(ids) => ids,",
+        "Some(_) => &[],",
+    ),
     "rule-filter": (
         "crates/compiler/src/v4_materialize/filters.rs",
         "Check::Resource => tag == b'I' || tag == b'B',",
@@ -187,6 +238,9 @@ cases = {
 }
 
 rule_cases = {
+    "rule-admission-size", "rule-plan-arity", "rule-plan-body",
+    "rule-batch-start", "rule-batch-error", "rule-canonical", "rule-text-column",
+    "rule-text-token", "bucket-append-row", "bucket-existing",
     "binding", "bucket-insert", "bucket-key", "bucket-read", "candidate", "rollback",
     "rule-filter", "rule-head", "rule-pivot", "rule-join-rollback", "rule-all-pivots",
     "rule-seed", "rule-fresh", "rule-round", "rule-frontier",
@@ -204,7 +258,14 @@ standalone = {
     "frozen-base": "frozen-input",
 }
 
-for kind, (filename, before, after) in cases.items():
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--shard", type=int, nargs=2, metavar=("INDEX", "COUNT"), default=(1, 1))
+index, count = parser.parse_args().shard
+if not 1 <= index <= count <= len(cases):
+    parser.error("expected 1 <= INDEX <= COUNT <= number of cases")
+
+# Each runner edits an isolated checkout. With no arguments, run all cases.
+for kind, (filename, before, after) in list(cases.items())[index - 1::count]:
     path = Path(filename)
     original = path.read_text()
     assert original.count(before) == 1

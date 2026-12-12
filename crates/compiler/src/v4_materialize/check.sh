@@ -30,12 +30,18 @@ RUSTUP_TOOLCHAIN="$nightly" LD_LIBRARY_PATH="$sysroot/lib${LD_LIBRARY_PATH:+:$LD
   --start-from 'ontokiln_compiler::v4_materialize::saturation::checked' \
   --start-from 'ontokiln_compiler::v4_materialize::rule_contract::variable_name' \
   --start-from 'ontokiln_compiler::v4_materialize::slot_plan::allocate' \
+  --start-from 'ontokiln_compiler::v4_materialize::rule_batch::traverse' \
+  --start-from 'ontokiln_compiler::v4_materialize::rule_admission::validate' \
+  --start-from 'ontokiln_compiler::v4_materialize::rule_plan' \
+  --start-from 'ontokiln_compiler::v4_materialize::rule_text::row' \
+  --start-from 'ontokiln_compiler::v4_materialize::rule_text::token' \
   --start-from 'ontokiln_compiler::v4_materialize::rule_ir::frame' \
   --start-from 'ontokiln_compiler::v4_materialize::rule_ir::allows_default' \
   --start-from 'ontokiln_compiler::v4_materialize::rule_ir::allows_constant' \
   --start-from 'ontokiln_compiler::v4_materialize::rule_ir::encode_atom' \
   --start-from 'ontokiln_compiler::v4_materialize::rule_ir::filter_kind' \
   --start-from 'ontokiln_compiler::v4_materialize::rule_ir::fresh_id' \
+  --start-from 'ontokiln_compiler::v4_materialize::buckets' \
   --start-from 'ontokiln_compiler::v4_materialize::bucket_key::choose' \
   --start-from 'ontokiln_compiler::v4_materialize::bucket_key::for_row' \
   --start-from 'ontokiln_compiler::v4_materialize::relation::IndexedRelation::new' \
@@ -53,7 +59,7 @@ export LEAN_PATH="$out:$PACK_AENEAS_LIB:$lake_paths"
 for spec in "$model" "${model%/*}/bucket_key" "${model%/*}/relation" "${model%/*}/filters" "${model%/*}/rule_ir"; do
   lean -DwarningAsError=true -o "$out/$spec.olean" "$spec.lean"
 done
-for proof in BindingProof CandidatesProof BucketKeyProof RelationProof FilterProof AtomScanProof HeadProof JoinProof PivotProof FrontierProof RoundProof SaturationProof RuleContractProof SlotPlanProof RuleIRProof RuleNamesProof; do
+for proof in RuleBatchProof BindingProof CandidatesProof BucketKeyProof RelationProof FilterProof AtomScanProof BucketsProof HeadProof JoinProof PivotProof FrontierProof RoundProof SaturationProof RuleContractProof SlotPlanProof RuleIRProof RuleNamesProof RuleTextProof RulePlanProof RuleAdmissionProof; do
   lean -DwarningAsError=true -o "$out/crates/compiler/src/v4_materialize/$proof.olean" \
     "$here/$proof.lean" || exit 41
 done

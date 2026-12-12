@@ -4,7 +4,7 @@
 
 「源码」指该行所列合同已由当前生产 Rust 的提取结果与独立规格连上，经 CI 重验。只证明子步骤为「部分」，只有独立 Lean 数学模型为「模型」，仅有 Rust 测试或语料回归为「无」。只有「源码」项计入分子。一个合同只计一次，例如匹配里的索引选择不会另计。
 
-以相同口径回看 `b9bc804`，源码合同为 **9/30（30.0%）**。M2、P5、M6 和 M7 加入后为 **13/30（43.3%）**。连上 C2 空白节点隔离、P6 断言位图与 P7 来源表验收后为 **16/30（53.3%）**。连上 P9 Manifest 与 Pack 字节绑定后为 **17/30（56.7%）**。本轮连上 C1 冻结 RDF 读入，达到 **18/30（60.0%）**。M1 已新增规则名准入和过滤映射证明，仍是部分覆盖。另有 7 项部分覆盖、5 项未覆盖。各合同等权，这个比例不代表 Rust 行覆盖，也不代表剩余工作量。跨整个内核的端到端源码证明尚未完成。
+以相同口径回看 `b9bc804`，源码合同为 **9/30（30.0%）**。M2、P5、M6 和 M7 加入后为 **13/30（43.3%）**。连上 C2 空白节点隔离、P6 断言位图与 P7 来源表验收后为 **16/30（53.3%）**。连上 P9 Manifest 与 Pack 字节绑定后为 **17/30（56.7%）**。连上 C1 冻结 RDF 读入后为 **18/30（60.0%）**。本轮补齐 M1 的批量准入、词项规范化与规则编译，以及 M3 的哈希桶适配器，达到 **20/30（66.7%）**。另有 5 项部分覆盖、5 项未覆盖。各合同等权，这个比例不代表 Rust 行覆盖，也不代表剩余工作量。跨整个内核的端到端源码证明尚未完成。
 
 | 编号 | 核心行为合同 | 证据 |
 |---|---|---|
@@ -12,9 +12,9 @@
 | C2 | 多文档空白节点之间的隔离 | [源码](../crates/compiler/src/v4/blank_scope/Proof.lean)，实际文档序号及标签编码保持文档与节点序号，互不重叠的文档编号区间不会命名同一节点；解析、并行枚举和 ASCII 到 RDF 标签转换是依赖边界 |
 | C3 | 词典与事实 ID、来源映射的构造 | 部分 |
 | C4 | 对既定词典映射逐列重编号，保留默认图 ID | [源码](../crates/compiler/src/v4/TermRemapProof.lean) |
-| M1 | Rule IR 校验、标准化与变量槽分配 | [部分](../crates/compiler/src/v4_materialize/RuleContractProof.lean)，已验证变量词法及槽位、[三／四列格式、常量位置和逐列编码](../crates/compiler/src/v4_materialize/RuleIRProof.lean)，以及编码规则到物化前提的连接；[规则 ID 准入与过滤映射](../crates/compiler/src/v4_materialize/RuleNamesProof.lean)也已验证；仍未验证整个外层遍历和常量文本分类／RDF 规范化接线 |
+| M1 | Rule IR 校验、标准化与变量槽分配 | [源码](../crates/compiler/src/v4_materialize/RuleAdmissionProof.lean)，[整批遍历](../crates/compiler/src/v4_materialize/RuleBatchProof.lean)按序保留状态，空或重复 ID、非法规则体和单条错误使整批失败。[常量规范化](../crates/compiler/src/v4_materialize/RuleTextProof.lean)核对变量语法、DEFAULT 与 RDF 列位及解析后输出。[规则编译](../crates/compiler/src/v4_materialize/RulePlanProof.lean)核对槽位、未绑定头、过滤器、头与规则体逐列编码及变量数。分段证明的依赖见表后 |
 | M2 | 桶键按正确坐标投影并选择已有绑定数最多的可用索引，无误排除 | [源码](../crates/compiler/src/v4_materialize/BucketKeyProof.lean) |
-| M3 | 真实哈希桶构建、存取和所有候选的覆盖 | [部分](../crates/compiler/src/v4_materialize/AtomScanProof.lean)，证明生产索引编排和单原子扫描，依赖标准 `HashMap` 适配器的形式契约 |
+| M3 | 真实哈希桶构建、存取和所有候选的覆盖 | [源码](../crates/compiler/src/v4_materialize/BucketsProof.lean)，从标准 Map 操作推出桶内行号顺序、缺键为空与其他键不变，接到[全扫描等价定理](../crates/compiler/src/v4_materialize/AtomScanProof.lean) |
 | M4 | 从既定合法桶或全关系读完整候选列表 | [源码](../crates/compiler/src/v4_materialize/CandidatesProof.lean) |
 | M5 | 单原子全坐标绑定及回滚 | [源码](../crates/compiler/src/v4_materialize/BindingProof.lean) |
 | M6 | 多原子联接、规则过滤与推导头构造 | [源码](../crates/compiler/src/v4_materialize/JoinProof.lean)，成功与按位置穷举联接等价，覆盖过滤、头构造、结果并集及槽位回滚。标准容器适配器与外层轮次单列 |
@@ -40,4 +40,6 @@
 | S4 | SHACL 结果与报告聚合 | 无 |
 
 P5 的第三方边界是 RDF 词项解析与序列化，Lean 证明比较门槛，并不验证该 codec。
-M3 证明 `IndexedRelation` 的实际调用路径使用正确的键和桶，但标准 `HashMap` 适配器的行为作为显式前提，并非 Lean 已经证明的实现。Q1 证明路由决策，不证明完整 SPARQL 求值链。
+这里的「源码」按每项行为所对应的生产函数计。M1 使用分段证明，整批遍历定理的单条转换前提与各阶段证明之间，仍依赖 Rust 字段投影、回调装配和标准集合操作按约定工作。没有把 `normalize_rules` 到 `compile_rules` 的所有 Rust 闭包合成一条端到端定理。M3 从标准库的空表、取值和可变条目语义推出按键追加与查桶合同，再接到完整候选扫描。哈希函数、冲突处理与分配器不在证明范围内。
+
+Q1 证明路由决策，不证明完整 SPARQL 求值链。

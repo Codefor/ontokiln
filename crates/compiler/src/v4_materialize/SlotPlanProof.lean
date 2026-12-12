@@ -68,7 +68,7 @@ theorem find_correct (law : EqualityLaw eq) (copy : core.marker.Copy K) (slots :
   have zero : (0#usize).val = 0 := by decide
   simpa only [slot_plan.find, zero] using find_loop_correct law slots key 0#usize
 
-private theorem absent {K : Type} (xs : List K) (key : K) (answer : Option Usize)
+theorem absent {K : Type} (xs : List K) (key : K) (answer : Option Usize)
     (observed : Lookup xs key 0 answer) : answer = none ↔ key ∉ xs := by
   cases answer with
   | none =>

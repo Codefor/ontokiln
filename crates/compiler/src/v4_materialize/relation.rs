@@ -11,23 +11,20 @@ pub(super) trait BucketStore<K> {
     fn lookup(&self, key: K) -> &[usize];
 }
 
-impl<K: Eq + Hash> BucketStore<K> for HashMap<K, Vec<usize>> {
+impl<K: Eq + Hash> super::buckets::Map<K> for HashMap<K, Vec<usize>> {
     #[inline]
-    fn empty() -> Self {
+    fn new_map() -> Self {
         Self::new()
     }
 
     #[inline]
-    fn append(&mut self, key: K, row: usize) {
-        self.entry(key).or_default().push(row);
+    fn entry_or_default(&mut self, key: K) -> &mut Vec<usize> {
+        self.entry(key).or_default()
     }
 
     #[inline]
-    fn lookup(&self, key: K) -> &[usize] {
-        match self.get(&key) {
-            Some(ids) => ids,
-            None => &[],
-        }
+    fn get_vec(&self, key: K) -> Option<&Vec<usize>> {
+        self.get(&key)
     }
 }
 
