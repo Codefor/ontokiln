@@ -27,4 +27,5 @@ roots = [
   "src.shacl.report",
   "src.artifact.binding",
   "src.engine.publication",
+  "src.engine.isolation",
 ]

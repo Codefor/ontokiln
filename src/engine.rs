@@ -1,6 +1,7 @@
 //! Embeddable, immutable in-memory ontology engine.
 //! Compilation returns a live Reasoner and a persistable Pack, not a service.
 //! SHACL shares a lazily built validation graph across requests.
+pub(crate) mod isolation;
 mod publication;
 
 use crate::rdf_graph::{Graph, SH, iri};
@@ -181,45 +182,49 @@ impl OntologyEngine {
             derived_queries.len() <= 32,
             "INVALID_REQUEST|at most 32 derived queries are allowed"
         );
-        let mut overlay = Vec::<[Term; 3]>::new();
         let mut unique = HashSet::<[Term; 3]>::new();
         let mut visited = 0_u64;
         let bindings = rdf_bindings
             .iter()
             .map(|(name, value)| Ok((Variable::new(name)?, value.parse::<Term>()?)))
             .collect::<Result<Vec<_>>>()?;
-        for text in derived_queries {
-            crate::query::local_derived_query(text)?;
-            let mut prepared = parameters::bind_tables(
-                spargebra::SparqlParser::new().parse_query(text)?,
-                parameters,
-                values,
-            )?;
-            let is_select = matches!(prepared, spargebra::Query::Select { .. });
-            if is_select && !rdf_bindings.is_empty() {
-                crate::query::expose_bindings(&mut prepared, rdf_bindings.keys().cloned())?;
-            }
-            let mut next = Vec::new();
-            self.reasoner
-                .visit_bound_overlay(&prepared, view, &bindings, &overlay, |fact| {
-                    visited = visited.checked_add(1).ok_or_else(|| {
-                        anyhow::anyhow!("BUDGET_EXHAUSTED|derived intermediate counter overflow")
-                    })?;
-                    ensure!(
-                        visited <= max_intermediate_rows,
-                        "BUDGET_EXHAUSTED|derived query intermediate row limit"
-                    );
-                    if unique.insert(fact.clone()) {
+        let overlay = isolation::derive(
+            derived_queries,
+            |text: &String, overlay: &[[Term; 3]]| -> Result<_> {
+                crate::query::local_derived_query(text)?;
+                let mut prepared = parameters::bind_tables(
+                    spargebra::SparqlParser::new().parse_query(text)?,
+                    parameters,
+                    values,
+                )?;
+                let is_select = matches!(prepared, spargebra::Query::Select { .. });
+                if is_select && !rdf_bindings.is_empty() {
+                    crate::query::expose_bindings(&mut prepared, rdf_bindings.keys().cloned())?;
+                }
+                let mut next = Vec::new();
+                self.reasoner
+                    .visit_bound_overlay(&prepared, view, &bindings, overlay, |fact| {
+                        visited = visited.checked_add(1).ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "BUDGET_EXHAUSTED|derived intermediate counter overflow"
+                            )
+                        })?;
                         ensure!(
-                            unique.len() as u64 <= max_derived_facts,
-                            "BUDGET_EXHAUSTED|derived query fact limit"
+                            visited <= max_intermediate_rows,
+                            "BUDGET_EXHAUSTED|derived query intermediate row limit"
                         );
-                        next.push(fact);
-                    }
-                    Ok(())
-                })?;
-            overlay.extend(next);
-        }
+                        if unique.insert(fact.clone()) {
+                            ensure!(
+                                unique.len() as u64 <= max_derived_facts,
+                                "BUDGET_EXHAUSTED|derived query fact limit"
+                            );
+                            next.push(fact);
+                        }
+                        Ok(())
+                    })?;
+                Ok(next)
+            },
+        )?;
         self.query_with_overlay(query, view, parameters, rdf_bindings, values, &overlay)
     }
 
@@ -383,6 +388,63 @@ mod tests {
     fn resident_engine_is_send_and_sync() {
         fn assert_thread_safe<T: Send + Sync>() {}
         assert_thread_safe::<OntologyEngine>();
+    }
+
+    #[test]
+    fn concurrent_schema_changes_focus_and_derived_rows_are_request_local() {
+        let dir = tempdir().unwrap();
+        let (engine, _) = OntologyEngine::build(
+            &[source(
+                dir.path(),
+                "data.ttl",
+                "<urn:a> a <urn:A> . <urn:b> a <urn:B> .",
+            )],
+            "no-rules-v1",
+            &[],
+        )
+        .unwrap();
+        let configs = ["<urn:A>", "<urn:B>"].map(|class| Graph {
+            triples: [
+                [
+                    "<urn:Shape>".into(),
+                    iri(&format!("{RDF}type")),
+                    iri(&format!("{SH}NodeShape")),
+                ],
+                [
+                    "<urn:Shape>".into(),
+                    iri(&format!("{SH}class")),
+                    class.into(),
+                ],
+            ]
+            .into_iter()
+            .collect(),
+        });
+        let barrier = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for worker in 0..4 {
+                let (engine, configs, barrier) = (&engine, &configs, &barrier);
+                scope.spawn(move || {
+                    barrier.wait();
+                    for step in 0..8 {
+                        let cfg = (worker + step) % 2;
+                        let index = (worker / 2 + step / 2) % 2;
+                        let focus = ["<urn:a>", "<urn:b>"][index];
+                        let result = engine.validate(Some(&configs[cfg]), None, Some(focus), 16).unwrap();
+                        assert_eq!(result["conforms"], cfg == index);
+                        assert_eq!(result["report"]["coverage"][0]["focus_nodes"], json!([focus]));
+                        let queries = [format!("CONSTRUCT {{ <urn:worker{worker}> <urn:p> <urn:out> }} WHERE {{ <urn:a> a <urn:A> }}")];
+                        let ask = format!("ASK {{ <urn:worker{worker}> <urn:p> <urn:out> FILTER NOT EXISTS {{ <urn:worker{}> <urn:p> <urn:out> }} }}", (worker + 1) % 4);
+                        let bytes = engine.query_with_derived(&ask, View::Closure,
+                            &BTreeMap::new(), &BTreeMap::new(), &[], DerivedOptions {
+                                queries: &queries, max_derived_facts: 1, max_intermediate_rows: 1,
+                            }).unwrap();
+                        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["boolean"], true);
+                        let plain = engine.query("ASK { ?s <urn:p> <urn:out> }", View::Closure).unwrap();
+                        assert_eq!(serde_json::from_slice::<Value>(&plain).unwrap()["boolean"], false);
+                    }
+                });
+            }
+        });
     }
 
     #[test]

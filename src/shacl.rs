@@ -4,6 +4,7 @@
 mod budget;
 mod report;
 
+use crate::engine::isolation;
 use crate::rdf_graph::{
     Graph, IndexedGraph, PreparedQueries, RDF, SH, ShaclBudgetExceeded, ValidationData, iri, value,
 };
@@ -19,7 +20,24 @@ use shacl_validation::shape_validation::Validate;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 
-type CachedSchemas = Option<(String, BTreeMap<String, Arc<SchemaIR>>)>;
+type Schemas = BTreeMap<String, Arc<SchemaIR>>;
+type CachedSchemas = isolation::Cache<String, Schemas>;
+
+impl isolation::Map<String, Arc<SchemaIR>> for Schemas {
+    fn same(left: &String, right: &String) -> bool {
+        left == right
+    }
+    fn empty() -> Self {
+        Self::new()
+    }
+    fn get(&self, key: &String) -> Option<Arc<SchemaIR>> {
+        self.get(key).cloned()
+    }
+    fn store(&mut self, key: String, value: &Arc<SchemaIR>) {
+        self.insert(key, Arc::clone(value));
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct SchemaCache {
     configuration: Mutex<CachedSchemas>,
@@ -36,16 +54,9 @@ impl SchemaCache {
             .configuration
             .lock()
             .map_err(|_| anyhow::anyhow!("SHACL schema cache poisoned"))?;
-        if cached.as_ref().is_none_or(|(previous, _)| previous != key) {
-            *cached = Some((key.into(), BTreeMap::new()));
-        }
-        let schemas = &mut cached.as_mut().expect("cache configuration").1;
-        if let Some(schema) = schemas.get(shape) {
-            return Ok(Arc::clone(schema));
-        }
-        let schema = Arc::new(compile()?);
-        schemas.insert(shape.into(), Arc::clone(&schema));
-        Ok(schema)
+        isolation::fetch(&mut *cached, key.to_owned(), shape.to_owned(), || {
+            compile().map(Arc::new)
+        })
     }
 }
 
@@ -945,6 +956,7 @@ fn validate_composed(
     } else {
         String::new()
     };
+    let (schemas, cache, active, visits) = isolation::validation();
     let context = Composed {
         data,
         queries,
@@ -954,10 +966,10 @@ fn validate_composed(
         native_cache: caches.map(|c| c.native),
         schema_cache: caches.map(|c| c.schemas),
         schema_configuration,
-        schemas: BTreeMap::new(),
-        cache: BTreeMap::new(),
-        active: BTreeSet::new(),
-        visits: 0,
+        schemas,
+        cache,
+        active,
+        visits,
         max_depth: limits.max_depth,
         work_budget: limits.work_budget,
     };

@@ -63,6 +63,9 @@ case "$kind" in
     symbol=ontokiln::artifact::binding::observe
     symbols+=(--start-from ontokiln::artifact::binding::bind)
     symbols+=(--start-from ontokiln::engine::publication::built)
+    for entry in fetch derive validation; do
+      symbols+=(--start-from "ontokiln::engine::isolation::$entry")
+    done
     module=ManifestRust
     model=src/artifact/binding
     proof=src/artifact/BindingProof
@@ -116,6 +119,8 @@ if [[ "$kind" == manifest ]]; then
   mkdir -p "$out/src/engine"
   lean -DwarningAsError=true -o "$out/src/engine/publication.olean" src/engine/publication.lean
   lean -DwarningAsError=true src/engine/PublicationProof.lean || exit 41
+  lean -DwarningAsError=true -o "$out/src/engine/isolation.olean" src/engine/isolation.lean
+  lean -DwarningAsError=true src/engine/IsolationProof.lean || exit 41
 fi
 if [[ "$kind" == compiler ]]; then
   model=crates/compiler/src/v4/source_ids

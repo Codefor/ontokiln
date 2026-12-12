@@ -16,6 +16,7 @@ import crates.reasoner.src.v4.dataset_route
 import src.shacl.budget
 import src.shacl.report
 import src.engine.publication
+import src.engine.isolation
 
 /-! Fail CI if a public core theorem picks up additional axioms. -/
 

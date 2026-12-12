@@ -355,6 +355,36 @@ cases = {
         "Ok(engine) => Ok((engine, stats)),",
         "Ok(_engine) => Err(O::incomplete()),",
     ),
+    "isolation-cache-key": (
+        "src/engine/isolation.rs",
+        "M::same(previous, &config)",
+        "M::same(previous, previous)",
+    ),
+    "isolation-cache-clear": (
+        "src/engine/isolation.rs",
+        "cache.entries = M::empty();",
+        "let _ = M::empty();",
+    ),
+    "isolation-cache-insert": (
+        "src/engine/isolation.rs",
+        "cache.entries.store(shape, &schema);",
+        "let _ = &schema;",
+    ),
+    "isolation-query-order": (
+        "src/engine/isolation.rs",
+        "let mut i = 0;",
+        "let mut i = 1;",
+    ),
+    "isolation-query-visibility": (
+        "src/engine/isolation.rs",
+        "pass.run(&queries[i], &overlay)",
+        "pass.run(&queries[i], &[])",
+    ),
+    "isolation-visit-count": (
+        "src/engine/isolation.rs",
+        "A::empty(), 0)",
+        "A::empty(), 1)",
+    ),
     "shacl": (
         "src/shacl/budget.rs",
         "depth > max_depth",
@@ -378,7 +408,7 @@ pack_cases = {"bitmap-encode", "bitmap-padding", "provenance-duplicate", "proven
 standalone = {
     **{k: "compiler" for k in cases if k.startswith("ids-")},
     **{k: "wire" for k in cases if k.startswith("compact-")},
-    **{k: "manifest" for k in cases if k.startswith("publication-")},
+    **{k: "manifest" for k in cases if k.startswith(("publication-", "isolation-"))},
     **{k: "shacl" for k in cases if k.startswith("report-")},
     **{k: "dataset" for k in cases if k.startswith(("overlay-", "dataset-"))},
     "section-end": "wire",
