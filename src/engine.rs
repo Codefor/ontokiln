@@ -34,6 +34,70 @@ pub struct DerivedOptions<'a> {
     pub max_intermediate_rows: u64,
 }
 
+struct BoundRequest<'a> {
+    engine: &'a EngineV4,
+    query: &'a str,
+    view: View,
+    parameters: &'a BTreeMap<String, Parameter>,
+    rdf_bindings: &'a BTreeMap<String, String>,
+    values: &'a [ValuesTable],
+    overlay: &'a [[Term; 3]],
+}
+
+type InitialTerms = Vec<(Variable, Term)>;
+
+impl
+    crate::query::request::Execution<
+        spargebra::Query,
+        InitialTerms,
+        Vec<String>,
+        Vec<u8>,
+        anyhow::Error,
+    > for BoundRequest<'_>
+{
+    fn prepare(&self) -> Result<spargebra::Query> {
+        crate::query::local_query(self.query)?;
+        parameters::bind_tables(
+            spargebra::SparqlParser::new().parse_query(self.query)?,
+            self.parameters,
+            self.values,
+        )
+    }
+    fn has_bindings(&self) -> bool {
+        !self.rdf_bindings.is_empty()
+    }
+    fn select(query: &spargebra::Query) -> bool {
+        matches!(query, spargebra::Query::Select { .. })
+    }
+    fn expose(
+        &self,
+        mut query: spargebra::Query,
+    ) -> Result<(spargebra::Query, Option<Vec<String>>)> {
+        let columns = crate::query::expose_bindings(&mut query, self.rdf_bindings.keys().cloned())?;
+        Ok((query, columns))
+    }
+    fn terms(&self) -> Result<InitialTerms> {
+        self.rdf_bindings
+            .iter()
+            .map(|(name, value)| Ok((Variable::new(name)?, value.parse::<Term>()?)))
+            .collect()
+    }
+    fn execute(&self, query: spargebra::Query, bindings: InitialTerms) -> Result<Vec<u8>> {
+        self.engine
+            .execute_bound_overlay(&query, self.view, &bindings, self.overlay)
+    }
+    fn restrict(bytes: Vec<u8>, columns: Vec<String>) -> Result<Vec<u8>> {
+        let mut reply: Value = serde_json::from_slice(&bytes)?;
+        let keep: BTreeSet<_> = columns.iter().cloned().collect();
+        let rows = reply["results"]["bindings"]
+            .as_array_mut()
+            .ok_or_else(|| anyhow::anyhow!("SELECT result is missing bindings"))?;
+        crate::query::request::project(rows, &keep)?;
+        reply["head"]["vars"] = json!(columns);
+        Ok(serde_json::to_vec(&reply)?)
+    }
+}
+
 pub struct OntologyEngine {
     reasoner: EngineV4,
     validation_graph: OnceLock<Graph>,
@@ -123,38 +187,15 @@ impl OntologyEngine {
         values: &[ValuesTable],
         overlay: &[[Term; 3]],
     ) -> Result<Vec<u8>> {
-        crate::query::local_query(query)?;
-        let mut parsed = parameters::bind_tables(
-            spargebra::SparqlParser::new().parse_query(query)?,
+        crate::query::request::run(&BoundRequest {
+            engine: &self.reasoner,
+            query,
+            view,
             parameters,
+            rdf_bindings,
             values,
-        )?;
-        // ASK does not expose output columns; its algebra consumes initial
-        // bindings directly. SELECT needs hidden bindings projected internally.
-        let public_columns =
-            if !rdf_bindings.is_empty() && matches!(parsed, spargebra::Query::Select { .. }) {
-                crate::query::expose_bindings(&mut parsed, rdf_bindings.keys().cloned())?
-            } else {
-                None
-            };
-        let bound_terms = rdf_bindings
-            .iter()
-            .map(|(name, value)| Ok((Variable::new(name)?, value.parse::<Term>()?)))
-            .collect::<Result<Vec<_>>>()?;
-        let bytes = self
-            .reasoner
-            .execute_bound_overlay(&parsed, view, &bound_terms, overlay)?;
-        if let Some(columns) = public_columns {
-            let mut reply: Value = serde_json::from_slice(&bytes)?;
-            let keep: std::collections::BTreeSet<_> = columns.iter().cloned().collect();
-            let rows = reply["results"]["bindings"]
-                .as_array_mut()
-                .ok_or_else(|| anyhow::anyhow!("SELECT result is missing bindings"))?;
-            crate::query::request::project(rows, &keep)?;
-            reply["head"]["vars"] = json!(columns);
-            return Ok(serde_json::to_vec(&reply)?);
-        }
-        Ok(bytes)
+            overlay,
+        })
     }
 
     /// Execute an ordered chain of local CONSTRUCT or SELECT s/p/o assets.
@@ -466,6 +507,21 @@ mod tests {
         assert_eq!(before, engine.query(query, View::Closure).unwrap());
         let restored = OntologyEngine::load_pack(&path).unwrap();
         assert_eq!(before, restored.query(query, View::Closure).unwrap());
+        let (a, b) = (engine.pack(), restored.pack());
+        assert_eq!(a.terms(), b.terms());
+        assert_eq!(a.metadata(), b.metadata());
+        assert_eq!(a.quad_count(), b.quad_count());
+        for row in 0..a.quad_count() {
+            assert_eq!(a.quad(row), b.quad(row));
+            assert_eq!(a.is_asserted(row), b.is_asserted(row));
+            assert_eq!(a.sources(row), b.sources(row));
+        }
+        let explicit = restored.query(query, View::Asserted).unwrap();
+        assert_eq!(explicit, engine.query(query, View::Asserted).unwrap());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&explicit).unwrap()["boolean"],
+            false
+        );
     }
     #[test]
     fn completed_producer_manifest_rejects_reencoded_pack_missing_entailment() {

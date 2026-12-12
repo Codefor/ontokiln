@@ -179,13 +179,15 @@ pub fn load_pack(path: &Path, manifest: &Value) -> Result<PackV4> {
         &manifest.pack.sha256,
         &manifest.metadata,
     ) {
-        binding::Binding::InventoryMismatch => {
+        binding::ArtifactBinding::InventoryMismatch => {
             anyhow::bail!("PACK_MANIFEST_MISMATCH|Pack bytes or digest differ")
         }
-        binding::Binding::DecodeFailed(error) => Err(error.context("PACK_MANIFEST_MISMATCH")),
-        binding::Binding::MetadataMismatch => {
+        binding::ArtifactBinding::DecodeFailed(error) => {
+            Err(error.context("PACK_MANIFEST_MISMATCH"))
+        }
+        binding::ArtifactBinding::MetadataMismatch => {
             anyhow::bail!("PACK_MANIFEST_MISMATCH|Pack metadata differ")
         }
-        binding::Binding::Bound(pack) => Ok(pack),
+        binding::ArtifactBinding::Bound(pack) => Ok(pack),
     }
 }

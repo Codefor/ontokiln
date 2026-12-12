@@ -1,0 +1,10 @@
+[workspace]
+
+[package]
+name = "ast-edges"
+version = "0.1.0"
+publish = false
+edition = "2024"
+
+[dependencies]
+syn = { version = "=2.0.119", features = ["full"] }

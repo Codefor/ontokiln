@@ -3,6 +3,7 @@
 #[path = "shacl/budget.rs"]
 mod budget;
 mod constraints;
+mod evaluation;
 mod path;
 mod report;
 pub(crate) mod targets;
@@ -375,6 +376,20 @@ fn prefixed_query(shapes: &IndexedGraph<'_>, constraint: &str, query: &str) -> R
         + query)
 }
 
+impl evaluation::Parameter<String, anyhow::Error> for BTreeMap<String, String> {
+    fn with_term(&self, name: &str, term: &String) -> Result<Self> {
+        let mut next = self.clone();
+        ensure!(
+            next.insert(name.to_owned(), term.clone()).is_none(),
+            "duplicate SHACL parameter name"
+        );
+        Ok(next)
+    }
+    fn overflow() -> anyhow::Error {
+        ShaclBudgetExceeded("SHACL parameter binding budget exceeded").into()
+    }
+}
+
 fn parameter_bindings(
     shapes: &IndexedGraph<'_>,
     declaration: &str,
@@ -419,22 +434,8 @@ fn parameter_bindings(
             return Ok(vec![]);
         }
         present = true;
-        let mut next = vec![];
-        for bindings in &combinations {
-            for term in &values {
-                ensure!(
-                    next.len() < 4096,
-                    ShaclBudgetExceeded("SHACL parameter binding budget exceeded")
-                );
-                let mut bindings = bindings.clone();
-                ensure!(
-                    bindings.insert(name.to_owned(), term.clone()).is_none(),
-                    "duplicate SHACL parameter name"
-                );
-                next.push(bindings);
-            }
-        }
-        combinations = next;
+        let terms = values.into_iter().collect::<Vec<_>>();
+        combinations = evaluation::product(&combinations, name, &terms, 4096)?;
     }
     Ok(if present || required {
         combinations
@@ -459,33 +460,22 @@ fn rdf_list(shapes: &IndexedGraph<'_>, head: &str) -> Result<Vec<String>> {
 }
 
 impl path::Graph<String, anyhow::Error> for IndexedGraph<'_> {
-    fn get_path(&self, path: &String) -> Result<path::Node<String>> {
-        use path::{Node, Op};
-        if path.starts_with('<') {
-            return Ok(Node::Iri);
-        }
-        for (local, op) in [
-            ("inversePath", Op::Inverse),
-            ("zeroOrMorePath", Op::Star),
-            ("oneOrMorePath", Op::Plus),
-            ("zeroOrOnePath", Op::Optional),
-        ] {
-            if let Some(child) = self
-                .objects(path, &iri(&format!("{SH}{local}")))
-                .into_iter()
-                .next()
-            {
-                return Ok(Node::Apply(op, vec![child]));
-            }
-        }
-        if let Some(head) = self
-            .objects(path, &iri(&format!("{SH}alternativePath")))
-            .iter()
+    fn iri(key: &String) -> bool {
+        key.starts_with('<')
+    }
+
+    fn first(&self, key: &String, local: &str) -> Option<String> {
+        self.objects(key, &iri(&format!("{SH}{local}")))
+            .into_iter()
             .next()
-        {
-            return Ok(Node::Apply(Op::Alternative, rdf_list(self, head)?));
-        }
-        Ok(Node::Apply(Op::Sequence, rdf_list(self, path)?))
+    }
+
+    fn list(&self, head: &String) -> Result<Vec<String>> {
+        rdf_list(self, head)
+    }
+
+    fn single(child: String) -> Vec<String> {
+        vec![child]
     }
 
     fn copy(key: &String) -> String {
@@ -498,6 +488,48 @@ impl path::Graph<String, anyhow::Error> for IndexedGraph<'_> {
 
     fn join(before: &str, between: &str, after: &str, children: Vec<String>) -> String {
         format!("{before}{}{after}", children.join(between))
+    }
+}
+
+impl evaluation::Bindings for BTreeMap<String, String> {
+    fn set(&mut self, key: &str, value: &str) {
+        self.insert(key.into(), value.into());
+    }
+}
+
+struct Validators<'a, F> {
+    queries: &'a PreparedQueries<'a>,
+    violation: F,
+}
+
+impl<F: Fn(&str) -> Value> evaluation::Queries<BTreeMap<String, String>, Value, anyhow::Error>
+    for Validators<'_, F>
+{
+    fn select(&self, query: &str, focus: &str) -> Result<usize> {
+        Ok(self.queries.select_focus(query, focus)?.len())
+    }
+    fn direct_report(&self) -> Value {
+        (self.violation)("SPARQLConstraintComponent")
+    }
+    fn query(
+        &self,
+        text: &str,
+        bindings: &BTreeMap<String, String>,
+    ) -> Result<(Option<bool>, usize)> {
+        let (boolean, rows) = self.queries.query_bindings(text, bindings)?;
+        Ok((boolean, rows.len()))
+    }
+    fn invalid(form: constraints::Form) -> anyhow::Error {
+        match form {
+            constraints::Form::Ask => anyhow::anyhow!("SHACL ASK validator requires ASK"),
+            constraints::Form::Select => anyhow::anyhow!("SHACL SELECT validator requires SELECT"),
+        }
+    }
+    fn report(&self, component: &str, node: &str) -> Value {
+        let mut report = self.direct_report();
+        report["source_constraint_component"] = json!(value(component));
+        report["value"] = json!(value(node));
+        report
     }
 }
 
@@ -678,39 +710,41 @@ impl Composed<'_, '_, '_> {
             .find(|(id, _)| id.to_string() == shape || id.to_string() == value(shape))
             .map(|(_, shape)| shape)
             .ok_or_else(|| anyhow::anyhow!("compiled SHACL shape unavailable"))?;
-        let mut violations = Vec::new();
-        // Delegated-only shapes do not need a second representation of the data graph.
-        if compiled.closed()
-            || !compiled.components().is_empty()
-            || !compiled.property_shapes().is_empty()
-        {
-            if runner.is_none() {
-                // Target resolution already used our shared POS index, and
-                // every native call below supplies explicit FocusNodes.
-                // Rudof's optional class index only serves target resolution;
-                // building it here would rescan the data once per schema.
-                *runner = Some(NativeEngine::new());
-            }
-            let focus = focus.parse::<oxrdf::Term>()?;
-            let runner = runner.as_mut().expect("prepared engine");
-            let data = self.data.graph();
-            let native = if let Some(cache) = self.native_cache {
-                cache
-                    .get_or_init(|| native_graph(data).map_err(|e| e.to_string()))
-                    .as_ref()
-                    .map_err(|message| anyhow::anyhow!("SHACL input failed: {message}"))?
-            } else {
-                if self.native.is_none() {
-                    self.native = Some(native_graph(data)?);
+        // Delegated-only shapes avoid building a second representation of the graph.
+        let mut violations = evaluation::native(
+            compiled.closed(),
+            !compiled.components().is_empty(),
+            !compiled.property_shapes().is_empty(),
+            focus,
+            |focus: &str| -> Result<Vec<Value>> {
+                if runner.is_none() {
+                    // Target resolution already used our shared POS index, and
+                    // every native call below supplies explicit FocusNodes.
+                    // Rudof's optional class index only serves target resolution;
+                    // building it here would rescan the data once per schema.
+                    *runner = Some(NativeEngine::new());
                 }
-                self.native.as_ref().expect("prepared native graph")
-            };
-            let targets = FocusNodes::single(focus);
-            let report = compiled
-                .validate(native, runner, Some(&targets), Some(compiled), schema)
-                .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?;
-            violations.extend(report.iter().map(|r|json!({"focus_node":r.focus_node().to_string(),"path":r.path().map(ToString::to_string).unwrap_or_default(),"message":r.message().unwrap_or("SHACL violation"),"shape_ref":r.source().map(ToString::to_string).unwrap_or_default()})));
-        }
+                let focus = focus.parse::<oxrdf::Term>()?;
+                let runner = runner.as_mut().expect("prepared engine");
+                let data = self.data.graph();
+                let native = if let Some(cache) = self.native_cache {
+                    cache
+                        .get_or_init(|| native_graph(data).map_err(|e| e.to_string()))
+                        .as_ref()
+                        .map_err(|message| anyhow::anyhow!("SHACL input failed: {message}"))?
+                } else {
+                    if self.native.is_none() {
+                        self.native = Some(native_graph(data)?);
+                    }
+                    self.native.as_ref().expect("prepared native graph")
+                };
+                let targets = FocusNodes::single(focus);
+                let report = compiled
+                    .validate(native, runner, Some(&targets), Some(compiled), schema)
+                    .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?;
+                Ok(report.iter().map(|r|json!({"focus_node":r.focus_node().to_string(),"path":r.path().map(ToString::to_string).unwrap_or_default(),"message":r.message().unwrap_or("SHACL violation"),"shape_ref":r.source().map(ToString::to_string).unwrap_or_default()})).collect())
+            },
+        )?;
         let message = self
             .shapes
             .objects(shape, &iri(&format!("{SH}message")))
@@ -724,6 +758,10 @@ impl Composed<'_, '_, '_> {
                 violations.push(violation("HasValueConstraintComponent"));
             }
         }
+        let api = Validators {
+            queries: self.queries,
+            violation: &violation,
+        };
         for constraint in self.shapes.objects(shape, &iri(&format!("{SH}sparql"))) {
             if self
                 .shapes
@@ -736,18 +774,14 @@ impl Composed<'_, '_, '_> {
             let query = value(&self.shapes.one(&constraint, &iri(&format!("{SH}select")))?);
             let query = prefixed_query(self.shapes, &constraint, &query)?;
             let query = crate::query::shacl_path(&query, path.as_deref())?;
-            let rows = self.queries.select_focus(&query, focus)?;
-            for _row in rows {
-                violations.push(violation("SPARQLConstraintComponent"));
-            }
+            violations.extend(evaluation::direct(&api, &query, focus)?);
         }
         for component in self.shapes.subjects(
             &iri(&format!("{RDF}type")),
             &iri(&format!("{SH}ConstraintComponent")),
         ) {
             for mut bindings in parameter_bindings(self.shapes, &component, shape, false)? {
-                bindings.insert("this".into(), focus.into());
-                bindings.insert("currentShape".into(), shape.into());
+                evaluation::scope(&mut bindings, focus, shape);
                 let validators = self
                     .shapes
                     .objects(&component, &iri(&format!("{SH}validator")));
@@ -766,23 +800,9 @@ impl Composed<'_, '_, '_> {
                     let text = prefixed_query(self.shapes, validator, &text)?;
                     let text = crate::query::shacl_path(&text, path.as_deref())?;
                     for node in &values {
-                        bindings.insert("value".into(), node.clone());
-                        let (boolean, rows) = self.queries.query_bindings(&text, &bindings)?;
-                        let failed =
-                            constraints::violation(form, boolean, rows.len()).ok_or_else(|| {
-                                match form {
-                                    constraints::Form::Ask => {
-                                        anyhow::anyhow!("SHACL ASK validator requires ASK")
-                                    }
-                                    constraints::Form::Select => {
-                                        anyhow::anyhow!("SHACL SELECT validator requires SELECT")
-                                    }
-                                }
-                            })?;
-                        if failed {
-                            let mut report = violation("SPARQLConstraintComponent");
-                            report["source_constraint_component"] = json!(value(&component));
-                            report["value"] = json!(value(node));
+                        if let Some(report) =
+                            evaluation::check(&api, &mut bindings, form, &text, &component, node)?
+                        {
                             violations.push(report);
                         }
                     }

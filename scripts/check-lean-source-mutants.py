@@ -355,6 +355,51 @@ cases = {
         "&& !token.qualified(source)",
         "&& token.qualified(source)",
     ),
+    "walk-branch": (
+        "crates/reasoner/src/parameters.rs",
+        "self.expr(t)?;\n                self.expr(f)?",
+        "self.expr(t)?;\n                self.expr(t)?",
+    ),
+    "walk-subject": (
+        "crates/reasoner/src/parameters.rs",
+        "self.term(subject, true)?;",
+        "self.term(subject, false)?;",
+    ),
+    "query-expose": (
+        "src/query/request.rs",
+        "request.has_bindings() && A::select(&query)",
+        "request.has_bindings() && !A::select(&query)",
+    ),
+    "path-lookup": (
+        "src/shacl/path.rs",
+        'graph.first(key, "inversePath")',
+        'graph.first(key, "alternativePath")',
+    ),
+    "eval-scope": (
+        "src/shacl/evaluation.rs",
+        'bindings.set("currentShape", shape)',
+        'bindings.set("currentShape", focus)',
+    ),
+    "eval-core": (
+        "src/shacl/evaluation.rs",
+        "closed || components || properties",
+        "closed || components && properties",
+    ),
+    "eval-custom": (
+        "src/shacl/evaluation.rs",
+        "api.report(component, node)",
+        "api.report(node, component)",
+    ),
+    "eval-direct": (
+        "src/shacl/evaluation.rs",
+        "api.select(text, focus)",
+        "api.select(focus, text)",
+    ),
+    "eval-product": (
+        "src/shacl/evaluation.rs",
+        "row.with_term(name, &terms[j])",
+        "row.with_term(name, &terms[0])",
+    ),
     "query-columns": (
         "src/query/request.rs",
         "rows[i].restrict(keep)?;",
@@ -599,7 +644,7 @@ standalone = {
     **{k: "compiler" for k in cases if k.startswith("ids-")},
     **{k: "wire" for k in cases if k.startswith(("compact-", "frame-", "body-"))},
     **{k: "manifest" for k in cases if k.startswith(("publication-", "isolation-"))},
-    **{k: "shacl" for k in cases if k.startswith(("report-", "targets-", "path-", "constraint-"))},
+    **{k: "shacl" for k in cases if k.startswith(("report-", "targets-", "path-", "constraint-", "eval-"))},
     **{k: "dataset" for k in cases if k.startswith(("overlay-", "dataset-", "policy-"))},
     **{k: "query" for k in cases if k.startswith("query-")},
     "section-end": "wire",
@@ -627,6 +672,8 @@ for kind, (filename, before, after) in list(cases.items())[index - 1::count]:
         if kind in pack_cases
         else (["scripts/check-lean-source.sh", standalone.get(kind, kind)], "CORE_PROOF_OUT")
     )
+    if kind.startswith("walk-"):
+        check = ["scripts/check-lean-traversal.sh"]
     print(f"Require rejection of {kind} mutation", flush=True)
     try:
         path.write_text(original.replace(before, after))

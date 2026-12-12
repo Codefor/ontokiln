@@ -76,6 +76,11 @@ SHACL 的隐式类目标与显式 `targetClass` 使用相同的子类实例语�
 
 ## 加载的信任边界
 
+Lean 只在开发和 CI 使用。对 SCM 标识的可信构建，若交付的正文就是构建写出的正文，
+[组合定理](../src/engine/LifecycleProof.lean)在[约定前提](core-coverage.md#最后三项的成立条件)下
+证明十个字段和最小闭包在往返中保持。读取器沿用 Pack v4 接口和已有校验，无需再次推理。
+SCM 版本用于追溯，事实数量相同的两个 Pack 可以有不同内容。
+
 `build` 运行规则至不动点。`from_pack` 和 `load_pack` 读取生产者给出的
 `fixpoint_reached`。Pack v4 没有保存完整的自定义规则，读取器无法只凭文件
 重算任意配方的闭包。直接加载适用于来自可信生产者且交付路径可信的制品。

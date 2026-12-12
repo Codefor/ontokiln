@@ -13,7 +13,7 @@ pub(super) struct Observation<M, H> {
     pub(super) metadata: M,
 }
 
-pub(super) enum Binding<P, E> {
+pub(super) enum ArtifactBinding<P, E> {
     InventoryMismatch,
     DecodeFailed(E),
     MetadataMismatch,
@@ -38,17 +38,17 @@ pub(super) fn bind<P, M, H, E, F: Format<P, M, H, E>>(
     expected_len: usize,
     expected_digest: &H,
     expected_metadata: &M,
-) -> Binding<P, E> {
+) -> ArtifactBinding<P, E> {
     if snapshot.len() != expected_len || !F::same_digest(&F::digest(snapshot), expected_digest) {
-        return Binding::InventoryMismatch;
+        return ArtifactBinding::InventoryMismatch;
     }
     match F::decode(snapshot) {
-        Err(error) => Binding::DecodeFailed(error),
+        Err(error) => ArtifactBinding::DecodeFailed(error),
         Ok((pack, metadata)) => {
             if F::same_metadata(&metadata, expected_metadata) {
-                Binding::Bound(pack)
+                ArtifactBinding::Bound(pack)
             } else {
-                Binding::MetadataMismatch
+                ArtifactBinding::MetadataMismatch
             }
         }
     }

@@ -27,3 +27,28 @@ def project {R E : Type} (restrict : R → Except E R) : List R → Except E (Li
     return r :: tail
 
 end Request
+
+namespace Request
+
+/-- A request fixes the text, view, overlay, parameter tables and original
+RDF bindings. Only a SELECT with input bindings can widen its projection. -/
+structure Plan (Q B C D E : Type) where
+  prepare : Except E Q
+  hasBindings : Bool
+  select : Q → Bool
+  expose : Q → Except E (Q × Option C)
+  terms : Except E B
+  execute : Q → B → Except E D
+  restrict : D → C → Except E D
+
+def run {Q B C D E : Type} (p : Plan Q B C D E) : Except E D := do
+  let q ← p.prepare
+  let (internal, columns) ←
+    if p.hasBindings && p.select q then p.expose q else pure (q, none)
+  let bindings ← p.terms
+  let output ← p.execute internal bindings
+  match columns with
+  | some keep => p.restrict output keep
+  | none => pure output
+
+end Request

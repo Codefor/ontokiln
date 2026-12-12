@@ -15,10 +15,35 @@ pub(super) enum Node<T> {
 }
 
 pub(super) trait Graph<T, E> {
-    fn get_path(&self, key: &T) -> Result<Node<T>, E>;
+    fn iri(key: &T) -> bool;
+    fn first(&self, key: &T, local: &str) -> Option<T>;
+    fn list(&self, head: &T) -> Result<Vec<T>, E>;
+    fn single(child: T) -> Vec<T>;
     fn copy(key: &T) -> T;
     fn limit() -> E;
     fn join(before: &str, between: &str, after: &str, children: Vec<T>) -> T;
+}
+
+fn resolve<T, E, G: Graph<T, E>>(graph: &G, key: &T) -> Result<Node<T>, E> {
+    if G::iri(key) {
+        return Ok(Node::Iri);
+    }
+    if let Some(child) = graph.first(key, "inversePath") {
+        return Ok(Node::Apply(Op::Inverse, G::single(child)));
+    }
+    if let Some(child) = graph.first(key, "zeroOrMorePath") {
+        return Ok(Node::Apply(Op::Star, G::single(child)));
+    }
+    if let Some(child) = graph.first(key, "oneOrMorePath") {
+        return Ok(Node::Apply(Op::Plus, G::single(child)));
+    }
+    if let Some(child) = graph.first(key, "zeroOrOnePath") {
+        return Ok(Node::Apply(Op::Optional, G::single(child)));
+    }
+    if let Some(head) = graph.first(key, "alternativePath") {
+        return Ok(Node::Apply(Op::Alternative, graph.list(&head)?));
+    }
+    Ok(Node::Apply(Op::Sequence, graph.list(key)?))
 }
 
 fn format<T, E, G: Graph<T, E>>(op: Op, children: Vec<T>) -> T {
@@ -36,7 +61,7 @@ pub(super) fn render<T, E, G: Graph<T, E>>(graph: &G, key: &T, fuel: usize) -> R
     if fuel == 0 {
         return Err(G::limit());
     }
-    match graph.get_path(key)? {
+    match resolve(graph, key)? {
         Node::Iri => Ok(G::copy(key)),
         Node::Apply(op, children) => {
             let keys: &[T] = &children;

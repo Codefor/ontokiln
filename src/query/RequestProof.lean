@@ -135,9 +135,52 @@ theorem project_correct
   simp only [show (0#usize).val = 0 from rfl, List.drop_zero, List.take_zero]
   cases project restrict rows.val <;> simp [prepend]
 
+variable {A Q B C D : Type}
+
+def embed {X : Type} : Except E X → core.result.Result X E
+  | .ok x => .Ok x
+  | .error e => .Err e
+
+structure Operations (api : request.Execution A Q B C D E) (a : A) (p : Plan Q B C D E) : Prop where
+  prepare : api.prepare a = .ok (embed p.prepare)
+  has : api.has_bindings a = .ok p.hasBindings
+  select : ∀ q, api.select q = .ok (p.select q)
+  expose : ∀ q, api.expose a q = .ok (embed (p.expose q))
+  terms : api.terms a = .ok (embed p.terms)
+  execute : ∀ q b, api.execute a q b = .ok (embed (p.execute q b))
+  restrict : ∀ d c, api.restrict d c = .ok (embed (p.restrict d c))
+
+set_option maxHeartbeats 1200000 in
+theorem run_correct {api : request.Execution A Q B C D E} {a : A} {p : Plan Q B C D E}
+    (ops : Operations api a p) : request.run api a = .ok (embed (run p)) := by
+  unfold request.run run
+  simp only [ops.prepare, ops.has, ops.select, ops.expose, ops.terms, ops.execute, ops.restrict]
+  cases h : p.prepare with
+  | error => simp [embed, Bind.bind, Except.bind, core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual]
+  | ok q =>
+    cases hb : p.hasBindings <;> cases hs : p.select q <;>
+      simp [hs, embed, Bind.bind, Except.bind, Pure.pure, Except.pure,
+        core.result.Result.Insts.CoreOpsTry.branch,
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual]
+    case true.true =>
+      cases p.expose q with
+      | error => simp
+      | ok pair =>
+        rcases pair with ⟨internal, keep⟩
+        cases p.terms with
+        | error => simp
+        | ok b =>
+          simp
+          cases p.execute internal b <;> cases keep <;> simp
+    all_goals
+      cases p.terms with
+      | error => simp
+      | ok b => simp; cases p.execute q b <;> simp
+
 open Lean in
 run_cmd do
-  for n in [``accepted_correct, ``local_correct, ``project_correct] do
+  for n in [``accepted_correct, ``local_correct, ``project_correct, ``run_correct] do
     for a in ← Lean.collectAxioms n do
       unless a ∈ [``propext, ``Classical.choice, ``Quot.sound] do
         throwError "{n} uses unexpected axiom {a}"

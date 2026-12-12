@@ -10,8 +10,8 @@ on:
       - crates/compiler/**
       - crates/reasoner/**
       - src/**
-      - scripts/check-lean-source.sh
-      - scripts/check-lean-source-mutants.py
+      - scripts/**
+      - docs/core-coverage.md
       - vendor/**
   push:
     branches: [main]
@@ -23,8 +23,8 @@ on:
       - crates/compiler/**
       - crates/reasoner/**
       - src/**
-      - scripts/check-lean-source.sh
-      - scripts/check-lean-source-mutants.py
+      - scripts/**
+      - docs/core-coverage.md
       - vendor/**
 
 permissions:
@@ -37,7 +37,7 @@ jobs:
       matrix:
         # 0 checks the positive proofs and the five Pack controls. The
         # other runners partition every case in check-lean-source-mutants.
-        shard: [0, 1, 2, 3, 4]
+        shard: [0, 1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -101,6 +101,9 @@ jobs:
           scripts/check-lean-source.sh manifest
           scripts/check-lean-source.sh query
           scripts/check-lean-source.sh shacl
+          scripts/check-lean-lifecycle.sh
+          scripts/check-lean-traversal.sh
+          python3 scripts/check-core-coverage.py --compiled
       - name: Reject Rust-only index, wrapper, search and graph iterator mutants
         if: matrix.shard == 0
         run: |
@@ -146,7 +149,7 @@ jobs:
           done
       - name: Reject Rust-only rule, compiler, wire, Dataset and SHACL mutants
         if: matrix.shard != 0
-        run: python3 scripts/check-lean-source-mutants.py --shard ${{ matrix.shard }} 4
+        run: python3 scripts/check-lean-source-mutants.py --shard ${{ matrix.shard }} 6
       - uses: actions/upload-artifact@v4
         if: matrix.shard == 0
         with:
@@ -170,6 +173,7 @@ jobs:
             target/source-manifest/ManifestRust.lean
             target/source-dataset/DatasetRust.llbc
             target/source-dataset/DatasetRust.lean
+            target/source-traversal/VisitorRust.lean
             target/source-query/QueryRust.llbc
             target/source-query/QueryRust.lean
             target/source-shacl/ShaclRust.llbc

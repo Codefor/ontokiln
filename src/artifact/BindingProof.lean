@@ -51,7 +51,7 @@ theorem observe_correct {digest : List U8 → H} {decode : List U8 → core.resu
     exact ⟨by simp [Slice.len, observation], eqHash, pack, by simp [← evidence, parsed, observation]⟩
 
 def BoundOutcome (digest : List U8 → H) (decode : List U8 → core.result.Result (P × M) E)
-    (snapshot : List U8) (expected : Descriptor H M) (outcome : Binding P E) : Prop :=
+    (snapshot : List U8) (expected : Descriptor H M) (outcome : ArtifactBinding P E) : Prop :=
   let inventory := expected.byteCount = snapshot.length ∧ expected.digest = digest snapshot
   match outcome with
   | .InventoryMismatch => ¬ inventory
@@ -82,7 +82,7 @@ theorem bind_correct {digest : List U8 → H} {decode : List U8 → core.result.
     intro equal digestMatch
     cases equal with
     | false =>
-      change (Result.ok Binding.InventoryMismatch) ⦃ _ ⦄
+      change (Result.ok ArtifactBinding.InventoryMismatch) ⦃ _ ⦄
       rw [Aeneas.Std.WP.spec_ok]
       intro both
       exact Bool.false_ne_true (digestMatch.mpr (hash.trans both.2.symm))
@@ -101,7 +101,7 @@ theorem bind_correct {digest : List U8 → H} {decode : List U8 → core.result.
         intro agrees metadataMatch
         cases agrees with
         | false =>
-          change (Result.ok Binding.MetadataMismatch) ⦃ _ ⦄
+          change (Result.ok ArtifactBinding.MetadataMismatch) ⦃ _ ⦄
           rw [Aeneas.Std.WP.spec_ok]
           exact ⟨⟨sized, matched⟩, pack, actualMetadata, exactParse.symm, fun same => Bool.false_ne_true (metadataMatch.mpr same)⟩
         | true =>
@@ -145,7 +145,7 @@ theorem bound_iff {digest : List U8 → H} {decode : List U8 → core.result.Res
       cases e
       exact facts
     · intro h
-      exact congrArg Binding.Bound (congrArg Prod.fst (Option.some.inj (facts.2.2.symm.trans h.2.2)))
+      exact congrArg ArtifactBinding.Bound (congrArg Prod.fst (Option.some.inj (facts.2.2.symm.trans h.2.2)))
 
 /-- info: 'ManifestBinding.Source.observe_correct' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in

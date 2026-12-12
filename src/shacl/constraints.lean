@@ -41,3 +41,51 @@ def tally {S T E : Type} (evaluate : S → T → Except E Bool × S)
       if first then .ok 1 else (tally evaluate first next ts).map Nat.succ
 
 end Constraints
+
+namespace Constraints
+
+def native {R E T : Type} (closed components properties : Bool) (call : T → Except E (List R))
+    (focus : T) : Except E (List R) :=
+  if closed || components || properties then call focus else .ok []
+
+def direct {T R E : Type} (selectRows : T → T → Except E Nat)
+    (query focus : T) (report : R) : Except E (List R) :=
+  (selectRows query focus).map (fun n => List.replicate n report)
+
+def scope {B T : Type} (set : B → String → T → B) (b : B) (focus shape : T) : B :=
+  set (set b "this" focus) "currentShape" shape
+
+/-- A custom validator emits at most one row per value, unlike a direct
+SELECT constraint. Distinguish a false ASK from a malformed result. -/
+def check {B T R E : Type} (set : B → String → T → B)
+    (query : T → B → Except E (Option Bool × Nat))
+    (invalid : Form → E) (report : T → T → R) (b : B)
+    (form : Form) (text component value : T) : Except E (Option R) × B :=
+  let env := set b "value" value
+  let verdict := do
+    let (boolean, rows) ← query text env
+    match violation form boolean rows with
+    | none => throw (invalid form)
+    | some true => pure (some (report component value))
+    | some false => pure none
+  (verdict, env)
+
+end Constraints
+
+namespace Constraints
+
+/-- One declared parameter multiplies prior bindings by all observed RDF
+values. Check the resource limit before inserting a new map entry. -/
+def assign {B T E : Type} (insert : B → T → Except E B) (limit : Nat) (overflow : E)
+    (acc : List B) : List (B × T) → Except E (List B)
+  | [] => .ok acc
+  | (b,t) :: rest => if limit ≤ acc.length then .error overflow else
+    match insert b t with
+    | .error e => .error e
+    | .ok next => assign insert limit overflow (acc ++ [next]) rest
+
+def product {B T E : Type} (insert : B → T → Except E B) (limit : Nat) (overflow : E)
+    (rows : List B) (ts : List T) : Except E (List B) :=
+  assign insert limit overflow [] (rows.flatMap (fun b => ts.map (b, ·)))
+
+end Constraints

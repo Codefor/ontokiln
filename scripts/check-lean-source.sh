@@ -82,6 +82,7 @@ case "$kind" in
     symbol=ontokiln::query::request::accepted
     symbols+=(--start-from ontokiln::query::request::local_tokens)
     symbols+=(--start-from ontokiln::query::request::project)
+    symbols+=(--start-from ontokiln::query::request::run)
     module=QueryRust
     model=src/query/request
     proof=src/query/RequestProof
@@ -95,6 +96,9 @@ case "$kind" in
     symbols+=(--start-from ontokiln::shacl::path::render)
     for entry in failed outside declaration violation tally; do
       symbols+=(--start-from "ontokiln::shacl::constraints::$entry")
+    done
+    for entry in native scope direct check product; do
+      symbols+=(--start-from "ontokiln::shacl::evaluation::$entry")
     done
     module=ShaclRust
     model=src/shacl/budget
@@ -130,43 +134,44 @@ export LEAN_PATH="$out:$PACK_AENEAS_LIB:$lake_paths"
 lean -DwarningAsError=true -o "$out/$model.olean" "$model.lean"
 lean -DwarningAsError=true -o "$out/$proof.olean" "$proof.lean" || exit 41
 if [[ "$kind" == dataset ]]; then
-  lean -DwarningAsError=true crates/reasoner/src/v4/OverlayProof.lean || exit 41
-  lean -DwarningAsError=true crates/reasoner/src/v4/DeliveryProof.lean || exit 41
+  lean -DwarningAsError=true -o "$out/crates/reasoner/src/v4/OverlayProof.olean" crates/reasoner/src/v4/OverlayProof.lean || exit 41
+  lean -DwarningAsError=true -o "$out/crates/reasoner/src/v4/DeliveryProof.olean" crates/reasoner/src/v4/DeliveryProof.lean || exit 41
   mkdir -p "$out/crates/reasoner/src/parameters"
   model=crates/reasoner/src/parameters/policy
   lean -DwarningAsError=true -o "$out/$model.olean" "$model.lean"
-  lean -DwarningAsError=true crates/reasoner/src/parameters/PolicyProof.lean || exit 41
+  lean -DwarningAsError=true -o "$out/crates/reasoner/src/parameters/PolicyProof.olean" crates/reasoner/src/parameters/PolicyProof.lean || exit 41
 fi
 if [[ "$kind" == shacl ]]; then
   lean -DwarningAsError=true -o "$out/src/shacl/report.olean" src/shacl/report.lean
-  lean -DwarningAsError=true src/shacl/ReportProof.lean || exit 41
+  lean -DwarningAsError=true -o "$out/src/shacl/ReportProof.olean" src/shacl/ReportProof.lean || exit 41
   lean -DwarningAsError=true -o "$out/src/shacl/targets.olean" src/shacl/targets.lean
-  lean -DwarningAsError=true src/shacl/TargetsProof.lean || exit 41
+  lean -DwarningAsError=true -o "$out/src/shacl/TargetsProof.olean" src/shacl/TargetsProof.lean || exit 41
   lean -DwarningAsError=true -o "$out/src/shacl/path.olean" src/shacl/path.lean
-  lean -DwarningAsError=true src/shacl/PathProof.lean || exit 41
+  lean -DwarningAsError=true -o "$out/src/shacl/PathProof.olean" src/shacl/PathProof.lean || exit 41
   lean -DwarningAsError=true -o "$out/src/shacl/constraints.olean" src/shacl/constraints.lean
-  lean -DwarningAsError=true src/shacl/ConstraintsProof.lean || exit 41
+  lean -DwarningAsError=true -o "$out/src/shacl/ConstraintsProof.olean" src/shacl/ConstraintsProof.lean || exit 41
+  lean -DwarningAsError=true -o "$out/src/shacl/EvaluationProof.olean" src/shacl/EvaluationProof.lean || exit 41
 fi
 if [[ "$kind" == manifest ]]; then
   mkdir -p "$out/src/engine"
   lean -DwarningAsError=true -o "$out/src/engine/publication.olean" src/engine/publication.lean
-  lean -DwarningAsError=true src/engine/PublicationProof.lean || exit 41
+  lean -DwarningAsError=true -o "$out/src/engine/PublicationProof.olean" src/engine/PublicationProof.lean || exit 41
   lean -DwarningAsError=true -o "$out/src/engine/isolation.olean" src/engine/isolation.lean
-  lean -DwarningAsError=true src/engine/IsolationProof.lean || exit 41
+  lean -DwarningAsError=true -o "$out/src/engine/IsolationProof.olean" src/engine/IsolationProof.lean || exit 41
 fi
 if [[ "$kind" == compiler ]]; then
   model=crates/compiler/src/v4/source_ids
   lean -DwarningAsError=true -o "$out/$model.olean" "$model.lean"
-  lean -DwarningAsError=true crates/compiler/src/v4/SourceIdsProof.lean || exit 41
+  lean -DwarningAsError=true -o "$out/crates/compiler/src/v4/SourceIdsProof.olean" crates/compiler/src/v4/SourceIdsProof.lean || exit 41
 fi
 if [[ "$kind" == wire ]]; then
   model=crates/pack/src/v4/compile_rows
   lean -DwarningAsError=true -o "$out/$model.olean" "$model.lean"
-  lean -DwarningAsError=true crates/pack/src/v4/CompileRowsProof.lean || exit 41
+  lean -DwarningAsError=true -o "$out/crates/pack/src/v4/CompileRowsProof.olean" crates/pack/src/v4/CompileRowsProof.lean || exit 41
   model=crates/pack/src/v4/frame
   lean -DwarningAsError=true -o "$out/$model.olean" "$model.lean"
-  lean -DwarningAsError=true crates/pack/src/v4/FrameProof.lean || exit 41
+  lean -DwarningAsError=true -o "$out/crates/pack/src/v4/FrameProof.olean" crates/pack/src/v4/FrameProof.lean || exit 41
   model=crates/pack/src/v4/body
   lean -DwarningAsError=true -o "$out/$model.olean" "$model.lean"
-  lean -DwarningAsError=true crates/pack/src/v4/BodyProof.lean || exit 41
+  lean -DwarningAsError=true -o "$out/crates/pack/src/v4/BodyProof.olean" crates/pack/src/v4/BodyProof.lean || exit 41
 fi

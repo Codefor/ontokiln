@@ -158,3 +158,69 @@ fn logical_shapes_distinguish_one_hit_from_two_and_require_every_conjunct() {
         assert_eq!(result["conforms"], expected, "{kind} {second} {result}");
     }
 }
+
+#[test]
+fn custom_validators_bind_the_current_shape_focus_parameter_and_each_value() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        "<urn:a> <urn:p> <urn:good>, <urn:bad> .",
+        "turtle",
+        "no-rules-v1",
+    );
+    let shapes = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/> .
+        ex:Shape a sh:PropertyShape; sh:targetNode <urn:a>;
+          sh:path <urn:p>; ex:allowed <urn:good> .
+        ex:Check a sh:ConstraintComponent;
+          sh:parameter [ sh:path ex:allowed ];
+          sh:validator [ sh:ask "ASK { FILTER ($this = <urn:a> && $currentShape = <https://example.org/Shape> && $value = $allowed) }" ] .
+    "#;
+    let select = shapes.replace(
+        "sh:ask \"ASK { FILTER ($this = <urn:a> && $currentShape = <https://example.org/Shape> && $value = $allowed)",
+        "sh:select \"SELECT $this WHERE { FILTER ($this = <urn:a> && $currentShape = <https://example.org/Shape> && $value != $allowed)",
+    );
+    assert_ne!(select, shapes);
+    for declaration in [shapes, &select] {
+        let report = validate(root.path(), &engine, declaration);
+        let rows = report["report"]["violations"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{report}");
+        assert_eq!(
+            rows[0]["source_constraint_component"],
+            "https://example.org/Check"
+        );
+        assert_eq!(rows[0]["value"], "urn:bad");
+        assert_eq!(rows[0]["focus_node"], "urn:a");
+    }
+    let malformed = shapes.replace("sh:ask", "sh:select");
+    let external = source(root.path(), "invalid.ttl", "turtle", &malformed);
+    let err = engine
+        .validate_shape_sources(&[external], None, None, 64)
+        .unwrap_err();
+    assert!(err.to_string().contains("requires SELECT"), "{err}");
+}
+
+#[test]
+fn custom_constraint_visits_the_last_pair_of_rdf_parameters() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        "<urn:a> <urn:p> <urn:b> .",
+        "turtle",
+        "no-rules-v1",
+    );
+    let shapes = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/> .
+        ex:Shape a sh:NodeShape; sh:targetNode <urn:a>;
+          ex:left 1, 2; ex:right 3, 4 .
+        ex:Check a sh:ConstraintComponent;
+          sh:parameter [ sh:path ex:left ], [ sh:path ex:right ];
+          sh:validator [ sh:ask "ASK { FILTER (!($left = 2 && $right = 4)) }" ] .
+    "#;
+    let result = validate(root.path(), &engine, shapes);
+    assert_eq!(result["report"]["violations"][0]["value"], "urn:a");
+    let valid = shapes.replace("ex:right 3, 4", "ex:right 3");
+    assert_eq!(validate(root.path(), &engine, &valid)["conforms"], true);
+}

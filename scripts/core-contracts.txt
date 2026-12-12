@@ -1,0 +1,52 @@
+# Contract  Capture  Lean module  Rust source owner (repo-relative)  Required theorems
+C1 frozen-input crates/compiler/src/v4/frozen_input/Proof crates/compiler/src/v4/frozen_input.rs verify_correct
+C2 blank-scope crates/compiler/src/v4/blank_scope/Proof crates/compiler/src/v4/blank_scope.rs source_number_correct label_correct
+C3 compiler crates/compiler/src/v4/SourceIdsProof crates/compiler/src/v4/source_ids.rs allocate_resolves flatten_correct intern_correct
+C3 wire crates/pack/src/v4/CompileRowsProof crates/pack/src/v4/compile_rows.rs compact_correct
+C4 compiler crates/compiler/src/v4/TermRemapProof crates/compiler/src/v4/term_remap.rs remap_quad_correct
+M1 rule crates/compiler/src/v4_materialize/RuleAdmissionProof crates/compiler/src/v4_materialize/rule_admission.rs validate_correct
+M1 rule crates/compiler/src/v4_materialize/RuleBatchProof crates/compiler/src/v4_materialize/rule_batch.rs traverse_correct
+M1 rule crates/compiler/src/v4_materialize/RuleIRProof crates/compiler/src/v4_materialize/rule_ir.rs encode_atom_correct
+M1 rule crates/compiler/src/v4_materialize/RuleTextProof crates/compiler/src/v4_materialize/rule_text.rs normalize_correct row_correct
+M1 rule crates/compiler/src/v4_materialize/RuleNamesProof crates/compiler/src/v4_materialize/rule_contract.rs filter_kind_correct fresh_id_correct
+M1 rule crates/compiler/src/v4_materialize/RulePlanProof crates/compiler/src/v4_materialize/rule_plan.rs lower_correct
+M1 rule crates/compiler/src/v4_materialize/SlotPlanProof crates/compiler/src/v4_materialize/slot_plan.rs allocate_correct
+M1 rule crates/compiler/src/v4_materialize/RuleContractProof crates/compiler/src/v4_materialize/rule_contract.rs checked_correct
+M2 rule crates/compiler/src/v4_materialize/BucketKeyProof crates/compiler/src/v4_materialize/bucket_key.rs choose_covers chosen_bucket_covers_row
+M3 rule crates/compiler/src/v4_materialize/BucketsProof crates/compiler/src/v4_materialize/buckets.rs map_build_and_match
+M3 rule crates/compiler/src/v4_materialize/RelationProof crates/compiler/src/v4_materialize/relation.rs build_correct
+M4 rule crates/compiler/src/v4_materialize/CandidatesProof crates/compiler/src/v4_materialize/candidates.rs candidates_exhaust_exactly
+M4 rule crates/compiler/src/v4_materialize/AtomScanProof crates/compiler/src/v4_materialize/relation.rs build_and_match_refines_scan
+M5 rule crates/compiler/src/v4_materialize/BindingProof crates/compiler/src/v4_materialize/binding.rs bind_atom_correct bind_then_undo_correct
+M6 rule crates/compiler/src/v4_materialize/FilterProof crates/compiler/src/v4_materialize/filters.rs accepts_exactly
+M6 rule crates/compiler/src/v4_materialize/HeadProof crates/compiler/src/v4_materialize/head.rs evaluate_correct
+M6 rule crates/compiler/src/v4_materialize/JoinProof crates/compiler/src/v4_materialize/join.rs evaluate_correct
+M6 rule crates/compiler/src/v4_materialize/PivotProof crates/compiler/src/v4_materialize/join.rs all_pivots_correct
+M7 rule crates/compiler/src/v4_materialize/FrontierProof crates/compiler/src/v4_materialize/frontier.rs seed_correct advance_correct
+M7 rule crates/compiler/src/v4_materialize/RoundProof crates/compiler/src/v4_materialize/saturation.rs round_correct
+M7 rule crates/compiler/src/v4_materialize/SaturationProof crates/compiler/src/v4_materialize/saturation.rs run_returns_least
+P1 pack crates/pack/src/v4/matching_kernel/IndexProof crates/pack/src/v4/matching_kernel.rs index_integrity_establishes_validity
+P2 pack crates/pack/src/v4/matching_kernel/Proof crates/pack/src/v4/matching.rs pack_v4_matching_refines_scan
+P3 pack crates/pack/src/v4/matching_kernel/UnionProof crates/pack/src/v4/matching_kernel.rs union_after_acceptance
+P4 wire crates/pack/src/v4/wire_layout/Proof crates/pack/src/v4/wire_layout.rs matches_body_size_correct section_end_correct
+P5 dictionary crates/pack/src/v4/dictionary/Proof crates/pack/src/v4/dictionary.rs canonical_spelling_correct lookup_key_on_acceptance
+P6 pack crates/pack/src/v4/matching_kernel/BitmapProof crates/pack/src/v4/bitmap.rs generated_flags generated_canonical
+P7 pack crates/pack/src/v4/matching_kernel/ProvenanceProof crates/pack/src/v4/provenance.rs check_correct
+P8 wire crates/pack/src/v4/BodyProof crates/pack/src/v4/body.rs roundtrip
+P8 wire crates/pack/src/v4/FrameProof crates/pack/src/v4/frame.rs verify_correct publish_correct
+P9 manifest src/artifact/BindingProof src/artifact/binding.rs bound_iff
+Q1 dataset crates/reasoner/src/v4/DatasetRouteProof crates/reasoner/src/v4/dataset_route.rs routing_exact
+Q2 dataset crates/reasoner/src/v4/OverlayProof crates/reasoner/src/v4/overlay.rs merge_correct
+Q3 query src/query/RequestProof src/query/request.rs accepted_correct local_correct project_correct run_correct
+Q3 dataset crates/reasoner/src/parameters/PolicyProof crates/reasoner/src/parameters/policy.rs table_correct fill_correct
+Q3 traversal crates/reasoner/src/parameters/TraversalProof crates/reasoner/src/parameters.rs edges_correct visit_correct
+Q4 dataset crates/reasoner/src/v4/DeliveryProof crates/reasoner/src/v4/delivery.rs deliver_correct
+E1 manifest src/engine/PublicationProof src/engine/publication.rs publish_correct built_correct missing_entailment original_or_collision
+E1 lifecycle src/engine/LifecycleProof src/engine.rs trusted_build
+E2 manifest src/engine/IsolationProof src/engine/isolation.rs fetch_sound fresh_validation derive_correct
+S1 shacl src/shacl/BudgetProof src/shacl/budget.rs admission_exact
+S2 shacl src/shacl/TargetsProof src/shacl/targets.rs choose_correct
+S3 shacl src/shacl/PathProof src/shacl/path.rs resolve_correct render_correct
+S3 shacl src/shacl/ConstraintsProof src/shacl/constraints.rs tally_correct declaration_correct violation_correct logical_correct bound_correct
+S3 shacl src/shacl/EvaluationProof src/shacl/evaluation.rs native_correct direct_correct scope_correct check_correct product_correct
+S4 shacl src/shacl/ReportProof src/shacl/report.rs aggregate_correct

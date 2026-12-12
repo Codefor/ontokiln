@@ -53,3 +53,30 @@ pub(crate) fn project<K, E, R: Row<K, E>>(rows: &mut [R], keep: &K) -> Result<()
     }
     Ok(())
 }
+
+// The request owns the immutable view/overlay and the original bindings.
+// Keep the expanded internal projection local to one evaluation.
+pub(crate) trait Execution<Q, B, C, D, E> {
+    fn prepare(&self) -> Result<Q, E>;
+    fn has_bindings(&self) -> bool;
+    fn select(query: &Q) -> bool;
+    fn expose(&self, query: Q) -> Result<(Q, Option<C>), E>;
+    fn terms(&self) -> Result<B, E>;
+    fn execute(&self, query: Q, bindings: B) -> Result<D, E>;
+    fn restrict(bytes: D, columns: C) -> Result<D, E>;
+}
+
+pub(crate) fn run<Q, B, C, D, E, A: Execution<Q, B, C, D, E>>(request: &A) -> Result<D, E> {
+    let query = request.prepare()?;
+    let (internal, columns) = if request.has_bindings() && A::select(&query) {
+        request.expose(query)?
+    } else {
+        (query, None)
+    };
+    let bindings = request.terms()?;
+    let bytes = request.execute(internal, bindings)?;
+    match columns {
+        Some(keep) => A::restrict(bytes, keep),
+        None => Ok(bytes),
+    }
+}

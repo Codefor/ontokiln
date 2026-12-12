@@ -40,7 +40,7 @@ lean -DwarningAsError=true -o "$out/crates/pack/src/v4/matching_kernel/Proof.ole
   "$here/Proof.lean" || exit 41
 lean -DwarningAsError=true -o "$out/crates/pack/src/v4/matching_kernel/IndexProof.olean" \
   "$here/IndexProof.lean" || exit 41
-lean -DwarningAsError=true "$here/UnionProof.lean" || exit 41
+lean -DwarningAsError=true -o "$out/crates/pack/src/v4/matching_kernel/UnionProof.olean" "$here/UnionProof.lean" || exit 41
 
 for proof in BitmapProof ProvenanceProof; do
   lean -DwarningAsError=true -o "$out/crates/pack/src/v4/matching_kernel/$proof.olean" \

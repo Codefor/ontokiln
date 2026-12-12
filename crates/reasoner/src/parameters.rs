@@ -100,29 +100,7 @@ pub fn bind_tables(
         used: BTreeSet::new(),
         tables,
     };
-    if let Some(dataset) = query.dataset_mut() {
-        for graph in dataset
-            .default
-            .iter_mut()
-            .chain(dataset.named.iter_mut().flatten())
-        {
-            slots.iri(graph)?;
-        }
-    }
-    let pattern = match &mut query {
-        Query::Construct {
-            template, pattern, ..
-        } => {
-            for t in template {
-                slots.triple(t)?;
-            }
-            pattern
-        }
-        Query::Ask { pattern, .. }
-        | Query::Select { pattern, .. }
-        | Query::Describe { pattern, .. } => pattern,
-    };
-    slots.pattern(pattern)?;
+    slots.walk(&mut query)?;
     ensure!(
         policy::consumed(slots.used.len(), params.len()),
         "undeclared template parameter"
@@ -175,12 +153,83 @@ impl Slots<'_> {
         }
         Ok(())
     }
+    fn walk(&mut self, query: &mut Query) -> Result<()> {
+        if let Some(dataset) = query.dataset_mut() {
+            for graph in &mut dataset.default {
+                self.iri(graph)?;
+            }
+            if let Some(named) = &mut dataset.named {
+                for graph in named {
+                    self.iri(graph)?;
+                }
+            }
+        }
+        self.query(query)?;
+        Ok(())
+    }
+    fn cells(&mut self, rows: &mut Rows) -> Result<()> {
+        for row in rows {
+            for cell in row.iter_mut().flatten() {
+                self.cell(cell)?;
+            }
+        }
+        Ok(())
+    }
+    fn cell(&mut self, cell: &mut GroundTerm) -> Result<()> {
+        if let GroundTerm::NamedNode(n) = cell
+            && let Some(v) = self.lookup(n)?
+        {
+            *cell = v;
+        }
+        Ok(())
+    }
+    fn substitute(&mut self, e: &mut E) -> Result<()> {
+        if let E::NamedNode(n) = e
+            && let Some(v) = self.lookup(n)?
+        {
+            *e = match v {
+                GroundTerm::NamedNode(n) => E::NamedNode(n),
+                GroundTerm::Literal(l) => E::Literal(l),
+                #[allow(unreachable_patterns)]
+                _ => bail!("parameters require an IRI or literal"),
+            }
+        }
+        Ok(())
+    }
+    fn rows(&mut self, variables: &[oxrdf::Variable], bindings: &mut Rows) -> Result<()> {
+        let names = variables.iter().map(|v| v.as_str()).collect::<Vec<_>>();
+        let table = self.tables.iter().find(|t| {
+            t.variables
+                .iter()
+                .map(String::as_str)
+                .eq(names.iter().copied())
+        });
+        *bindings = policy::fill(self, std::mem::take(bindings), table)?;
+        Ok(())
+    }
+    fn query(&mut self, q: &mut Query) -> Result<()> {
+        match q {
+            Query::Construct {
+                template, pattern, ..
+            } => {
+                for t in template {
+                    self.triple(t)?;
+                }
+                self.pattern(pattern)?
+            }
+            Query::Ask { pattern, .. }
+            | Query::Select { pattern, .. }
+            | Query::Describe { pattern, .. } => self.pattern(pattern)?,
+        }
+        Ok(())
+    }
     fn triple(&mut self, t: &mut TriplePattern) -> Result<()> {
         self.term(&mut t.subject, true)?;
         if let NamedNodePattern::NamedNode(n) = &mut t.predicate {
             self.iri(n)?;
         }
-        self.term(&mut t.object, false)
+        self.term(&mut t.object, false)?;
+        Ok(())
     }
     fn path(&mut self, p: &mut P) -> Result<()> {
         match p {
@@ -200,16 +249,7 @@ impl Slots<'_> {
     }
     fn expr(&mut self, e: &mut E) -> Result<()> {
         match e {
-            E::NamedNode(n) => {
-                if let Some(v) = self.lookup(n)? {
-                    *e = match v {
-                        GroundTerm::NamedNode(n) => E::NamedNode(n),
-                        GroundTerm::Literal(l) => E::Literal(l),
-                        #[allow(unreachable_patterns)]
-                        _ => bail!("parameters require an IRI or literal"),
-                    }
-                }
-            }
+            E::NamedNode(_) => self.substitute(e)?,
             E::Exists(g) => self.pattern(g)?,
             E::Or(l, r)
             | E::And(l, r)
@@ -316,22 +356,11 @@ impl Slots<'_> {
             G::Values {
                 variables,
                 bindings,
-            } => {
-                let names = variables.iter().map(|v| v.as_str()).collect::<Vec<_>>();
-                let table = self.tables.iter().find(|t| {
-                    t.variables
-                        .iter()
-                        .map(String::as_str)
-                        .eq(names.iter().copied())
-                });
-                *bindings = policy::fill(self, std::mem::take(bindings), table)?;
-            }
+            } => self.rows(variables, bindings)?,
             G::Lateral { left, right } => {
                 self.pattern(left)?;
                 self.pattern(right)?;
             }
-            #[allow(unreachable_patterns)]
-            _ => bail!("unsupported SPARQL graph pattern"),
         }
         Ok(())
     }
@@ -361,15 +390,7 @@ impl policy::Values<Rows, ValuesTable, anyhow::Error> for Slots<'_> {
     }
 
     fn template(&mut self, mut slot: Rows) -> Result<Rows> {
-        for row in &mut slot {
-            for cell in row.iter_mut().flatten() {
-                if let GroundTerm::NamedNode(n) = cell
-                    && let Some(v) = self.lookup(n)?
-                {
-                    *cell = v;
-                }
-            }
-        }
+        self.cells(&mut slot)?;
         Ok(slot)
     }
 }

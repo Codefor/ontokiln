@@ -27,9 +27,63 @@ def outcome (text : T → String) : core.result.Result T E → Except E String
   | .Ok t => .ok (text t)
   | .Err e => .error e
 
+def elements : core.result.Result (alloc.vec.Vec T) E → Except E (List T)
+  | .Ok xs => .ok xs.val
+  | .Err e => .error e
+
+structure Triples (api : path.Graph G T E) (g : G) (iri : T → Bool)
+    (first : T → String → Option T) (readList : T → Except E (List T)) : Prop where
+  direct : ∀ t, api.iri t = .ok (iri t)
+  object : ∀ t (s : String) (h : s.toByteArray.size ≤ U32.max),
+    api.first g t (toStr s h) = .ok (first t s)
+  list : ∀ t, api.list g t ⦃ r => elements r = readList t ⦄
+  single : ∀ t, api.single t ⦃ xs => xs.val = [t] ⦄
+
+theorem resolve_correct {api : path.Graph G T E} {g iri first readList}
+    (law : Triples api g iri first readList) (t : T) :
+    path.resolve api g t ⦃ r => node r = resolve iri first readList t ⦄ := by
+  simp [path.resolve, law.direct, law.object, resolve]
+  cases iri t
+  case true => simp [node]
+  simp only [Bool.false_eq_true, ↓reduceIte]
+  cases first t "inversePath"
+  case some x =>
+    apply Aeneas.Std.WP.spec_bind (law.single x)
+    intro xs eq
+    simp [node, op, eq]
+  cases first t "zeroOrMorePath"
+  case some x =>
+    apply Aeneas.Std.WP.spec_bind (law.single x)
+    intro xs eq
+    simp [node, op, eq]
+  cases first t "oneOrMorePath"
+  case some x =>
+    apply Aeneas.Std.WP.spec_bind (law.single x)
+    intro xs eq
+    simp [node, op, eq]
+  cases first t "zeroOrOnePath"
+  case some x =>
+    apply Aeneas.Std.WP.spec_bind (law.single x)
+    intro xs eq
+    simp [node, op, eq]
+  cases first t "alternativePath" with
+  | some x =>
+    apply Aeneas.Std.WP.spec_bind (law.list x)
+    intro r h
+    dsimp only
+    rw [← h]
+    cases r <;> simp [elements, Except.map, node, op, core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual]
+  | none =>
+    apply Aeneas.Std.WP.spec_bind (law.list t)
+    intro r h
+    rw [← h]
+    cases r <;> simp [elements, Except.map, node, op, core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual]
+
 structure Reads (api : path.Graph G T E) (graph : G) (get : T → Except E (Node T))
     (text : T → String) (limit : E) : Prop where
-  read : ∀ t, api.get_path graph t ⦃ r => node r = get t ⦄
+  read : ∀ t, path.resolve api graph t ⦃ r => node r = get t ⦄
   copy : ∀ t, api.copy t ⦃ r => text r = text t ⦄
   limitError : api.limit ⦃ e => e = limit ⦄
   join : ∀ (l sep r : String) (ts : alloc.vec.Vec T)
@@ -137,7 +191,7 @@ theorem render_correct (law : Reads api graph get text limit) (depth : Nat) (key
 
 open Lean in
 run_cmd do
-  for n in [``render_correct, ``format_correct] do
+  for n in [``resolve_correct, ``render_correct, ``format_correct] do
     for ax in ← Lean.collectAxioms n do
       unless ax ∈ [``propext, ``Classical.choice, ``Quot.sound] do
         throwError "{n} uses unexpected axiom {ax}"
