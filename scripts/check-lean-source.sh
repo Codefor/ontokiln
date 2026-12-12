@@ -43,6 +43,10 @@ case "$kind" in
     symbol=ontokiln_pack::v4::wire_layout::matches_body_size
     symbols+=(--start-from ontokiln_pack::v4::wire_layout::section_end)
     symbols+=(--start-from ontokiln_pack::v4::compile_rows::compact)
+    symbols+=(--start-from ontokiln_pack::v4::frame::verify)
+    symbols+=(--start-from ontokiln_pack::v4::frame::publish)
+    symbols+=(--start-from ontokiln_pack::v4::body::encode)
+    symbols+=(--start-from ontokiln_pack::v4::body::decode)
     module=PackWireRust
     model=crates/pack/src/v4/wire_layout/Spec
     proof=crates/pack/src/v4/wire_layout/Proof
@@ -135,4 +139,10 @@ if [[ "$kind" == wire ]]; then
   model=crates/pack/src/v4/compile_rows
   lean -DwarningAsError=true -o "$out/$model.olean" "$model.lean"
   lean -DwarningAsError=true crates/pack/src/v4/CompileRowsProof.lean || exit 41
+  model=crates/pack/src/v4/frame
+  lean -DwarningAsError=true -o "$out/$model.olean" "$model.lean"
+  lean -DwarningAsError=true crates/pack/src/v4/FrameProof.lean || exit 41
+  model=crates/pack/src/v4/body
+  lean -DwarningAsError=true -o "$out/$model.olean" "$model.lean"
+  lean -DwarningAsError=true crates/pack/src/v4/BodyProof.lean || exit 41
 fi

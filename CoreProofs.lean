@@ -2,6 +2,8 @@ import crates.pack.src.v4.matching
 import crates.compiler.src.v4_materialize
 import crates.pack.src.v4.dataset_union
 import crates.pack.src.v4.compile_rows
+import crates.pack.src.v4.frame
+import crates.pack.src.v4.body
 
 import crates.compiler.src.v4_materialize.binding
 import crates.compiler.src.v4_materialize.bucket_key

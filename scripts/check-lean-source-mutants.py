@@ -250,6 +250,66 @@ cases = {
         "if I::equal(&pending.quad, &row.quad)",
         "if !I::equal(&pending.quad, &row.quad)",
     ),
+    "frame-magic": (
+        "crates/pack/src/v4/frame.rs",
+        "C::part(bytes, 0, 8)",
+        "C::part(bytes, 1, 8)",
+    ),
+    "frame-length": (
+        "crates/pack/src/v4/frame.rs",
+        "size != body.len() as u64",
+        "size == body.len() as u64",
+    ),
+    "frame-checksum": (
+        "crates/pack/src/v4/frame.rs",
+        "!C::matches(body,",
+        "C::matches(body,",
+    ),
+    "frame-digest": (
+        "crates/pack/src/v4/frame.rs",
+        "temp.send(Event::Digest(body))?;",
+        "temp.send(Event::Bytes(body))?;",
+    ),
+    "frame-install": (
+        "crates/pack/src/v4/frame.rs",
+        "temp.send(Event::SyncFile)?;",
+        "temp.send(Event::InstallNoReplace)?;",
+    ),
+    "frame-dir": (
+        "crates/pack/src/v4/frame.rs",
+        "temp.send(Event::SyncDirectory)",
+        "temp.send(Event::SyncFile)",
+    ),
+    "body-count": (
+        "crates/pack/src/v4/body.rs",
+        "out.number(fields.strings.len());",
+        "out.number(fields.metadata.len());",
+    ),
+    "body-write": (
+        "crates/pack/src/v4/body.rs",
+        "out.ids(fields.spo);",
+        "out.ids(fields.pos);",
+    ),
+    "body-bitmap": (
+        "crates/pack/src/v4/body.rs",
+        "bitmap: input.bytes(count.div_ceil(8))?,",
+        "bitmap: input.bytes(count)?,",
+    ),
+    "body-index": (
+        "crates/pack/src/v4/body.rs",
+        "pos: input.ids(count)?,",
+        "pos: input.ids(sources)?,",
+    ),
+    "body-sources": (
+        "crates/pack/src/v4/body.rs",
+        "source_offsets: input.offsets(count + 1)?,",
+        "source_offsets: input.offsets(count)?,",
+    ),
+    "body-gate": (
+        "crates/pack/src/v4/body.rs",
+        "input.check(terms, count, sources, strings, metadata)?;",
+        "input.check(terms, count, sources, metadata, strings)?;",
+    ),
     "compiler": (
         "crates/compiler/src/v4/term_remap.rs",
         "mapped(quad[0], dictionary, sentinel)",
@@ -437,7 +497,7 @@ pack_cases = {"bitmap-encode", "bitmap-padding", "provenance-duplicate", "proven
 
 standalone = {
     **{k: "compiler" for k in cases if k.startswith("ids-")},
-    **{k: "wire" for k in cases if k.startswith("compact-")},
+    **{k: "wire" for k in cases if k.startswith(("compact-", "frame-", "body-"))},
     **{k: "manifest" for k in cases if k.startswith(("publication-", "isolation-"))},
     **{k: "shacl" for k in cases if k.startswith(("report-", "targets-"))},
     **{k: "dataset" for k in cases if k.startswith(("overlay-", "dataset-"))},

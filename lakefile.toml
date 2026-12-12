@@ -10,6 +10,8 @@ roots = [
   "crates.pack.src.v4.matching_bounds.OrderSpec",
   "crates.pack.src.v4.dataset_union",
   "crates.pack.src.v4.compile_rows",
+  "crates.pack.src.v4.frame",
+  "crates.pack.src.v4.body",
   "crates.compiler.src.v4_materialize",
   "crates.compiler.src.v4_materialize.binding",
   "crates.compiler.src.v4_materialize.bucket_key",

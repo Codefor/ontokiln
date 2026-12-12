@@ -16,9 +16,11 @@ use tempfile::NamedTempFile;
 
 #[path = "v4/bitmap.rs"]
 mod bitmap;
+mod body;
 mod compile_rows;
 #[path = "v4/dictionary.rs"]
 mod dictionary;
+mod frame;
 mod matching;
 mod matching_kernel;
 #[path = "v4/provenance.rs"]
@@ -290,48 +292,27 @@ impl PackV4 {
             term_offsets.push(strings.len() as u64);
         }
         let mut body = Vec::new();
-        for n in [
-            self.terms.len() as u64,
-            self.quads.len() as u64,
-            self.source_ids.len() as u64,
-            strings.len() as u64,
-            metadata.len() as u64,
-        ] {
-            put_u64(&mut body, n);
-        }
-        for offset in term_offsets {
-            put_u64(&mut body, offset);
-        }
-        body.extend_from_slice(&strings);
-        for quad in &self.quads {
-            for id in quad {
-                put_u32(&mut body, *id);
-            }
-        }
-        body.extend_from_slice(&self.asserted);
-        for order in [&self.spo, &self.pos, &self.osp] {
-            for id in order {
-                put_u32(&mut body, *id);
-            }
-        }
-        for offset in &self.source_offsets {
-            put_u64(&mut body, *offset);
-        }
-        for id in &self.source_ids {
-            put_u32(&mut body, *id);
-        }
-        body.extend_from_slice(&metadata);
-        let mut file = NamedTempFile::new_in(directory)?;
-        file.write_all(MAGIC)?;
-        file.write_all(&FORMAT_VERSION.to_le_bytes())?;
-        file.write_all(&(body.len() as u64).to_le_bytes())?;
-        file.write_all(&Sha256::digest(&body))?;
-        file.write_all(&body)?;
-        file.as_file_mut().sync_all()?;
-        file.persist_noclobber(path)
-            .context("publish immutable Pack v4")?;
-        File::open(directory)?.sync_all()?;
-        Ok(())
+        body::encode(
+            &mut body,
+            &body::Fields {
+                offsets: &term_offsets,
+                strings: &strings,
+                quads: &self.quads,
+                bitmap: &self.asserted,
+                spo: &self.spo,
+                pos: &self.pos,
+                osp: &self.osp,
+                source_offsets: &self.source_offsets,
+                source_ids: &self.source_ids,
+                metadata: &metadata,
+            },
+        );
+        let mut temp = PendingFile {
+            file: Some(NamedTempFile::new_in(directory)?),
+            directory,
+            path,
+        };
+        frame::publish(&mut temp, &body)
     }
 
     pub fn load(path: &Path) -> Result<Self> {
@@ -351,77 +332,39 @@ impl PackV4 {
     }
 
     fn decode(bytes: &[u8]) -> Result<(Self, &[u8])> {
-        ensure!(bytes.len() >= HEADER_BYTES, "truncated Pack v4 header");
-        ensure!(&bytes[..8] == MAGIC, "invalid Pack v4 header");
-        let version = u32::from_le_bytes(bytes[8..12].try_into()?);
-        ensure!(
-            version == FORMAT_VERSION,
-            "unsupported Pack format v{version}"
-        );
-        let size = u64::from_le_bytes(bytes[12..20].try_into()?);
-        ensure!(
-            size == (bytes.len() - HEADER_BYTES) as u64,
-            "Pack v4 body size mismatch"
-        );
-        let body = &bytes[HEADER_BYTES..];
-        ensure!(
-            Sha256::digest(body).as_slice() == &bytes[20..HEADER_BYTES],
-            "Pack v4 checksum mismatch"
-        );
+        let body = match frame::verify::<V4Codec>(bytes) {
+            frame::Checked::Truncated => anyhow::bail!("truncated Pack v4 header"),
+            frame::Checked::Magic => anyhow::bail!("invalid Pack v4 header"),
+            frame::Checked::Version(version) => anyhow::bail!("unsupported Pack format v{version}"),
+            frame::Checked::Length => anyhow::bail!("Pack v4 body size mismatch"),
+            frame::Checked::Checksum => anyhow::bail!("Pack v4 checksum mismatch"),
+            frame::Checked::Body(body) => body,
+        };
         let mut input = Input { body, offset: 0 };
-        let n_terms = usize::try_from(input.u64()?)?;
-        let n_quads = usize::try_from(input.u64()?)?;
-        let n_sources = usize::try_from(input.u64()?)?;
-        let string_bytes = usize::try_from(input.u64()?)?;
-        let metadata_bytes = usize::try_from(input.u64()?)?;
-        ensure!(
-            n_terms < u32::MAX as usize && n_quads < u32::MAX as usize,
-            "Pack v4 ID space exhausted"
-        );
-        // Check the exact wire layout *before* reserving any vector capacity.
-        // A correctly checksummed but structurally invalid header must not
-        // trigger arbitrarily large allocations during Pack loading.
-        ensure!(
-            wire_layout::matches_body_size(
-                n_terms,
-                n_quads,
-                n_sources,
-                string_bytes,
-                metadata_bytes,
-                body.len(),
-            ),
-            "Pack v4 section lengths do not match the checksummed body"
-        );
-        let mut term_offsets =
-            Vec::with_capacity(n_terms.checked_add(1).context("term count overflow")?);
-        for _ in 0..=n_terms {
-            term_offsets.push(input.u64()?);
-        }
-        let strings = input.take(string_bytes)?;
+        let body::Decoded {
+            offsets: term_offsets,
+            strings,
+            quads,
+            bitmap,
+            spo,
+            pos,
+            osp,
+            source_offsets,
+            source_ids,
+            metadata: encoded_metadata,
+        } = body::decode(&mut input)?;
+        let string_bytes = strings.len();
         ensure!(
             term_offsets.first() == Some(&0) && term_offsets.last() == Some(&(string_bytes as u64)),
             "invalid Pack v4 term offsets"
         );
-        let mut terms = Vec::with_capacity(n_terms);
+        let mut terms = Vec::with_capacity(term_offsets.len() - 1);
         for offsets in term_offsets.windows(2) {
             let (a, b) = (usize::try_from(offsets[0])?, usize::try_from(offsets[1])?);
             ensure!(a < b && b <= strings.len(), "invalid Pack v4 term boundary");
             terms.push(std::str::from_utf8(&strings[a..b])?.to_owned());
         }
-        let mut quads = Vec::with_capacity(n_quads);
-        for _ in 0..n_quads {
-            quads.push([input.u32()?, input.u32()?, input.u32()?, input.u32()?]);
-        }
-        let asserted = input.take(n_quads.div_ceil(8))?.to_vec();
-        let spo = input.u32s(n_quads)?;
-        let pos = input.u32s(n_quads)?;
-        let osp = input.u32s(n_quads)?;
-        let mut source_offsets = Vec::with_capacity(n_quads + 1);
-        for _ in 0..=n_quads {
-            source_offsets.push(input.u64()?);
-        }
-        let source_ids = input.u32s(n_sources)?;
-        let encoded_metadata = input.take(metadata_bytes)?;
+        let asserted = bitmap.to_vec();
         let metadata: Metadata = serde_json::from_slice(encoded_metadata)?;
         ensure!(input.offset == body.len(), "Pack v4 trailing bytes");
         let pack = Self {
@@ -557,11 +500,137 @@ fn sequence(len: usize) -> Result<Vec<u32>> {
         .map(|n| u32::try_from(n).map_err(Into::into))
         .collect()
 }
-fn put_u32(buffer: &mut Vec<u8>, n: u32) {
-    buffer.extend_from_slice(&n.to_le_bytes());
+struct V4Codec;
+
+impl frame::Codec for V4Codec {
+    fn part(bytes: &[u8], start: usize, end: usize) -> &[u8] {
+        &bytes[start..end]
+    }
+    fn magic(bytes: &[u8]) -> bool {
+        bytes == MAGIC
+    }
+    fn little32(bytes: &[u8]) -> u32 {
+        u32::from_le_bytes(bytes.try_into().expect("checked four-byte version"))
+    }
+    fn little64(bytes: &[u8]) -> u64 {
+        u64::from_le_bytes(bytes.try_into().expect("checked eight-byte body length"))
+    }
+    fn matches(body: &[u8], digest: &[u8]) -> bool {
+        Sha256::digest(body).as_slice() == digest
+    }
 }
-fn put_u64(buffer: &mut Vec<u8>, n: u64) {
-    buffer.extend_from_slice(&n.to_le_bytes());
+
+struct PendingFile<'a> {
+    file: Option<NamedTempFile>,
+    directory: &'a Path,
+    path: &'a Path,
+}
+
+impl PendingFile<'_> {
+    fn temp(&mut self) -> Result<&mut NamedTempFile> {
+        self.file.as_mut().context("Pack already published")
+    }
+}
+
+impl frame::Sink<anyhow::Error> for PendingFile<'_> {
+    fn send(&mut self, event: frame::Event<'_>) -> Result<()> {
+        use frame::Event;
+        match event {
+            Event::Magic => self.temp()?.write_all(MAGIC)?,
+            Event::Version(v) => self.temp()?.write_all(&v.to_le_bytes())?,
+            Event::Length(n) => self.temp()?.write_all(&(n as u64).to_le_bytes())?,
+            Event::Digest(body) => self.temp()?.write_all(&Sha256::digest(body))?,
+            Event::Bytes(bytes) => self.temp()?.write_all(bytes)?,
+            Event::SyncFile => self.temp()?.as_file_mut().sync_all()?,
+            Event::InstallNoReplace => {
+                self.file
+                    .take()
+                    .context("Pack already published")?
+                    .persist_noclobber(self.path)
+                    .context("publish immutable Pack v4")?;
+            }
+            Event::SyncDirectory => File::open(self.directory)?.sync_all()?,
+        }
+        Ok(())
+    }
+}
+
+impl body::Writer for Vec<u8> {
+    fn number(&mut self, n: usize) {
+        self.extend_from_slice(&(n as u64).to_le_bytes());
+    }
+    fn offsets(&mut self, values: &[u64]) {
+        for value in values {
+            self.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    fn ids(&mut self, values: &[u32]) {
+        for value in values {
+            self.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    fn quads(&mut self, values: &[Quad]) {
+        for row in values {
+            body::Writer::ids(self, row);
+        }
+    }
+    fn bytes(&mut self, values: &[u8]) {
+        self.extend_from_slice(values);
+    }
+}
+
+impl<'a> body::Reader<'a, anyhow::Error> for Input<'a> {
+    fn number(&mut self) -> Result<usize> {
+        Ok(usize::try_from(self.u64()?)?)
+    }
+    fn check(
+        &self,
+        n_terms: usize,
+        n_quads: usize,
+        n_sources: usize,
+        string_bytes: usize,
+        metadata_bytes: usize,
+    ) -> Result<()> {
+        ensure!(
+            n_terms < u32::MAX as usize && n_quads < u32::MAX as usize,
+            "Pack v4 ID space exhausted"
+        );
+        // Check the exact wire layout *before* reserving any vector capacity.
+        // A correctly checksummed but structurally invalid header must not
+        // trigger arbitrarily large allocations during Pack loading.
+        ensure!(
+            wire_layout::matches_body_size(
+                n_terms,
+                n_quads,
+                n_sources,
+                string_bytes,
+                metadata_bytes,
+                self.body.len(),
+            ),
+            "Pack v4 section lengths do not match the checksummed body"
+        );
+        Ok(())
+    }
+    fn offsets(&mut self, n: usize) -> Result<Vec<u64>> {
+        let mut result = Vec::with_capacity(n);
+        for _ in 0..n {
+            result.push(self.u64()?);
+        }
+        Ok(result)
+    }
+    fn ids(&mut self, n: usize) -> Result<Vec<u32>> {
+        self.u32s(n)
+    }
+    fn quads(&mut self, n: usize) -> Result<Vec<Quad>> {
+        let mut result = Vec::with_capacity(n);
+        for _ in 0..n {
+            result.push([self.u32()?, self.u32()?, self.u32()?, self.u32()?]);
+        }
+        Ok(result)
+    }
+    fn bytes(&mut self, n: usize) -> Result<&'a [u8]> {
+        self.take(n)
+    }
 }
 struct Input<'a> {
     body: &'a [u8],
