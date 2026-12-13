@@ -10,7 +10,12 @@ import spec_matrix
 CHAIN = "v4_api_composition", "custom_chain_views_overlay_and_validation_survive_delivery"
 NAMES = "v4_api_composition", "duplicate_documents_and_inferred_graph_catalog_survive_reload"
 LOADER = "v4_artifact_contract", "ordinary_loader_checks_semantics_and_completion_independently"
+VIEWS = "v4_api_composition", "public_views_match_reachability_before_and_after_reload"
 EXPECTED = {
+    "api-query-bound-view": VIEWS,
+    "api-query-bound-input": VIEWS,
+    "api-derived-standalone": VIEWS,
+    "api-validate-external": ("v4_shacl", "shacl_sparql_constraint_and_sequence_path_consume_closure"),
     **{f"api-{name}": CHAIN for name in (
         "prepare-digest", "prepare-rules", "materialize-user", "materialize-output",
         "save-index", "query-local", "query-view", "dataset-bindings", "derived-overlay",

@@ -4,7 +4,7 @@ C2 blank-scope crates/compiler/src/v4/blank_scope/Proof crates/compiler/src/v4/b
 C2 traversal crates/compiler/src/v4/blank_scope/WalkProof crates/compiler/src/v4.rs scoped_at_both_entries
 C3 compiler crates/compiler/src/v4/SourceIdsProof crates/compiler/src/v4/source_ids.rs allocate_resolves flatten_correct intern_correct
 C3 wire crates/pack/src/v4/CompileRowsProof crates/pack/src/v4/compile_rows.rs compact_correct
-C4 compiler crates/compiler/src/v4/TermRemapProof crates/compiler/src/v4/term_remap.rs remap_quad_correct remap_quad_exact
+C4 compiler crates/compiler/src/v4/TermRemapProof crates/compiler/src/v4/term_remap.rs remap_quad_correct remap_quad_exact valid_witness
 M1 rule crates/compiler/src/v4_materialize/RuleAdmissionProof crates/compiler/src/v4_materialize/rule_admission.rs validate_correct
 M1 rule crates/compiler/src/v4_materialize/RuleBatchProof crates/compiler/src/v4_materialize/rule_batch.rs traverse_correct
 M1 rule crates/compiler/src/v4_materialize/RuleIRProof crates/compiler/src/v4_materialize/rule_ir.rs encode_atom_correct constant_correct
@@ -52,5 +52,5 @@ S3 shacl src/shacl/ConstraintsProof src/shacl/constraints.rs tally_correct decla
 S3 shacl src/shacl/EvaluationProof src/shacl/evaluation.rs native_correct direct_correct scope_correct check_correct product_correct
 S4 shacl src/shacl/ReportProof src/shacl/report.rs aggregate_correct
 E1 api src/engine/RoutesProof src/engine.rs build_path save_path load_path query_path derived_path validation_path
-E1 lifecycle src/engine/ApiProof src/engine.rs build save_pack load_pack query query_with_derived save_load_answers
+E1 lifecycle src/engine/ApiProof src/engine.rs build save_pack load_pack query query_with_derived save_load_answers query_bound bound_operations_witness
 S4 shacl src/engine/ValidateProof src/engine.rs validate

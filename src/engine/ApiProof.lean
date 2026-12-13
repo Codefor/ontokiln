@@ -83,6 +83,34 @@ theorem query {V : Type} (kind : request.Kind) (dataset : Bool) (view : V)
   refine ⟨query_path, ?_⟩
   cases kind <;> cases dataset <;> simp [request.accepted]
 
+/-- The bound request retains the selected view and starts without an overlay.
+The syntax checks cover the wrapper, request construction and dispatch. The
+adapter law relates this particular request to its independent plan. -/
+theorem query_bound {V K : Type} (view : V) (execute : request.Execution A Q K C D E)
+    (bound : V → List F → A) (plan : V → List F → Request.Plan Q K C D E)
+    (ops : Request.Source.Operations execute (bound view []) (plan view [])) :
+    (extracted.query = true ∧ extracted.derived = true ∧ extracted.dataset = true) ∧
+    request.run execute (bound view []) = .ok (Request.Source.embed (Request.run (plan view []))) :=
+  ⟨⟨query_path.1, derived_path⟩, Request.Source.run_correct ops⟩
+
+/-- Every family of plans admits a concrete adapter satisfying the law above,
+including failures. This witnesses consistency, not the external evaluator. -/
+theorem bound_operations_witness {V K : Type} (plan : V → List F → Request.Plan Q K C D E)
+    (view : V) :
+    ∃ execute : request.Execution Unit Q K C D E,
+      Request.Source.Operations execute () (plan view []) := by
+  let p := plan view []
+  let execute : request.Execution Unit Q K C D E := {
+    prepare := fun _ => .ok (Request.Source.embed p.prepare)
+    has_bindings := fun _ => .ok p.hasBindings
+    select := fun q => .ok (p.select q)
+    expose := fun _ q => .ok (Request.Source.embed (p.expose q))
+    terms := fun _ => .ok (Request.Source.embed p.terms)
+    execute := fun _ q b => .ok (Request.Source.embed (p.execute q b))
+    restrict := fun d c => .ok (Request.Source.embed (p.restrict d c)) }
+  exact ⟨execute, rfl, rfl, fun _ => rfl, fun _ => rfl, rfl,
+    fun _ _ => rfl, fun _ _ => rfl⟩
+
 /-- Exactly one request-local chain, starting with no overlay. Failed
 chains propagate their error. Only a successful chain reaches the final plan. -/
 theorem query_with_derived {K : Type} {pass : isolation.Pass B T F E}

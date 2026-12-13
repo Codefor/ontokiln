@@ -1,9 +1,12 @@
 """Negative controls for the inventory, independent of the Rust mutants."""
+from hashlib import sha256
+import json
 from pathlib import Path
 import runpy
 import unittest
 
 import core_obligations as obligations
+import engine_api
 import spec_matrix
 
 gate = runpy.run_path(str(Path(__file__).with_name("check-core-coverage.py")))
@@ -118,13 +121,14 @@ class CoverageTests(unittest.TestCase):
         specs = obligations.read_specs(Path(obligations.SPECS).read_text())
         cases = list(spec_matrix.parse(Path(spec_matrix.REGISTRY).read_text()))
         controls = spec_matrix.rust_controls(Path(spec_matrix.RUST_CONTROLS).read_text())
+        methods = engine_api.registry(Path(engine_api.REGISTRY).read_text(), {e[0] for e in entries.values()})
         check = gate["check_totals"]
-        check(doc, entries, specs, cases, controls)
-        for label in ("行为合同", "证明模块", "必需定理", "其中入口语法检查",
+        check(doc, entries, specs, cases, controls, methods)
+        for label in ("行为合同", "Engine 公开方法", "证明模块", "必需定理", "其中入口语法检查",
                       "规格依赖声明", "错误规格", "Rust 变体", "其中 API 接线变体"):
             stale = doc.replace(f"| {label} | ", f"| {label} | 9")
             with self.subTest(label=label), self.assertRaisesRegex(ValueError, label):
-                check(stale, entries, specs, cases, controls)
+                check(stale, entries, specs, cases, controls, methods)
 
     def test_duplicate_approval(self):
         row = "src/query/RequestProof Request.Source.run_correct " + "a" * 64
@@ -161,6 +165,76 @@ class CoverageTests(unittest.TestCase):
         for name in ("a", "b"):
             with self.assertRaisesRegex(ValueError, "Duplicate Rust"):
                 spec_matrix.rust_controls(f"cases = {{'a': {case}, '{name}': {case}}}")
+
+    def test_same_rust_output_different_anchor_and_mutation_replacement(self):
+        # The same edit can be expressed with or without trailing context.
+        owner, old, new = spec_matrix.rust_controls(Path(spec_matrix.RUST_CONTROLS).read_text())["midpoint"]
+        one = {"first": (owner, old, new)}
+        both = {**one, "second": (owner, old + "\n", new + "\n")}
+        with self.assertRaisesRegex(ValueError, "Duplicate Rust output"):
+            spec_matrix.validate_rust(f"cases = {both!r}")
+        changed = {"first": (owner, old, "size -= half + 1;")}
+        with self.assertRaisesRegex(ValueError, "Changed approved"):
+            spec_matrix.validate_rust(f"cases = {changed!r}", f"cases = {one!r}")
+
+    def test_execution_reports_reject_missing_repeated_or_wrong_files(self):
+        entries = spec_matrix.validate_rust(Path(spec_matrix.RUST_CONTROLS).read_text())
+        rows = []
+        for name, (owner, old, new) in entries.items():
+            after = Path(owner).read_bytes().replace(old.encode(), new.encode())
+            rows.append([name, sha256(after).hexdigest()])
+        groups = {f"shard_{i+1}": json.dumps(rows[i::6]) for i in range(6)}
+        spec_matrix.check_receipts(entries, groups, 6)
+        missing = dict(groups)
+        del missing["shard_6"]
+        with self.assertRaisesRegex(ValueError, "shard"):
+            spec_matrix.check_receipts(entries, missing, 6)
+        part = rows[::6]
+        for wrong in (part[:-1], part + part[:1], [part[1]] + part[1:],
+                      [[part[0][0], "0" * 64]] + part[1:]):
+            with self.assertRaisesRegex(ValueError, "shard_1"):
+                spec_matrix.check_receipts(entries, {**groups, "shard_1": json.dumps(wrong)}, 6)
+
+    def test_same_lean_output_different_anchor(self):
+        data = Path(spec_matrix.REGISTRY).read_text()
+        row = next(line for line in data.splitlines() if "\treserved_graph\t" in line)
+        other = row.replace('"destination = sentinel"', '"then destination = sentinel"').replace(
+            '"destination = 0"', '"then destination = 0"')
+        with self.assertRaisesRegex(ValueError, "Duplicate specification output"):
+            spec_matrix.validate(row + "\n" + other, {"C4"})
+
+    def test_engine_binding_is_preserved(self):
+        source = Path(engine_api.REGISTRY).read_text()
+        ids = {entry[0] for entry in entries.values()}
+        old = next(line for line in source.splitlines() if line.startswith("query_bound "))
+        for bad in ("", "query_bound Q3 derived", "query_bound Q99 query", old + "\n" + old):
+            with self.assertRaisesRegex(ValueError, "Engine"):
+                engine_api.registry(source.replace(old, bad), ids, source)
+
+    def test_engine_enumeration_includes_other_impls(self):
+        def method(name, vis="public"):
+            return {"visibility": vis, "name": name, "inner": {"function": {}}}
+
+        doc = {
+            "paths": {"1": {"crate_id": 0, "kind": "struct",
+                            "path": ["ontokiln", "engine", "OntologyEngine"]}},
+            "index": {
+                "1": {"visibility": "public", "inner": {"struct": {"impls": [2, 3, 4]}}},
+                "2": {"inner": {"impl": {"trait": None, "items": [5, 6]}}},
+                "3": {"inner": {"impl": {"trait": None, "items": []}}},
+                "4": {"inner": {"impl": {"trait": {"id": 42}, "items": [7]}}},
+                "5": method("query_bound"), "6": method("helper", "crate"),
+                "7": method("clone"), "8": method("new_api"),
+            },
+        }
+        methods = {"query_bound": ("Q3", "query")}
+        engine_api.compare(methods, doc)
+        doc["index"]["3"]["inner"]["impl"]["items"].append(8)
+        with self.assertRaisesRegex(ValueError, "new_api"):
+            engine_api.compare(methods, doc)
+        doc["index"]["2"]["inner"]["impl"]["items"].remove(5)
+        with self.assertRaisesRegex(ValueError, "query_bound"):
+            engine_api.compare(methods, doc)
 
     def test_smaller_denominator(self):
         changed = {m: e for m, e in entries.items() if e[0] != "Q3"}

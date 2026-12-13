@@ -1,4 +1,4 @@
-//! Verify the six public entry bodies and selected call sites below them.
+//! Verify the public Engine routes and selected call sites below them.
 //! A pattern is anchored at both ends. Only an explicit `..;` can skip
 //! adapter statements. No nested AST search, test modules or textual matches.
 use std::{collections::BTreeMap, fs};
@@ -237,7 +237,8 @@ fn materialize(m: &Bodies, p: &Bodies) -> bool {
 fn save(e: &Bodies, r: &Bodies, p: &Bodies) -> bool {
     route!(e, "OntologyEngine::save_pack", {
         self.reasoner.save_pack(path)
-    }) && route!(r, "EngineV4::save_pack", { self.pack.save(path) })
+    }) && route!(e, "OntologyEngine::pack", { self.reasoner.pack() })
+        && route!(r, "EngineV4::save_pack", { self.pack.save(path) })
         && route!(p, "PackV4::save", {
             ..;
             let metadata = serde_json::to_vec(&self.metadata)?;
@@ -344,6 +345,8 @@ fn load(e: &Bodies, a: &Bodies, p: &Bodies) -> bool {
         publication::publish(PackV4::load(path))
     }) && route!(e, "OntologyEngine::load_pack_with_manifest", {
         publication::publish(crate::artifact::load_pack(path, manifest))
+    }) && route!(e, "OntologyEngine::from_pack", {
+        publication::publish(Ok(pack))
     }) && route!(a, "PackFormat::decode", {
         PackV4::from_bytes_with_metadata(bytes)
     }) && route!(e, "OntologyEngine::marked", {
@@ -401,6 +404,8 @@ fn query(e: &Bodies, q: &Bodies, r: &Bodies) -> bool {
     route!(e, "OntologyEngine::query", {
         crate::query::local_query(query)?;
         self.reasoner.select_or_ask(query, view)
+    }) && route!(e, "OntologyEngine::query_bound", {
+        self.query_with_overlay(query, view, parameters, rdf_bindings, values, &[])
     }) && route!(q, "local_query", {
         local(
             text,
@@ -508,6 +513,10 @@ fn derived(e: &Bodies, q: &Bodies) -> bool {
     }) && route!(e, "BoundRequest::execute", {
         self.engine
             .execute_bound_overlay(&query, self.view, &bindings, self.overlay)
+    }) && route!(e, "OntologyEngine::derived_query", {
+        crate::query::local_derived_query(query)?;
+        let parsed = spargebra::SparqlParser::new().parse_query(query)?;
+        self.reasoner.execute(&parsed, view)
     }) && route!(q, "local_derived_query", {
         local(
             text,
@@ -549,6 +558,10 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             "violations":report.count,
             "report":report.report
         }))
+    }) && route!(e, "OntologyEngine::validate_shape_sources", {
+        let mut shapes = Graph::default();
+        ..;
+        self.validate(Some(&shapes), selected_shapes, focus_node, max_depth)
     }) && route!(e, "OntologyEngine::data_graph", {
         self.validation_graph.get_or_init(|| {
             let pack = self.pack();
@@ -615,7 +628,13 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
 }
 
 pub fn extract() {
-    let e = read("src/engine.rs");
+    let mut e = read("src/engine.rs");
+    // The inventory audit removes one body in memory. A route that does
+    // not actually depend on the registered method would stay green.
+    if let Some(omit) = std::env::args().nth(2) {
+        let name = format!("OntologyEngine::{omit}");
+        assert!(e.remove(&name).is_some(), "missing method {name}");
+    }
     let c = read("crates/compiler/src/v4.rs");
     let m = read("crates/compiler/src/v4_materialize.rs");
     let p = read("crates/pack/src/v4.rs");

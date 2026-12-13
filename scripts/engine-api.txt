@@ -1,0 +1,14 @@
+# Public inherent method of OntologyEngine   contract   Routes field
+build                    E1   prepare
+build_prepared           E1   prepare
+load_pack                E1   load
+load_pack_with_manifest  P9   load
+from_pack                E1   load
+save_pack                P8   save
+pack                     E1   save
+query                    Q3   query
+query_bound              Q3   query
+query_with_derived       E2   derived
+derived_query            Q3   derived
+validate_shape_sources   S2   validate
+validate                 S4   validate

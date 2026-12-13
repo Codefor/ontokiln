@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 import core_obligations as obligations
+import engine_api
 import spec_matrix
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -72,11 +73,12 @@ def validate(entries, document, rust_files, modules, previous=None):
     return ids
 
 
-def check_totals(document, entries, specs, cases, controls):
+def check_totals(document, entries, specs, cases, controls, methods):
     """Keep the published inventory distinct from proof execution results."""
     expected = {
         "行为合同": len({entry[0] for entry in entries.values()}),
         "证明模块": len(entries),
+        "Engine 公开方法": len(methods),
         "必需定理": len(obligations.keys(entries)),
         "其中入口语法检查": len(entries["src/engine/RoutesProof"][3]),
         "规格依赖声明": len(specs),
@@ -171,6 +173,8 @@ def main():
                                  from_base(args.base, spec_matrix.REGISTRY))
     controls = spec_matrix.validate_rust(Path(spec_matrix.RUST_CONTROLS).read_text(),
                                          from_base(args.base, spec_matrix.RUST_CONTROLS))
+    methods = engine_api.registry(Path(engine_api.REGISTRY).read_text(), ids,
+                                  from_base(args.base, engine_api.REGISTRY))
     printing = args.print_types or args.print_specs
     if not printing:
         expected = obligations.approved(Path(obligations.LOCK).read_text())
@@ -181,7 +185,7 @@ def main():
             raise ValueError("Empty Lean specification inventory")
         previous_specs = obligations.read_specs(from_base(args.base, obligations.SPECS))
         obligations.check_specs(previous_specs, specs, allow_additions=True)
-        check_totals(document, entries, specs, cases, controls)
+        check_totals(document, entries, specs, cases, controls, methods)
     owners = {m: e[2] for m, e in entries.items()}
     complete = set(ids)
     missing = []
@@ -211,8 +215,10 @@ def main():
         observed, dependencies = obligations.compiled_evidence(entries)
         obligations.compare(expected, observed)
         obligations.check_specs(specs, dependencies)
+        engine_api.audit(methods)
         audit = (f"Checked {len(observed)}/{len(expected)} theorem types and axioms "
                  f"in {len(entries)} modules and {len(dependencies)} local specification dependencies. "
+                 f"Checked registration and omission of {len(methods)} public Engine methods. "
                  "This count does not measure specification completeness.")
         print(audit, flush=True)
         subprocess.run([sys.executable, "scripts/test-lean-audit.py"], check=True)

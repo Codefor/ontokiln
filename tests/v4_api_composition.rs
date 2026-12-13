@@ -201,3 +201,88 @@ fn duplicate_documents_and_inferred_graph_catalog_survive_reload() {
         }
     }
 }
+
+// Independent reference for the unary predicate-copy fragment. Compute graph
+// reachability directly, with no Pack indexes, rule evaluator or query parser.
+#[test]
+fn public_views_match_reachability_before_and_after_reload() {
+    use std::collections::{BTreeSet, VecDeque};
+    let dir = tempdir().unwrap();
+    // Reverse order, a diamond, a cycle and an unreachable component.
+    let edges = [
+        ("settled", "closed"),
+        ("confirmed", "closed"),
+        ("closed", "settled"),
+        ("paid", "confirmed"),
+        ("paid", "settled"),
+        ("absent", "unreachable"),
+    ];
+    let mut reached = BTreeSet::new();
+    let mut queue = VecDeque::from(["paid"]);
+    while let Some(node) = queue.pop_front() {
+        if reached.insert(node) {
+            for (start, end) in edges {
+                if node == start {
+                    queue.push_back(end);
+                }
+            }
+        }
+    }
+    assert_eq!(
+        reached,
+        BTreeSet::from(["paid", "confirmed", "settled", "closed"])
+    );
+    let rules: Vec<_> = edges
+        .iter()
+        .map(|&(from, to)| Rule {
+            rule_id: format!("{from}-{to}"),
+            ..rule(from, to)
+        })
+        .collect();
+    let (original, stats) =
+        OntologyEngine::build(&[input(dir.path())], "datalog-v1", &rules).unwrap();
+    assert_eq!(stats.inferred_facts, 3);
+    let file = dir.path().join("views.pack");
+    original.save_pack(&file).unwrap();
+    let loaded = OntologyEngine::load_pack(&file).unwrap();
+    for engine in [&original, &loaded] {
+        for view in [View::Asserted, View::Inferred, View::Closure] {
+            for p in [
+                "paid",
+                "confirmed",
+                "settled",
+                "closed",
+                "absent",
+                "unreachable",
+            ] {
+                let visible = match view {
+                    View::Asserted => p == "paid",
+                    View::Inferred => p != "paid" && reached.contains(p),
+                    View::Closure => reached.contains(p),
+                };
+                let construct = format!(
+                    "CONSTRUCT {{ ?s <urn:seen> <urn:bank> }} WHERE {{ ?s <urn:{p}> <urn:bank> }}"
+                );
+                let output =
+                    String::from_utf8(engine.derived_query(&construct, view).unwrap()).unwrap();
+                assert_eq!(
+                    output.contains("<urn:invoice> <urn:seen> <urn:bank>"),
+                    visible,
+                    "derived {p} {view:?}"
+                );
+                for who in ["invoice", "other"] {
+                    let bindings = BTreeMap::from([("who".to_string(), format!("<urn:{who}>"))]);
+                    let ask = format!("ASK {{ ?who <urn:{p}> <urn:bank> }}");
+                    let reply = engine
+                        .query_bound(&ask, view, &BTreeMap::new(), &bindings, &[])
+                        .unwrap();
+                    assert_eq!(
+                        boolean(reply),
+                        visible && who == "invoice",
+                        "bound {who} {p} {view:?}"
+                    );
+                }
+            }
+        }
+    }
+}

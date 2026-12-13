@@ -1,5 +1,7 @@
 """Require Lean to reject incompatible changes to current production Rust."""
 import argparse
+from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -420,6 +422,27 @@ cases = {
         "self.reasoner.select_or_ask(query, view)",
         "self.reasoner.select_or_ask(query, View::Closure)",
     ),
+    "api-query-bound-view": (
+        "src/engine.rs",
+        "self.query_with_overlay(query, view, parameters, rdf_bindings, values, &[])",
+        "let view = match view { View::Inferred => View::Closure, other => other }; "
+        "self.query_with_overlay(query, view, parameters, rdf_bindings, values, &[])",
+    ),
+    "api-query-bound-input": (
+        "src/engine.rs",
+        "self.query_with_overlay(query, view, parameters, rdf_bindings, values, &[])",
+        "self.query_with_overlay(query, view, parameters, &BTreeMap::new(), values, &[])",
+    ),
+    "api-derived-standalone": (
+        "src/engine.rs",
+        "self.reasoner.execute(&parsed, view)",
+        "self.reasoner.execute(&parsed, View::Closure)",
+    ),
+    "api-validate-external": (
+        "src/engine.rs",
+        "self.validate(Some(&shapes), selected_shapes, focus_node, max_depth)",
+        "self.validate(None, selected_shapes, focus_node, max_depth)",
+    ),
     "api-dataset-names": (
         "crates/reasoner/src/v4.rs",
         "&self.named_inferred,",
@@ -829,6 +852,7 @@ index, count = parser.parse_args().shard
 if not 1 <= index <= count <= len(cases):
     parser.error("expected 1 <= INDEX <= COUNT <= number of cases")
 
+rejected = []
 # Each runner edits an isolated checkout. With no arguments, run all cases.
 for kind, (filename, before, after) in list(cases.items())[index - 1::count]:
     path = Path(filename)
@@ -851,6 +875,7 @@ for kind, (filename, before, after) in list(cases.items())[index - 1::count]:
     print(f"Require rejection of {kind} mutation", flush=True)
     try:
         path.write_text(original.replace(before, after))
+        digest = sha256(path.read_bytes()).hexdigest()
         result = subprocess.run(
             check,
             env={**os.environ, **extra, envvar: str(Path.cwd() / "target" / f"source-mutant-{kind}")},
@@ -860,3 +885,9 @@ for kind, (filename, before, after) in list(cases.items())[index - 1::count]:
             raise SystemExit(f"{kind}: expected proof rejection (41), got {result.returncode}")
     finally:
         path.write_text(original)
+    rejected.append([kind, digest])
+
+# Only emit after every proof rejected its change and the sources were restored.
+if os.getenv("GITHUB_OUTPUT"):
+    with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+        print(f"shard_{index}={json.dumps(rejected, separators=(',', ':'))}", file=out)
