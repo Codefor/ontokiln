@@ -298,3 +298,20 @@ fn digest_length_metadata_and_checksums_are_verified_before_loading() {
     let error = artifact::describe_pack(&path, &fixture()["producer"]).unwrap_err();
     assert!(format!("{error:#}").contains("PACK_MANIFEST_MISMATCH"));
 }
+
+#[test]
+fn ordinary_loader_checks_semantics_and_completion_independently() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("candidate.pack");
+    let mut future = fixture()["metadata"].clone();
+    future["semantics"] = json!("rdf-dataset-union/v2");
+    write_raw_metadata(&path, &future);
+    assert!(OntologyEngine::load_pack(&path).is_err());
+
+    // A structurally valid, asserted-only Pack may still be incomplete.
+    let mut incomplete = fixture()["metadata"].clone();
+    incomplete["fixpoint_reached"] = json!(false);
+    write_raw_metadata(&path, &incomplete);
+    assert!(ontokiln_pack::v4::PackV4::load(&path).is_ok());
+    assert!(OntologyEngine::load_pack(&path).is_err());
+}

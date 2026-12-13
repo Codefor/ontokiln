@@ -1,0 +1,107 @@
+"""Compare the reviewed interfaces with declarations loaded by pinned Lean."""
+from collections import defaultdict
+from hashlib import sha256
+import os
+from pathlib import Path
+import re
+import subprocess
+from tempfile import TemporaryDirectory
+
+LOCK = "scripts/core-types.lock"
+
+
+def folder(capture):
+    if capture in ("pack", "rule"):
+        return Path("target", f"{capture}-source-lean")
+    return Path("target", f"source-{capture}")
+
+
+def keys(entries):
+    return {(module, name) for module, (_, _, _, names) in entries.items() for name in names}
+
+
+def approved(text):
+    result = {}
+    for line in text.splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        module, qualified, digest = line.split()
+        key = module, qualified.split(".")[-1]
+        if key in result or not re.fullmatch("[0-9a-f]{64}", digest):
+            raise ValueError(f"Invalid or duplicate type approval {line}")
+        result[key] = (qualified, digest)
+    return result
+
+
+def check_lock(entries, expected, previous=None):
+    diff = keys(entries) ^ expected.keys()
+    if diff:
+        raise ValueError(f"Unmatched theorem approvals {sorted(diff)}")
+    for key, value in (previous or {}).items():
+        if expected.get(key) != value:
+            raise ValueError(f"Changed approved proposition {key}. Retain the original obligation.")
+
+
+def inspect_group(lean, paths, obligations):
+    """Each capture has its own generated Rust namespace and import roots."""
+    with TemporaryDirectory() as tmp:
+        todo = Path(tmp, "obligations")
+        todo.write_text("".join(f"{mod.replace('/', '.')} {n}\n" for mod, n in sorted(obligations)))
+        source = Path(tmp, "Inspect.lean")
+        imports = "".join(f"import {m.replace('/', '.')}\n" for m in sorted({m for m, _ in obligations}))
+        source.write_text(imports + Path("scripts/InspectObligations.lean").read_text())
+        env = dict(os.environ, LEAN_PATH=os.pathsep.join(map(str, paths)), CORE_OBLIGATIONS=str(todo))
+        result = subprocess.run([lean, "-DwarningAsError=true", source], env=env,
+                                stdout=subprocess.PIPE, text=True, check=False)
+    if result.returncode:
+        diagnostics = [line for line in result.stdout.splitlines() if not line.startswith("OBLIGATION ")]
+        raise RuntimeError("Lean obligation audit failed\n" + "\n".join(diagnostics))
+    observed = {}
+    for line in result.stdout.splitlines():
+        if not line.startswith("OBLIGATION "):
+            continue
+        _, module, name, qualified, encoded = line.split(" ", 4)
+        key = module.replace(".", "/"), name
+        if key in observed:
+            raise ValueError(f"Duplicate Lean evidence {key}")
+        observed[key] = (qualified, sha256(encoded.encode()).hexdigest())
+    if observed.keys() != obligations:
+        raise ValueError(f"Incomplete Lean audit {observed.keys() ^ obligations}")
+    return observed
+
+
+def compiled_types(entries):
+    lean = Path(os.environ["PACK_LEAN_BIN"]).resolve()
+    project = os.getenv("PACK_AENEAS_PROJECT") or Path(os.environ["PACK_AENEAS_DIR"], "backends/lean")
+    deps = subprocess.check_output([lean / "lake", "env", "printenv", "LEAN_PATH"],
+                                   text=True, cwd=project).strip()
+    groups = defaultdict(set)
+    for module, name in keys(entries):
+        groups[entries[module][1]].add((module, name))
+    result = {}
+    with TemporaryDirectory() as tmp:
+        # Lean resolves a shared module prefix (e.g. crates) in one directory.
+        # The lifecycle proof imports modules from earlier captures.
+        for capture, obligations in sorted(groups.items()):
+            root = folder(capture)
+            if capture == "lifecycle":
+                for dep in ("wire", "rule", "manifest", "api", "query", "lifecycle"):
+                    for file in folder(dep).rglob("*.olean*"):
+                        link = Path(tmp) / file.relative_to(folder(dep))
+                        link.parent.mkdir(parents=True, exist_ok=True)
+                        link.symlink_to(file.resolve())
+                # Import the shared report model without the colliding ShaclRust capture.
+                for file in (folder("shacl") / "src/shacl").glob("report.olean*"):
+                    link = Path(tmp) / file.relative_to(folder("shacl"))
+                    link.parent.mkdir(parents=True, exist_ok=True)
+                    link.symlink_to(file.resolve())
+                root = Path(tmp)
+            paths = [root, os.environ["PACK_AENEAS_LIB"], deps]
+            result.update(inspect_group(lean / "lean", paths, obligations))
+    return result
+
+
+def compare(expected, actual):
+    changed = [key for key in expected.keys() | actual.keys() if expected.get(key) != actual.get(key)]
+    if changed:
+        raise ValueError(f"Lean theorem name or proposition changed: {sorted(changed)}")

@@ -174,6 +174,8 @@ jobs:
             target/source-dataset/DatasetRust.llbc
             target/source-dataset/DatasetRust.lean
             target/source-traversal/VisitorRust.lean
+            target/source-traversal/BlankWalkRust.lean
+            target/source-api/ApiRust.lean
             target/source-query/QueryRust.llbc
             target/source-query/QueryRust.lean
             target/source-shacl/ShaclRust.llbc
