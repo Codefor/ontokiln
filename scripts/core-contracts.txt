@@ -24,8 +24,13 @@ M6 rule crates/compiler/src/v4_materialize/HeadProof crates/compiler/src/v4_mate
 M6 rule crates/compiler/src/v4_materialize/JoinProof crates/compiler/src/v4_materialize/join.rs evaluate_correct
 M6 rule crates/compiler/src/v4_materialize/PivotProof crates/compiler/src/v4_materialize/join.rs all_pivots_correct
 M7 rule crates/compiler/src/v4_materialize/FrontierProof crates/compiler/src/v4_materialize/frontier.rs seed_correct advance_correct
-M7 rule crates/compiler/src/v4_materialize/RoundProof crates/compiler/src/v4_materialize/saturation.rs round_correct
-M7 rule crates/compiler/src/v4_materialize/SaturationProof crates/compiler/src/v4_materialize/saturation.rs run_returns_least facts_witness store_witness least_unique least_mono
+M7 rule crates/compiler/src/v4_materialize/RoundProof crates/compiler/src/v4_materialize/saturation.rs round_correct round_checked
+M7 rule crates/compiler/src/v4_materialize/SaturationProof crates/compiler/src/v4_materialize/saturation.rs run_returns_least facts_witness store_witness least_unique least_mono run_checked
+M6 rule crates/compiler/src/v4_materialize/RdfBindingProof crates/compiler/src/v4_materialize/binding.rs encode_inj trace_of_reaches reaches_of_trace
+M6 rule crates/compiler/src/v4_materialize/RdfGroundProof crates/compiler/src/v4_materialize/join.rs readback realize
+M6 rule crates/compiler/src/v4_materialize/RdfTerminalProof crates/compiler/src/v4_materialize/head.rs completion
+M7 rule crates/compiler/src/v4_materialize/RdfSaturationProof crates/compiler/src/v4_materialize/saturation.rs admitted closed rejection least_exact checked_exact
+M7 rule crates/compiler/src/v4_materialize/RdfWitnessProof crates/compiler/src/v4_materialize/saturation.rs nonempty_run
 P1 pack crates/pack/src/v4/matching_kernel/IndexProof crates/pack/src/v4/matching_kernel.rs index_integrity_establishes_validity index_integrity_exact singleton_accepted matching_after_acceptance
 P2 pack crates/pack/src/v4/matching_kernel/Proof crates/pack/src/v4/matching.rs pack_v4_matching_refines_scan
 P3 pack crates/pack/src/v4/matching_kernel/UnionProof crates/pack/src/v4/matching_kernel.rs union_after_acceptance rdf_union_after_acceptance rdf_union_witness

@@ -17,8 +17,8 @@
 | M3 | 真实哈希桶构建、存取和所有候选的覆盖 | [源码](../crates/compiler/src/v4_materialize/BucketsProof.lean)，从标准 Map 操作推出桶内行号顺序、缺键为空与其他键不变，接到[全扫描等价定理](../crates/compiler/src/v4_materialize/AtomScanProof.lean) |
 | M4 | 从既定合法桶或全关系读完整候选列表 | [源码](../crates/compiler/src/v4_materialize/CandidatesProof.lean) |
 | M5 | 单原子全坐标绑定及回滚 | [源码](../crates/compiler/src/v4_materialize/BindingProof.lean) |
-| M6 | 多原子联接、规则过滤与推导头构造 | [源码](../crates/compiler/src/v4_materialize/JoinProof.lean)，成功与按位置穷举联接等价，覆盖过滤、头构造、结果并集及槽位回滚。规则头变量绑定后也要满足 RDF 列位限制。标准容器适配器与外层轮次单列 |
-| M7 | Rust 增量物化调度终止并得到最小闭包 | [源码](../crates/compiler/src/v4_materialize/SaturationProof.lean)，覆盖编码事实的装载与去重、整轮规则调度、delta 更新、终止与最小闭包。同一规则和词项解释下，最小闭包按成员唯一，增加初始事实不会丢失已有结论。前提是合法槽位、容器契约和可容纳的有限闭合域；RDF／Rule IR 编译与 Pack 输出单列 |
+| M6 | 多原子联接、规则过滤与推导头构造 | [源码](../crates/compiler/src/v4_materialize/JoinProof.lean)，成功与按位置穷举联接等价，覆盖过滤、头构造、结果并集及槽位回滚。规则头变量绑定后也要满足 RDF 列位限制。[具名赋值](../crates/compiler/src/v4_materialize/RdfGroundProof.lean)与成功联接双向对应，[过滤和头](../crates/compiler/src/v4_materialize/RdfTerminalProof.lean)区分跳过、产生事实和错误 |
+| M7 | Rust 增量物化调度终止并得到最小闭包 | [源码](../crates/compiler/src/v4_materialize/SaturationProof.lean)，覆盖编码事实的装载与去重、整轮规则调度、delta 更新、终止与最小闭包。同一规则和词项解释下，最小闭包按成员唯一，增加初始事实不会丢失已有结论。[checked_exact](../crates/compiler/src/v4_materialize/RdfSaturationProof.lean) 证明成功时精确新增且无重，存在可触发的非法头时必定拒绝。要求合法规则、词典与规则编码相符、存储合同及可表示的闭包长度。[具体实例](../crates/compiler/src/v4_materialize/RdfWitnessProof.lean)同时满足这些前提。编译接线和 Pack 输出单列 |
 | P1 | 索引检查通过当且仅当三组索引各自等长、行号有效且按键严格有序 | [源码](../crates/pack/src/v4/matching_kernel/IndexProof.lean) |
 | P2 | 真实匹配等价全扫描，含视图、范围与游标 | [源码](../crates/pack/src/v4/matching_kernel/Proof.lean) |
 | P3 | 真实默认图 SPO 并集，跨图去重 | [源码](../crates/pack/src/v4/matching_kernel/UnionProof.lean)，在索引验收、词典对已用 SPO 的解码不合并不同三元组、相同四元组断言状态一致的前提下，无绑定扫描解码后与[独立 RDF 默认图](rdf-reference.md)完全一致，无重复。已有 ID 层定理仍覆盖带绑定的扫描 |
@@ -62,13 +62,13 @@ E2 的并发结论以标准 Mutex 的互斥性和 OnceLock 的一次初始化语
 | 指标 | 数量 | 登记范围与限制 |
 |---|---:|---|
 | 行为合同 | 30 | 每项的必需定理全部通过才计入。未登记需求和完整调用路径仍须单独评审 |
-| 证明模块 | 55 | 同一合同可能涉及多个模块 |
+| 证明模块 | 60 | 同一合同可能涉及多个模块 |
 | Engine 公开方法 | 13 | 默认构建的固有公开方法，每项绑定合同和入口检查组 |
-| 必需定理 | 119 | 逐条检查编译后的命题和公理依赖 |
+| 必需定理 | 133 | 逐条检查编译后的命题和公理依赖 |
 | 其中入口语法检查 | 6 | 属于必需定理，检查调用位置 |
-| 规格依赖声明 | 983 | 从命题追溯的本地声明去重计数，含辅助定义、构造器等。只检查已审阅的表达式有没有变 |
-| 错误规格 | 61 | 每项合同都有独立断言。未构造的语义错误仍可能遗漏 |
-| Rust 变体 | 170 | 在隔离的检出目录中更改生产代码，要求对应检查拒绝 |
+| 规格依赖声明 | 1204 | 从命题追溯的本地声明去重计数，含辅助定义、构造器等。只检查已审阅的表达式有没有变 |
+| 错误规格 | 62 | 每项合同都有独立断言。未构造的语义错误仍可能遗漏 |
+| Rust 变体 | 171 | 在隔离的检出目录中更改生产代码，要求对应检查拒绝 |
 | 其中 API 接线变体 | 24 | 同一组变体还在原生测试中复验，计数一次 |
 
 CI 从登记清单计算上表的每个数字，再核对编译证据和反例结果。这几项没有共同的分母。比如 C2 的 `label_correct` 约束标签编码，`scoped_at_both_entries` 约束两条解析路径的宾语遍历。二者都通过，也仍依赖文档映射确实对同一节点返回同一标签。跨文档原生回归继续检查实际解析结果。

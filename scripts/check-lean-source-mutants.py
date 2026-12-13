@@ -107,6 +107,11 @@ cases = {
         "let mut i = 0;\n    while i < program.len()",
         "let mut i = 1;\n    while i < program.len()",
     ),
+    "rule-silent-error": (
+        "crates/compiler/src/v4_materialize/saturation.rs",
+        "error => return error,",
+        "Status::InvalidKind => return Status::Done,\n            error => return error,",
+    ),
     "rule-frontier": (
         "crates/compiler/src/v4_materialize/saturation.rs",
         "delta = Some(upcoming);",
@@ -867,7 +872,7 @@ rule_cases = {
     "rule-text-token", "bucket-append-row", "bucket-existing",
     "binding", "bucket-insert", "bucket-key", "bucket-read", "candidate", "rollback",
     "rule-filter", "rule-head", "rule-pivot", "rule-join-rollback", "rule-all-pivots",
-    "rule-seed", "rule-fresh", "rule-round", "rule-frontier",
+    "rule-seed", "rule-fresh", "rule-round", "rule-silent-error", "rule-frontier",
     "rule-slot-plan", "rule-head-admission", "rule-atom-frame", "rule-atom-encoding",
     "rule-filter-name", "rule-fresh-id",
 }

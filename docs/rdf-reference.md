@@ -23,7 +23,7 @@ RDF 部分以 [W3C RDF 1.2 Concepts 候选推荐草案，2026-11-16](https://www
 | RDF §§3.1–3.6，词项与位置 | [Rdf.lean](../crates/pack/src/v4/Rdf.lean) 用构造器区分 IRI、空白节点、字面量和嵌套三元组。`check_exact` 双向刻画合法列位。`language_identity` 保留词法、大小写折叠后的语言和方向 | Rust 原生对照词项身份、合法与非法位置。假设 IRI 已解析、标签合法、带语言的词项经 `tagged` 构造、普通文本使用 xsd:string。没有验证通用解析器、BCP 47 或数值比较 |
 | RDF §4 和文档来源 | 同一文档的空白节点在各图共享身份。跨文档由文档与局部标识区分。`sources_exact` 给出每个四元组的无重复来源集合 | C2、C3 分段证明及原生用例。未证明解析到节点身份的完整映射、空具名图存在性或一般图同构 |
 | 三种视图和默认图并集 | `views_partition` 先在四元组上区分断言与新增推导。`union_exact` 对任意有限输入证明投影到三元组后恰好一次 | P3 的[生产证明](../crates/pack/src/v4/matching_kernel/UnionProof.lean)通过 [RdfRows.lean](../crates/pack/src/v4/RdfRows.lean) 接到 `defaultGraph`，详细条件见下文 |
-| 带变量的正向规则 | [Datalog.lean](../crates/compiler/src/v4_materialize/Datalog.lean) 将事实与规则常量、物理默认图组成有限取值域。变量按名字绑定。所有满足输入和规则的模型共有的事实才算后果。`build_exact` 说明成功结果无重，且恰好包含所有后果。`rejection_exact` 刻画准入失败和可触发的非法推导头 | [RdfRules.lean](../crates/compiler/src/v4_materialize/RdfRules.lean) 对已代入变量的规则证明最小闭包。[RdfLeast.lean](../crates/compiler/src/v4_materialize/RdfLeast.lean) 对非空规则体连接半朴素模型。M1–M7 的生产分段证明尚未给出从 Rust 变量槽到这套名字赋值的整体等价定理 |
+| 带变量的正向规则 | [Datalog.lean](../crates/compiler/src/v4_materialize/Datalog.lean) 将事实与规则常量、物理默认图组成有限取值域。变量按名字绑定。所有满足输入和规则的模型共有的事实才算后果。`build_exact` 说明成功结果无重，且恰好包含所有后果。`rejection_exact` 刻画准入失败和可触发的非法推导头 | [RdfRules.lean](../crates/compiler/src/v4_materialize/RdfRules.lean) 对已代入变量的规则证明最小闭包。[RdfLeast.lean](../crates/compiler/src/v4_materialize/RdfLeast.lean) 对非空规则体连接半朴素模型。[M6 和 M7](../crates/compiler/src/v4_materialize/RdfSaturationProof.lean) 从生产求值入口证明与这些名字赋值等价，要求输入词典、过滤标签和规则布局满足下述条件 |
 | 规则配置 | [Profiles.lean](../crates/compiler/src/v4_materialize/Profiles.lean) 定义关闭推理、自定义规则、六条 RDFS 模板和扩展配置。扩展包括反向、对称及物理默认图中的属性链。列表成员可逆向，长度为 1 至 16 | 采用内核的正向规则子集。输入已解析，生成的内部规则名视为独立命名空间，不模拟摘要、碰撞或错误优先级。用四种真实配置对照同一组输入 |
 | [SPARQL 1.1 §§15、18](https://www.w3.org/TR/sparql11-query/) | [Algebra.lean](../crates/reasoner/src/v4/Algebra.lean) 表示部分绑定和可重复的解。定义物理具名图和默认图、BGP、JOIN、UNION、MINUS、OPTIONAL、FILTER、EXISTS、VALUES、BIND、相关子查询、分组计数、投影、去重、排序、截取和 ASK。证明兼容性、联接成员及重数、MINUS、左行保留、投影与去重等性质 | 每行每个变量至多绑定一次，缺项表示未绑定。比较器、标量表达式和相关右子查询由调用方给出。LATERAL 是内核扩展。未证明一般语法翻译、优化器、所有聚合与第三方 SPARQL 求值器 |
 | 请求级派生 | [Derived.lean](../src/query/Derived.lean) 定义逐行 CONSTRUCT、SELECT 三列、按序叠加以及原始行和唯一事实两种上限。`request_exact` 给出成功条件，`isolation` 证明具名图不受影响 | 输入已解析、参数已替换。构造模板的空白节点作用域须新鲜。仅比较最终结果或失败，未规定外部执行器产生中间结果的时间与空间 |
@@ -45,6 +45,28 @@ RDF 部分以 [W3C RDF 1.2 Concepts 候选推荐草案，2026-11-16](https://www
 1. 两个属性共用同一个限定值形状时，不能将它自己当成竞争形状。[SHACL §4.7.3](https://www.w3.org/TR/shacl/#QualifiedValueShapeConstraintComponent) 要按形状身份排除当前值形状。两个不同形状恰好条件相同仍可互相排斥。
 2. 空图上显式指定 `a`，对 `p?` 要求含有 `a`。若预绑定查询返回空，允许走零步的路径仍须包含焦点。组合路径也用这一规则，普通 `p+` 不能凭空增加焦点。
 3. 对 `a p b`、`b q c` 从 `c` 反向走 `(p/q)`，应只到达 `a`。原生库直接反转复合表达式会崩溃。编译校验模式时将它转为依次逆向走 `q`、`p`，缓存该等价形式。覆盖空图与非空图、双重反转、备选和重复路径的[原生回归](../tests/v4_shacl.rs)也检查错误顺序会被拒绝。
+
+### 带变量的规则如何对应生产物化
+
+以默认图里的 `a p "text"` 为例。第一条规则把 `a p ?x` 复制成 `a q ?x`。第二条规则由 `a q ?x` 生成 `?x r ?x`。按内核约定，字符串可以作宾语，不能作主语。
+
+| 运行方式 | 当第二轮读到新事实时 | 构建结果 |
+|---|---|---|
+| 不加过滤 | 试图把字符串放在主语位置 | 整次构建失败 |
+| 第二条规则要求 `isResource(?x)` | 过滤先于推导头检查，跳过这个绑定 | 仅新增 `a q "text"` |
+
+[独立断言](../crates/compiler/src/v4_materialize/DatalogCases.lean)和[公开 API 回归](../tests/reference/kernel.rs)分别检查这两种结果。若把规格改成只在种子上检查非法头，`bad_after_closure` 会失败。若让 Rust 把 `InvalidKind` 改报为成功，`rule-silent-error` 对照要求生产证明失败。
+
+[checked_exact](../crates/compiler/src/v4_materialize/RdfSaturationProof.lean) 对任意满足前提的输入证明以下性质。
+
+- 合法规则经过 `saturation::checked` 的结构验收。Rust 求值失败当且仅当独立语义的最小闭包中存在满足全部前提和过滤条件、却产生非法 RDF 头的赋值。失败时不保证部分日志，也不指定多个错误的优先级。
+- 成功时，新增行恰好等于参考闭包减去种子，既无重复也不含旧事实。对活动域内的每条四元组，Rust 结果包含它当且仅当所有满足输入和规则的模型都包含它。没有约束输出排列、诊断计数和时间开销。
+
+证明先在[绑定](../crates/compiler/src/v4_materialize/RdfBindingProof.lean)和[赋值](../crates/compiler/src/v4_materialize/RdfGroundProof.lean)之间双向转换，再比较[过滤、默认图和头部列位](../crates/compiler/src/v4_materialize/RdfTerminalProof.lean)。一条可能触发错误的推导要么全用旧事实，要么至少使用一条新增事实。前者已在上一轮检查，后者本轮由增量遍历检查。最小性给出不多推，反向构造满足规则的模型给出不漏推。
+
+**证明从已解析且合法的规则与对应的编码程序开始。** 同一活动域内不同 RDF 值必须有不同编号，默认图使用保留编号，类型标签与 RDF 过滤结果一致。输入行集合等于种子的编码。每条具名规则与程序中相应的规则双向对应，变量槽不冲突且在范围内，头、规则体和过滤逐项编码一致。事实集与桶存储满足接口合同，参考闭包大小能用 `usize` 表示。无需假设程序不会报错或 Rust 结果已闭合。[具体实例](../crates/compiler/src/v4_materialize/RdfWitnessProof.lean)用重复变量、类型过滤、两个 IRI 和列表存储同时满足这些条件，推出唯一新增行。
+
+生产前端对任意输入都能建立这些对应关系仍待证明。参考穷举、Lean 与源码提取只在开发或 CI 中使用。普通加载不重做物化。
 
 ### P3 的生产证明具体保证了什么
 

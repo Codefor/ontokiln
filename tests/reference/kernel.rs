@@ -270,3 +270,48 @@ fn profiles_produce_exactly_the_reference_consequences() {
         ]
     );
 }
+
+/// Same two outcomes as RDF.DatalogCases.bad_after_closure. Only the
+/// newly derived q row can put a literal in subject position.
+#[test]
+fn invalid_head_after_a_delta_is_rejected_unless_filtered() {
+    let dir = tempdir().unwrap();
+    let input = [source(dir.path(), "input", r#"<urn:a> <urn:p> "text" ."#)];
+    let atom = |p: &str| vec!["<urn:a>".into(), format!("<urn:{p}>"), "?x".into()];
+    let mut program = [
+        Rule {
+            rule_id: "reverse".into(),
+            head: vec!["?x".into(), "<urn:r>".into(), "?x".into()],
+            body: vec![atom("q")],
+            filters: vec![],
+        },
+        Rule {
+            rule_id: "copy".into(),
+            head: atom("q"),
+            body: vec![atom("p")],
+            filters: vec![],
+        },
+    ];
+    let Err(error) = OntologyEngine::build(&input, "datalog-v1", &program) else {
+        panic!("accepted a literal subject in round two");
+    };
+    assert!(
+        format!("{error:#}").contains("derived quad has invalid RDF term kinds"),
+        "{error:#}"
+    );
+    program[0].filters.push(Filter {
+        op: "isResource".into(),
+        var: "?x".into(),
+    });
+    let (engine, _) = OntologyEngine::build(&input, "datalog-v1", &program).unwrap();
+    let rows = query(
+        &engine,
+        View::Inferred,
+        "SELECT ?s ?p ?o WHERE { ?s ?p ?o }",
+    );
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["s"]["value"], "urn:a");
+    assert_eq!(rows[0]["p"]["value"], "urn:q");
+    assert_eq!(rows[0]["o"]["type"], "literal");
+    assert_eq!(rows[0]["o"]["value"], "text");
+}

@@ -77,7 +77,7 @@ set_option maxHeartbeats 1800000 in
 /-- No fuel or cutoff is added to Rust. The recursive proof uses strictly
 more known facts on every continuing iteration. A rejected rule exits Rust
 with an error status; only successful executions claim the least closure. -/
-theorem close_loop_correct (facts : FactsContract api members pending)
+theorem close_loop_checked (facts : FactsContract api members pending)
     (single : StoreContract m one) (pair : StoreContract n two)
     (program : Slice Program) (kinds : Slice U8) (valid : ∀ r ∈ program.val, ValidRule r)
     (domain seed previous : List Quad) (capacity : domain.length ≤ Usize.max)
@@ -86,7 +86,9 @@ theorem close_loop_correct (facts : FactsContract api members pending)
     (delta : Option (relation.IndexedRelation S P)) (rounds evaluations : Usize)
     (inv : Invariant members one two domain seed previous program.val kinds known all inferred delta) :
     saturation.close_loop api m n program kinds known all inferred delta rounds evaluations ⦃ r =>
-      Completion program.val kinds seed domain r.1 r.2.1.val ⦄ := by
+      Completion program.val kinds seed domain r.1 r.2.1.val ∧
+      (RuleRound.Clean program.val kinds previous → r.1 = .Done →
+        RuleRound.Clean program.val kinds (seed ++ r.2.1.val) ∧ (seed ++ r.2.1.val).Nodup) ⦄ := by
   rw [saturation.close_loop.eq_def]
   simp only [lift, Aeneas.Std.bind_ok]
   apply Aeneas.Std.WP.spec_bind facts.empty
@@ -104,31 +106,38 @@ theorem close_loop_correct (facts : FactsContract api members pending)
       Result.ok (stats, out, status)) ⦃ r =>
       (r.2.2 = .Done → ∀ q, members r.2.1 q ↔
         ReadyDelta program.val kinds all.rows.val (live all delta).rows.val q) ∧
-      (r.2.2 ≠ .Done → RejectedDelta program.val kinds all.rows.val (live all delta).rows.val r.2.2) ⦄ := by
-    have round := RuleRound.round_correct single pair facts.output program all (live all delta)
+      (r.2.2 ≠ .Done → RejectedDelta program.val kinds all.rows.val (live all delta).rows.val r.2.2) ∧
+      (r.2.2 = .Done → ∀ e, e ≠ .Done →
+        ¬ RejectedDelta program.val kinds all.rows.val (live all delta).rows.val e) ⦄ := by
+    have round := RuleRound.round_checked single pair facts.output program all (live all delta)
       kinds empty inv.indexed inv.delta_indexed inc valid evaluations
     cases delta with
     | none =>
       apply Aeneas.Std.WP.spec_bind round
-      rintro ⟨status, out, stats⟩ ⟨eff, fault⟩
+      rintro ⟨status, out, stats⟩ ⟨eff, fault, clean⟩
       change (Result.ok (stats, out, status)) ⦃ _ ⦄
       rw [Aeneas.Std.WP.spec_ok]
-      refine ⟨?_, fault⟩
+      refine ⟨?_, fault, clean⟩
       intro ok q
       simpa [noMembers q] using eff ok q
     | some front =>
       apply Aeneas.Std.WP.spec_bind round
-      rintro ⟨status, out, stats⟩ ⟨eff, fault⟩
+      rintro ⟨status, out, stats⟩ ⟨eff, fault, clean⟩
       change (Result.ok (stats, out, status)) ⦃ _ ⦄
       rw [Aeneas.Std.WP.spec_ok]
-      refine ⟨?_, fault⟩
+      refine ⟨?_, fault, clean⟩
       intro ok q
       simpa [noMembers q] using eff ok q
   apply Aeneas.Std.WP.spec_bind calls
-  rintro ⟨evaluated, emitted, status⟩ ⟨contents, fault⟩
+  rintro ⟨evaluated, emitted, status⟩ ⟨contents, fault, clean⟩
   let rounds1 := core.num.Usize.saturating_add rounds 1#usize
   cases status with
   | Done =>
+    have safe (old : RuleRound.Clean program.val kinds previous) :
+        RuleRound.Clean program.val kinds all.rows.val := by
+      intro e ne bad
+      exact (RuleRound.rejected_is_old_or_delta (fun q h no =>
+        (inv.delta_eq q).mpr ⟨h, no⟩) bad).elim (old e ne) (clean rfl e ne)
     have emits (q : Quad) := contents rfl q
     have step_eq (q : Quad) : members known q ∨ members emitted q ↔
         q ∈ all.rows.val ∨ Ready program.val kinds all.rows.val q := by
@@ -208,7 +217,10 @@ theorem close_loop_correct (facts : FactsContract api members pending)
       have same : full.rows.val = all.rows.val := by simpa [new] using extension
       change (Result.ok (join.Status.Done, log, rounds1, evaluated)) ⦃ _ ⦄
       rw [Aeneas.Std.WP.spec_ok]
-      refine ⟨?_, fun no => (no rfl).elim⟩
+      refine ⟨⟨?_, fun no => (no rfl).elim⟩, fun old _ => ?_⟩
+      case refine_2 =>
+        rw [← logs, same]
+        exact ⟨safe old, inv.unique⟩
       intro _
       rw [← logs]
       refine ⟨?_, ?_, ?_⟩
@@ -221,11 +233,12 @@ theorem close_loop_correct (facts : FactsContract api members pending)
         exact inv.sound set closed seeds q (same ▸ h)
     | some front =>
       change (saturation.close_loop api m n program kinds now full log (some front) rounds1 evaluated) ⦃ _ ⦄
-      exact close_loop_correct facts single pair program kinds valid domain seed all.rows.val capacity heads
-        now full log (some front) rounds1 evaluated (nextInv front rfl)
+      apply Aeneas.Std.WP.spec_mono (close_loop_checked facts single pair program kinds valid domain seed all.rows.val capacity heads
+        now full log (some front) rounds1 evaluated (nextInv front rfl))
+      exact fun _ h => ⟨h.1, fun old => h.2 (safe old)⟩
   | UnboundFilter | UnboundHead | DefaultInTerm | InvalidKind =>
-    exact (Aeneas.Std.WP.spec_ok _).mpr ⟨(fun eq => by cases eq), fun no =>
-      ⟨all.rows.val, inv.bounded, inv.sound, RuleRound.delta_failure_is_reachable (fault no)⟩⟩
+    exact (Aeneas.Std.WP.spec_ok _).mpr ⟨⟨(fun eq => by cases eq), fun no =>
+      ⟨all.rows.val, inv.bounded, inv.sound, RuleRound.delta_failure_is_reachable (fault no)⟩⟩, fun _ eq => by cases eq⟩
 termination_by domain.length - all.rows.val.length
 decreasing_by
   have strict := increases front rfl
@@ -233,6 +246,20 @@ decreasing_by
     (List.subperm_of_subset (nextInv front rfl).unique (nextInv front rfl).bounded).length_le
   change domain.length - full.rows.val.length < domain.length - all.rows.val.length
   omega
+
+theorem close_loop_correct (facts : FactsContract api members pending)
+    (single : StoreContract m one) (pair : StoreContract n two)
+    (program : Slice Program) (kinds : Slice U8) (valid : ∀ r ∈ program.val, ValidRule r)
+    (domain seed previous : List Quad) (capacity : domain.length ≤ Usize.max)
+    (heads : ∀ q, Ready program.val kinds domain q → q ∈ domain)
+    (known : F) (all : relation.IndexedRelation S P) (inferred : Rows)
+    (delta : Option (relation.IndexedRelation S P)) (rounds evaluations : Usize)
+    (inv : Invariant members one two domain seed previous program.val kinds known all inferred delta) :
+    saturation.close_loop api m n program kinds known all inferred delta rounds evaluations ⦃ r =>
+      Completion program.val kinds seed domain r.1 r.2.1.val ⦄ := by
+  apply Aeneas.Std.WP.spec_mono (close_loop_checked facts single pair program kinds valid domain seed
+    previous capacity heads known all inferred delta rounds evaluations inv)
+  exact fun _ h => h.1
 
 private theorem close_correct (facts : FactsContract api members pending)
     (single : StoreContract m one) (pair : StoreContract n two)
@@ -243,7 +270,9 @@ private theorem close_correct (facts : FactsContract api members pending)
     (indexed : WellIndexed one two all) (nd : all.rows.val.Nodup)
     (agrees : ∀ q, members known q ↔ q ∈ all.rows.val) (bounded : all.rows.val ⊆ domain) :
     saturation.close api m n program kinds known all ⦃ r =>
-      Completion program.val kinds all.rows.val domain r.status r.inferred.val ⦄ := by
+      Completion program.val kinds all.rows.val domain r.status r.inferred.val ∧
+      (r.status = .Done → RuleRound.Clean program.val kinds (all.rows.val ++ r.inferred.val) ∧
+        (all.rows.val ++ r.inferred.val).Nodup) ⦄ := by
   unfold saturation.close
   apply Aeneas.Std.WP.spec_bind (core.slice.Slice.is_empty_spec program)
   intro empty isEmpty
@@ -251,9 +280,10 @@ private theorem close_correct (facts : FactsContract api members pending)
   | true =>
     have noRules : program.val = [] := List.length_eq_zero_iff.mp (by simpa [Slice.length] using isEmpty)
     simp only [ite_true, Aeneas.Std.WP.spec_ok]
-    refine ⟨?_, fun no => (no rfl).elim⟩
-    intro _
     have emptyLog : (alloc.vec.Vec.new Quad).val = [] := rfl
+    refine ⟨⟨?_, fun no => (no rfl).elim⟩, fun _ => ?_⟩
+    case refine_2 => simp [RuleRound.Clean, RuleRound.Rejected, noRules, emptyLog, nd]
+    intro _
     simp only [emptyLog, List.append_nil, noRules]
     refine ⟨fun _ h => h, ?_, fun _ _ seeds _ h => seeds _ h⟩
     rintro body _ q ⟨rule, noRule, _⟩
@@ -267,12 +297,12 @@ private theorem close_correct (facts : FactsContract api members pending)
         fun q h => (RuleRound.empty_seed_cannot_fire valid q h).elim,
         fun _ _ seeds q belongs => seeds q belongs⟩
     apply Aeneas.Std.WP.spec_bind
-      (close_loop_correct facts single pair program kinds valid domain all.rows.val [] capacity heads
+      (close_loop_checked facts single pair program kinds valid domain all.rows.val [] capacity heads
         known all (alloc.vec.Vec.new Quad) none 0#usize 0#usize initial)
     rintro ⟨status, inferred, rounds, evaluations⟩ result
     change (Result.ok (⟨status, inferred, rounds, evaluations⟩ : saturation.Completed)) ⦃ _ ⦄
     rw [Aeneas.Std.WP.spec_ok]
-    exact result
+    exact ⟨result.1, result.2 (RuleRound.empty_clean valid)⟩
 
 private theorem least_ext {p : List Program} {kinds : Slice U8} {seed seed' result result' : List Quad}
     (sameSeed : ∀ q, q ∈ seed ↔ q ∈ seed') (sameResult : ∀ q, q ∈ result ↔ q ∈ result')
@@ -286,6 +316,42 @@ private theorem least_ext {p : List Program} {kinds : Slice U8} {seed seed' resu
 /-- End-to-end for the rule engine over the encoded input quads. Compilation
 must supply valid rules; external collection laws and a finite closed
 universe that fits the machine are the remaining premises. -/
+theorem run_checked (facts : FactsContract api members pending)
+    (single : StoreContract m one) (pair : StoreContract n two)
+    (program : Slice Program) (kinds : Slice U8) (valid : ∀ r ∈ program.val, ValidRule r)
+    (initial : Slice Quad) (domain : List Quad) (capacity : domain.length ≤ Usize.max)
+    (seedInside : initial.val ⊆ domain)
+    (heads : ∀ q, Ready program.val kinds domain q → q ∈ domain) :
+    saturation.run api m n program kinds initial ⦃ r =>
+      Completion program.val kinds initial.val domain r.1.status r.1.inferred.val ∧
+      (r.1.status = .Done → RuleRound.Clean program.val kinds (initial.val ++ r.1.inferred.val) ∧
+        r.1.inferred.val.Nodup ∧ ∀ row ∈ r.1.inferred.val, row ∉ initial.val) ⦄ := by
+  unfold saturation.run
+  apply Aeneas.Std.WP.spec_bind (RuleFrontier.seed_correct facts single pair initial)
+  rintro ⟨known, all⟩ seeded
+  have bounded : all.rows.val ⊆ domain := fun q belongs => seedInside ((seeded.exact_set q).mp belongs)
+  simp only [relation.IndexedRelation.len, Aeneas.Std.bind_ok]
+  apply Aeneas.Std.WP.spec_bind (close_correct facts single pair program kinds valid domain capacity heads
+    known all seeded.indexed seeded.distinct seeded.agrees bounded)
+  rintro result ⟨proved, safety⟩
+  rw [Aeneas.Std.WP.spec_ok]
+  refine ⟨⟨?_, ?_⟩, ?_⟩
+  · intro ok
+    exact least_ext seeded.exact_set (by intro q; simp only [List.mem_append, seeded.exact_set]) (proved.least ok)
+  · intro no
+    obtain ⟨seen, fits, reached, e⟩ := proved.error no
+    exact ⟨seen, fits, fun set closed seeds q has =>
+      reached set closed (fun x hx => seeds x ((seeded.exact_set x).mp hx)) q has, e⟩
+
+  · intro success
+    obtain ⟨clean, unique⟩ := safety success
+    obtain ⟨_, distinct, disjoint⟩ := List.nodup_append.mp unique
+    refine ⟨RuleRound.clean_mono ?_ clean, distinct, ?_⟩
+    · intro row mem
+      simpa only [List.mem_append, seeded.exact_set] using mem
+    · intro row mem old
+      exact disjoint row ((seeded.exact_set row).mpr old) row mem rfl
+
 theorem run_correct (facts : FactsContract api members pending)
     (single : StoreContract m one) (pair : StoreContract n two)
     (program : Slice Program) (kinds : Slice U8) (valid : ∀ r ∈ program.val, ValidRule r)
@@ -294,22 +360,9 @@ theorem run_correct (facts : FactsContract api members pending)
     (heads : ∀ q, Ready program.val kinds domain q → q ∈ domain) :
     saturation.run api m n program kinds initial ⦃ r =>
       Completion program.val kinds initial.val domain r.1.status r.1.inferred.val ⦄ := by
-  unfold saturation.run
-  apply Aeneas.Std.WP.spec_bind (RuleFrontier.seed_correct facts single pair initial)
-  rintro ⟨known, all⟩ seeded
-  have bounded : all.rows.val ⊆ domain := fun q belongs => seedInside ((seeded.exact_set q).mp belongs)
-  simp only [relation.IndexedRelation.len, Aeneas.Std.bind_ok]
-  apply Aeneas.Std.WP.spec_bind (close_correct facts single pair program kinds valid domain capacity heads
-    known all seeded.indexed seeded.distinct seeded.agrees bounded)
-  intro result proved
-  rw [Aeneas.Std.WP.spec_ok]
-  constructor
-  · intro ok
-    exact least_ext seeded.exact_set (by intro q; simp only [List.mem_append, seeded.exact_set]) (proved.least ok)
-  · intro no
-    obtain ⟨seen, fits, reached, e⟩ := proved.error no
-    exact ⟨seen, fits, fun set closed seeds q has =>
-      reached set closed (fun x hx => seeds x ((seeded.exact_set x).mp hx)) q has, e⟩
+  apply Aeneas.Std.WP.spec_mono
+    (run_checked facts single pair program kinds valid initial domain capacity seedInside heads)
+  exact fun _ h => h.1
 
 /-- When the domain excludes erroneous groundings, the Rust computation
 returns success with the least closure, not merely a conditional result. -/

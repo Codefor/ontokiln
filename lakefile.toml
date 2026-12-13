@@ -82,6 +82,7 @@ roots = [
   "crates.reasoner.src.v4.Algebra",
   "crates.compiler.src.v4_materialize.Profiles",
   "crates.compiler.src.v4_materialize.Datalog",
+  "crates.compiler.src.v4_materialize.RdfSubstitution",
   "tests.RdfVectors",
   "src.engine.RdfAnswers",
   "crates.compiler.src.v4_materialize.RdfLeast",

@@ -73,6 +73,7 @@ import src.query.Derived
 import crates.reasoner.src.v4.Algebra
 import crates.compiler.src.v4_materialize.Profiles
 import crates.compiler.src.v4_materialize.Datalog
+import crates.compiler.src.v4_materialize.RdfSubstitution
 import tests.RdfVectors
 import src.engine.RdfAnswers
 import crates.compiler.src.v4_materialize.RdfLeast
@@ -129,6 +130,7 @@ run_cmd do
       (`crates.compiler.src.v4_materialize.RdfRules, [`crates.pack.src.v4.Rdf]),
       (`src.engine.RdfAnswers, [`crates.pack.src.v4.Rdf]),
       (`crates.compiler.src.v4_materialize.Datalog, [`crates.compiler.src.v4_materialize.RdfRules]),
+      (`crates.compiler.src.v4_materialize.RdfSubstitution, [`crates.compiler.src.v4_materialize.Datalog]),
       (`crates.compiler.src.v4_materialize.Profiles, [`crates.compiler.src.v4_materialize.Datalog]),
       (`crates.reasoner.src.v4.Algebra, [`crates.pack.src.v4.Rdf]),
       (`src.query.Derived, [`crates.reasoner.src.v4.Algebra]),
@@ -164,6 +166,7 @@ run_cmd do
       ``RDF.Answers.min_count, ``RDF.Answers.preservation,
       ``RDF.Datalog.assignments_exact, ``RDF.Datalog.instances_exact,
       ``RDF.Datalog.models_exact, ``RDF.Datalog.closure_exact,
+      ``RDF.Datalog.consequence_inside, ``RDF.Datalog.consequence_model,
       ``RDF.Datalog.rejection_exact, ``RDF.Datalog.build_exact,
       ``RDF.Profiles.disabled,
       ``RDF.Algebra.compatible_iff, ``RDF.Algebra.join_exact,
@@ -185,6 +188,7 @@ run_cmd do
       ``RDF.Wire.number_le, ``RDF.Wire.le_length,
       ``RDF.Wire.unframe_exact,
       ``RDF.DatalogCases.both_guards, ``RDF.DatalogCases.range_restricted,
+      ``RDF.DatalogCases.bad_after_closure,
       ``RDF.AlgebraCases.minus_disjoint, ``RDF.AlgebraCases.bag_count,
       ``RDF.AlgebraCases.unbound,
       ``RDF.ValidationCases.child_identity,
