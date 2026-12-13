@@ -31,9 +31,12 @@ let loaded = OntologyEngine::load_pack(std::path::Path::new("/data/ontology.pack
 - Pack v4 由 RDF 词典、四元组（graph, subject, predicate, object）、SPO/POS/OSP 索引、显式/推导位图、来源映射和完整性元数据构成。词项 ID 只在当前 Pack 内有意义。
 - RDF 具名图与来源文档独立管理：原始 `GRAPH` 查询保留图名；SPARQL 默认图是可见四元组的去重三元组并集。
 - `View::Asserted` 仅断言；`View::Inferred` 仅新增推导；`View::Closure` 是两者并集。
-- SHACL 校验的 Data Graph 是所有已存储四元组的 SPO 去重并集（显式 + 推导，跨具名图），不依赖查询视图。可以使用 Pack 内的 Shapes，也可以按摘要核验加载外部 Shapes。
+- RDF 1.2 三元组词项只能作为宾语。普通文档和外部 Shapes 都按文档隔离空白节点，包括嵌套三元组内部。Pack v4 字节格式不变。旧构建若曾合并不同文档的同名嵌套空白节点，需要从原 RDF 重新构建才能恢复身份。
+- SHACL 校验的 Data Graph 是所有已存储四元组的 SPO 去重并集（显式 + 推导，跨具名图），不依赖查询视图。可以使用 Pack 内的 Shapes，也可以按摘要核验加载外部 Shapes。自动发现包括声明 NodeShape 或 PropertyShape 的节点，以及含 targetNode、targetClass、targetSubjectsOf、targetObjectsOf 或 target 的节点。显式选择仍限制校验范围。
 - 可用规则 profile：`no-rules-v1`、`datalog-v1`、`rdfs-supported-v1`、`rdfs-property-chain-v1`。规则的三元组 Atom 固定作用于物理默认图，四元组 Atom 可显式指定图；SPARQL 默认图并集不会改变规则求值范围。
 - 本地 SPARQL 支持 SELECT/ASK、显式参数、初始 RDF 变量绑定、VALUES 与 SEP-0006 `LATERAL`。`sparql-lateral/v1` 能力表示参数绑定入口也支持该节点；`LATERAL { OPTIONAL { ... } }` 按左侧已绑定词项局部求值，不预先构建全局右侧哈希表。CONSTRUCT/SELECT 派生查询仅产生本次请求的 Overlay，不写回 Pack，也不加入具名图。
+- 派生 SELECT 必须公开投影 `?s ?p ?o`，隐藏的初始绑定不能补齐缺列。CONSTRUCT 复用变量绑定的空白节点，仅模板自身的空白节点按解重新创建。因此后续派生查询仍可按原节点联接。
+- 原始查询中以 `urn:ontokiln:param:` 开头的 IRI 可声明参数槽。外部 `ValuesTable` 里的 RDF 项始终按数据绑定，即使 IRI 恰好有同样的前缀也保持原值，不做二次模板替换。
 - `query_bound` 和 `query_with_derived` 的初始变量会在规划前提供给逻辑优化器，绑定值仍由原求值器按 RDF 词项处理。优化器保守地保留输入变量，不将其跨投影替换为常量；子查询仅接收其投影允许的输入。现有参数、VALUES 槽、公开列、重复行和绑定准入规则保持不变；仅在 ASK/CONSTRUCT 的 FILTER 中出现、未进入内部投影的绑定仍按既有规则拒绝。
 - SHACL 支持内核已实现的 Core、Property Path 与本地 SHACL-SPARQL/自定义目标；不承诺 SHACL JS、任意 OWL 推理或外部 I/O。
 
@@ -61,7 +64,7 @@ cargo test --test v4_scale --locked -- --ignored --nocapture
 
 ## Frozen source preparation
 
-`OntologyEngine::build` 和 `build_prepared` 将规范事实直接交给物化器，最终只构建一次完整 Pack；`compile_sources`、`PreparedSources::compile` 和 `materialize(PackV4, ...)` 仍保留原有入口。`PreparedSources::build(additional_sources, profile, rules)` 是直接构建路径的编译器入口。最终 Pack 仍执行完整词项、来源、索引和不动点校验。
+`OntologyEngine::build` 和 `build_prepared` 将规范事实直接交给物化器，最终只构建一次完整 Pack；`compile_sources`、`PreparedSources::compile` 和 `materialize(PackV4, ...)` 仍保留原有入口。`PreparedSources::build(additional_sources, profile, rules)` 是直接构建路径的编译器入口。最终 Pack 仍执行词项、来源、索引和物化完成标记校验。
 
 Turtle/TriG 未指定 `base_iri` 时，先按文档自身的绝对 IRI 或 `@base` 解析；只有需要文件 URL 作为回退时，才把实际 Base IRI 写入 Document 和身份摘要。绝对 IRI 输入不会因 checkout 路径不同而改变 Pack；历史 Pack 继续按原字节加载。
 
@@ -72,3 +75,25 @@ SHACL 的隐式类目标与显式 `targetClass` 使用相同的子类实例语�
 `ontokiln_compiler::v4::prepare_sources(&[Source])` verifies hashes and retains parsed RDF with document-local blank nodes. `PreparedSources::project(&SourceSelection, max_items)` returns a bounded, structured metadata selection without parsing again or building Pack indexes. Predicates, exact RDF object filters, membership predicates and related predicates are supplied by the caller; the core has no business vocabulary. Metadata is a per-document SPO union; named graphs remain in the retained dataset. Directional language literals retain their RDF 1.2 text direction as `direction: "ltr"` or `direction: "rtl"`; the field is omitted for other literals. Quoted RDF-star triples in selected data are explicitly rejected; this limit does not affect the existing build path.
 
 `OntologyEngine::build_prepared(prepared, additional_sources, profile, rules)` consumes this snapshot, reads only additional sources, and uses the same Pack construction and materialization as `build`. Preparation is not a queryable Engine. Source errors, duplicate document IDs and materialization failures publish no partial Engine. Dropping the preparation releases its memory. Existing `build`, queries, SHACL and Pack v4 are unchanged. The additive capability is `rdf-source-preparation/v1`. The optional `SourceSelection.subject_types` maps selected raw predicate IRIs to allowed raw class IRIs. Subject types are resolved across all original documents before selection; an empty or absent map preserves the existing selection. This adds `rdf-source-type-selection/v1` and does not alter retained RDF or Pack compilation.
+
+## 加载的信任边界
+
+Lean 只在开发和 CI 使用。对 SCM 标识的可信构建，若交付的正文就是构建写出的正文，
+[组合定理](../src/engine/LifecycleProof.lean)在[约定前提](core-coverage.md#最后三项的成立条件)下
+证明十个字段和最小闭包在往返中保持。读取器沿用 Pack v4 接口和已有校验，无需再次推理。
+SCM 版本用于追溯，事实数量相同的两个 Pack 可以有不同内容。
+
+`build` 运行规则至不动点。`from_pack` 和 `load_pack` 读取生产者给出的
+`fixpoint_reached`。Pack v4 没有保存完整的自定义规则，读取器无法只凭文件
+重算任意配方的闭包。直接加载适用于来自可信生产者且交付路径可信的制品。
+
+可复现的例子是 `Fido rdf:type Dog` 和 `Dog rdfs:subClassOf Animal`。
+在 `rdfs-supported-v1` 下，查询 `ASK { <urn:Fido> a <urn:Animal> }` 应为真。
+保留构建 metadata，只将两条断言重新编码为 Pack，文件结构及新正文摘要
+均合法，普通加载接受它，查询结果为假。这个例子说明了完成位的局限。
+
+跨环境分发时，从可信渠道取得**原始构建制品的 Manifest**，调用
+`load_pack_with_manifest`。原始摘要会拦截上述替换。针对收到的文件重新
+生成 Manifest 无法提供这一保证。Lean 的 [组合定理](../src/engine/PublicationProof.lean) 保留了摘要碰撞这一例外，不对摘要函数作单射假设。运行
+`cargo test --lib completed_producer_manifest_rejects_reencoded_pack_missing_entailment`
+可核对原始制品、替换制品与未完成标记三种情况。

@@ -3,6 +3,14 @@
 //! This entry point has no rule materialization. It is deliberately restricted
 //! to the no-rules profile until the Full rule semantics are migrated, so an
 //! incomplete reasoned snapshot is never silently published as a complete one.
+#[path = "v4/blank_scope.rs"]
+mod blank_scope;
+#[path = "v4/frozen_input.rs"]
+mod frozen_input;
+mod source_ids;
+#[path = "v4/term_remap.rs"]
+pub(crate) mod term_remap;
+
 use anyhow::{Context, Result, ensure};
 use ontokiln_pack::v4::{DEFAULT_GRAPH, Document, Metadata, PackV4, Quad, Statement};
 use oxrdf::{BlankNode, GraphName, NamedOrBlankNode, Term};
@@ -11,8 +19,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
-use std::fs::{self, File};
-use std::io::{BufReader, Read};
+use std::fs;
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -24,18 +31,6 @@ pub struct Source {
     pub expected_sha256: String,
     #[serde(default)]
     pub base_iri: Option<String>,
-}
-
-struct HashReader<R> {
-    reader: R,
-    hash: Sha256,
-}
-impl<R: Read> Read for HashReader<R> {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        let bytes = self.reader.read(buffer)?;
-        self.hash.update(&buffer[..bytes]);
-        Ok(bytes)
-    }
 }
 
 #[path = "v4_projection.rs"]
@@ -106,42 +101,24 @@ struct ParsedSource {
     quads: Vec<[u32; 4]>,
 }
 
-fn intern(terms: &mut HashMap<Term, u32>, term: Term) -> Result<u32> {
-    let next = terms.len();
-    match terms.entry(term) {
-        std::collections::hash_map::Entry::Occupied(entry) => Ok(*entry.get()),
-        std::collections::hash_map::Entry::Vacant(entry) => {
-            ensure!(next < u32::MAX as usize, "Pack v4 term ID space exhausted");
-            Ok(*entry.insert(u32::try_from(next)?))
-        }
+impl source_ids::Local<Term> for HashMap<Term, u32> {
+    fn len(&self) -> usize {
+        self.len()
     }
+    fn get(&self, text: &Term) -> Option<u32> {
+        self.get(text).copied()
+    }
+    fn get_or_insert(&mut self, text: Term, id: u32) -> u32 {
+        *self.entry(text).or_insert(id)
+    }
+}
+
+fn intern(terms: &mut HashMap<Term, u32>, term: Term) -> Result<u32> {
+    source_ids::intern(terms, term).context("Pack v4 term ID space exhausted")
 }
 
 fn parse_source(source: &Source, document: usize) -> Result<ParsedSource> {
-    let parsed = parse_source_with_base(source, document, source.base_iri.as_deref());
-    if source.base_iri.is_none()
-        && matches!(source.format.as_str(), "turtle" | "trig")
-        && parsed.as_ref().err().is_some_and(|error| {
-            matches!(
-                error.downcast_ref::<oxrdfio::RdfParseError>(),
-                Some(oxrdfio::RdfParseError::Syntax(_))
-            )
-        })
-    {
-        let base = url::Url::from_file_path(source.path.canonicalize()?)
-            .map_err(|_| anyhow::anyhow!("invalid RDF source file URL"))?;
-        return parse_source_with_base(source, document, Some(base.as_str()));
-    }
-    parsed
-}
-
-fn parse_source_with_base(
-    source: &Source,
-    document: usize,
-    base: Option<&str>,
-) -> Result<ParsedSource> {
-    let mut terms = HashMap::new();
-    let mut quads = Vec::new();
+    use frozen_input::{Answer, Syntax};
     ensure!(
         source.expected_sha256.len() == 64
             && source
@@ -156,46 +133,142 @@ fn parse_source_with_base(
         metadata.file_type().is_file(),
         "source must be a regular non-symlink file"
     );
-    let format = match source.format.as_str() {
-        "turtle" => RdfFormat::Turtle,
-        "ntriples" => RdfFormat::NTriples,
-        "trig" => RdfFormat::TriG,
-        "nquads" => RdfFormat::NQuads,
+    let syntax = match source.format.as_str() {
+        "turtle" => Syntax::Turtle,
+        "ntriples" => Syntax::NTriples,
+        "trig" => Syntax::TriG,
+        "nquads" => Syntax::NQuads,
         _ => anyhow::bail!("unsupported RDF source format"),
     };
-    let file = File::open(&source.path)?;
-    let mut hash = HashReader {
-        reader: file,
-        hash: Sha256::new(),
-    };
+    // Both parser attempts use the same observed bytes. In particular a
+    // fallback must not reopen the path and use a different snapshot.
+    let bytes = fs::read(&source.path)
+        .with_context(|| format!("read RDF document {}", source.document_id))?;
+    let context = SourceContext { source, document };
+    match frozen_input::verify::<_, _, _, _, _, OxRdfInput>(
+        &context,
+        &bytes,
+        syntax,
+        source.base_iri.clone(),
+        &source.expected_sha256,
+    ) {
+        Answer::Accepted(parsed) => Ok(parsed),
+        Answer::DigestMismatch => {
+            anyhow::bail!("RDF source SHA-256 mismatch: {}", source.document_id)
+        }
+        Answer::Failed(error) => Err(error),
+    }
+}
+
+struct SourceContext<'a> {
+    source: &'a Source,
+    document: usize,
+}
+
+struct OxRdfInput;
+
+impl frozen_input::Decoder<SourceContext<'_>, String, String, ParsedSource, anyhow::Error>
+    for OxRdfInput
+{
+    fn digest(bytes: &[u8]) -> String {
+        format!("{:x}", Sha256::digest(bytes))
+    }
+
+    fn same_digest(actual: &String, expected: &String) -> bool {
+        actual == expected
+    }
+
+    fn decode(
+        context: &SourceContext<'_>,
+        bytes: &[u8],
+        syntax: frozen_input::Syntax,
+        base: Option<String>,
+    ) -> frozen_input::Attempt<ParsedSource, anyhow::Error> {
+        use frozen_input::{Attempt, Syntax};
+        let format = match syntax {
+            Syntax::Turtle => RdfFormat::Turtle,
+            Syntax::TriG => RdfFormat::TriG,
+            Syntax::NTriples => RdfFormat::NTriples,
+            Syntax::NQuads => RdfFormat::NQuads,
+        };
+        match parse_snapshot(context.source, context.document, bytes, format, base) {
+            Ok(parsed) => Attempt::Accepted(parsed),
+            Err(error)
+                if matches!(
+                    error.downcast_ref::<oxrdfio::RdfParseError>(),
+                    Some(oxrdfio::RdfParseError::Syntax(_))
+                ) =>
+            {
+                Attempt::SyntaxError(error)
+            }
+            Err(error) => Attempt::OtherError(error),
+        }
+    }
+
+    fn file_base(context: &SourceContext<'_>) -> Result<String> {
+        let base = url::Url::from_file_path(context.source.path.canonicalize()?)
+            .map_err(|_| anyhow::anyhow!("invalid RDF source file URL"))?;
+        Ok(base.into())
+    }
+}
+
+/// Apply the document's existing blank-node mapping throughout an RDF
+/// object. Shared by source compilation and external SHACL parsing.
+#[doc(hidden)]
+pub fn scope_object(mut object: Term, mut scope: impl FnMut(BlankNode) -> BlankNode) -> Term {
+    // A triple term may contain a blank subject and another triple
+    // in object position. Share the outer document's map at every level.
+    let mut cursor = &mut object;
+    while let Term::Triple(triple) = cursor {
+        if let NamedOrBlankNode::BlankNode(blank) = &mut triple.subject {
+            *blank = scope(blank.clone());
+        }
+        cursor = &mut triple.object;
+    }
+    if let Term::BlankNode(blank) = cursor {
+        *blank = scope(blank.clone());
+    }
+    object
+}
+
+fn parse_snapshot(
+    source: &Source,
+    document: usize,
+    bytes: &[u8],
+    format: RdfFormat,
+    base: Option<String>,
+) -> Result<ParsedSource> {
+    let mut terms = HashMap::new();
+    let mut quads = Vec::new();
     let mut parser = RdfParser::from_format(format);
-    if let Some(base) = base {
+    if let Some(base) = &base {
         parser = parser.with_base_iri(base)?;
     }
     let mut blanks = HashMap::<BlankNode, BlankNode>::new();
     let mut scope = |blank: BlankNode| {
         let next = blanks.len();
-        let scoped = blanks
-            .entry(blank)
-            .or_insert_with(|| BlankNode::new_unchecked(format!("f{document}n{next}")));
-        Term::BlankNode(scoped.clone())
+        let scoped = blanks.entry(blank).or_insert_with(|| {
+            let bytes = blank_scope::label(document, next);
+            let label = String::from_utf8(bytes).expect("generated blank-node label is ASCII");
+            BlankNode::new_unchecked(label)
+        });
+        scoped.clone()
     };
-    for quad in parser.for_reader(BufReader::new(&mut hash)) {
-        let quad = quad.with_context(|| format!("parse RDF document {}", source.document_id))?;
+    for quad in parser.for_slice(bytes) {
+        let quad = quad
+            .map_err(oxrdfio::RdfParseError::Syntax)
+            .with_context(|| format!("parse RDF document {}", source.document_id))?;
         let graph = match quad.graph_name {
             GraphName::DefaultGraph => None,
             GraphName::NamedNode(name) => Some(Term::NamedNode(name)),
-            GraphName::BlankNode(blank) => Some(scope(blank)),
+            GraphName::BlankNode(blank) => Some(Term::BlankNode(scope(blank))),
         };
         let subject = match quad.subject {
             NamedOrBlankNode::NamedNode(name) => Term::NamedNode(name),
-            NamedOrBlankNode::BlankNode(blank) => scope(blank),
+            NamedOrBlankNode::BlankNode(blank) => Term::BlankNode(scope(blank)),
         };
         let predicate = Term::NamedNode(quad.predicate);
-        let object = match quad.object {
-            Term::BlankNode(blank) => scope(blank),
-            other => other,
-        };
+        let object = scope_object(quad.object, &mut scope);
         quads.push([
             graph
                 .map(|value| intern(&mut terms, value))
@@ -206,18 +279,12 @@ fn parse_source_with_base(
             intern(&mut terms, object)?,
         ]);
     }
-    let actual = format!("{:x}", hash.hash.finalize());
-    ensure!(
-        actual == source.expected_sha256,
-        "RDF source SHA-256 mismatch: {}",
-        source.document_id
-    );
     Ok(ParsedSource {
         document: Document {
             document_id: source.document_id.clone(),
-            sha256: actual,
+            sha256: source.expected_sha256.clone(),
             format: source.format.clone(),
-            base_iri: base.map(str::to_owned),
+            base_iri: base,
         },
         terms,
         quads,
@@ -252,12 +319,17 @@ fn parse_sources<'a>(
     let parsed = if source_count == 0 {
         Vec::new()
     } else if source_count == 1 {
-        vec![parse_source(&sources[0], offset)]
+        vec![parse_source(
+            &sources[0],
+            blank_scope::source_number(offset, 0),
+        )]
     } else {
         sources[..source_count]
             .par_iter()
             .enumerate()
-            .map(|(document, source)| parse_source(source, offset + document))
+            .map(|(document, source)| {
+                parse_source(source, blank_scope::source_number(offset, document))
+            })
             .collect::<Vec<_>>()
     };
     // Preserve Source-order errors even when documents finish out of order.
@@ -305,8 +377,41 @@ pub fn compile_sources(sources: &[Source]) -> Result<PackV4> {
     prepare_sources(sources)?.compile(&[])
 }
 
+struct Dictionary {
+    vocabulary: Vec<String>,
+    kind: Vec<u8>,
+    mappings: Vec<Vec<u32>>,
+}
+
+impl source_ids::Table<String> for Dictionary {
+    fn last_is(&self, text: &String) -> bool {
+        self.vocabulary.last() == Some(text)
+    }
+    fn append(&mut self, text: String, tag: u8) {
+        self.vocabulary.push(text);
+        self.kind.push(tag);
+    }
+    fn write(&mut self, document: usize, local: u32, id: u32) {
+        self.mappings[document][local as usize] = id;
+    }
+}
+
+struct Facts {
+    quads: Vec<Quad>,
+    source_ids: Vec<u32>,
+}
+
+impl source_ids::Columns<Quad> for Facts {
+    fn repeat(&mut self, document: u32, count: usize) {
+        self.source_ids.extend(std::iter::repeat_n(document, count));
+    }
+    fn extend(&mut self, rows: Vec<Quad>) {
+        self.quads.extend(rows);
+    }
+}
+
 fn compile_parsed(mut parsed_sources: Vec<ParsedSource>) -> Result<CompiledSources> {
-    let mut mappings = parsed_sources
+    let mappings = parsed_sources
         .iter()
         .map(|parsed| vec![DEFAULT_GRAPH; parsed.terms.len()])
         .collect::<Vec<_>>();
@@ -316,27 +421,28 @@ fn compile_parsed(mut parsed_sources: Vec<ParsedSource>) -> Result<CompiledSourc
         .flat_map(|(document, parsed)| {
             std::mem::take(&mut parsed.terms)
                 .into_iter()
-                .map(move |(term, local)| (term.to_string(), document, local, term_kind(&term)))
+                .map(move |(term, local)| source_ids::Word {
+                    text: term.to_string(),
+                    document,
+                    local,
+                    tag: term_kind(&term),
+                })
         })
         .collect::<Vec<_>>();
-    words.par_sort_unstable_by(|left, right| left.0.cmp(&right.0));
-    let mut vocabulary = Vec::new();
-    let mut kind = Vec::new();
-    for (term, document, local, tag) in words {
-        if vocabulary.last() != Some(&term) {
-            ensure!(
-                vocabulary.len() < u32::MAX as usize,
-                "Pack v4 term ID space exhausted"
-            );
-            vocabulary.push(term);
-            kind.push(tag);
-        }
-        mappings[document][local as usize] = u32::try_from(vocabulary.len() - 1)?;
-    }
-    ensure!(
-        vocabulary.len() < u32::MAX as usize,
-        "Pack v4 term ID space exhausted"
-    );
+    words.par_sort_unstable_by(|left, right| left.text.cmp(&right.text));
+    let Dictionary {
+        vocabulary,
+        kind,
+        mappings,
+    } = source_ids::allocate(
+        words.into_iter(),
+        Dictionary {
+            vocabulary: Vec::new(),
+            kind: Vec::new(),
+            mappings,
+        },
+    )
+    .context("Pack v4 term ID space exhausted")?;
     let mut meta = Metadata::new("no-rules-v1", true);
     meta.documents = parsed_sources
         .iter()
@@ -346,13 +452,7 @@ fn compile_parsed(mut parsed_sources: Vec<ParsedSource>) -> Result<CompiledSourc
         let document_id = u32::try_from(document)?;
         let mapping = &mappings[document];
         for quad in &mut parsed.quads {
-            *quad = quad.map(|term| {
-                if term == DEFAULT_GRAPH {
-                    term
-                } else {
-                    mapping[term as usize]
-                }
-            });
+            *quad = term_remap::remap_quad(*quad, mapping, DEFAULT_GRAPH);
         }
         Ok((parsed.quads, document_id))
     };
@@ -375,12 +475,13 @@ fn compile_parsed(mut parsed_sources: Vec<ParsedSource>) -> Result<CompiledSourc
         .try_fold(0usize, |total, (quads, _)| total.checked_add(quads.len()))
         .context("Pack v4 row count overflow")?;
     ensure!(count < u32::MAX as usize, "Pack v4 row ID space exhausted");
-    let mut quads = Vec::with_capacity(count);
-    let mut source_ids = Vec::with_capacity(count);
-    for (rows, document) in remapped {
-        source_ids.extend(std::iter::repeat_n(document, rows.len()));
-        quads.extend(rows);
-    }
+    let Facts { quads, source_ids } = source_ids::flatten(
+        remapped.into_iter(),
+        Facts {
+            quads: Vec::with_capacity(count),
+            source_ids: Vec::with_capacity(count),
+        },
+    );
     // These identities describe this specific Pack v4 source/recipe contract.
     // They do not pretend to be the existing Full manifest's digest formula.
     let serialized = serde_json::to_vec(&meta.documents)?;
@@ -403,7 +504,7 @@ fn compile_parsed(mut parsed_sources: Vec<ParsedSource>) -> Result<CompiledSourc
 mod tests {
     use super::*;
     use ontokiln_pack::v4::View;
-    use std::io::Write;
+    use std::{fs::File, io::Write};
 
     fn file(dir: &std::path::Path, name: &str, body: &str, format: &str) -> Source {
         let path = dir.join(name);
@@ -416,6 +517,41 @@ mod tests {
             expected_sha256: format!("{:x}", Sha256::digest(body.as_bytes())),
             base_iri: None,
         }
+    }
+
+    #[test]
+    fn compiled_ids_follow_spelling_and_sources_follow_input_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let pack = compile_sources(&[
+            file(
+                dir.path(),
+                "z.ttl",
+                r#"<urn:s> <urn:p> "a" . <urn:s> <urn:p> "a" ."#,
+                "turtle",
+            ),
+            file(dir.path(), "empty.ttl", "", "turtle"),
+            file(
+                dir.path(),
+                "a.trig",
+                r#"<urn:g> { <urn:s> <urn:p> "a" . }
+                                          <urn:s> <urn:p> "\u0061" ."#,
+                "trig",
+            ),
+        ])
+        .unwrap();
+        assert_eq!(pack.terms(), [r#""a""#, "<urn:g>", "<urn:p>", "<urn:s>"]);
+        assert_eq!(pack.quad_count(), 2);
+        assert_eq!(pack.quad(0), Some([1, 3, 2, 0]));
+        assert_eq!(pack.sources(0), Some(&[2][..]));
+        assert_eq!(pack.quad(1), Some([DEFAULT_GRAPH, 3, 2, 0]));
+        assert_eq!(pack.sources(1), Some(&[0, 2][..]));
+        let docs: Vec<_> = pack
+            .metadata()
+            .documents
+            .iter()
+            .map(|d| d.document_id.as_str())
+            .collect();
+        assert_eq!(docs, ["z.ttl", "empty.ttl", "a.trig"]);
     }
 
     #[test]
@@ -468,6 +604,31 @@ mod tests {
         );
         source.expected_sha256 = "0".repeat(64);
         assert!(compile_sources(&[source]).is_err());
+    }
+
+    #[test]
+    fn frozen_source_digest_precedes_syntax_and_fallback_only_changes_base() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut source = file(dir.path(), "relative.ttl", "<s> <p> <o> .\n", "turtle");
+        let from_path = parse_source(&source, 0).unwrap();
+        let file_url = url::Url::from_file_path(source.path.canonicalize().unwrap()).unwrap();
+        assert_eq!(
+            from_path.document.base_iri.as_deref(),
+            Some(file_url.as_str())
+        );
+        assert_eq!(from_path.document.sha256, source.expected_sha256);
+        assert_eq!(from_path.quads.len(), 1);
+        source.base_iri = Some("https://example.com/rdf/".into());
+        let explicit = parse_source(&source, 0).unwrap();
+        assert_eq!(explicit.document.base_iri, source.base_iri);
+        assert!(
+            explicit
+                .terms
+                .contains_key(&"<https://example.com/rdf/s>".parse::<Term>().unwrap())
+        );
+        fs::write(&source.path, b"malformed").unwrap();
+        let error = parse_source(&source, 0).err().unwrap();
+        assert!(error.to_string().contains("RDF source SHA-256 mismatch"));
     }
 
     #[test]

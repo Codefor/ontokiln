@@ -1,5 +1,6 @@
 /target/
 /data/
+/.lake/
 *.pack
 __pycache__/
 *.pyc

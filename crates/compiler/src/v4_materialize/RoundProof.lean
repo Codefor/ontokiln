@@ -1,0 +1,259 @@
+import crates.compiler.src.v4_materialize.PivotProof
+
+open Aeneas Aeneas.Std ontokiln_compiler.v4_materialize
+open scoped Aeneas
+open RuleJoin (Emitted Reaches ProgramValid OutputContract)
+open RuleBinding.Source (Quad Slots)
+open RuleRelation (Pair StoreContract WellIndexed)
+
+namespace RuleRound
+
+def initialSlots (r : Program) : Slots :=
+  Slice.from (List.replicate r.variables.val none) (by simp only [List.length_replicate]; scalar_tac)
+
+def ValidRule (r : Program) : Prop :=
+  r.body.val ≠ [] ∧ ProgramValid r.head r.body.val r.filters.val (initialSlots r)
+
+/-- Mathematical round, in terms of possible groundings of any rule, with
+at least one premise in delta. Does not refer to rule or pivot iteration. -/
+def ReadyDelta (program : List Program) (kinds : Slice U8) (all delta : List Quad) (q : Quad) : Prop :=
+  ∃ r ∈ program, Emitted r.head r.filters.val kinds
+    (RulePivots.DeltaTouched all delta r.body.val (initialSlots r)) q
+
+def Ready (program : List Program) (kinds : Slice U8) (known : List Quad) (q : Quad) : Prop :=
+  ∃ r ∈ program, Emitted r.head r.filters.val kinds
+    (Reaches (fun _ => known) r.body.val 0 (initialSlots r)) q
+
+def RejectedDelta (program : List Program) (kinds : Slice U8) (all delta : List Quad)
+    (status : join.Status) : Prop :=
+  ∃ r ∈ program, RuleJoin.Failed r.head r.filters.val kinds
+    (RulePivots.DeltaTouched all delta r.body.val (initialSlots r)) status
+
+def Rejected (program : List Program) (kinds : Slice U8) (all : List Quad)
+    (status : join.Status) : Prop :=
+  ∃ r ∈ program, RuleJoin.Failed r.head r.filters.val kinds
+    (Reaches (fun _ => all) r.body.val 0 (initialSlots r)) status
+
+private theorem changeUniverse {xs ys : List Quad} (inc : xs ⊆ ys)
+    (atoms : List RuleBinding.Source.Atom) (env final : Slots) (i j : Nat)
+    (reaches : Reaches (fun _ => xs) atoms i env final) :
+    Reaches (fun _ => ys) atoms j env final := by
+  induction atoms generalizing env i j with
+  | nil => exact reaches
+  | cons a rest ih =>
+    obtain ⟨q, present, mid, binds, tail⟩ := reaches
+    exact ⟨q, inc present, mid, binds, ih _ _ _ tail⟩
+
+private theorem touched_reaches {all delta : List Quad}
+    (atoms : List RuleBinding.Source.Atom) (env final : Slots) (i : Nat)
+    (touches : RulePivots.DeltaTouched all delta atoms env final) :
+    Reaches (fun _ => all) atoms i env final := by
+  induction atoms generalizing env i with
+  | nil => exact touches.elim
+  | cons a rest ih =>
+    rcases touches with ⟨q, mem, _, mid, binds, tail⟩ | ⟨q, mem, mid, binds, tail⟩
+    · exact ⟨q, mem, mid, binds, changeUniverse (fun _ => id) _ _ _ _ _ tail⟩
+    · exact ⟨q, mem, mid, binds, ih _ _ tail⟩
+
+private theorem classify {previous all delta : List Quad}
+    (new : ∀ q, q ∈ all → q ∉ previous → q ∈ delta)
+    (atoms : List RuleBinding.Source.Atom) (env final : Slots) (i : Nat)
+    (reaches : Reaches (fun _ => all) atoms i env final) :
+    Reaches (fun _ => previous) atoms i env final ∨
+      RulePivots.DeltaTouched all delta atoms env final := by
+  classical
+  induction atoms generalizing env i with
+  | nil => exact .inl reaches
+  | cons a rest ih =>
+    obtain ⟨q, present, mid, binds, tail⟩ := reaches
+    by_cases old : q ∈ previous
+    · rcases ih _ _ tail with oldTail | newTail
+      · exact .inl ⟨q, old, mid, binds, oldTail⟩
+      · exact .inr (.inr ⟨q, present, mid, binds, newTail⟩)
+    · exact .inr (.inl ⟨q, present, new q present old, mid, binds,
+        changeUniverse (fun _ => id) _ _ _ _ _ tail⟩)
+
+theorem ready_mono {p : List Program} {kinds : Slice U8} {xs ys : List Quad}
+    (inc : xs ⊆ ys) {q : Quad} (derivation : Ready p kinds xs q) : Ready p kinds ys q := by
+  obtain ⟨r, hr, final, reaches, emit⟩ := derivation
+  exact ⟨r, hr, final, changeUniverse inc _ _ _ _ _ reaches, emit⟩
+
+theorem delta_is_ready {p : List Program} {kinds : Slice U8} {all delta : List Quad}
+    {q : Quad} (derived : ReadyDelta p kinds all delta q) : Ready p kinds all q := by
+  obtain ⟨r, hr, final, touches, emit⟩ := derived
+  exact ⟨r, hr, final, touched_reaches _ _ _ _ touches, emit⟩
+
+theorem delta_failure_is_reachable {p : List Program} {kinds : Slice U8} {all delta : List Quad}
+    {status : join.Status} (failure : RejectedDelta p kinds all delta status) :
+    Rejected p kinds all status := by
+  obtain ⟨r, mr, final, d, touched, finished, eq⟩ := failure
+  exact ⟨r, mr, final, d, touched_reaches _ _ _ _ touched, finished, eq⟩
+
+theorem rejection_mono {p : List Program} {kinds : Slice U8} {all superset : List Quad}
+    (inc : all ⊆ superset) {status : join.Status} (failure : Rejected p kinds all status) :
+    Rejected p kinds superset status := by
+  obtain ⟨r, mr, final, d, reaches, finished, eq⟩ := failure
+  exact ⟨r, mr, final, d, changeUniverse inc _ _ _ _ _ reaches, finished, eq⟩
+
+theorem ready_is_old_or_delta {p : List Program} {kinds : Slice U8} {previous all delta : List Quad}
+    (new : ∀ q, q ∈ all → q ∉ previous → q ∈ delta)
+    {q : Quad} (derivation : Ready p kinds all q) :
+    Ready p kinds previous q ∨ ReadyDelta p kinds all delta q := by
+  obtain ⟨r, hr, final, reaches, emit⟩ := derivation
+  rcases classify new _ _ _ _ reaches with old | fresh
+  · exact .inl ⟨r, hr, final, old, emit⟩
+  · exact .inr ⟨r, hr, final, fresh, emit⟩
+
+theorem empty_seed_cannot_fire {p : List Program} {kinds : Slice U8}
+    (valid : ∀ r ∈ p, ValidRule r) (q : Quad) : ¬ Ready p kinds [] q := by
+  rintro ⟨r, hr, final, reaches, _⟩
+  obtain ⟨a, rest, body⟩ := List.exists_cons_of_ne_nil (valid r hr).1
+  rw [body] at reaches
+  obtain ⟨row, h, _⟩ := reaches
+  exact List.not_mem_nil h
+
+variable {S P F : Type} {m : relation.BucketStore S U32} {n : relation.BucketStore P Pair}
+  {one : S → U32 → List Nat} {two : P → Pair → List Nat}
+  {writer : join.Output F} {contains : F → Quad → Prop}
+
+private theorem empty_slots_loop_correct (count i : Usize) (acc : alloc.vec.Vec (Option U32))
+    (length : acc.val.length = i.val) :
+    saturation.empty_slots_loop count acc i ⦃ slots =>
+      slots.val = acc.val ++ List.replicate (count.val - i.val) none ⦄ := by
+  rw [saturation.empty_slots_loop.eq_def]
+  split
+  · rename_i more
+    have enough : i.val < count.val := by scalar_tac
+    apply Aeneas.Std.WP.spec_bind (alloc.vec.Vec.push_spec acc none (by scalar_tac))
+    intro extended pushed
+    step as ⟨j, next⟩
+    apply Aeneas.Std.WP.spec_mono
+      (empty_slots_loop_correct count j extended (by simp [pushed, length, next]))
+    intro result eq
+    have gap : count.val - i.val = 1 + (count.val - j.val) := by omega
+    simpa [gap, List.replicate_add, pushed, List.append_assoc] using eq
+  · rename_i done
+    have gap : count.val - i.val = 0 := by scalar_tac
+    simp [gap]
+termination_by count.val - i.val
+decreasing_by scalar_decr_tac
+
+private theorem empty_slots_correct (count : Usize) :
+    saturation.empty_slots count ⦃ slots => slots.val = List.replicate count.val none ⦄ := by
+  unfold saturation.empty_slots
+  have zero : (0#usize).val = 0 := by decide
+  apply Aeneas.Std.WP.spec_mono (empty_slots_loop_correct count 0#usize _ (by rfl))
+  intro slots eq
+  change slots.val = [] ++ List.replicate (count.val - (0#usize).val) none at eq
+  simpa [zero] using eq
+
+private theorem round_loop_correct
+    (single : StoreContract m one) (pair : StoreContract n two)
+    (out : OutputContract writer contains) (program : Slice Program)
+    (all delta : relation.IndexedRelation S P) (kinds : Slice U8) (before : F)
+    (allValid : WellIndexed one two all) (deltaValid : WellIndexed one two delta)
+    (inc : delta.rows.val ⊆ all.rows.val)
+    (valid : ∀ r ∈ program.val, ValidRule r)
+    (evaluations i : Usize) :
+    saturation.round_loop m n writer program all delta kinds before evaluations i ⦃ result =>
+      (result.1 = .Done → ∀ q, contains result.2.1 q ↔ contains before q ∨
+        ReadyDelta (program.val.drop i.val) kinds all.rows.val delta.rows.val q) ∧
+      (result.1 ≠ .Done → RejectedDelta (program.val.drop i.val) kinds all.rows.val delta.rows.val result.1) ⦄ := by
+  rw [saturation.round_loop.eq_def]
+  dsimp only
+  split
+  · rename_i more
+    have fits : i.val < program.val.length := by scalar_tac
+    have equation := List.drop_eq_getElem_cons fits
+    rw [equation]
+    apply Aeneas.Std.WP.spec_bind (Slice.index_usize_spec program i fits)
+    intro r hr
+    have rOk := valid r (hr ▸ List.getElem_mem fits)
+    apply Aeneas.Std.WP.spec_bind (empty_slots_correct r.variables)
+    intro env replicated
+    simp only [lift, alloc.vec.Vec.deref_mut, Aeneas.Std.bind_ok]
+    have same : env.slice = initialSlots r := by
+      apply (Slice.eq_iff _ _).mpr
+      rw [initialSlots, Slice.from_val]
+      exact replicated
+    have checked := RulePivots.all_pivots_correct single pair out r.head
+      (alloc.vec.Vec.deref r.body) (alloc.vec.Vec.deref r.filters) (initialSlots r)
+      all delta kinds before allValid deltaValid
+      (by simpa [alloc.vec.Vec.deref] using rOk.2) inc
+    rw [← same] at checked
+    change (Aeneas.Std.bind (join.all_pivots m n writer r.head
+      (alloc.vec.Vec.deref r.body) (alloc.vec.Vec.deref r.filters) env.slice all delta kinds before) _) ⦃ _ ⦄
+    apply Aeneas.Std.WP.spec_bind checked
+    rintro ⟨status, restored, output⟩ ⟨_, effect⟩
+    have emit (q : Quad) (ok : status = .Done) :
+        contains output q ↔ contains before q ∨
+          Emitted r.head r.filters.val kinds (RulePivots.DeltaTouched all.rows.val
+            delta.rows.val r.body.val (initialSlots r)) q := by
+      simpa only [same, alloc.vec.Vec.deref, Slice.from_val] using effect.output_iff ok q
+    have badRule (no : status ≠ .Done) :
+        RejectedDelta (program.val[i.val] :: program.val.drop (i.val + 1))
+          kinds all.rows.val delta.rows.val status := by
+      have witness := effect.error no
+      rw [← hr]
+      exact ⟨r, List.mem_cons_self, by
+        simpa only [same, alloc.vec.Vec.deref, Slice.from_val] using witness⟩
+    cases status with
+    | Done =>
+      step as ⟨j, advanced⟩
+      apply Aeneas.Std.WP.spec_mono
+        (round_loop_correct single pair out program all delta kinds output
+          allValid deltaValid inc valid _ j)
+      rintro ⟨status, state, stats⟩ ⟨post, fault⟩
+      constructor
+      · intro ok q
+        have h := post ok q
+        rw [advanced, emit q rfl] at h
+        rw [← hr]
+        have sep :
+            ReadyDelta (r :: program.val.drop (i.val + 1)) kinds all.rows.val delta.rows.val q ↔
+              Emitted r.head r.filters.val kinds (RulePivots.DeltaTouched all.rows.val
+                delta.rows.val r.body.val (initialSlots r)) q ∨
+              ReadyDelta (program.val.drop (i.val + 1)) kinds all.rows.val delta.rows.val q := by
+          constructor
+          · rintro ⟨rule, belongs, derived⟩
+            rcases List.mem_cons.mp belongs with rfl | present
+            · exact .inl derived
+            · exact .inr ⟨rule, present, derived⟩
+          · rintro (current | ⟨rule, belongs, derived⟩)
+            · exact ⟨r, List.mem_cons_self, current⟩
+            · exact ⟨rule, List.mem_cons_of_mem _ belongs, derived⟩
+        rw [sep, ← or_assoc]
+        exact h
+      · intro failure
+        obtain ⟨rule, belongs, witness⟩ := fault failure
+        rw [advanced] at belongs
+        exact ⟨rule, List.mem_cons_of_mem _ belongs, witness⟩
+    | UnboundFilter | UnboundHead | DefaultInTerm | InvalidKind =>
+      exact (Aeneas.Std.WP.spec_ok _).mpr ⟨(fun eq => by cases eq), badRule⟩
+  · rename_i past
+    have done : program.val.length ≤ i.val := by scalar_tac
+    rw [List.drop_of_length_le done]
+    simp [ReadyDelta]
+termination_by program.val.length - i.val
+decreasing_by scalar_decr_tac
+
+theorem round_correct
+    (single : StoreContract m one) (pair : StoreContract n two)
+    (out : OutputContract writer contains) (program : Slice Program)
+    (all delta : relation.IndexedRelation S P) (kinds : Slice U8) (before : F)
+    (allValid : WellIndexed one two all) (deltaValid : WellIndexed one two delta)
+    (inc : delta.rows.val ⊆ all.rows.val) (valid : ∀ r ∈ program.val, ValidRule r)
+    (evaluations : Usize) :
+    saturation.round m n writer program all delta kinds before evaluations ⦃ result =>
+      (result.1 = .Done → ∀ q, contains result.2.1 q ↔ contains before q ∨
+        ReadyDelta program.val kinds all.rows.val delta.rows.val q) ∧
+      (result.1 ≠ .Done → RejectedDelta program.val kinds all.rows.val delta.rows.val result.1) ⦄ := by
+  have zero : (0#usize).val = 0 := by decide
+  simpa only [saturation.round, zero, List.drop_zero] using
+    round_loop_correct single pair out program all delta kinds before allValid deltaValid inc valid evaluations 0#usize
+
+/-- info: 'RuleRound.round_correct' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms round_correct
+
+end RuleRound

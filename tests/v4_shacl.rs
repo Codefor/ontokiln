@@ -106,3 +106,190 @@ fn shacl_data_graph_includes_named_graph_facts() {
     assert_eq!(report["conforms"], true);
     assert_eq!(report["violations"], 0);
 }
+
+#[test]
+fn alternative_inverse_and_repeated_paths_use_the_same_focus() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        "<urn:a> <urn:p> <urn:b> . <urn:b> <urn:p> <urn:c> . <urn:c> <urn:q> <urn:a> .",
+        "turtle",
+        "no-rules-v1",
+    );
+    let shapes = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:Shape> a sh:NodeShape; sh:targetNode <urn:a>;
+          sh:property [ sh:path [ sh:alternativePath ( <urn:missing> [ sh:inversePath <urn:q> ] ) ];
+                        sh:hasValue <urn:c> ];
+          sh:property [ sh:path [ sh:zeroOrMorePath <urn:p> ]; sh:hasValue <urn:a> ];
+          sh:property [ sh:path [ sh:oneOrMorePath <urn:p> ]; sh:hasValue <urn:c> ];
+          sh:property [ sh:path [ sh:zeroOrOnePath <urn:p> ]; sh:hasValue <urn:b> ] .
+    "#;
+    let result = validate(root.path(), &engine, shapes);
+    assert_eq!(result["conforms"], true, "{result}");
+    let changed = shapes.replace("sh:zeroOrMorePath", "sh:oneOrMorePath");
+    assert_eq!(validate(root.path(), &engine, &changed)["conforms"], false);
+}
+
+#[test]
+fn logical_shapes_distinguish_one_hit_from_two_and_require_every_conjunct() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        "<urn:a> <urn:p> <urn:b> .",
+        "turtle",
+        "no-rules-v1",
+    );
+    for (kind, second, expected) in [
+        ("xone", "a", false),
+        ("xone", "b", true),
+        ("or", "b", true),
+        ("and", "b", false),
+        ("and", "a", true),
+    ] {
+        let shapes = format!(
+            r#"
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            <urn:Shape> a sh:NodeShape; sh:targetNode <urn:a>;
+               sh:{kind} ( [ sh:hasValue <urn:a> ] [ sh:hasValue <urn:{second}> ] ) .
+        "#
+        );
+        let result = validate(root.path(), &engine, &shapes);
+        assert_eq!(result["conforms"], expected, "{kind} {second} {result}");
+    }
+}
+
+#[test]
+fn custom_validators_bind_the_current_shape_focus_parameter_and_each_value() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        "<urn:a> <urn:p> <urn:good>, <urn:bad> .",
+        "turtle",
+        "no-rules-v1",
+    );
+    let shapes = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/> .
+        ex:Shape a sh:PropertyShape; sh:targetNode <urn:a>;
+          sh:path <urn:p>; ex:allowed <urn:good> .
+        ex:Check a sh:ConstraintComponent;
+          sh:parameter [ sh:path ex:allowed ];
+          sh:validator [ sh:ask "ASK { FILTER ($this = <urn:a> && $currentShape = <https://example.org/Shape> && $value = $allowed) }" ] .
+    "#;
+    let select = shapes.replace(
+        "sh:ask \"ASK { FILTER ($this = <urn:a> && $currentShape = <https://example.org/Shape> && $value = $allowed)",
+        "sh:select \"SELECT $this WHERE { FILTER ($this = <urn:a> && $currentShape = <https://example.org/Shape> && $value != $allowed)",
+    );
+    assert_ne!(select, shapes);
+    for declaration in [shapes, &select] {
+        let report = validate(root.path(), &engine, declaration);
+        let rows = report["report"]["violations"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{report}");
+        assert_eq!(
+            rows[0]["source_constraint_component"],
+            "https://example.org/Check"
+        );
+        assert_eq!(rows[0]["value"], "urn:bad");
+        assert_eq!(rows[0]["focus_node"], "urn:a");
+    }
+    let malformed = shapes.replace("sh:ask", "sh:select");
+    let external = source(root.path(), "invalid.ttl", "turtle", &malformed);
+    let err = engine
+        .validate_shape_sources(&[external], None, None, 64)
+        .unwrap_err();
+    assert!(err.to_string().contains("requires SELECT"), "{err}");
+}
+
+#[test]
+fn custom_constraint_visits_the_last_pair_of_rdf_parameters() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        "<urn:a> <urn:p> <urn:b> .",
+        "turtle",
+        "no-rules-v1",
+    );
+    let shapes = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/> .
+        ex:Shape a sh:NodeShape; sh:targetNode <urn:a>;
+          ex:left 1, 2; ex:right 3, 4 .
+        ex:Check a sh:ConstraintComponent;
+          sh:parameter [ sh:path ex:left ], [ sh:path ex:right ];
+          sh:validator [ sh:ask "ASK { FILTER (!($left = 2 && $right = 4)) }" ] .
+    "#;
+    let result = validate(root.path(), &engine, shapes);
+    assert_eq!(result["report"]["violations"][0]["value"], "urn:a");
+    let valid = shapes.replace("ex:right 3, 4", "ex:right 3");
+    assert_eq!(validate(root.path(), &engine, &valid)["conforms"], true);
+}
+
+#[test]
+fn target_declarations_without_explicit_shape_types_are_enforced() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        "<urn:a> <urn:p> <urn:b> .",
+        "turtle",
+        "no-rules-v1",
+    );
+    let shapes = r#"
+      @prefix sh: <http://www.w3.org/ns/shacl#> .
+      <urn:node> sh:targetNode <urn:a>; sh:hasValue <urn:missing> .
+      <urn:prop> sh:targetSubjectsOf <urn:p>; sh:path <urn:p>; sh:hasValue <urn:missing> .
+    "#;
+    let report = validate(root.path(), &engine, shapes);
+    assert_eq!(report["conforms"], false, "{report}");
+    assert_eq!(report["checked_shapes"], 2);
+    assert_eq!(report["violations"], 2);
+}
+
+#[test]
+fn embedded_targets_deduplicate_shapes_and_respect_explicit_selection() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        r#"
+      @prefix sh: <http://www.w3.org/ns/shacl#> .
+      <urn:a> a <urn:C>; <urn:p> <urn:b> .
+      <urn:typed> a sh:NodeShape; sh:targetClass <urn:C>; sh:targetNode <urn:a>;
+          sh:hasValue <urn:a> .
+      <urn:implicit> sh:targetObjectsOf <urn:p>; sh:hasValue <urn:a> .
+    "#,
+        "turtle",
+        "no-rules-v1",
+    );
+    let all = engine.validate(None, None, None, 64).unwrap();
+    assert_eq!(all["checked_shapes"], 2, "{all}");
+    assert_eq!(all["report"]["target_count"], 2);
+    assert_eq!(all["violations"], 1);
+    let selected = std::collections::BTreeSet::from(["<urn:implicit>".to_owned()]);
+    let one = engine.validate(None, Some(&selected), None, 64).unwrap();
+    assert_eq!(one["checked_shapes"], 1);
+    assert_eq!(one["violations"], 1);
+    let focused = engine
+        .validate(None, Some(&selected), Some("<urn:a>"), 64)
+        .unwrap();
+    assert_eq!(focused["conforms"], true);
+}
+
+#[test]
+fn external_shapes_scope_blank_nodes_inside_triple_terms_per_document() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        "<urn:a> <urn:p> <urn:b> .",
+        "turtle",
+        "no-rules-v1",
+    );
+    let shape = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:s> a sh:NodeShape; sh:targetNode <<( _:x <urn:p> _:x )>> .
+    "#;
+    let shapes = ["one.ttl", "two.ttl"].map(|name| source(root.path(), name, "turtle", shape));
+    let report = engine
+        .validate_shape_sources(&shapes, None, None, 64)
+        .unwrap();
+    assert_eq!(report["report"]["target_count"], 2, "{report}");
+}

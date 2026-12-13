@@ -176,7 +176,7 @@ impl<'a> IndexedGraph<'a> {
                 return BTreeSet::new();
             };
             return pack
-                .union_triples(None, Some(p), Some(o), ontokiln_pack::v4::View::Closure)
+                .union_triples(None, Some(p), Some(o), crate::shacl::targets::data_view())
                 .map(|triple| {
                     pack.term(triple[0])
                         .expect("validated Pack term")
@@ -215,6 +215,32 @@ impl<'a> IndexedGraph<'a> {
     }
 }
 
+impl crate::shacl::targets::Inventory<BTreeSet<String>> for IndexedGraph<'_> {
+    fn typed(&self, class: &str) -> BTreeSet<String> {
+        self.instances_of(&iri(&format!("{SH}{class}")))
+    }
+
+    fn subjects_of(&self, predicate: &str) -> BTreeSet<String> {
+        let predicate = iri(&format!("{SH}{predicate}"));
+        // Embedded shapes reuse the Pack's POS index, including on hot requests.
+        match self.pack {
+            Some(pack) => ValidationData::Pack {
+                pack,
+                graph: self.graph,
+            }
+            .predicate_terms(&predicate, None, 0),
+            None => self
+                .with_predicate(&predicate)
+                .map(|t| t[0].clone())
+                .collect(),
+        }
+    }
+
+    fn merge(selected: &mut BTreeSet<String>, more: BTreeSet<String>) {
+        selected.extend(more);
+    }
+}
+
 /// SHACL consumes only the immutable in-memory graph.
 pub(crate) enum ValidationData<'a> {
     Memory(IndexedGraph<'a>),
@@ -250,9 +276,12 @@ impl ValidationData<'_> {
             }
             Self::Pack { pack, .. } => {
                 if let (Some(s), Some(p)) = (pack.term_id(subject), pack.term_id(predicate)) {
-                    for triple in
-                        pack.union_triples(Some(s), Some(p), None, ontokiln_pack::v4::View::Closure)
-                    {
+                    for triple in pack.union_triples(
+                        Some(s),
+                        Some(p),
+                        None,
+                        crate::shacl::targets::data_view(),
+                    ) {
                         visit(pack.term(triple[2]).expect("validated Pack term"))?;
                     }
                 }
@@ -286,7 +315,7 @@ impl ValidationData<'_> {
                     }
                     None => None,
                 };
-                pack.union_triples(None, Some(p), o, ontokiln_pack::v4::View::Closure)
+                pack.union_triples(None, Some(p), o, crate::shacl::targets::data_view())
                     .map(|triple| {
                         pack.term(triple[column])
                             .expect("validated Pack term")

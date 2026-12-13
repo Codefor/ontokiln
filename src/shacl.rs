@@ -1,9 +1,19 @@
 //! SHACL Core plus local SELECT constraints from the pinned shapes graph.
 //! Evaluates immutable in-memory Pack data; no SQLite or worker process.
+#[path = "shacl/budget.rs"]
+mod budget;
+mod constraints;
+mod evaluation;
+mod path;
+mod report;
+pub(crate) mod targets;
+
+use crate::engine::isolation;
 use crate::rdf_graph::{
     Graph, IndexedGraph, PreparedQueries, RDF, SH, ShaclBudgetExceeded, ValidationData, iri, value,
 };
 use anyhow::{Result, ensure};
+use constraints::Logical;
 use rudof_rdf::rdf_impl::InMemoryGraph;
 use rudof_rdf::{rdf_core::RDFFormat, rdf_impl::ReaderMode};
 use serde_json::{Value, json};
@@ -15,7 +25,24 @@ use shacl_validation::shape_validation::Validate;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 
-type CachedSchemas = Option<(String, BTreeMap<String, Arc<SchemaIR>>)>;
+type Schemas = BTreeMap<String, Arc<SchemaIR>>;
+type CachedSchemas = isolation::Cache<String, Schemas>;
+
+impl isolation::Map<String, Arc<SchemaIR>> for Schemas {
+    fn same(left: &String, right: &String) -> bool {
+        left == right
+    }
+    fn empty() -> Self {
+        Self::new()
+    }
+    fn get(&self, key: &String) -> Option<Arc<SchemaIR>> {
+        self.get(key).cloned()
+    }
+    fn store(&mut self, key: String, value: &Arc<SchemaIR>) {
+        self.insert(key, Arc::clone(value));
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct SchemaCache {
     configuration: Mutex<CachedSchemas>,
@@ -32,16 +59,9 @@ impl SchemaCache {
             .configuration
             .lock()
             .map_err(|_| anyhow::anyhow!("SHACL schema cache poisoned"))?;
-        if cached.as_ref().is_none_or(|(previous, _)| previous != key) {
-            *cached = Some((key.into(), BTreeMap::new()));
-        }
-        let schemas = &mut cached.as_mut().expect("cache configuration").1;
-        if let Some(schema) = schemas.get(shape) {
-            return Ok(Arc::clone(schema));
-        }
-        let schema = Arc::new(compile()?);
-        schemas.insert(shape.into(), Arc::clone(&schema));
-        Ok(schema)
+        isolation::fetch(&mut *cached, key.to_owned(), shape.to_owned(), || {
+            compile().map(Arc::new)
+        })
     }
 }
 
@@ -60,14 +80,15 @@ pub fn validate_with_depth(
     focus: Option<&str>,
     max_depth: usize,
 ) -> Result<Value> {
-    validate_data(
+    Ok(validate_data(
         ValidationData::Memory(data.indexed()),
         shapes,
         selected,
         focus,
         max_depth,
         None,
-    )
+    )?
+    .report)
 }
 
 /// Reuse the immutable native SHACL graph across validations on one Engine.
@@ -78,7 +99,7 @@ pub(crate) fn validate_with_native_cache(
     focus: Option<&str>,
     max_depth: usize,
     caches: ValidationCaches<'_>,
-) -> Result<Value> {
+) -> Result<Validation> {
     validate_data(
         ValidationData::Pack {
             pack: caches.pack,
@@ -92,6 +113,109 @@ pub(crate) fn validate_with_native_cache(
     )
 }
 
+const TARGETS: [&str; 5] = [
+    "targetClass",
+    "targetNode",
+    "targetObjectsOf",
+    "targetSubjectsOf",
+    "target",
+];
+
+struct TargetGraph<'a, 's, 'd> {
+    shapes: &'a IndexedGraph<'s>,
+    data: &'a ValidationData<'d>,
+    queries: &'a PreparedQueries<'a>,
+}
+
+impl targets::Graph<String, BTreeSet<String>, anyhow::Error> for TargetGraph<'_, '_, '_> {
+    fn node_shape(&self, s: &String) -> bool {
+        self.shapes.has_type(s, &iri(&format!("{SH}NodeShape")))
+    }
+    fn property_shape(&self, s: &String) -> bool {
+        self.shapes.has_type(s, &iri(&format!("{SH}PropertyShape")))
+    }
+    fn targeted(&self, s: &String) -> bool {
+        TARGETS.iter().any(|local| {
+            self.shapes
+                .object_terms(s, &iri(&format!("{SH}{local}")))
+                .next()
+                .is_some()
+        })
+    }
+    fn is_class(&self, s: &String) -> bool {
+        self.shapes
+            .has_type(s, &iri("http://www.w3.org/2000/01/rdf-schema#Class"))
+    }
+    fn nodes(&self, s: &String) -> BTreeSet<String> {
+        self.shapes.objects(s, &iri(&format!("{SH}targetNode")))
+    }
+    fn keys(&self, s: &String, kind: targets::Kind) -> Vec<String> {
+        let predicate = match kind {
+            targets::Kind::Class => "targetClass",
+            targets::Kind::Subjects => "targetSubjectsOf",
+            targets::Kind::Objects => "targetObjectsOf",
+            targets::Kind::Custom => "target",
+        };
+        self.shapes
+            .objects(s, &iri(&format!("{SH}{predicate}")))
+            .into_iter()
+            .collect()
+    }
+    fn instances(&self, k: &String) -> Result<BTreeSet<String>> {
+        self.data.instances_of(k)
+    }
+    fn subjects(&self, k: &String) -> Result<BTreeSet<String>> {
+        self.data.predicate_subjects(k)
+    }
+    fn objects(&self, k: &String) -> Result<BTreeSet<String>> {
+        self.data.predicate_objects(k)
+    }
+    fn custom(&self, target: &String) -> Result<BTreeSet<String>> {
+        let (shapes, queries) = (self.shapes, self.queries);
+        let mut nodes = BTreeSet::new();
+        let mut declarations = BTreeSet::new();
+        if shapes.has_type(target, &iri(&format!("{SH}SPARQLTarget"))) {
+            declarations.insert(target.clone());
+        }
+        declarations.extend(
+            shapes
+                .objects(target, &iri(&format!("{RDF}type")))
+                .into_iter()
+                .filter(|kind| shapes.has_type(kind, &iri(&format!("{SH}SPARQLTargetType")))),
+        );
+        ensure!(!declarations.is_empty(), "unsupported SHACL custom target");
+        for declaration in declarations {
+            let text = value(&shapes.one(&declaration, &iri(&format!("{SH}select")))?);
+            let text = prefixed_query(shapes, &declaration, &text)?;
+            crate::query::local_select(&text)?;
+            let bindings = if &declaration == target {
+                vec![BTreeMap::new()]
+            } else {
+                parameter_bindings(shapes, &declaration, target, true)?
+            };
+            for bindings in bindings {
+                for row in queries.query_bindings(&text, &bindings)?.1 {
+                    nodes.insert(
+                        row.get("this")
+                            .ok_or_else(|| anyhow::anyhow!("SPARQL target must return this"))?
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        Ok(nodes)
+    }
+    fn union(nodes: &mut BTreeSet<String>, more: BTreeSet<String>) {
+        nodes.extend(more);
+    }
+    fn single(node: &String) -> BTreeSet<String> {
+        BTreeSet::from([node.clone()])
+    }
+    fn missing() -> anyhow::Error {
+        anyhow::anyhow!("selected SHACL shape is unavailable")
+    }
+}
+
 fn validate_data(
     data: ValidationData<'_>,
     shapes: &Graph,
@@ -99,7 +223,7 @@ fn validate_data(
     focus: Option<&str>,
     max_depth: usize,
     caches: Option<ValidationCaches<'_>>,
-) -> Result<Value> {
+) -> Result<Validation> {
     let work_budget = usize::MAX;
     ensure!(max_depth > 0, "invalid SHACL validation depth");
     if let Some(cache) = caches.filter(|cache| cache.embedded) {
@@ -118,74 +242,23 @@ fn validate_data(
         shapes.indexed()
     };
     let queries = data.prepare_queries()?;
-    let mut foci = BTreeMap::new();
+    let graph = TargetGraph {
+        shapes: &shapes,
+        data: &data,
+        queries: &queries,
+    };
+    let focus = focus.map(str::to_owned);
+    let mut foci = Vec::with_capacity(selected.len());
     for shape in selected {
-        ensure!(
-            shapes.has_type(shape, &iri(&format!("{SH}NodeShape")))
-                || shapes.has_type(shape, &iri(&format!("{SH}PropertyShape"))),
-            "selected SHACL shape is unavailable"
-        );
-        let mut nodes = BTreeSet::new();
-        if let Some(focus) = focus {
-            nodes.insert(focus.to_owned());
-        } else {
-            nodes.extend(shapes.objects(shape, &iri(&format!("{SH}targetNode"))));
-            for class in shapes.objects(shape, &iri(&format!("{SH}targetClass"))) {
-                nodes.extend(data.instances_of(&class)?);
-            }
-            if shapes.has_type(shape, &iri("http://www.w3.org/2000/01/rdf-schema#Class")) {
-                nodes.extend(data.instances_of(shape)?);
-            }
-            for p in shapes.objects(shape, &iri(&format!("{SH}targetSubjectsOf"))) {
-                nodes.extend(data.predicate_subjects(&p)?);
-            }
-            for p in shapes.objects(shape, &iri(&format!("{SH}targetObjectsOf"))) {
-                nodes.extend(data.predicate_objects(&p)?);
-            }
-        }
-        if focus.is_none() {
-            for target in shapes.objects(shape, &iri(&format!("{SH}target"))) {
-                let mut declarations = BTreeSet::new();
-                if shapes.has_type(&target, &iri(&format!("{SH}SPARQLTarget"))) {
-                    declarations.insert(target.clone());
-                }
-                declarations.extend(
-                    shapes
-                        .objects(&target, &iri(&format!("{RDF}type")))
-                        .into_iter()
-                        .filter(|kind| {
-                            shapes.has_type(kind, &iri(&format!("{SH}SPARQLTargetType")))
-                        }),
-                );
-                ensure!(!declarations.is_empty(), "unsupported SHACL custom target");
-                for declaration in declarations {
-                    let text = value(&shapes.one(&declaration, &iri(&format!("{SH}select")))?);
-                    let text = prefixed_query(&shapes, &declaration, &text)?;
-                    crate::query::local_select(&text)?;
-                    let bindings = if declaration == target {
-                        vec![BTreeMap::new()]
-                    } else {
-                        parameter_bindings(&shapes, &declaration, &target, true)?
-                    };
-                    for bindings in bindings {
-                        for row in queries.query_bindings(&text, &bindings)?.1 {
-                            nodes.insert(
-                                row.get("this")
-                                    .ok_or_else(|| {
-                                        anyhow::anyhow!("SPARQL target must return this")
-                                    })?
-                                    .to_string(),
-                            );
-                        }
-                    }
-                }
-            }
-        }
+        let nodes = targets::choose(&graph, shape, focus.as_ref())?;
         ensure!(
             nodes.len() <= work_budget,
             ShaclBudgetExceeded("SHACL focus budget exceeded")
         );
-        foci.insert(shape.clone(), nodes);
+        foci.push(report::Group {
+            shape: shape.clone(),
+            nodes: nodes.into_iter().collect(),
+        });
     }
     // Remove unrelated targets while retaining the selected shape dependency
     // closure. Rudof executes Core; published sh:sparql SELECTs execute below.
@@ -254,7 +327,7 @@ fn validate_data(
             );
         }
     }
-    let mut result = validate_composed(
+    validate_composed(
         &data,
         &queries,
         &shapes,
@@ -265,12 +338,7 @@ fn validate_data(
             work_budget,
         },
         caches,
-    )?;
-    data.check_error()?;
-    result["coverage"] = json!(foci.iter().map(|(shape,nodes)|json!({"shape":value(shape),"target_count":nodes.len(),"focus_nodes":nodes})).collect::<Vec<_>>());
-    result["target_count"] = json!(foci.values().map(BTreeSet::len).sum::<usize>());
-    result["kernel"] = crate::identity::kernel();
-    Ok(result)
+    )
 }
 
 fn admit_shapes(shapes: &Graph) -> Result<()> {
@@ -324,6 +392,20 @@ fn prefixed_query(shapes: &IndexedGraph<'_>, constraint: &str, query: &str) -> R
         + query)
 }
 
+impl evaluation::Parameter<String, anyhow::Error> for BTreeMap<String, String> {
+    fn with_term(&self, name: &str, term: &String) -> Result<Self> {
+        let mut next = self.clone();
+        ensure!(
+            next.insert(name.to_owned(), term.clone()).is_none(),
+            "duplicate SHACL parameter name"
+        );
+        Ok(next)
+    }
+    fn overflow() -> anyhow::Error {
+        ShaclBudgetExceeded("SHACL parameter binding budget exceeded").into()
+    }
+}
+
 fn parameter_bindings(
     shapes: &IndexedGraph<'_>,
     declaration: &str,
@@ -368,22 +450,8 @@ fn parameter_bindings(
             return Ok(vec![]);
         }
         present = true;
-        let mut next = vec![];
-        for bindings in &combinations {
-            for term in &values {
-                ensure!(
-                    next.len() < 4096,
-                    ShaclBudgetExceeded("SHACL parameter binding budget exceeded")
-                );
-                let mut bindings = bindings.clone();
-                ensure!(
-                    bindings.insert(name.to_owned(), term.clone()).is_none(),
-                    "duplicate SHACL parameter name"
-                );
-                next.push(bindings);
-            }
-        }
-        combinations = next;
+        let terms = values.into_iter().collect::<Vec<_>>();
+        combinations = evaluation::product(&combinations, name, &terms, 4096)?;
     }
     Ok(if present || required {
         combinations
@@ -406,55 +474,79 @@ fn rdf_list(shapes: &IndexedGraph<'_>, head: &str) -> Result<Vec<String>> {
     }
     Ok(result)
 }
-fn path_expression(shapes: &IndexedGraph<'_>, path: &str, depth: usize) -> Result<String> {
-    ensure!(
-        depth < 32,
-        ShaclBudgetExceeded("SHACL path depth budget exceeded")
-    );
-    if path.starts_with('<') {
-        return Ok(path.into());
+
+impl path::Graph<String, anyhow::Error> for IndexedGraph<'_> {
+    fn iri(key: &String) -> bool {
+        key.starts_with('<')
     }
-    for (local, prefix, suffix) in [
-        ("inversePath", "^(", ")"),
-        ("zeroOrMorePath", "(", ")*"),
-        ("oneOrMorePath", "(", ")+"),
-        ("zeroOrOnePath", "(", ")?"),
-    ] {
-        if let Some(child) = shapes
-            .objects(path, &iri(&format!("{SH}{local}")))
-            .iter()
+
+    fn first(&self, key: &String, local: &str) -> Option<String> {
+        self.objects(key, &iri(&format!("{SH}{local}")))
+            .into_iter()
             .next()
-        {
-            return Ok(format!(
-                "{}{}{}",
-                prefix,
-                path_expression(shapes, child, depth + 1)?,
-                suffix
-            ));
+    }
+
+    fn list(&self, head: &String) -> Result<Vec<String>> {
+        rdf_list(self, head)
+    }
+
+    fn single(child: String) -> Vec<String> {
+        vec![child]
+    }
+
+    fn copy(key: &String) -> String {
+        key.clone()
+    }
+
+    fn limit() -> anyhow::Error {
+        ShaclBudgetExceeded("SHACL path depth budget exceeded").into()
+    }
+
+    fn join(before: &str, between: &str, after: &str, children: Vec<String>) -> String {
+        format!("{before}{}{after}", children.join(between))
+    }
+}
+
+impl evaluation::Bindings for BTreeMap<String, String> {
+    fn set(&mut self, key: &str, value: &str) {
+        self.insert(key.into(), value.into());
+    }
+}
+
+struct Validators<'a, F> {
+    queries: &'a PreparedQueries<'a>,
+    violation: F,
+}
+
+impl<F: Fn(&str) -> Value> evaluation::Queries<BTreeMap<String, String>, Value, anyhow::Error>
+    for Validators<'_, F>
+{
+    fn select(&self, query: &str, focus: &str) -> Result<usize> {
+        Ok(self.queries.select_focus(query, focus)?.len())
+    }
+    fn direct_report(&self) -> Value {
+        (self.violation)("SPARQLConstraintComponent")
+    }
+    fn query(
+        &self,
+        text: &str,
+        bindings: &BTreeMap<String, String>,
+    ) -> Result<(Option<bool>, usize)> {
+        let (boolean, rows) = self.queries.query_bindings(text, bindings)?;
+        Ok((boolean, rows.len()))
+    }
+    fn invalid(form: constraints::Form) -> anyhow::Error {
+        match form {
+            constraints::Form::Ask => anyhow::anyhow!("SHACL ASK validator requires ASK"),
+            constraints::Form::Select => anyhow::anyhow!("SHACL SELECT validator requires SELECT"),
         }
     }
-    if let Some(head) = shapes
-        .objects(path, &iri(&format!("{SH}alternativePath")))
-        .iter()
-        .next()
-    {
-        return Ok(format!(
-            "({})",
-            rdf_list(shapes, head)?
-                .iter()
-                .map(|p| path_expression(shapes, p, depth + 1))
-                .collect::<Result<Vec<_>>>()?
-                .join("|")
-        ));
+    fn report(&self, component: &str, node: &str) -> Value {
+        let mut report = self.direct_report();
+        report["source_constraint_component"] = json!(value(component));
+        report["value"] = json!(value(node));
+        report
     }
-    Ok(format!(
-        "({})",
-        rdf_list(shapes, path)?
-            .iter()
-            .map(|p| path_expression(shapes, p, depth + 1))
-            .collect::<Result<Vec<_>>>()?
-            .join("/")
-    ))
 }
 
 struct Composed<'a, 'data, 'shapes> {
@@ -483,15 +575,20 @@ impl Composed<'_, '_, '_> {
             self.active.insert(key.clone()),
             "recursive SHACL shape evaluation is unsupported"
         );
-        ensure!(
-            self.active.len() <= self.max_depth,
-            ShaclBudgetExceeded("SHACL validation depth budget exceeded")
-        );
-        self.visits += 1;
-        ensure!(
-            self.visits <= self.work_budget,
-            ShaclBudgetExceeded("SHACL evaluation budget exceeded")
-        );
+        match budget::admit(
+            self.active.len(),
+            self.max_depth,
+            self.visits,
+            self.work_budget,
+        ) {
+            budget::Admission::DepthExceeded => {
+                return Err(ShaclBudgetExceeded("SHACL validation depth budget exceeded").into());
+            }
+            budget::Admission::WorkExceeded => {
+                return Err(ShaclBudgetExceeded("SHACL evaluation budget exceeded").into());
+            }
+            budget::Admission::Visit(next) => self.visits = next,
+        }
         let result = self.evaluate_inner(shape, focus)?;
         self.active.remove(&key);
         self.cache.insert(key, result.clone());
@@ -511,7 +608,7 @@ impl Composed<'_, '_, '_> {
             .objects(shape, &iri(&format!("{SH}path")))
             .iter()
             .next()
-            .map(|p| path_expression(self.shapes, p, 0))
+            .map(|p| path::render(self.shapes, p, 32))
             .transpose()?;
         let values = if let Some(path) = &path {
             if path.starts_with('<') {
@@ -558,13 +655,6 @@ impl Composed<'_, '_, '_> {
                 "qualifiedMaxCount",
                 "qualifiedValueShapesDisjoint",
             ];
-            let targets = [
-                "targetClass",
-                "targetNode",
-                "targetObjectsOf",
-                "targetSubjectsOf",
-                "target",
-            ];
             let compile = || {
                 let mut graph = Graph {
                     triples: self
@@ -573,7 +663,7 @@ impl Composed<'_, '_, '_> {
                         .iter()
                         .filter(|t| {
                             self.reachable.contains(&t[0])
-                                && !targets.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
+                                && !TARGETS.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
                                 && !delegated.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
                         })
                         .cloned()
@@ -629,39 +719,41 @@ impl Composed<'_, '_, '_> {
             .find(|(id, _)| id.to_string() == shape || id.to_string() == value(shape))
             .map(|(_, shape)| shape)
             .ok_or_else(|| anyhow::anyhow!("compiled SHACL shape unavailable"))?;
-        let mut violations = Vec::new();
-        // Delegated-only shapes do not need a second representation of the data graph.
-        if compiled.closed()
-            || !compiled.components().is_empty()
-            || !compiled.property_shapes().is_empty()
-        {
-            if runner.is_none() {
-                // Target resolution already used our shared POS index, and
-                // every native call below supplies explicit FocusNodes.
-                // Rudof's optional class index only serves target resolution;
-                // building it here would rescan the data once per schema.
-                *runner = Some(NativeEngine::new());
-            }
-            let focus = focus.parse::<oxrdf::Term>()?;
-            let runner = runner.as_mut().expect("prepared engine");
-            let data = self.data.graph();
-            let native = if let Some(cache) = self.native_cache {
-                cache
-                    .get_or_init(|| native_graph(data).map_err(|e| e.to_string()))
-                    .as_ref()
-                    .map_err(|message| anyhow::anyhow!("SHACL input failed: {message}"))?
-            } else {
-                if self.native.is_none() {
-                    self.native = Some(native_graph(data)?);
+        // Delegated-only shapes avoid building a second representation of the graph.
+        let mut violations = evaluation::native(
+            compiled.closed(),
+            !compiled.components().is_empty(),
+            !compiled.property_shapes().is_empty(),
+            focus,
+            |focus: &str| -> Result<Vec<Value>> {
+                if runner.is_none() {
+                    // Target resolution already used our shared POS index, and
+                    // every native call below supplies explicit FocusNodes.
+                    // Rudof's optional class index only serves target resolution;
+                    // building it here would rescan the data once per schema.
+                    *runner = Some(NativeEngine::new());
                 }
-                self.native.as_ref().expect("prepared native graph")
-            };
-            let targets = FocusNodes::single(focus);
-            let report = compiled
-                .validate(native, runner, Some(&targets), Some(compiled), schema)
-                .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?;
-            violations.extend(report.iter().map(|r|json!({"focus_node":r.focus_node().to_string(),"path":r.path().map(ToString::to_string).unwrap_or_default(),"message":r.message().unwrap_or("SHACL violation"),"shape_ref":r.source().map(ToString::to_string).unwrap_or_default()})));
-        }
+                let focus = focus.parse::<oxrdf::Term>()?;
+                let runner = runner.as_mut().expect("prepared engine");
+                let data = self.data.graph();
+                let native = if let Some(cache) = self.native_cache {
+                    cache
+                        .get_or_init(|| native_graph(data).map_err(|e| e.to_string()))
+                        .as_ref()
+                        .map_err(|message| anyhow::anyhow!("SHACL input failed: {message}"))?
+                } else {
+                    if self.native.is_none() {
+                        self.native = Some(native_graph(data)?);
+                    }
+                    self.native.as_ref().expect("prepared native graph")
+                };
+                let targets = FocusNodes::single(focus);
+                let report = compiled
+                    .validate(native, runner, Some(&targets), Some(compiled), schema)
+                    .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?;
+                Ok(report.iter().map(|r|json!({"focus_node":r.focus_node().to_string(),"path":r.path().map(ToString::to_string).unwrap_or_default(),"message":r.message().unwrap_or("SHACL violation"),"shape_ref":r.source().map(ToString::to_string).unwrap_or_default()})).collect())
+            },
+        )?;
         let message = self
             .shapes
             .objects(shape, &iri(&format!("{SH}message")))
@@ -675,6 +767,10 @@ impl Composed<'_, '_, '_> {
                 violations.push(violation("HasValueConstraintComponent"));
             }
         }
+        let api = Validators {
+            queries: self.queries,
+            violation: &violation,
+        };
         for constraint in self.shapes.objects(shape, &iri(&format!("{SH}sparql"))) {
             if self
                 .shapes
@@ -687,18 +783,14 @@ impl Composed<'_, '_, '_> {
             let query = value(&self.shapes.one(&constraint, &iri(&format!("{SH}select")))?);
             let query = prefixed_query(self.shapes, &constraint, &query)?;
             let query = crate::query::shacl_path(&query, path.as_deref())?;
-            let rows = self.queries.select_focus(&query, focus)?;
-            for _row in rows {
-                violations.push(violation("SPARQLConstraintComponent"));
-            }
+            violations.extend(evaluation::direct(&api, &query, focus)?);
         }
         for component in self.shapes.subjects(
             &iri(&format!("{RDF}type")),
             &iri(&format!("{SH}ConstraintComponent")),
         ) {
             for mut bindings in parameter_bindings(self.shapes, &component, shape, false)? {
-                bindings.insert("this".into(), focus.into());
-                bindings.insert("currentShape".into(), shape.into());
+                evaluation::scope(&mut bindings, focus, shape);
                 let validators = self
                     .shapes
                     .objects(&component, &iri(&format!("{SH}validator")));
@@ -709,28 +801,17 @@ impl Composed<'_, '_, '_> {
                 for validator in &validators {
                     let ask = self.shapes.objects(validator, &iri(&format!("{SH}ask")));
                     let select = self.shapes.objects(validator, &iri(&format!("{SH}select")));
-                    ensure!(
-                        ask.len() + select.len() == 1,
-                        "SHACL validator must declare one ASK or SELECT"
-                    );
+                    let form =
+                        constraints::declaration(ask.len(), select.len()).ok_or_else(|| {
+                            anyhow::anyhow!("SHACL validator must declare one ASK or SELECT")
+                        })?;
                     let text = value(ask.iter().chain(select.iter()).next().expect("one query"));
                     let text = prefixed_query(self.shapes, validator, &text)?;
                     let text = crate::query::shacl_path(&text, path.as_deref())?;
                     for node in &values {
-                        bindings.insert("value".into(), node.clone());
-                        let (boolean, rows) = self.queries.query_bindings(&text, &bindings)?;
-                        let failed = if !ask.is_empty() {
-                            !boolean.ok_or_else(|| {
-                                anyhow::anyhow!("SHACL ASK validator requires ASK")
-                            })?
-                        } else {
-                            ensure!(boolean.is_none(), "SHACL SELECT validator requires SELECT");
-                            !rows.is_empty()
-                        };
-                        if failed {
-                            let mut report = violation("SPARQLConstraintComponent");
-                            report["source_constraint_component"] = json!(value(&component));
-                            report["value"] = json!(value(node));
+                        if let Some(report) =
+                            evaluation::check(&api, &mut bindings, form, &text, &component, node)?
+                        {
                             violations.push(report);
                         }
                     }
@@ -756,25 +837,18 @@ impl Composed<'_, '_, '_> {
                 }
             }
         }
-        for (local, component) in [
-            ("or", "OrConstraintComponent"),
-            ("and", "AndConstraintComponent"),
-            ("xone", "XoneConstraintComponent"),
+        for (local, component, kind) in [
+            ("or", "OrConstraintComponent", Logical::Any),
+            ("and", "AndConstraintComponent", Logical::All),
+            ("xone", "XoneConstraintComponent", Logical::ExactlyOne),
         ] {
             for head in self.shapes.objects(shape, &iri(&format!("{SH}{local}"))) {
                 let children = rdf_list(self.shapes, &head)?;
                 for node in &values {
-                    let mut passed = 0;
-                    for child in &children {
-                        if self.evaluate(child, node)?.is_empty() {
-                            passed += 1;
-                        }
-                    }
-                    if match local {
-                        "or" => passed == 0,
-                        "and" => passed != children.len(),
-                        _ => passed != 1,
-                    } {
+                    let passed = constraints::tally(&children, false, |child: &String| {
+                        self.evaluate(child, node).map(|rows| rows.is_empty())
+                    })?;
+                    if constraints::failed(kind, children.len(), passed) {
                         violations.push(violation(component));
                     }
                 }
@@ -802,17 +876,14 @@ impl Composed<'_, '_, '_> {
                     }
                 }
             }
+            let siblings: Vec<_> = siblings.into_iter().collect();
             let mut count = 0;
             for node in &values {
                 if self.evaluate(&child, node)?.is_empty() {
-                    let mut shared = false;
-                    for sibling in &siblings {
-                        if self.evaluate(sibling, node)?.is_empty() {
-                            shared = true;
-                            break;
-                        }
-                    }
-                    if !shared {
+                    let shared = constraints::tally(&siblings, true, |sibling: &String| {
+                        self.evaluate(sibling, node).map(|rows| rows.is_empty())
+                    })?;
+                    if !constraints::failed(Logical::None, siblings.len(), shared) {
                         count += 1u64;
                     }
                 }
@@ -823,9 +894,7 @@ impl Composed<'_, '_, '_> {
             ] {
                 for bound in self.shapes.objects(shape, &iri(&format!("{SH}{local}"))) {
                     let bound = value(&bound).parse::<u64>()?;
-                    if (local == "qualifiedMinCount" && count < bound)
-                        || (local == "qualifiedMaxCount" && count > bound)
-                    {
+                    if constraints::outside(local == "qualifiedMinCount", count, bound) {
                         violations.push(violation(component));
                     }
                 }
@@ -880,15 +949,43 @@ struct ValidationLimits {
     work_budget: usize,
 }
 
+pub(crate) struct Validation {
+    pub report: Value,
+    pub checked: usize,
+    pub count: usize,
+    pub conforms: bool,
+}
+
+impl report::Row for Value {
+    fn extend(rows: &mut Vec<Self>, more: Vec<Self>) {
+        rows.extend(more);
+    }
+    fn sort(rows: &mut Vec<Self>) {
+        rows.sort_by_key(Value::to_string);
+    }
+    fn dedup(rows: &mut Vec<Self>) {
+        rows.dedup();
+    }
+}
+
+impl report::Evaluation<String, Value, anyhow::Error> for Composed<'_, '_, '_> {
+    fn visit(&mut self, shape: &String, node: &String) -> Result<Vec<Value>> {
+        self.evaluate(shape, node)
+    }
+    fn check(&self) -> Result<()> {
+        self.data.check_error()
+    }
+}
+
 fn validate_composed(
     data: &ValidationData<'_>,
     queries: &PreparedQueries<'_>,
     shapes: &IndexedGraph<'_>,
     reachable: &BTreeSet<String>,
-    foci: &BTreeMap<String, BTreeSet<String>>,
+    foci: &[report::Group<String>],
     limits: ValidationLimits,
     caches: Option<ValidationCaches<'_>>,
-) -> Result<Value> {
+) -> Result<Validation> {
     let schema_configuration = if caches.is_some() {
         let mut hash = Sha256::new();
         if caches.is_some_and(|cache| cache.embedded) {
@@ -909,7 +1006,8 @@ fn validate_composed(
     } else {
         String::new()
     };
-    let mut context = Composed {
+    let (schemas, cache, active, visits) = isolation::validation();
+    let context = Composed {
         data,
         queries,
         shapes,
@@ -918,22 +1016,36 @@ fn validate_composed(
         native_cache: caches.map(|c| c.native),
         schema_cache: caches.map(|c| c.schemas),
         schema_configuration,
-        schemas: BTreeMap::new(),
-        cache: BTreeMap::new(),
-        active: BTreeSet::new(),
-        visits: 0,
+        schemas,
+        cache,
+        active,
+        visits,
         max_depth: limits.max_depth,
         work_budget: limits.work_budget,
     };
-    let mut violations = vec![];
-    for (shape, nodes) in foci {
-        for node in nodes {
-            violations.extend(context.evaluate(shape, node)?);
-        }
-    }
-    violations.sort_by_key(Value::to_string);
-    violations.dedup();
-    Ok(
-        json!({"conforms":violations.is_empty(),"violations":violations,"engine":{"name":"ontokiln-rust-shacl","version":env!("CARGO_PKG_VERSION")}}),
-    )
+    let result = report::aggregate(foci, context)?;
+    let coverage = result
+        .coverage
+        .iter()
+        .map(|group| {
+            json!({
+                "shape": value(&group.shape),
+                "target_count": group.nodes.len(),
+                "focus_nodes": group.nodes
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(Validation {
+        checked: result.checked,
+        count: result.count,
+        conforms: result.conforms,
+        report: json!({
+            "conforms": result.conforms,
+            "violations": result.violations,
+            "coverage": coverage,
+            "target_count": result.targets,
+            "kernel": crate::identity::kernel(),
+            "engine": {"name": "ontokiln-rust-shacl", "version": env!("CARGO_PKG_VERSION")}
+        }),
+    })
 }

@@ -1,7 +1,10 @@
 //! Embeddable, immutable in-memory ontology engine.
 //! Compilation returns a live Reasoner and a persistable Pack, not a service.
 //! SHACL shares a lazily built validation graph across requests.
-use crate::rdf_graph::{Graph, SH, iri};
+pub(crate) mod isolation;
+mod publication;
+
+use crate::rdf_graph::Graph;
 use anyhow::{Context, Result, ensure};
 use ontokiln_compiler::{
     v4::{PreparedSources, Source, prepare_sources},
@@ -31,11 +34,91 @@ pub struct DerivedOptions<'a> {
     pub max_intermediate_rows: u64,
 }
 
+struct BoundRequest<'a> {
+    engine: &'a EngineV4,
+    query: &'a str,
+    view: View,
+    parameters: &'a BTreeMap<String, Parameter>,
+    rdf_bindings: &'a BTreeMap<String, String>,
+    values: &'a [ValuesTable],
+    overlay: &'a [[Term; 3]],
+}
+
+type InitialTerms = Vec<(Variable, Term)>;
+
+impl
+    crate::query::request::Execution<
+        spargebra::Query,
+        InitialTerms,
+        Vec<String>,
+        Vec<u8>,
+        anyhow::Error,
+    > for BoundRequest<'_>
+{
+    fn prepare(&self) -> Result<spargebra::Query> {
+        crate::query::local_query(self.query)?;
+        parameters::bind_tables(
+            spargebra::SparqlParser::new().parse_query(self.query)?,
+            self.parameters,
+            self.values,
+        )
+    }
+    fn has_bindings(&self) -> bool {
+        !self.rdf_bindings.is_empty()
+    }
+    fn select(query: &spargebra::Query) -> bool {
+        matches!(query, spargebra::Query::Select { .. })
+    }
+    fn expose(
+        &self,
+        mut query: spargebra::Query,
+    ) -> Result<(spargebra::Query, Option<Vec<String>>)> {
+        let columns = crate::query::expose_bindings(&mut query, self.rdf_bindings.keys().cloned())?;
+        Ok((query, columns))
+    }
+    fn terms(&self) -> Result<InitialTerms> {
+        self.rdf_bindings
+            .iter()
+            .map(|(name, value)| Ok((Variable::new(name)?, value.parse::<Term>()?)))
+            .collect()
+    }
+    fn execute(&self, query: spargebra::Query, bindings: InitialTerms) -> Result<Vec<u8>> {
+        self.engine
+            .execute_bound_overlay(&query, self.view, &bindings, self.overlay)
+    }
+    fn restrict(bytes: Vec<u8>, columns: Vec<String>) -> Result<Vec<u8>> {
+        let mut reply: Value = serde_json::from_slice(&bytes)?;
+        let keep: BTreeSet<_> = columns.iter().cloned().collect();
+        let rows = reply["results"]["bindings"]
+            .as_array_mut()
+            .ok_or_else(|| anyhow::anyhow!("SELECT result is missing bindings"))?;
+        crate::query::request::project(rows, &keep)?;
+        reply["head"]["vars"] = json!(columns);
+        Ok(serde_json::to_vec(&reply)?)
+    }
+}
+
 pub struct OntologyEngine {
     reasoner: EngineV4,
     validation_graph: OnceLock<Graph>,
     native_graph: OnceLock<std::result::Result<InMemoryGraph, String>>,
     shacl_schemas: crate::shacl::SchemaCache,
+}
+impl publication::Reader<PackV4, anyhow::Error> for OntologyEngine {
+    fn marked(pack: &PackV4) -> bool {
+        pack.metadata().fixpoint_reached
+    }
+    fn incomplete() -> anyhow::Error {
+        anyhow::anyhow!("complete materialization required for OntologyEngine")
+    }
+    fn initialize(pack: PackV4) -> Self {
+        Self {
+            reasoner: EngineV4::new(pack),
+            validation_graph: OnceLock::new(),
+            native_graph: OnceLock::new(),
+            shacl_schemas: crate::shacl::SchemaCache::default(),
+        }
+    }
 }
 impl OntologyEngine {
     /// Build and fully materialize a new ontology. Failure never publishes Pack.
@@ -44,8 +127,7 @@ impl OntologyEngine {
         profile: &str,
         rules: &[Rule],
     ) -> Result<(Self, Materialization)> {
-        let (pack, stats) = prepare_sources(sources)?.build(&[], profile, rules)?;
-        Ok((Self::from_pack(pack)?, stats))
+        publication::built(prepare_sources(sources).and_then(|p| p.build(&[], profile, rules)))
     }
     /// Finish a frozen preparation with additional sources and the same rule semantics.
     pub fn build_prepared(
@@ -54,27 +136,21 @@ impl OntologyEngine {
         profile: &str,
         rules: &[Rule],
     ) -> Result<(Self, Materialization)> {
-        let (pack, stats) = prepared.build(additional_sources, profile, rules)?;
-        Ok((Self::from_pack(pack)?, stats))
+        publication::built(prepared.build(additional_sources, profile, rules))
     }
+    /// Load a trusted producer's bytes. The file checksum is not evidence
+    /// of provenance. Use a separately trusted manifest for distributed Packs.
     pub fn load_pack(path: &Path) -> Result<Self> {
-        Self::from_pack(PackV4::load(path)?)
+        publication::publish(PackV4::load(path))
     }
     /// Verify the shared artifact descriptor without requiring producer/reader equality.
     pub fn load_pack_with_manifest(path: &Path, manifest: &Value) -> Result<Self> {
-        Self::from_pack(crate::artifact::load_pack(path, manifest)?)
+        publication::publish(crate::artifact::load_pack(path, manifest))
     }
+    /// For an already authenticated producer. The completion bit does
+    /// not independently establish semantic closure of arbitrary statements.
     pub fn from_pack(pack: PackV4) -> Result<Self> {
-        ensure!(
-            pack.metadata().fixpoint_reached,
-            "complete materialization required for OntologyEngine"
-        );
-        Ok(Self {
-            reasoner: EngineV4::new(pack),
-            validation_graph: OnceLock::new(),
-            native_graph: OnceLock::new(),
-            shacl_schemas: crate::shacl::SchemaCache::default(),
-        })
+        publication::publish(Ok(pack))
     }
     /// Saving does not evict or rebuild the live Reasoner.
     pub fn save_pack(&self, path: &Path) -> Result<()> {
@@ -111,43 +187,15 @@ impl OntologyEngine {
         values: &[ValuesTable],
         overlay: &[[Term; 3]],
     ) -> Result<Vec<u8>> {
-        crate::query::local_query(query)?;
-        let mut parsed = parameters::bind_tables(
-            spargebra::SparqlParser::new().parse_query(query)?,
+        crate::query::request::run(&BoundRequest {
+            engine: &self.reasoner,
+            query,
+            view,
             parameters,
+            rdf_bindings,
             values,
-        )?;
-        // ASK does not expose output columns; its algebra consumes initial
-        // bindings directly. SELECT needs hidden bindings projected internally.
-        let public_columns =
-            if !rdf_bindings.is_empty() && matches!(parsed, spargebra::Query::Select { .. }) {
-                crate::query::expose_bindings(&mut parsed, rdf_bindings.keys().cloned())?
-            } else {
-                None
-            };
-        let bound_terms = rdf_bindings
-            .iter()
-            .map(|(name, value)| Ok((Variable::new(name)?, value.parse::<Term>()?)))
-            .collect::<Result<Vec<_>>>()?;
-        let bytes = self
-            .reasoner
-            .execute_bound_overlay(&parsed, view, &bound_terms, overlay)?;
-        if let Some(columns) = public_columns {
-            let mut reply: Value = serde_json::from_slice(&bytes)?;
-            let keep: std::collections::BTreeSet<_> = columns.iter().cloned().collect();
-            let rows = reply["results"]["bindings"]
-                .as_array_mut()
-                .ok_or_else(|| anyhow::anyhow!("SELECT result is missing bindings"))?;
-            for row in rows {
-                let row = row
-                    .as_object_mut()
-                    .ok_or_else(|| anyhow::anyhow!("invalid SELECT result row"))?;
-                row.retain(|name, _| keep.contains(name));
-            }
-            reply["head"]["vars"] = json!(columns);
-            return Ok(serde_json::to_vec(&reply)?);
-        }
-        Ok(bytes)
+            overlay,
+        })
     }
 
     /// Execute an ordered chain of local CONSTRUCT or SELECT s/p/o assets.
@@ -170,45 +218,55 @@ impl OntologyEngine {
             derived_queries.len() <= 32,
             "INVALID_REQUEST|at most 32 derived queries are allowed"
         );
-        let mut overlay = Vec::<[Term; 3]>::new();
         let mut unique = HashSet::<[Term; 3]>::new();
         let mut visited = 0_u64;
         let bindings = rdf_bindings
             .iter()
             .map(|(name, value)| Ok((Variable::new(name)?, value.parse::<Term>()?)))
             .collect::<Result<Vec<_>>>()?;
-        for text in derived_queries {
-            crate::query::local_derived_query(text)?;
-            let mut prepared = parameters::bind_tables(
-                spargebra::SparqlParser::new().parse_query(text)?,
-                parameters,
-                values,
-            )?;
-            let is_select = matches!(prepared, spargebra::Query::Select { .. });
-            if is_select && !rdf_bindings.is_empty() {
-                crate::query::expose_bindings(&mut prepared, rdf_bindings.keys().cloned())?;
-            }
-            let mut next = Vec::new();
-            self.reasoner
-                .visit_bound_overlay(&prepared, view, &bindings, &overlay, |fact| {
-                    visited = visited.checked_add(1).ok_or_else(|| {
-                        anyhow::anyhow!("BUDGET_EXHAUSTED|derived intermediate counter overflow")
-                    })?;
+        let overlay = isolation::derive(
+            derived_queries,
+            |text: &String, overlay: &[[Term; 3]]| -> Result<_> {
+                crate::query::local_derived_query(text)?;
+                let mut prepared = parameters::bind_tables(
+                    spargebra::SparqlParser::new().parse_query(text)?,
+                    parameters,
+                    values,
+                )?;
+                let is_select = matches!(prepared, spargebra::Query::Select { .. });
+                if is_select && !rdf_bindings.is_empty() {
+                    let columns =
+                        crate::query::expose_bindings(&mut prepared, rdf_bindings.keys().cloned())?
+                            .context("INVALID_QUERY|missing derived SELECT projection")?;
                     ensure!(
-                        visited <= max_intermediate_rows,
-                        "BUDGET_EXHAUSTED|derived query intermediate row limit"
+                        crate::query::request::derived_columns(&columns),
+                        "INVALID_QUERY|derived SELECT requires s, p and o columns"
                     );
-                    if unique.insert(fact.clone()) {
+                }
+                let mut next = Vec::new();
+                self.reasoner
+                    .visit_bound_overlay(&prepared, view, &bindings, overlay, |fact| {
+                        visited = visited.checked_add(1).ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "BUDGET_EXHAUSTED|derived intermediate counter overflow"
+                            )
+                        })?;
                         ensure!(
-                            unique.len() as u64 <= max_derived_facts,
-                            "BUDGET_EXHAUSTED|derived query fact limit"
+                            visited <= max_intermediate_rows,
+                            "BUDGET_EXHAUSTED|derived query intermediate row limit"
                         );
-                        next.push(fact);
-                    }
-                    Ok(())
-                })?;
-            overlay.extend(next);
-        }
+                        if unique.insert(fact.clone()) {
+                            ensure!(
+                                unique.len() as u64 <= max_derived_facts,
+                                "BUDGET_EXHAUSTED|derived query fact limit"
+                            );
+                            next.push(fact);
+                        }
+                        Ok(())
+                    })?;
+                Ok(next)
+            },
+        )?;
         self.query_with_overlay(query, view, parameters, rdf_bindings, values, &overlay)
     }
 
@@ -225,7 +283,7 @@ impl OntologyEngine {
             let pack = self.pack();
             Graph {
                 triples: pack
-                    .union_triples(None, None, None, View::Closure)
+                    .union_triples(None, None, None, crate::shacl::targets::data_view())
                     .map(|[s, p, o]| {
                         [
                             pack.term(s).expect("validated Pack subject ID").to_owned(),
@@ -294,10 +352,7 @@ impl OntologyEngine {
                         term => term.to_string(),
                     },
                     quad.predicate.to_string(),
-                    match quad.object {
-                        Term::BlankNode(blank) => scope(blank).to_string(),
-                        term => term.to_string(),
-                    },
+                    ontokiln_compiler::v4::scope_object(quad.object, &mut scope).to_string(),
                 ]);
             }
         }
@@ -323,9 +378,7 @@ impl OntologyEngine {
             } else {
                 shapes.indexed()
             };
-            let mut selected = indexed.instances_of(&iri(&format!("{SH}NodeShape")));
-            selected.extend(indexed.instances_of(&iri(&format!("{SH}PropertyShape"))));
-            selected
+            crate::shacl::targets::discover(&indexed)
         });
         let report = crate::shacl::validate_with_native_cache(
             data,
@@ -341,10 +394,10 @@ impl OntologyEngine {
             },
         )?;
         Ok(json!({
-            "conforms":report["conforms"],
-            "checked_shapes":selected.len(),
-            "violations":report["violations"].as_array().map_or(0,Vec::len),
-            "report":report
+            "conforms":report.conforms,
+            "checked_shapes":report.checked,
+            "violations":report.count,
+            "report":report.report
         }))
     }
 }
@@ -352,7 +405,7 @@ impl OntologyEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rdf_graph::RDF;
+    use crate::rdf_graph::{RDF, SH, iri};
     use sha2::{Digest, Sha256};
     use std::fs;
     use tempfile::tempdir;
@@ -372,6 +425,63 @@ mod tests {
     fn resident_engine_is_send_and_sync() {
         fn assert_thread_safe<T: Send + Sync>() {}
         assert_thread_safe::<OntologyEngine>();
+    }
+
+    #[test]
+    fn concurrent_schema_changes_focus_and_derived_rows_are_request_local() {
+        let dir = tempdir().unwrap();
+        let (engine, _) = OntologyEngine::build(
+            &[source(
+                dir.path(),
+                "data.ttl",
+                "<urn:a> a <urn:A> . <urn:b> a <urn:B> .",
+            )],
+            "no-rules-v1",
+            &[],
+        )
+        .unwrap();
+        let configs = ["<urn:A>", "<urn:B>"].map(|class| Graph {
+            triples: [
+                [
+                    "<urn:Shape>".into(),
+                    iri(&format!("{RDF}type")),
+                    iri(&format!("{SH}NodeShape")),
+                ],
+                [
+                    "<urn:Shape>".into(),
+                    iri(&format!("{SH}class")),
+                    class.into(),
+                ],
+            ]
+            .into_iter()
+            .collect(),
+        });
+        let barrier = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for worker in 0..4 {
+                let (engine, configs, barrier) = (&engine, &configs, &barrier);
+                scope.spawn(move || {
+                    barrier.wait();
+                    for step in 0..8 {
+                        let cfg = (worker + step) % 2;
+                        let index = (worker / 2 + step / 2) % 2;
+                        let focus = ["<urn:a>", "<urn:b>"][index];
+                        let result = engine.validate(Some(&configs[cfg]), None, Some(focus), 16).unwrap();
+                        assert_eq!(result["conforms"], cfg == index);
+                        assert_eq!(result["report"]["coverage"][0]["focus_nodes"], json!([focus]));
+                        let queries = [format!("CONSTRUCT {{ <urn:worker{worker}> <urn:p> <urn:out> }} WHERE {{ <urn:a> a <urn:A> }}")];
+                        let ask = format!("ASK {{ <urn:worker{worker}> <urn:p> <urn:out> FILTER NOT EXISTS {{ <urn:worker{}> <urn:p> <urn:out> }} }}", (worker + 1) % 4);
+                        let bytes = engine.query_with_derived(&ask, View::Closure,
+                            &BTreeMap::new(), &BTreeMap::new(), &[], DerivedOptions {
+                                queries: &queries, max_derived_facts: 1, max_intermediate_rows: 1,
+                            }).unwrap();
+                        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["boolean"], true);
+                        let plain = engine.query("ASK { ?s <urn:p> <urn:out> }", View::Closure).unwrap();
+                        assert_eq!(serde_json::from_slice::<Value>(&plain).unwrap()["boolean"], false);
+                    }
+                });
+            }
+        });
     }
 
     #[test]
@@ -398,7 +508,74 @@ mod tests {
         assert_eq!(before, engine.query(query, View::Closure).unwrap());
         let restored = OntologyEngine::load_pack(&path).unwrap();
         assert_eq!(before, restored.query(query, View::Closure).unwrap());
+        let (a, b) = (engine.pack(), restored.pack());
+        assert_eq!(a.terms(), b.terms());
+        assert_eq!(a.metadata(), b.metadata());
+        assert_eq!(a.quad_count(), b.quad_count());
+        for row in 0..a.quad_count() {
+            assert_eq!(a.quad(row), b.quad(row));
+            assert_eq!(a.is_asserted(row), b.is_asserted(row));
+            assert_eq!(a.sources(row), b.sources(row));
+        }
+        let explicit = restored.query(query, View::Asserted).unwrap();
+        assert_eq!(explicit, engine.query(query, View::Asserted).unwrap());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&explicit).unwrap()["boolean"],
+            false
+        );
     }
+    #[test]
+    fn completed_producer_manifest_rejects_reencoded_pack_missing_entailment() {
+        let dir = tempdir().unwrap();
+        let rdf = concat!(
+            "<urn:Dog> <http://www.w3.org/2000/01/rdf-schema#subClassOf> <urn:Animal> .\n",
+            "<urn:Fido> a <urn:Dog> .\n"
+        );
+        let (engine, stats) = OntologyEngine::build(
+            &[source(dir.path(), "data.ttl", rdf)],
+            "rdfs-supported-v1",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(stats.inferred_facts, 1);
+        let ask = "ASK { <urn:Fido> a <urn:Animal> }";
+        let answer = |e: &OntologyEngine| {
+            let response: Value =
+                serde_json::from_slice(&e.query(ask, View::Closure).unwrap()).unwrap();
+            response["boolean"].as_bool().unwrap()
+        };
+        let good = dir.path().join("closed.pack");
+        engine.save_pack(&good).unwrap();
+        let manifest = serde_json::to_value(
+            crate::artifact::describe_pack(&good, &crate::identity::kernel()).unwrap(),
+        )
+        .unwrap();
+        assert!(answer(
+            &OntologyEngine::load_pack_with_manifest(&good, &manifest).unwrap()
+        ));
+
+        // Re-encode only the asserted statements. All Pack structural checks
+        // and the body's new SHA-256 succeed, with the original completion bit.
+        let pack = engine.pack();
+        let statements = || pack.statements().filter(|r| r.asserted).collect();
+        let incomplete = dir.path().join("incomplete.pack");
+        PackV4::from_statements(pack.terms().to_vec(), statements(), pack.metadata().clone())
+            .unwrap()
+            .save(&incomplete)
+            .unwrap();
+        let structural = PackV4::load(&incomplete).unwrap();
+        assert_eq!(structural.metadata(), pack.metadata());
+        assert!(structural.statements().all(|s| s.asserted));
+        assert_eq!(structural.quad_count() + 1, pack.quad_count());
+        assert!(OntologyEngine::load_pack_with_manifest(&incomplete, &manifest).is_err());
+
+        let mut metadata = pack.metadata().clone();
+        metadata.fixpoint_reached = false;
+        let unmarked =
+            PackV4::from_statements(pack.terms().to_vec(), statements(), metadata).unwrap();
+        assert!(OntologyEngine::from_pack(unmarked).is_err());
+    }
+
     #[test]
     fn construct_asset_executes_without_mutating_pack() {
         let dir = tempdir().unwrap();
@@ -577,6 +754,106 @@ mod tests {
             "SHACL rebuilt the resident native graph"
         );
     }
+    #[test]
+    fn shacl_combines_targets_on_closure_and_explicit_focus_overrides_them() {
+        let dir = tempdir().unwrap();
+        let data = r#"@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+            <urn:a> a <urn:Child> . <urn:Child> rdfs:subClassOf <urn:Class> .
+            <urn:b> a <urn:Shape> .
+            <urn:c> <urn:p> <urn:d> . <urn:p> rdfs:subPropertyOf <urn:q> .
+            <urn:h> a <urn:Class> . <urn:e> <urn:r> <urn:e> ."#;
+        let (engine, _) = OntologyEngine::build(
+            &[source(dir.path(), "data.ttl", data)],
+            "rdfs-supported-v1",
+            &[],
+        )
+        .unwrap();
+        let shapes = format!(
+            r#"@prefix sh: <{SH}> .
+            <urn:Shape> a sh:NodeShape, <http://www.w3.org/2000/01/rdf-schema#Class> ;
+              sh:targetNode <urn:f>, <urn:h> ;
+              sh:targetClass <urn:Class> ;
+              sh:targetSubjectsOf <urn:p> ;
+              sh:targetObjectsOf <urn:q> ;
+              sh:target [ a sh:SPARQLTarget ; sh:select "SELECT ?this WHERE {{ ?this <urn:r> ?this }}" ] ."#
+        );
+        let shapes = [source(dir.path(), "shape.ttl", &shapes)];
+        let check = |focus| {
+            engine
+                .validate_shape_sources(&shapes, None, focus, 64)
+                .unwrap()
+        };
+        let all = check(None);
+        assert_eq!(
+            all["report"]["coverage"][0]["focus_nodes"],
+            json!([
+                "<urn:a>", "<urn:b>", "<urn:c>", "<urn:d>", "<urn:e>", "<urn:f>", "<urn:h>"
+            ])
+        );
+        assert_eq!(all["report"]["target_count"], 7);
+        let one = check(Some("<urn:g>"));
+        assert_eq!(
+            one["report"]["coverage"][0]["focus_nodes"],
+            json!(["<urn:g>"])
+        );
+        assert_eq!(one["report"]["target_count"], 1);
+        let unknown = BTreeSet::from(["<urn:missing>".to_owned()]);
+        assert!(
+            engine
+                .validate_shape_sources(&shapes, Some(&unknown), Some("<urn:g>"), 64)
+                .is_err()
+        );
+        let invalid = [source(
+            dir.path(),
+            "bad.ttl",
+            &format!("@prefix sh: <{SH}> . <urn:Shape> a sh:NodeShape ; sh:target <urn:missing> ."),
+        )];
+        assert!(
+            engine
+                .validate_shape_sources(&invalid, None, None, 64)
+                .is_err()
+        );
+        assert!(
+            engine
+                .validate_shape_sources(&invalid, None, Some("<urn:g>"), 64)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn validation_summary_counts_shape_focus_pairs_and_preserves_empty_shapes() {
+        let dir = tempdir().unwrap();
+        let (engine, _) = OntologyEngine::build(
+            &[source(dir.path(), "data.ttl", "<urn:p> <urn:q> <urn:r> .")],
+            "no-rules-v1",
+            &[],
+        )
+        .unwrap();
+        let shapes = format!(
+            "@prefix sh: <{SH}> .
+            <urn:c> a sh:NodeShape ; sh:targetNode <urn:p> .
+            <urn:b> a sh:NodeShape .
+            <urn:a> a sh:NodeShape ; sh:targetNode <urn:p> ; sh:targetSubjectsOf <urn:q> ."
+        );
+        let report = engine
+            .validate_shape_sources(&[source(dir.path(), "shapes.ttl", &shapes)], None, None, 64)
+            .unwrap();
+        assert_eq!(report["checked_shapes"], 3);
+        assert_eq!(report["violations"], 0);
+        assert_eq!(report["conforms"], true);
+        assert_eq!(report["report"]["conforms"], true);
+        assert_eq!(report["report"]["violations"], json!([]));
+        assert_eq!(report["report"]["target_count"], 2);
+        assert_eq!(
+            report["report"]["coverage"],
+            json!([
+                {"shape":"urn:a","target_count":1,"focus_nodes":["<urn:p>"]},
+                {"shape":"urn:b","target_count":0,"focus_nodes":[]},
+                {"shape":"urn:c","target_count":1,"focus_nodes":["<urn:p>"]}
+            ])
+        );
+    }
+
     #[test]
     fn external_shapes_are_loaded_and_digest_checked() {
         let dir = tempdir().unwrap();

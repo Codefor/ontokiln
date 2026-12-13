@@ -1,0 +1,57 @@
+import Std
+
+namespace Request
+
+inductive Mode where
+  | publicQuery | selectOnly | derived
+  deriving DecidableEq
+
+inductive Kind where
+  | select | ask | construct | describe
+  deriving DecidableEq
+
+def accepted (mode : Mode) (kind : Kind) (dataset : Bool) : Prop :=
+  dataset = false ∧ (kind = .select ∨ (mode = .publicQuery ∧ kind = .ask) ∨
+    (mode = .derived ∧ kind = .construct))
+
+/-- For ambiguous spellings, use tokens after prefix expansion. An IRI
+    named service:label is data, while SERVICE :endpoint is an operator.
+    The parser and token classification are adapter assumptions. -/
+def localTokens {T : Type} (keyword qualified : T → Bool) (tokens : List T) : Prop :=
+  ∀ t ∈ tokens, keyword t = true → qualified t = true
+
+/-- Preserve solution order, duplicate rows and unbound variables. A bad
+    JSON row is an error, so the caller must not expose the partial output. -/
+def project {R E : Type} (restrict : R → Except E R) : List R → Except E (List R)
+  | [] => .ok []
+  | row :: rows => do
+    let r ← restrict row
+    let tail ← project restrict rows
+    return r :: tail
+
+/-- A request fixes the text, view, overlay, parameter tables and original
+RDF bindings. Only a SELECT with input bindings can widen its projection. -/
+structure Plan (Q B C D E : Type) where
+  prepare : Except E Q
+  hasBindings : Bool
+  select : Q → Bool
+  expose : Q → Except E (Q × Option C)
+  terms : Except E B
+  execute : Q → B → Except E D
+  restrict : D → C → Except E D
+
+def run {Q B C D E : Type} (p : Plan Q B C D E) : Except E D := do
+  let q ← p.prepare
+  let (internal, columns) ←
+    if p.hasBindings && p.select q then p.expose q else pure (q, none)
+  let bindings ← p.terms
+  let output ← p.execute internal bindings
+  match columns with
+  | some keep => p.restrict output keep
+  | none => pure output
+
+/-- A hidden initial binding cannot complete a derived SELECT projection. -/
+def derivedColumns (columns : String → Bool) : Prop :=
+  ∀ name ∈ ["s", "p", "o"], columns name = true
+
+end Request

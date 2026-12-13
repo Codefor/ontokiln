@@ -362,3 +362,172 @@ fn derived_stream_preserves_direction_and_rejects_without_mutating_the_engine() 
     .unwrap();
     assert_eq!(unchanged["boolean"], false);
 }
+
+#[test]
+fn triple_terms_keep_blank_identity_within_a_document_and_apart_across_documents() {
+    let root = tempdir().unwrap();
+    let data = r#"
+        _:n <urn:label> "shared" .
+        <urn:s> <urn:says> <<( _:n <urn:p> <<( _:n <urn:q> _:n )>> )>> .
+    "#;
+    let first = source(&root.path().join("first"), data);
+    let mut second = source(&root.path().join("second"), data);
+    second.document_id = "second.ttl".into();
+    let pack = compile_sources(&[first, second]).unwrap();
+    assert_eq!(pack.quad_count(), 4, "{:?}", pack.terms());
+    for doc in 0..2 {
+        let blank = format!("_:f{doc}n0");
+        let term = format!("<<( {blank} <urn:p> <<( {blank} <urn:q> {blank} )>> )>>");
+        let expected: oxrdf::Term = term.parse().unwrap();
+        let id = pack
+            .term_id(&expected.to_string())
+            .expect("scoped triple term");
+        assert!(
+            pack.statements()
+                .any(|s| s.quad[3] == id && s.sources == [doc])
+        );
+    }
+}
+
+#[test]
+fn triple_terms_are_objects_only_for_pack_and_rule_heads() {
+    use ontokiln_compiler::v4_materialize::Rule;
+    use ontokiln_pack::v4::{DEFAULT_GRAPH, Metadata, PackV4, Statement};
+    let triple = "<<( <urn:x> <urn:q> <urn:y> )>>"
+        .parse::<oxrdf::Term>()
+        .unwrap()
+        .to_string();
+    let terms = vec![triple.clone(), "<urn:p>".to_owned(), "<urn:s>".to_owned()];
+    let pack = |quad| {
+        PackV4::from_statements(
+            terms.clone(),
+            vec![Statement {
+                quad,
+                asserted: true,
+                sources: vec![],
+            }],
+            Metadata::new("no-rules-v1", true),
+        )
+    };
+    assert!(pack([DEFAULT_GRAPH, 2, 1, 0]).is_ok());
+    assert!(pack([DEFAULT_GRAPH, 0, 1, 2]).is_err());
+    assert!(pack([0, 2, 1, 0]).is_err());
+
+    let root = tempdir().unwrap();
+    let input = source(root.path(), &format!("<urn:s> <urn:p> {triple} ."));
+    for (subject, predicate, reason) in [
+        (
+            triple.as_str(),
+            "<urn:absent>",
+            "subject/graph must be an IRI or blank node",
+        ),
+        ("?o", "<urn:p>", "derived quad has invalid RDF term kinds"),
+    ] {
+        let rule = Rule {
+            rule_id: "invalid-head".into(),
+            head: vec![subject.into(), "<urn:q>".into(), "<urn:s>".into()],
+            body: vec![vec!["<urn:s>".into(), predicate.into(), "?o".into()]],
+            filters: vec![],
+        };
+        let err = OntologyEngine::build(std::slice::from_ref(&input), "datalog-v1", &[rule])
+            .err()
+            .expect("illegal destination must not reach a live Pack");
+        assert_eq!(err.to_string(), format!("RULE_INVALID: {reason}"));
+    }
+}
+
+#[test]
+fn decoder_rejects_a_triple_term_in_graph_or_subject_even_with_a_valid_checksum() {
+    use ontokiln_pack::v4::{DEFAULT_GRAPH, PackV4};
+    let root = tempdir().unwrap();
+    let input = source(
+        root.path(),
+        "<urn:s> <urn:p> <<( <urn:x> <urn:q> <urn:y> )>> .",
+    );
+    let (engine, _) = OntologyEngine::build(&[input], "no-rules-v1", &[]).unwrap();
+    let path = root.path().join("quoted.pack");
+    engine.pack().save(&path).unwrap();
+    let bytes = fs::read(path).unwrap();
+    let [g, s, p, o] = PackV4::from_bytes(&bytes).unwrap().quad(0).unwrap();
+    assert_eq!(g, DEFAULT_GRAPH);
+    let encoded: Vec<_> = [g, s, p, o]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    let row = bytes
+        .windows(encoded.len())
+        .position(|w| w == encoded)
+        .unwrap();
+    for offset in [row, row + 4] {
+        let mut bad = bytes.clone();
+        bad[offset..offset + 4].copy_from_slice(&o.to_le_bytes());
+        let checksum = Sha256::digest(&bad[52..]);
+        bad[20..52].copy_from_slice(&checksum);
+        assert_eq!(
+            PackV4::from_bytes(&bad).err().unwrap().to_string(),
+            "invalid Pack v4 RDF quad"
+        );
+    }
+}
+
+#[test]
+fn construct_reuses_bound_blank_nodes_and_allocates_template_nodes_per_solution() {
+    use ontokiln::engine::DerivedOptions;
+    use ontokiln_pack::v4::View;
+    use std::collections::BTreeMap;
+    let root = tempdir().unwrap();
+    let (engine, _) = OntologyEngine::build(
+        &[source(root.path(), "_:n <urn:p> <urn:a>, <urn:b> .")],
+        "no-rules-v1",
+        &[],
+    )
+    .unwrap();
+    let derived = [
+        "CONSTRUCT { ?s <urn:derived> _:link . _:link <urn:to> ?o } WHERE { ?s <urn:p> ?o }".into(),
+        "CONSTRUCT { ?link <urn:copy> ?o } WHERE { ?link <urn:to> ?o }".into(),
+    ];
+    let bytes = engine.query_with_derived(
+        "SELECT (COUNT(DISTINCT ?link) AS ?n) WHERE { ?s <urn:p> ?o ; <urn:derived> ?link . ?link <urn:to> ?o ; <urn:copy> ?o }",
+        View::Closure, &BTreeMap::new(), &BTreeMap::new(), &[],
+        DerivedOptions { queries: &derived, max_derived_facts: 6, max_intermediate_rows: 6 },
+    ).unwrap();
+    let rows: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(rows["results"]["bindings"][0]["n"]["value"], "2");
+}
+
+#[test]
+fn hidden_bindings_cannot_supply_missing_derived_select_columns() {
+    use ontokiln::engine::DerivedOptions;
+    use ontokiln_pack::v4::View;
+    use std::collections::BTreeMap;
+    let root = tempdir().unwrap();
+    let (engine, _) = OntologyEngine::build(
+        &[source(root.path(), "<urn:s> <urn:p> <urn:o> .")],
+        "no-rules-v1",
+        &[],
+    )
+    .unwrap();
+    let run = |projection: &str| {
+        engine.query_with_derived(
+            "SELECT ?s WHERE { ?s <urn:copy> ?o }",
+            View::Closure,
+            &BTreeMap::new(),
+            &BTreeMap::from([("o".into(), "<urn:o>".into())]),
+            &[],
+            DerivedOptions {
+                queries: &[format!(
+                    "SELECT {projection} WHERE {{ ?s <urn:p> ?o . BIND(<urn:copy> AS ?p) }}"
+                )],
+                max_derived_facts: 1,
+                max_intermediate_rows: 1,
+            },
+        )
+    };
+    assert!(run("?s ?p ?o").is_ok());
+    assert!(
+        run("?s ?p")
+            .unwrap_err()
+            .to_string()
+            .contains("requires s, p and o")
+    );
+}

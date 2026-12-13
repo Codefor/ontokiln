@@ -1,0 +1,81 @@
+//! Decisions for composed constraints. The native SHACL engine handles
+//! the remaining built-in constraints.
+#[derive(Clone, Copy)]
+pub(super) enum Logical {
+    Any,
+    All,
+    ExactlyOne,
+    None,
+}
+
+pub(super) fn failed(kind: Logical, total: usize, passed: usize) -> bool {
+    match kind {
+        Logical::Any => passed == 0,
+        Logical::All => passed != total,
+        Logical::ExactlyOne => passed != 1,
+        Logical::None => passed != 0,
+    }
+}
+
+pub(super) fn outside(minimum: bool, count: u64, bound: u64) -> bool {
+    if minimum {
+        count < bound
+    } else {
+        count > bound
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Form {
+    Ask,
+    Select,
+}
+
+pub(super) fn declaration(ask: usize, select: usize) -> Option<Form> {
+    match (ask, select) {
+        (1, 0) => Some(Form::Ask),
+        (0, 1) => Some(Form::Select),
+        _ => None,
+    }
+}
+
+pub(super) fn violation(form: Form, boolean: Option<bool>, rows: usize) -> Option<bool> {
+    match (form, boolean) {
+        (Form::Ask, Some(value)) => Some(!value),
+        (Form::Select, None) => Some(rows > 0),
+        _ => None,
+    }
+}
+
+pub(super) trait Check<T, E> {
+    fn test(&mut self, node: &T) -> Result<bool, E>;
+}
+
+impl<T, E, F: FnMut(&T) -> Result<bool, E>> Check<T, E> for F {
+    fn test(&mut self, node: &T) -> Result<bool, E> {
+        self(node)
+    }
+}
+
+pub(super) fn tally<T, E, F: Check<T, E>>(
+    children: &[T],
+    first: bool,
+    mut check: F,
+) -> Result<usize, E> {
+    let mut i = 0;
+    let mut passed = 0;
+    while i < children.len() {
+        match check.test(&children[i]) {
+            Ok(true) => {
+                passed += 1;
+                if first {
+                    return Ok(passed);
+                }
+            }
+            Ok(false) => (),
+            Err(e) => return Err(e),
+        }
+        i += 1;
+    }
+    Ok(passed)
+}
