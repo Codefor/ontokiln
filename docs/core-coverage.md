@@ -9,7 +9,7 @@
 | 编号 | 核心行为合同 | 证据 |
 |---|---|---|
 | C1 | 冻结 RDF 源字节与摘要核验、解析输入构造 | [源码](../crates/compiler/src/v4/frozen_input/Proof.lean)，实际读取的一份不可变字节先校验摘要，再按选定格式和基址解析。只有无基址的 Turtle／TriG 语法错误才可用文件基址重试，重试不会重新读文件。依赖标准文件 I/O、SHA-256、RDF 解析器和 URL 适配器 |
-| C2 | 多文档空白节点之间的隔离 | [源码](../crates/compiler/src/v4/blank_scope/Proof.lean)，实际文档序号及标签编码保持文档与节点序号，互不重叠的文档编号区间不会命名同一节点；解析、并行枚举和 ASCII 到 RDF 标签转换是依赖边界。普通 RDF 和外部 Shapes 共用的嵌套三元组遍历由 Rust 回归覆盖 |
+| C2 | 多文档空白节点之间的隔离 | [源码](../crates/compiler/src/v4/blank_scope/Proof.lean)，实际文档序号及标签编码保持文档与节点序号，互不重叠的文档编号区间不会命名同一节点；解析、并行枚举和 ASCII 到 RDF 标签转换是依赖边界。[嵌套遍历](../crates/compiler/src/v4/blank_scope/WalkProof.lean)对普通 RDF 和外部 Shapes 的两处宾语入口及游标操作做语法投影。给定同一文档的稳定映射，任意深度的三元组主语和末端宾语按映射重命名，非空白部分保持不变。依赖解析、映射实现、语法投影与结果存储 |
 | C3 | 词典与事实 ID、来源映射的构造 | [源码](../crates/compiler/src/v4/SourceIdsProof.lean)，本地 ID、跨文档词典、来源行与[重复事实合并](../crates/pack/src/v4/CompileRowsProof.lean)。已有本地 ID 保持不变，按规范拼写顺序给全局词项编号。每个合法的唯一文档槽位能读回原拼写。合并保留任一断言与各文档来源，构造四元组、标志、偏移及来源列。依赖下列排序与容器约定 |
 | C4 | 对既定词典映射逐列重编号，保留默认图 ID | [源码](../crates/compiler/src/v4/TermRemapProof.lean) |
 | M1 | Rule IR 校验、标准化与变量槽分配 | [源码](../crates/compiler/src/v4_materialize/RuleAdmissionProof.lean)，[整批遍历](../crates/compiler/src/v4_materialize/RuleBatchProof.lean)按序保留状态，空或重复 ID、非法规则体和单条错误使整批失败。[常量规范化](../crates/compiler/src/v4_materialize/RuleTextProof.lean)核对变量语法、DEFAULT 与 RDF 列位及解析后输出。主语与非默认图名限 IRI 或空白节点，三元组词项只允许出现在宾语位置。[规则编译](../crates/compiler/src/v4_materialize/RulePlanProof.lean)核对槽位、未绑定头、过滤器、头与规则体逐列编码及变量数。分段证明的依赖见表后 |
@@ -55,6 +55,22 @@ E2 的并发结论以标准 Mutex 的互斥性和 OnceLock 的一次初始化语
 - E1 的 `trusted_build` 适用于合法程序成功达到不动点的路径。假设排序和 Statement 转接给出原始与推导事实的排列，四元组列按原样进入正文，标记完成，P8 的容量、长度与读写前提成立，字段和 Engine 适配器保留可观察值。交付前提仅是读取原始构建字节，不预设读回的事实闭合。SCM 版本用于定位构建。凭版本号、事实数量或完成位无法验证任意外来文件。普通 Loader 无需 Lean 或重复物化。
 - S3 使用图索引首个对象、RDF 列表解码和字符串连接的约定。单个约束调用以实际选定的 Shape、焦点、参数和查询为输入。依赖参数名与 RDF 词项解析、映射插入、图和子形状枚举、原生验证器及 SPARQL 求值器、回调与 JSON 单行构造。外层图遍历、缓存与这些原语之间的具体接线由 Rust 回归补充。
 
+## 如何读验证结果
+
+| 指标 | 本次登记范围 | 仍需单独检查 |
+|---|---|---|
+| 行为合同 | 30 项，每项的必需定理全部通过才计入 | 未登记需求、完整 API 路径 |
+| 编译后命题 | 52 个证明模块的 87 条必需定理 | 定理引用的定义是否表达需求，前提是否合理 |
+| 独立规格检查 | RDF 词项与列位、批次顺序与首错、查询类型与数据集、派生投影、SHACL 候选 | 其他规格的边界情况 |
+| 故障对照 | 分开统计改动 Rust 和改动 Lean 规格的对照 | 尚未构造的错误类型 |
+
+这几项没有共同的分母。比如 C2 的 `label_correct` 约束标签编码，`scoped_at_both_entries` 约束两条解析路径的宾语遍历。二者都通过，也仍依赖文档映射确实对同一节点返回同一标签。跨文档原生回归继续检查实际解析结果。
+
 ## 自动核对
 
 [合同清单](../scripts/core-contracts.txt)为每项登记生产模块、提取组和必需的定理。同一合同涉及多份证明时只计一次。`python3 scripts/check-core-coverage.py` 核对表格和登记。生产验证分片运行 `--compiled`，检查各证明的编译产物及其相对已登记 Rust 文件、本地 Lean 直接与间接导入的时间戳。登记按合同、模块和定理名核对，同名定理不能相互替代。时间戳只辅助发现过期输出，CI 仍从头提取。CI 还要求所有反向对照通过。源码所有者列用于定位改动，不表示覆盖对应文件所有函数。CLI、单独的源数据投影导出接口、外部库内部实现及尚未证明的适配器不进入这 30 项。新增独立核心行为需要增加编号和分母，不能静默塞入已有合同。
+
+
+[Lean 审计](../scripts/InspectObligations.lean)逐组加载本轮编译产物，按实际定义模块查找唯一公开定理，递归检查公理仅来自 propext、Classical.choice 和 Quot.sound。将完整名称及展开隐式参数后的命题结构与[类型清单](../scripts/core-types.lock)核对。类型摘要保留常量、参数、宇宙和绑定结构，忽略源位置和局部变量名。它不会展开被引用定义的正文。规格正文变化另由独立预期和审查把关。固定生产 Lean 版本升级时也要评审类型表示变化。
+
+PR 的 `--base` 检查原登记、生产绑定和已有类型记录。新定理先完成源码提取，再运行 `python3 scripts/check-core-coverage.py --print-types` 输出候选，审阅后加入新记录。该命令不改写清单。普通 `--compiled` 会重新读取 Lean 环境、核对命题、运行审计反例和规格错误对照，失败时不会发布成功的编译统计。

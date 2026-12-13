@@ -9,20 +9,24 @@ import crates.compiler.src.v4_materialize.binding
 import crates.compiler.src.v4_materialize.bucket_key
 import crates.compiler.src.v4_materialize.relation
 import crates.compiler.src.v4_materialize.filters
+import crates.compiler.src.v4_materialize.RuleCases
 import crates.pack.src.v4.dictionary.Spec
 import crates.compiler.src.v4.term_remap
 import crates.compiler.src.v4.source_ids
 import crates.compiler.src.v4.blank_scope.Spec
+import crates.compiler.src.v4.blank_scope.Walk
 import crates.pack.src.v4.wire_layout.Spec
 import crates.reasoner.src.v4.dataset_route
 import crates.reasoner.src.parameters.policy
 import crates.reasoner.src.parameters.traversal
 import src.query.request
+import src.query.RequestCases
 import src.shacl.constraints
 import src.shacl.path
 import src.shacl.budget
 import src.shacl.report
 import src.shacl.targets
+import src.shacl.TargetCases
 import src.engine.publication
 import src.engine.isolation
 

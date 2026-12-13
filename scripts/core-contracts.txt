@@ -1,6 +1,7 @@
 # Contract  Capture  Lean module  Rust source owner (repo-relative)  Required theorems
 C1 frozen-input crates/compiler/src/v4/frozen_input/Proof crates/compiler/src/v4/frozen_input.rs verify_correct
 C2 blank-scope crates/compiler/src/v4/blank_scope/Proof crates/compiler/src/v4/blank_scope.rs source_number_correct label_correct
+C2 traversal crates/compiler/src/v4/blank_scope/WalkProof crates/compiler/src/v4.rs scoped_at_both_entries
 C3 compiler crates/compiler/src/v4/SourceIdsProof crates/compiler/src/v4/source_ids.rs allocate_resolves flatten_correct intern_correct
 C3 wire crates/pack/src/v4/CompileRowsProof crates/pack/src/v4/compile_rows.rs compact_correct
 C4 compiler crates/compiler/src/v4/TermRemapProof crates/compiler/src/v4/term_remap.rs remap_quad_correct

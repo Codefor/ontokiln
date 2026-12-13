@@ -5,6 +5,9 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
+
+import core_obligations as obligations
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = "scripts/core-contracts.txt"
@@ -18,7 +21,7 @@ BOUNDARIES = {
     "crates/pack/src/v4/matching_verification.rs",  # Kani
     "crates/pack/src/v4/index_selection.rs", "crates/pack/src/v4/matching_bounds.rs",  # Anneal
     # Adapters spanning multiple entries. The inventory does not certify whole files.
-    "crates/compiler/src/v4.rs", "crates/compiler/src/v4_materialize.rs",
+    "crates/compiler/src/v4_materialize.rs",
     "crates/pack/src/v4.rs", "crates/reasoner/src/v4.rs", "src/artifact.rs",
     "src/rdf_graph.rs", "src/query.rs", "src/shacl.rs",
 }
@@ -31,7 +34,8 @@ def inventory(text):
         if not line.strip() or line.startswith("#"):
             continue
         key, capture, module, rust, *names = line.split()
-        if not names or not re.fullmatch(r"[A-Z]+[1-9][0-9]*", key) or module in entries:
+        if (not names or len(names) != len(set(names))
+                or not re.fullmatch(r"[A-Z]+[1-9][0-9]*", key) or module in entries):
             raise ValueError(f"Invalid or duplicate proof registration {line}")
         entries[module] = (key, capture, rust, names)
     return entries
@@ -61,6 +65,9 @@ def validate(entries, document, rust_files, modules, previous=None):
     current = {(k, m, n) for m, (k, _, _, names) in entries.items() for n in names}
     if historical - current:
         raise ValueError(f"Removed registered contract theorems {historical - current}")
+    for module, (_, capture, owner, _) in (previous or {}).items():
+        if entries[module][1:3] != (capture, owner):
+            raise ValueError(f"Changed production binding for {module}")
     return ids
 
 
@@ -73,6 +80,13 @@ def fresh(output, module, owners, root=ROOT):
     if not output.is_file() or not output.stat().st_size:
         return False
     compiled = output.stat().st_mtime_ns
+    if module.endswith(("/WalkProof", "/TraversalProof")):
+        extra = ["scripts/ast-edges/Cargo.toml", "scripts/ast-edges/Cargo.lock",
+                 "scripts/ast-edges/src/main.rs", "scripts/check-lean-traversal.sh"]
+        if module.endswith("/WalkProof"):
+            extra.extend(["scripts/ast-edges/src/blank_scope.rs", "src/engine.rs"])
+        if any((root / path).stat().st_mtime_ns > compiled for path in extra):
+            return False
     todo = [module]
     seen = set()
     while todo:
@@ -90,46 +104,77 @@ def fresh(output, module, owners, root=ROOT):
     return True
 
 
+def check_declarations(source, key, proof, names):
+    # Fast registration diagnostics. Only the Lean environment supplies type evidence.
+    declarations = set(re.findall(r"^theorem\s+([\w.']+)", source, re.M))
+    trivial = re.search(r"^theorem\s+[\w.']+\s*:\s*True\s*:=", source, re.M)
+    if (set(names) - declarations or trivial or
+            re.search(r"(?<![.\w])(sorry|admit)\b|^\s*axiom\s", source, re.M)):
+        raise ValueError(f"Check {key} declarations in {proof} for {names}")
+
+
+def from_base(base, path):
+    if not base or not subprocess.check_output(["git", "ls-tree", base, "--", path]):
+        return ""
+    return subprocess.check_output(["git", "show", f"{base}:{path}"], text=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--compiled", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--compiled", action="store_true")
+    mode.add_argument("--print-types", action="store_true",
+                      help="Print a candidate type inventory for review. Does not approve it.")
     parser.add_argument("--base", help="Git commit from the PR base")
     args = parser.parse_args()
     os.chdir(ROOT)
     entries = inventory(Path(REGISTRY).read_text())
-    previous = {}
-    if args.base:
-        if not re.fullmatch("[a-f0-9]{40}", args.base):
-            raise ValueError("Expected a full base commit ID")
-        files = subprocess.check_output(["git", "ls-tree", args.base, "--", REGISTRY])
-        if files:
-            previous = inventory(subprocess.check_output(
-                ["git", "show", f"{args.base}:{REGISTRY}"], text=True))
+    if args.base and not re.fullmatch("[a-f0-9]{40}", args.base):
+        raise ValueError("Expected a full base commit ID")
+    previous = inventory(from_base(args.base, REGISTRY))
     roots = [Path("src"), *Path("crates").glob("*/src")]
     rust = {str(p) for root in roots for p in root.rglob("*.rs")}
     proofs = {str(p.with_suffix("")) for root in roots for p in root.rglob("*Proof.lean")}
     ids = validate(entries, Path("docs/core-coverage.md").read_text(), rust, proofs, previous)
+    if not args.print_types:
+        expected = obligations.approved(Path(obligations.LOCK).read_text())
+        old = obligations.approved(from_base(args.base, obligations.LOCK))
+        obligations.check_lock(entries, expected, old)
     owners = {m: e[2] for m, e in entries.items()}
     complete = set(ids)
     missing = []
     for module, (key, capture, _, names) in entries.items():
         proof = Path(module + ".lean")
-        source = proof.read_text()
-        declarations = set(re.findall(r"^theorem\s+([\w.']+)", source, re.M))
-        if set(names) - declarations or re.search(r"(?<![.\w])(sorry|admit)\b|^\s*axiom\s", source, re.M):
-            raise ValueError(f"Check {key} declarations in {proof} for {names}")
-        if args.compiled:
-            folder = f"{capture}-source-lean" if capture in ("pack", "rule") else f"source-{capture}"
-            output = Path("target") / folder / (module + ".olean")
+        check_declarations(proof.read_text(), key, proof, names)
+        if args.compiled or args.print_types:
+            output = obligations.folder(capture) / (module + ".olean")
             if not fresh(output, module, owners):
                 missing.append(str(output))
                 complete.discard(key)
+    if args.print_types:
+        if missing:
+            raise ValueError(f"Missing or stale Lean outputs {missing}")
+        print("# Production Lean 4.36.0 | module  full theorem name  SHA-256 of elaborated type")
+        for (module, _), (qualified, digest) in sorted(obligations.compiled_types(entries).items()):
+            print(module, qualified, digest)
+        return
+    audit = ""
+    if args.compiled and not missing:
+        observed = obligations.compiled_types(entries)
+        obligations.compare(expected, observed)
+        audit = (f"Checked {len(observed)}/{len(expected)} theorem types and axioms "
+                 f"in {len(entries)} modules. This count does not measure specification completeness.")
+        print(audit, flush=True)
+        subprocess.run([sys.executable, "scripts/test-lean-audit.py"], check=True)
+        subprocess.run([sys.executable, "scripts/check-spec-controls.py"], check=True)
     label = "Compiled source contracts" if args.compiled else "Registered source contracts"
     result = f"{label} {len(complete)}/{len(ids)} ({len(complete)/len(ids):.1%})"
     print(result)
     if os.getenv("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
             print(f"### {result}\n\nEach ID counts once. See docs/core-coverage.md for assumptions.", file=f)
+            if audit:
+                print(f"\n{audit}", file=f)
     if missing:
         raise ValueError(f"Missing or stale Lean outputs {missing}")
 

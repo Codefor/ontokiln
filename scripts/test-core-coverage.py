@@ -3,6 +3,8 @@ from pathlib import Path
 import runpy
 import unittest
 
+import core_obligations as obligations
+
 gate = runpy.run_path(str(Path(__file__).with_name("check-core-coverage.py")))
 entries = gate["inventory"](Path(gate["REGISTRY"]).read_text())
 doc = Path("docs/core-coverage.md").read_text()
@@ -62,6 +64,40 @@ class CoverageTests(unittest.TestCase):
                 utime(root / changed, (1, 1))
             utime(root / "src/other.rs", (3, 3))
             self.assertTrue(fresh(*args))
+
+    def test_duplicate_or_rebound_obligation(self):
+        with self.assertRaises(ValueError):
+            gate["inventory"]("Q3 query Proof src/query.rs run_correct run_correct")
+        changed = dict(entries)
+        module = "src/query/RequestProof"
+        key, _, owner, names = changed[module]
+        changed[module] = key, "shacl", owner, names
+        self.reject(data=changed)
+
+    def test_same_name_true_is_not_a_substitute(self):
+        with self.assertRaises(ValueError):
+            gate["check_declarations"]("theorem derived_columns_correct : True := by trivial",
+                                       "Q3", "RequestProof", ["derived_columns_correct"])
+
+    def test_incomplete_or_changed_type_inventory(self):
+        expected = obligations.approved(Path(obligations.LOCK).read_text())
+        obligations.check_lock(entries, expected)
+        slot = ("src/query/RequestProof", "derived_columns_correct")
+        missing = dict(expected)
+        del missing[slot]
+        with self.assertRaises(ValueError):
+            obligations.check_lock(entries, missing)
+        changed = dict(expected)
+        changed[slot] = expected[slot][0], "0" * 64
+        with self.assertRaises(ValueError):
+            obligations.compare(expected, changed)
+        with self.assertRaises(ValueError):
+            obligations.check_lock(entries, changed, expected)
+
+    def test_duplicate_approval(self):
+        row = "src/query/RequestProof Request.Source.run_correct " + "a" * 64
+        with self.assertRaises(ValueError):
+            obligations.approved(row + "\n" + row)
 
     def test_smaller_denominator(self):
         changed = {m: e for m, e in entries.items() if e[0] != "Q3"}

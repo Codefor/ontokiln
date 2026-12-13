@@ -4,6 +4,8 @@
 use std::{collections::BTreeMap, fs};
 use syn::{Expr, ImplItem, Item, Lit, Member, Pat, Stmt};
 
+mod blank_scope;
+
 type Env = BTreeMap<String, String>;
 type Edges = Vec<(String, String)>;
 
@@ -205,6 +207,10 @@ fn entry(stmts: &[Stmt], receiver: &str, value: &str) -> Edges {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("blank-scope") {
+        blank_scope::extract();
+        return;
+    }
     let input = fs::read_to_string("crates/reasoner/src/parameters.rs").unwrap();
     let file = syn::parse_file(&input).unwrap();
     let mut methods = BTreeMap::new();

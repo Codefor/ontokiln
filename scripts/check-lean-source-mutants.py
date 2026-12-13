@@ -365,6 +365,26 @@ cases = {
         "&& !token.qualified(source)",
         "&& token.qualified(source)",
     ),
+    "walk-scope-input": (
+        "crates/compiler/src/v4.rs",
+        "let object = scope_object(quad.object, &mut scope);",
+        "let object = quad.object;",
+    ),
+    "walk-scope-shapes": (
+        "src/engine.rs",
+        "ontokiln_compiler::v4::scope_object(quad.object, &mut scope).to_string()",
+        "quad.object.to_string()",
+    ),
+    "walk-scope-subject": (
+        "crates/compiler/src/v4.rs",
+        "if let NamedOrBlankNode::BlankNode(blank) = &mut triple.subject {\n            *blank = scope(blank.clone());\n        }",
+        "",
+    ),
+    "walk-scope-leaf": (
+        "crates/compiler/src/v4.rs",
+        "if let Term::BlankNode(blank) = cursor {\n        *blank = scope(blank.clone());\n    }",
+        "",
+    ),
     "walk-entry": (
         "crates/reasoner/src/parameters.rs",
         "slots.walk(&mut query)?;",
