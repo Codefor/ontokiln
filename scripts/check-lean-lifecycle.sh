@@ -1,15 +1,25 @@
 #!/usr/bin/env bash
-# Run after the rule, wire and manifest checks in the same checkout.
+# Run after rule, wire, manifest, query and SHACL in the same checkout.
 set -euo pipefail
 cd "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 export PATH="$PACK_LEAN_BIN:$PATH"
+scripts/check-lean-api.sh
 out=$(mktemp -d)
 trap 'rm -rf -- "$out"' EXIT
+lake_paths=$(cd "${PACK_AENEAS_PROJECT:-$PACK_AENEAS_DIR/backends/lean}" && lake env printenv LEAN_PATH)
+# QueryRust and ShaclRust define overlapping generated Rust symbols.
+# Prove validation separately, sharing only the pure report specification.
+shacl="$PWD/target/source-shacl"
+(cd target/source-api && find . -name '*.olean*' -exec cp --parents -t "$shacl" {} +)
+LEAN_PATH="$shacl:$PACK_AENEAS_LIB:$lake_paths" lean -DwarningAsError=true \
+  -o "$shacl/src/engine/ValidateProof.olean" src/engine/ValidateProof.lean
 # Lean resolves the shared "crates" module prefix in a single directory.
-for source in target/{rule-source-lean,source-wire,source-manifest}; do
+for source in target/{rule-source-lean,source-wire,source-manifest,source-query,source-api}; do
   (cd "$source" && find . -name '*.olean*' -exec cp --parents -t "$out" {} +)
 done
-lake_paths=$(cd "${PACK_AENEAS_PROJECT:-$PACK_AENEAS_DIR/backends/lean}" && lake env printenv LEAN_PATH)
+(cd "$shacl" && cp --parents src/shacl/report.olean* "$out")
 mkdir -p target/source-lifecycle/src/engine
-LEAN_PATH="$out:$PACK_AENEAS_LIB:$lake_paths" lean -DwarningAsError=true \
-  -o target/source-lifecycle/src/engine/LifecycleProof.olean src/engine/LifecycleProof.lean
+export LEAN_PATH="$out:$PACK_AENEAS_LIB:$lake_paths"
+lean -DwarningAsError=true -o "$out/src/engine/LifecycleProof.olean" src/engine/LifecycleProof.lean
+cp "$out/src/engine/LifecycleProof.olean" target/source-lifecycle/src/engine/
+lean -DwarningAsError=true -o target/source-lifecycle/src/engine/ApiProof.olean src/engine/ApiProof.lean

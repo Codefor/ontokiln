@@ -4,6 +4,7 @@
 use std::{collections::BTreeMap, fs};
 use syn::{Expr, ImplItem, Item, Lit, Member, Pat, Stmt};
 
+mod api;
 mod blank_scope;
 
 type Env = BTreeMap<String, String>;
@@ -207,6 +208,10 @@ fn entry(stmts: &[Stmt], receiver: &str, value: &str) -> Edges {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("api") {
+        api::extract();
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("blank-scope") {
         blank_scope::extract();
         return;

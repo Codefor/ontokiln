@@ -51,3 +51,6 @@ S3 shacl src/shacl/PathProof src/shacl/path.rs resolve_correct render_correct
 S3 shacl src/shacl/ConstraintsProof src/shacl/constraints.rs tally_correct declaration_correct violation_correct logical_correct bound_correct
 S3 shacl src/shacl/EvaluationProof src/shacl/evaluation.rs native_correct direct_correct scope_correct check_correct product_correct
 S4 shacl src/shacl/ReportProof src/shacl/report.rs aggregate_correct
+E1 api src/engine/RoutesProof src/engine.rs build_path save_path load_path query_path derived_path validation_path
+E1 lifecycle src/engine/ApiProof src/engine.rs build save_pack load_pack query query_with_derived save_load_answers
+S4 shacl src/engine/ValidateProof src/engine.rs validate

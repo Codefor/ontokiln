@@ -4,6 +4,7 @@ import runpy
 import unittest
 
 import core_obligations as obligations
+import spec_matrix
 
 gate = runpy.run_path(str(Path(__file__).with_name("check-core-coverage.py")))
 entries = gate["inventory"](Path(gate["REGISTRY"]).read_text())
@@ -98,6 +99,37 @@ class CoverageTests(unittest.TestCase):
         row = "src/query/RequestProof Request.Source.run_correct " + "a" * 64
         with self.assertRaises(ValueError):
             obligations.approved(row + "\n" + row)
+
+    def test_independent_cases_cover_every_contract(self):
+        registry = Path(spec_matrix.REGISTRY).read_text()
+        ids = {e[0] for e in entries.values()}
+        spec_matrix.validate(registry, ids)
+        with self.assertRaisesRegex(ValueError, "Review independent"):
+            spec_matrix.validate(registry, ids | {"C99"})
+        # Deleting one of several witnesses must fail even when its ID remains.
+        without_one = registry.replace("Q3\t", "#Q3\t", 1)
+        with self.assertRaisesRegex(ValueError, "Removed independent"):
+            spec_matrix.validate(without_one, ids, registry)
+        with self.assertRaisesRegex(ValueError, "Duplicate specification"):
+            spec_matrix.validate(registry + registry, ids)
+
+    def test_no_paper_witness_or_noop_change(self):
+        registry = Path(spec_matrix.REGISTRY).read_text()
+        ids = {e[0] for e in entries.values()}
+        with self.assertRaisesRegex(ValueError, "witness"):
+            spec_matrix.validate(registry.replace("base_policy", "missing_witness"), ids)
+        with self.assertRaisesRegex(ValueError, "mutation site"):
+            spec_matrix.validate(registry.replace('"s = .nquads"', '"s = .trig"'), ids)
+
+    def test_rust_controls_cannot_be_silently_removed_or_recounted(self):
+        registry = Path(spec_matrix.RUST_CONTROLS).read_text()
+        cases = spec_matrix.validate_rust(registry)
+        with self.assertRaisesRegex(ValueError, "Removed or reassigned"):
+            spec_matrix.validate_rust("cases = {}", registry)
+        case = repr(cases["api-query-view"])
+        for name in ("a", "b"):
+            with self.assertRaisesRegex(ValueError, "Duplicate Rust"):
+                spec_matrix.rust_controls(f"cases = {{'a': {case}, '{name}': {case}}}")
 
     def test_smaller_denominator(self):
         changed = {m: e for m, e in entries.items() if e[0] != "Q3"}

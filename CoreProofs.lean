@@ -30,6 +30,31 @@ import src.shacl.TargetCases
 import src.engine.publication
 import src.engine.isolation
 
+import crates.compiler.src.ClosureCases
+import crates.compiler.src.v4.RemapCases
+import crates.compiler.src.v4.SourceCases
+import crates.compiler.src.v4.blank_scope.LabelCases
+import crates.compiler.src.v4.frozen_input.InputCases
+import crates.compiler.src.v4_materialize.BindingCases
+import crates.compiler.src.v4_materialize.FilterCases
+import crates.compiler.src.v4_materialize.KeyCases
+import crates.compiler.src.v4_materialize.RelationCases
+import crates.pack.src.v4.FrameCases
+import crates.pack.src.v4.IndexCases
+import crates.pack.src.v4.MatchingCases
+import crates.pack.src.v4.UnionCases
+import crates.pack.src.v4.dictionary.DictionaryCases
+import crates.pack.src.v4.wire_layout.SizeCases
+import crates.reasoner.src.v4.DeliveryCases
+import crates.reasoner.src.v4.MergeCases
+import crates.reasoner.src.v4.RouteCases
+import src.artifact.ManifestCases
+import src.engine.IsolationCases
+import src.engine.PublicationCases
+import src.shacl.BudgetCases
+import src.shacl.ConstraintCases
+import src.shacl.ReportCases
+
 /-! Fail CI if a public core theorem picks up additional axioms. -/
 
 /-- info: 'PackMatching.rankKey_le_iff_atMost' depends on axioms: [propext, Classical.choice, Quot.sound] -/

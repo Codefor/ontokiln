@@ -365,6 +365,91 @@ cases = {
         "&& !token.qualified(source)",
         "&& token.qualified(source)",
     ),
+    "api-prepare-digest": (
+        "crates/compiler/src/v4.rs",
+        "source.base_iri.clone(),\n        &source.expected_sha256,",
+        "source.base_iri.clone(),\n        &source.document_id,",
+    ),
+    "api-load-provenance": (
+        "crates/pack/src/v4.rs",
+        "self.metadata.documents.len(),\n            &self.asserted,",
+        "self.quads.len(),\n            &self.asserted,",
+    ),
+    "api-dataset-bindings": (
+        "crates/reasoner/src/v4.rs",
+        "query, view, bindings, added, |results| {\n            let mut output",
+        "query, view, &[], added, |results| {\n            let mut output",
+    ),
+    "api-prepare-rules": (
+        "src/engine.rs",
+        "p.build(&[], profile, rules)",
+        "p.build(&[], profile, &[])",
+    ),
+    "api-materialize-user": (
+        "crates/compiler/src/v4_materialize.rs",
+        "rules.extend(user_rules.iter().cloned());",
+        "rules.extend(user_rules.iter().take(0).cloned());",
+    ),
+    "api-materialize-output": (
+        "crates/compiler/src/v4_materialize.rs",
+        "rows.extend(inferred.into_iter().map(|quad| Statement {",
+        "rows.extend(inferred.into_iter().take(0).map(|quad| Statement {",
+    ),
+    "api-save-index": (
+        "crates/pack/src/v4.rs",
+        "pos: &self.pos,",
+        "pos: &self.spo,",
+    ),
+    "api-load-validate": (
+        "crates/pack/src/v4.rs",
+        "pack.validate()?;\n        Ok((pack, encoded_metadata))",
+        "Ok((pack, encoded_metadata))",
+    ),
+    "api-load-flag": (
+        "src/engine.rs",
+        "pack.metadata().fixpoint_reached\n    }",
+        "true\n    }",
+    ),
+    "api-query-local": (
+        "src/engine.rs",
+        "crate::query::local_query(query)?;",
+        "",
+    ),
+    "api-query-view": (
+        "src/engine.rs",
+        "self.reasoner.select_or_ask(query, view)",
+        "self.reasoner.select_or_ask(query, View::Closure)",
+    ),
+    "api-dataset-names": (
+        "crates/reasoner/src/v4.rs",
+        "&self.named_inferred,",
+        "&self.named_asserted,",
+    ),
+    "api-derived-overlay": (
+        "src/engine.rs",
+        "self.query_with_overlay(query, view, parameters, rdf_bindings, values, &overlay)",
+        "self.query_with_overlay(query, view, parameters, rdf_bindings, values, &[])",
+    ),
+    "api-derived-budget": (
+        "src/engine.rs",
+        "visited <= max_intermediate_rows,",
+        "visited < max_intermediate_rows,",
+    ),
+    "api-validate-focus": (
+        "src/shacl.rs",
+        "targets::choose(&graph, shape, focus.as_ref())?",
+        "targets::choose(&graph, shape, None)?",
+    ),
+    "api-validate-view": (
+        "src/engine.rs",
+        "crate::shacl::targets::data_view()",
+        "View::Asserted",
+    ),
+    "api-validate-count": (
+        "src/engine.rs",
+        "\"violations\":report.count,",
+        "\"violations\":report.checked,",
+    ),
     "walk-scope-input": (
         "crates/compiler/src/v4.rs",
         "let object = scope_object(quad.object, &mut scope);",
@@ -728,6 +813,10 @@ for kind, (filename, before, after) in list(cases.items())[index - 1::count]:
         if kind in pack_cases
         else (["scripts/check-lean-source.sh", standalone.get(kind, kind)], "CORE_PROOF_OUT")
     )
+    extra = {}
+    if kind.startswith("api-"):
+        extra["EXPECTED_ROUTE"] = kind.split("-")[1]
+        check = ["scripts/check-lean-api.sh"]
     if kind.startswith("walk-"):
         check = ["scripts/check-lean-traversal.sh"]
     print(f"Require rejection of {kind} mutation", flush=True)
@@ -735,7 +824,7 @@ for kind, (filename, before, after) in list(cases.items())[index - 1::count]:
         path.write_text(original.replace(before, after))
         result = subprocess.run(
             check,
-            env={**os.environ, envvar: str(Path.cwd() / "target" / f"source-mutant-{kind}")},
+            env={**os.environ, **extra, envvar: str(Path.cwd() / "target" / f"source-mutant-{kind}")},
             check=False,
         )
         if result.returncode != 41:

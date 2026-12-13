@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 import core_obligations as obligations
+import spec_matrix
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = "scripts/core-contracts.txt"
@@ -94,6 +95,15 @@ def fresh(output, module, owners, root=ROOT):
         if name in seen:
             continue
         seen.add(name)
+        if name == "src/engine/RoutesProof":
+            inputs = ["src/engine.rs", "src/query.rs", "src/artifact.rs", "src/shacl.rs",
+                      "crates/compiler/src/v4.rs", "crates/compiler/src/v4_materialize.rs",
+                      "crates/pack/src/v4.rs", "crates/reasoner/src/v4.rs",
+                      "scripts/ast-edges/Cargo.toml", "scripts/ast-edges/Cargo.lock",
+                      "scripts/ast-edges/src/main.rs", "scripts/ast-edges/src/api.rs",
+                      "scripts/check-lean-api.sh", "scripts/check-lean-lifecycle.sh"]
+            if any((root / path).stat().st_mtime_ns > compiled for path in inputs):
+                return False
         if name in owners and (root / owners[name]).stat().st_mtime_ns > compiled:
             return False
         source = root / (name + ".lean")
@@ -136,6 +146,10 @@ def main():
     rust = {str(p) for root in roots for p in root.rglob("*.rs")}
     proofs = {str(p.with_suffix("")) for root in roots for p in root.rglob("*Proof.lean")}
     ids = validate(entries, Path("docs/core-coverage.md").read_text(), rust, proofs, previous)
+    spec_matrix.validate(Path(spec_matrix.REGISTRY).read_text(), ids,
+                         from_base(args.base, spec_matrix.REGISTRY))
+    spec_matrix.validate_rust(Path(spec_matrix.RUST_CONTROLS).read_text(),
+                              from_base(args.base, spec_matrix.RUST_CONTROLS))
     if not args.print_types:
         expected = obligations.approved(Path(obligations.LOCK).read_text())
         old = obligations.approved(from_base(args.base, obligations.LOCK))

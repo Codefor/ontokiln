@@ -81,15 +81,20 @@ def compiled_types(entries):
     result = {}
     with TemporaryDirectory() as tmp:
         # Lean resolves a shared module prefix (e.g. crates) in one directory.
-        # The lifecycle proof imports modules from three earlier captures.
+        # The lifecycle proof imports modules from earlier captures.
         for capture, obligations in sorted(groups.items()):
             root = folder(capture)
             if capture == "lifecycle":
-                for dep in ("wire", "rule", "manifest", "lifecycle"):
+                for dep in ("wire", "rule", "manifest", "api", "query", "lifecycle"):
                     for file in folder(dep).rglob("*.olean*"):
                         link = Path(tmp) / file.relative_to(folder(dep))
                         link.parent.mkdir(parents=True, exist_ok=True)
                         link.symlink_to(file.resolve())
+                # Import the shared report model without the colliding ShaclRust capture.
+                for file in (folder("shacl") / "src/shacl").glob("report.olean*"):
+                    link = Path(tmp) / file.relative_to(folder("shacl"))
+                    link.parent.mkdir(parents=True, exist_ok=True)
+                    link.symlink_to(file.resolve())
                 root = Path(tmp)
             paths = [root, os.environ["PACK_AENEAS_LIB"], deps]
             result.update(inspect_group(lean / "lean", paths, obligations))

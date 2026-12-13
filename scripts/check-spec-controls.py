@@ -6,44 +6,38 @@ import re
 import subprocess
 from tempfile import TemporaryDirectory
 
-RULE = "crates/compiler/src/v4_materialize/rule_ir"
-QUERY = "src/query/request"
-SHAPES = "src/shacl/targets"
-
-# The witness must fail at the indicated theorem, not in imports or model compilation.
-CONTROLS = {
-    RULE: ("RuleCases", [
-        ("position_matrix", "kind = .iri ∨ kind = .blank", "kind = .iri"),
-        ("state_and_order", "map (y :: ·)", "map (· ++ [y])"),
-    ]),
-    QUERY: ("RequestCases", [
-        ("admission_matrix", "dataset = false ∧", "True ∧"),
-        ("admission_matrix", "kind = .construct", "kind = .describe"),
-        ("projection", '["s", "p", "o"]', '["s", "p"]'),
-    ]),
-    SHAPES: ("TargetCases", [
-        ("candidates", '"targetNode", ', ""),
-        ("candidates", '"targetObjectsOf", ', ""),
-        ("candidates", '"targetSubjectsOf", ', ""),
-        ("candidates", '"targetClass", ', ""),
-        ("candidates", ', "target"]', ']'),
-        ("candidates", '"PropertyShape"]', '"PropertyShape", "Class"]'),
-    ]),
-}
+import core_obligations as obligations
+import spec_matrix
 
 
-def check(lean, model, cases, source, witness=None):
+def check(lean, case, deps, mutated):
+    source = case.source()
+    if mutated:
+        source = source.replace(case.old, case.new)
+    cases = case.cases
+    witness = case.witness
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
-        src = root / (model + ".lean")
-        src.parent.mkdir(parents=True)
+        # Lean resolves a shared module prefix in one directory. Make imports
+        # available without overwriting any trusted positive compilation.
+        src = root / (case.model + ".lean")
+        if case.model.startswith("crates/pack/") or case.model.endswith("CandidatesProof"):
+            capture = obligations.folder("pack" if case.model.startswith("crates/pack/") else "rule")
+            for f in capture.rglob("*.olean*"):
+                target = root / f.relative_to(capture)
+                if target.parent == src.parent and target.name.startswith(src.stem + ".olean"):
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.symlink_to(f.resolve())
+        src.parent.mkdir(parents=True, exist_ok=True)
         src.write_text(source)
-        env = dict(os.environ, LEAN_PATH=tmp)
+        paths = [tmp, os.environ["PACK_AENEAS_LIB"], deps]
+        env = dict(os.environ, LEAN_PATH=os.pathsep.join(paths))
         subprocess.run([lean, "-o", src.with_suffix(".olean"), src], cwd=tmp,
                        env=env, check=True)
         result = subprocess.run([lean, "-DwarningAsError=true", cases], env=env,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    if not witness:
+    if not mutated:
         if result.returncode:
             raise RuntimeError(result.stdout)
         return
@@ -58,18 +52,19 @@ def check(lean, model, cases, source, witness=None):
 
 def main():
     lean = Path(os.environ["PACK_LEAN_BIN"]).resolve() / "lean"
-    passed = 0
-    for model, (oracle, mutations) in CONTROLS.items():
-        source = Path(model + ".lean").read_text()
-        cases = Path(model).with_name(oracle + ".lean")
-        check(lean, model, cases, source)
-        for witness, old, new in mutations:
-            if source.count(old) != 1:
-                raise ValueError(f"Expected exactly one mutation site for {old} in {model}")
-            check(lean, model, cases, source.replace(old, new), witness)
-            passed += 1
-            print(f"Rejected spec change in {model} at {witness}: {old!r} -> {new!r}", flush=True)
-    summary = f"Independent model checks rejected {passed} compiling specification changes."
+    project = os.getenv("PACK_AENEAS_PROJECT") or Path(os.environ["PACK_AENEAS_DIR"], "backends/lean")
+    deps = subprocess.check_output([lean.with_name("lake"), "env", "printenv", "LEAN_PATH"],
+                                   text=True, cwd=project).strip()
+    ids = {line.split()[0] for line in Path("scripts/core-contracts.txt").read_text().splitlines()
+           if line and not line.startswith("#")}
+    cases = spec_matrix.validate(Path(spec_matrix.REGISTRY).read_text(), ids)
+    for case in cases:
+        check(lean, case, deps, False)
+        check(lean, case, deps, True)
+        print(f"Rejected spec change in {case.key} at {case.witness}: {case.old!r} -> {case.new!r}",
+              flush=True)
+    summary = (f"Independent model checks for {len(ids)} contracts rejected "
+               f"{len(cases)} compiling specification changes.")
     print(summary)
     if os.getenv("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:

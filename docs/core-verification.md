@@ -93,13 +93,19 @@ OntoKiln 先用独立规格说明结果应是什么，再验证查询与物化�
 
 `matching.rs` 与 `matching.lean` 同目录。实际索引验收、搜索、迭代和默认图去重的精化证明分别在 `matching_kernel/` 内，紧邻 `matching_kernel.rs`。默认图并集的独立规格在 `v4/dataset_union.lean`。物化模型与 `v4_materialize.rs` 并排，生产递归联接和推导头的源码证明分别贴着 `join.rs` 和 `head.rs`。Anneal 请求、规格和证明放在对应 Rust 文件的同名子目录。根目录 `CoreProofs.lean` 只负责汇总与公理审计。
 
+## 入口组合
+
+[六个公开入口的证据与前提](core-coverage.md#六个公开入口如何连接)把 Rust 语法调用检查、Aeneas 源码定理、外部回调约定和原生往返测试分开列出。CI 先编译各模块的正向提取，然后由 `scripts/check-lean-lifecycle.sh` 检查入口和组合定理。普通应用的构建和加载均无需 Lean。
+
 ## 规格与反例
+
+[完整清单](../scripts/core-cases.tsv)为每项核心合同指定独立预期。以下是三组较大的矩阵。
 
 - [规则](../crates/compiler/src/v4_materialize/RuleCases.lean)独立列举 4 类词项与 4 个 RDF 位置的 16 种组合，并检查批次状态、输出顺序和首个错误。
 - [查询](../src/query/RequestCases.lean)按调用模式列举 24 种查询类型与数据集组合，独立要求原始投影同时包含 s、p、o。
 - [目标发现](../src/shacl/TargetCases.lean)要求两类 Shape 和五种目标谓词的并集，排除无关谓词。
 
-模型任务运行正例。生产任务中的[规格对照](../scripts/check-spec-controls.py)在临时目录单独改动规格，要求改错的模型自身仍能编译，而且独立预期在指定定理处失败。另用真正的编译产物检查同名弱化、额外公理、注释伪声明、错误声明种类与仅改变证明写法的情况。清单、语法提取器和这些预期本身都需要代码审查。
+模型任务运行纯 Lean 正例。M4、P6、P7 的断言依赖 Aeneas 类型，随生产任务检查。生产任务中的[规格对照](../scripts/check-spec-controls.py)在临时目录单独改动规格，要求改错的模型自身仍能编译，而且独立预期在指定定理处失败。另用真正的编译产物检查同名弱化、额外公理、注释伪声明、错误声明种类与仅改变证明写法的情况。清单、语法提取器和这些预期本身都需要代码审查。
 
 ## 运行
 
