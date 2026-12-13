@@ -113,3 +113,24 @@ fn extend<T, E, B: Parameter<T, E>>(
     }
     Ok(output)
 }
+
+pub(super) trait Solution<T, R, E> {
+    fn failed(row: &T) -> bool;
+    fn failure() -> E;
+    fn render(&self, row: &T) -> R;
+}
+
+// Direct constraints with projected result fields must retain the bindings
+// until after each report is assembled. Never publish a partial batch.
+pub(super) fn solutions<T, R, E, A: Solution<T, R, E>>(api: &A, rows: &[T]) -> Result<Vec<R>, E> {
+    let mut reports = Vec::new();
+    let mut i = 0;
+    while i < rows.len() {
+        if A::failed(&rows[i]) {
+            return Err(A::failure());
+        }
+        reports.push(api.render(&rows[i]));
+        i += 1;
+    }
+    Ok(reports)
+}

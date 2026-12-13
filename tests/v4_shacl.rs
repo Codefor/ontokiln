@@ -393,3 +393,171 @@ fn path_substitution_preserves_data_and_escaped_local_names() {
     assert!(contains_variable(&query, "PATHsuffix"));
     assert!(contains_variable("ASK { FILTER(1<2&&$x>0) }", "x"));
 }
+
+#[test]
+fn direct_select_preserves_each_solution_before_deduplication() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        r#"
+        <urn:a> <urn:p> <urn:one>, <urn:two> ; <urn:q> <urn:one> .
+        <urn:b> <urn:p> <urn:ignored> .
+    "#,
+        "turtle",
+        "no-rules-v1",
+    );
+    let shapes = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:Shape> a sh:NodeShape; sh:targetNode <urn:a>; sh:sparql <urn:Check> .
+        <urn:Check> sh:message "fallback";
+          sh:select "SELECT $this ?path ?value ?message WHERE { $this ?path ?value . BIND(STR(?value) AS ?message) }" .
+    "#;
+    let report = validate(root.path(), &engine, shapes);
+    assert_eq!(report["violations"], 3, "{report}");
+    let rows = report["report"]["violations"].as_array().unwrap();
+    let mut actual = Vec::new();
+    for row in rows {
+        assert_eq!(row["focus_node"], "urn:a");
+        assert_eq!(row["source_constraint"], "urn:Check");
+        assert_eq!(row["message"], row["value"]);
+        actual.push((
+            row["path"].as_str().unwrap(),
+            row["value"].as_str().unwrap(),
+        ));
+    }
+    actual.sort_unstable();
+    assert_eq!(
+        actual,
+        [
+            ("<urn:p>", "urn:one"),
+            ("<urn:p>", "urn:two"),
+            ("<urn:q>", "urn:one")
+        ]
+    );
+}
+
+#[test]
+fn direct_select_binds_the_current_shape_on_each_evaluation() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        "<urn:a> <urn:p> <urn:b> .",
+        "turtle",
+        "no-rules-v1",
+    );
+    let shapes = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:A> a sh:NodeShape; sh:targetNode <urn:a>; sh:sparql <urn:C> .
+        <urn:B> a sh:NodeShape; sh:targetNode <urn:a>; sh:sparql <urn:C> .
+        <urn:C> sh:message "constraint message";
+          sh:select "SELECT $this WHERE { FILTER($currentShape = <urn:B> && $this = <urn:a>) }" .
+    "#;
+    let report = validate(root.path(), &engine, shapes);
+    assert_eq!(report["violations"], 1, "{report}");
+    let row = &report["report"]["violations"][0];
+    assert_eq!(row["source_shape"], "urn:B");
+    assert_eq!(row["message"], "constraint message");
+    assert_eq!(row["source_constraint"], "urn:C");
+}
+
+#[test]
+fn direct_select_failure_is_not_an_ordinary_violation() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        "<urn:a> <urn:p> 1, 2 .",
+        "turtle",
+        "no-rules-v1",
+    );
+    let shapes = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:Shape> a sh:NodeShape; sh:targetNode <urn:a>; sh:sparql [
+          sh:select "SELECT $this ?value (?value = 2 AS ?failure) WHERE { $this <urn:p> ?value } ORDER BY ?value"
+        ] .
+    "#;
+    let input = source(root.path(), "failure.ttl", "turtle", shapes);
+    let error = engine
+        .validate_shape_sources(&[input], None, None, 64)
+        .unwrap_err();
+    assert!(error.to_string().contains("failure"), "{error}");
+    assert_eq!(
+        validate(root.path(), &engine, &shapes.replace("= 2", "= 3"))["violations"],
+        2
+    );
+}
+
+#[test]
+fn direct_select_keeps_term_identity_and_constraint_identity_after_reload() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        r#"<urn:a> <urn:p> <urn:x>, "urn:x" ."#,
+        "turtle",
+        "no-rules-v1",
+    );
+    let shapes = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:Shape> a sh:PropertyShape; sh:targetNode <urn:a>;
+            sh:path <urn:p>; sh:sparql <urn:C1>, <urn:C2> .
+        <urn:C1> sh:select "SELECT * WHERE { $this $PATH ?value }" .
+        <urn:C2> sh:select "SELECT DISTINCT $this ?value WHERE { $this $PATH ?value } ORDER BY ?value" .
+    "#;
+    let file = root.path().join("data.pack");
+    engine.save_pack(&file).unwrap();
+    let restored = OntologyEngine::load_pack(&file).unwrap();
+    for reader in [&engine, &restored] {
+        let report = validate(root.path(), reader, shapes);
+        let mut pairs = Vec::new();
+        for row in report["report"]["violations"].as_array().unwrap() {
+            assert_eq!(row["path"], "<urn:p>");
+            assert_eq!(row["value"], "urn:x");
+            pairs.push((
+                row["source_constraint"].as_str().unwrap(),
+                row["value_term"].as_str().unwrap(),
+            ));
+        }
+        pairs.sort_unstable();
+        assert_eq!(
+            pairs,
+            [
+                ("urn:C1", "\"urn:x\""),
+                ("urn:C1", "<urn:x>"),
+                ("urn:C2", "\"urn:x\""),
+                ("urn:C2", "<urn:x>")
+            ]
+        );
+    }
+}
+
+#[test]
+fn constraints_reject_unavailable_shapes_graph_and_explicit_failure() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        "<urn:a> <urn:p> <urn:b> .",
+        "turtle",
+        "no-rules-v1",
+    );
+    let direct = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:A> a sh:NodeShape; sh:targetNode <urn:a>; sh:sparql [
+           sh:select "SELECT $this WHERE { FILTER(BOUND($shapesGraph)) }"
+        ] .
+    "#;
+    let custom = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/> .
+        ex:Shape a sh:NodeShape; sh:targetNode <urn:a>; ex:allowed <urn:a> .
+        ex:Check a sh:ConstraintComponent; sh:parameter [ sh:path ex:allowed ];
+          sh:validator [ sh:select "SELECT $this (true AS ?failure) WHERE { FILTER($this = $allowed) }" ] .
+    "#;
+    for (text, message) in [(direct, "shapesGraph"), (custom, "failure")] {
+        let input = source(root.path(), "check.ttl", "turtle", text);
+        let error = engine
+            .validate_shape_sources(&[input], None, None, 64)
+            .unwrap_err();
+        assert!(error.to_string().contains(message), "{error}");
+    }
+    let data_only = direct.replace("BOUND($shapesGraph)", "STRLEN('$shapesGraph') > 0");
+    assert_eq!(validate(root.path(), &engine, &data_only)["violations"], 1);
+}

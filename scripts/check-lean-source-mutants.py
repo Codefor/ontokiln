@@ -553,6 +553,16 @@ cases = {
         "api.report(component, node)",
         "api.report(node, component)",
     ),
+    "eval-solution-row": (
+        "src/shacl/evaluation.rs",
+        "api.render(&rows[i])",
+        "api.render(&rows[0])",
+    ),
+    "eval-solution-failure": (
+        "src/shacl/evaluation.rs",
+        "if A::failed(&rows[i]) {",
+        "if A::failed(&rows[0]) {",
+    ),
     "eval-direct": (
         "src/shacl/evaluation.rs",
         "api.select(text, focus)",

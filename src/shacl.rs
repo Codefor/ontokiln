@@ -516,13 +516,54 @@ impl evaluation::Bindings for BTreeMap<String, String> {
 struct Validators<'a, F> {
     queries: &'a PreparedQueries<'a>,
     violation: F,
+    shape: &'a str,
+}
+
+type SolutionRow = BTreeMap<String, oxrdf::Term>;
+
+impl<F> Validators<'_, F> {
+    fn select_rows(&self, text: &str, focus: &str) -> Result<Vec<SolutionRow>> {
+        let mut bindings = BTreeMap::new();
+        evaluation::scope(&mut bindings, focus, self.shape);
+        let (answer, rows) = self.queries.constraint_bindings(text, &bindings)?;
+        ensure!(answer.is_none(), "SHACL constraint requires SELECT");
+        Ok(rows)
+    }
+}
+
+impl<F: Fn(&str) -> Value> evaluation::Solution<SolutionRow, Value, anyhow::Error>
+    for Validators<'_, F>
+{
+    fn failed(row: &SolutionRow) -> bool {
+        matches!(row.get("failure"), Some(oxrdf::Term::Literal(l))
+            if l.datatype() == oxrdf::vocab::xsd::BOOLEAN && matches!(l.value(), "true" | "1"))
+    }
+    fn failure() -> anyhow::Error {
+        anyhow::anyhow!("SHACL SPARQL constraint returned failure=true")
+    }
+    fn render(&self, row: &SolutionRow) -> Value {
+        let mut report = (self.violation)("SPARQLConstraintComponent");
+        if let Some(oxrdf::Term::NamedNode(path)) = row.get("path") {
+            report["path"] = json!(path.to_string());
+        }
+        if let Some(term) = row.get("value") {
+            let spelling = term.to_string();
+            report["value"] = json!(value(&spelling));
+            // Keep RDF identity across final report deduplication.
+            report["value_term"] = json!(spelling);
+        }
+        if let Some(oxrdf::Term::Literal(message)) = row.get("message") {
+            report["message"] = json!(message.value());
+        }
+        report
+    }
 }
 
 impl<F: Fn(&str) -> Value> evaluation::Queries<BTreeMap<String, String>, Value, anyhow::Error>
     for Validators<'_, F>
 {
     fn select(&self, query: &str, focus: &str) -> Result<usize> {
-        Ok(self.queries.select_focus(query, focus)?.len())
+        Ok(self.select_rows(query, focus)?.len())
     }
     fn direct_report(&self) -> Value {
         (self.violation)("SPARQLConstraintComponent")
@@ -532,7 +573,11 @@ impl<F: Fn(&str) -> Value> evaluation::Queries<BTreeMap<String, String>, Value, 
         text: &str,
         bindings: &BTreeMap<String, String>,
     ) -> Result<(Option<bool>, usize)> {
-        let (boolean, rows) = self.queries.query_bindings(text, bindings)?;
+        let (boolean, rows) = self.queries.constraint_bindings(text, bindings)?;
+        use evaluation::Solution;
+        if rows.iter().any(Self::failed) {
+            return Err(Self::failure());
+        }
         Ok((boolean, rows.len()))
     }
     fn invalid(form: constraints::Form) -> anyhow::Error {
@@ -770,6 +815,7 @@ impl Composed<'_, '_, '_> {
         let api = Validators {
             queries: self.queries,
             violation: &violation,
+            shape,
         };
         for constraint in self.shapes.objects(shape, &iri(&format!("{SH}sparql"))) {
             if self
@@ -783,7 +829,30 @@ impl Composed<'_, '_, '_> {
             let query = value(&self.shapes.one(&constraint, &iri(&format!("{SH}select")))?);
             let query = prefixed_query(self.shapes, &constraint, &query)?;
             let query = crate::query::shacl_path(&query, path.as_deref())?;
-            violations.extend(evaluation::direct(&api, &query, focus)?);
+            let declared = self
+                .shapes
+                .object_terms(&constraint, &iri(&format!("{SH}message")))
+                .next()
+                .map(value);
+            let source = value(&constraint);
+            let direct = Validators {
+                queries: self.queries,
+                shape,
+                violation: |component: &str| {
+                    let mut report = violation(component);
+                    report["source_constraint"] = json!(source);
+                    if let Some(message) = &declared {
+                        report["message"] = json!(message);
+                    }
+                    report
+                },
+            };
+            if self.queries.has_result_fields(&query)? {
+                let rows = direct.select_rows(&query, focus)?;
+                violations.extend(evaluation::solutions(&direct, &rows)?);
+            } else {
+                violations.extend(evaluation::direct(&direct, &query, focus)?);
+            }
         }
         for component in self.shapes.subjects(
             &iri(&format!("{RDF}type")),

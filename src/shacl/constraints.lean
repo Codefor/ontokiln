@@ -89,3 +89,13 @@ def product {B T E : Type} (insert : B → T → Except E B) (limit : Nat) (over
   assign insert limit overflow [] (rows.flatMap (fun b => ts.map (b, ·)))
 
 end Constraints
+
+namespace Constraints
+
+/-- A direct SELECT yields one report per solution before final report
+deduplication. A failure anywhere invalidates the entire batch. -/
+def solutions {T R E : Type} (failed : T → Bool) (render : T → R) (error : E)
+    (rows : List T) : Except E (List R) :=
+  if rows.any failed then .error error else .ok (rows.map render)
+
+end Constraints

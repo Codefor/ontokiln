@@ -39,6 +39,7 @@ let loaded = OntologyEngine::load_pack(std::path::Path::new("/data/ontology.pack
 - 原始查询中以 `urn:ontokiln:param:` 开头的 IRI 可声明参数槽。外部 `ValuesTable` 里的 RDF 项始终按数据绑定，即使 IRI 恰好有同样的前缀也保持原值，不做二次模板替换。
 - `query_bound` 和 `query_with_derived` 的初始变量会在规划前提供给逻辑优化器，绑定值仍由原求值器按 RDF 词项处理。优化器保守地保留输入变量，不将其跨投影替换为常量；子查询仅接收其投影允许的输入。现有参数、VALUES 槽、公开列、重复行和绑定准入规则保持不变；仅在 ASK/CONSTRUCT 的 FILTER 中出现、未进入内部投影的绑定仍按既有规则拒绝。
 - SHACL 支持内核已实现的 Core、Property Path 与本地 SHACL-SPARQL/自定义目标；不承诺 SHACL JS、任意 OWL 推理或外部 I/O。
+- 直接 `sh:sparql` 约束绑定 `$this`、`$currentShape`。报告新增 `source_constraint` 标识约束。投影的 IRI `?path` 优先于属性路径，字面量 `?message` 优先于约束及 Shape 的消息。`?value` 同时产生易读的 `value` 和保留 RDF 拼写的 `value_term`。完全相同的报告仍去重，因此不同违规可能比旧版本多。直接约束或自定义校验器返回布尔真 `?failure` 时整次校验失败。校验数据集未提供 Shapes 命名图，约束引用 `$shapesGraph` 时返回错误。
 
 ## Pack/Manifest 合同
 

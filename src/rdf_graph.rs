@@ -369,12 +369,7 @@ impl PreparedQueries<'_> {
             .query_bindings(text, &BTreeMap::from([("this".into(), focus.into())]))?
             .1)
     }
-    pub fn query_bindings(
-        &self,
-        text: &str,
-        bindings: &BTreeMap<String, String>,
-    ) -> Result<BoundQueryResult> {
-        use oxigraph::{model::Variable, sparql::SparqlEvaluator};
+    fn plan(&self, text: &str) -> Result<std::cell::Ref<'_, QueryPlan>> {
         let mut plans = self.queries.borrow_mut();
         if !plans.contains_key(text) {
             crate::query::local_query(text)?;
@@ -382,7 +377,45 @@ impl PreparedQueries<'_> {
             let variables = crate::query::query_variables(&query);
             plans.insert(text.to_owned(), QueryPlan { query, variables });
         }
-        let plan = &plans[text];
+        drop(plans);
+        Ok(std::cell::Ref::map(self.queries.borrow(), |plans| {
+            &plans[text]
+        }))
+    }
+
+    pub(crate) fn constraint_bindings(
+        &self,
+        text: &str,
+        bindings: &BTreeMap<String, String>,
+    ) -> Result<BoundQueryResult> {
+        // The validation dataset exposes the union data graph only.
+        ensure!(
+            !self.plan(text)?.variables.contains("shapesGraph"),
+            "SHACL shapesGraph binding is unavailable"
+        );
+        self.query_bindings(text, bindings)
+    }
+
+    // Inspect the actual SELECT projection before exposing hidden inputs.
+    pub(crate) fn has_result_fields(&self, text: &str) -> Result<bool> {
+        let plan = self.plan(text)?;
+        let spargebra::Query::Select { pattern, .. } = &plan.query else {
+            anyhow::bail!("SHACL constraint requires SELECT");
+        };
+        let mut found = false;
+        pattern.on_in_scope_variable(|v| {
+            found |= matches!(v.as_str(), "value" | "path" | "message" | "failure");
+        });
+        Ok(found)
+    }
+
+    pub fn query_bindings(
+        &self,
+        text: &str,
+        bindings: &BTreeMap<String, String>,
+    ) -> Result<BoundQueryResult> {
+        use oxigraph::{model::Variable, sparql::SparqlEvaluator};
+        let plan = self.plan(text)?;
         // Only variable names are cached. Every focus supplies its own values.
         let bindings = bindings
             .iter()
@@ -391,7 +424,7 @@ impl PreparedQueries<'_> {
             .collect::<BTreeMap<_, _>>();
         // Exposing bindings mutates the projection; never mutate the cached plan.
         let mut parsed = plan.query.clone();
-        drop(plans);
+        drop(plan);
         let was_ask = matches!(parsed, spargebra::Query::Ask { .. });
         if let spargebra::Query::Ask {
             dataset,
@@ -421,8 +454,8 @@ impl PreparedQueries<'_> {
         }
         if let spargebra::Query::Select { pattern, .. } = &mut parsed {
             // SEP-0007 accepts substitutions only for projected variables.
-            // Expose the SHACL prebindings internally; callers consume only the
-            // original this/value columns and never this auxiliary projection.
+            // Expose the SHACL prebindings internally. Report column selection
+            // uses the original query plan, never this auxiliary projection.
             fn expose(
                 pattern: &mut spargebra::algebra::GraphPattern,
                 bindings: &BTreeMap<String, String>,

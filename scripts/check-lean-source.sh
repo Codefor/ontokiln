@@ -101,7 +101,7 @@ case "$kind" in
     for entry in failed outside declaration violation tally; do
       symbols+=(--start-from "ontokiln::shacl::constraints::$entry")
     done
-    for entry in native scope direct check product; do
+    for entry in native scope direct check product solutions; do
       symbols+=(--start-from "ontokiln::shacl::evaluation::$entry")
     done
     module=ShaclRust
