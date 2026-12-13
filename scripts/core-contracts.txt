@@ -25,8 +25,8 @@ M6 rule crates/compiler/src/v4_materialize/JoinProof crates/compiler/src/v4_mate
 M6 rule crates/compiler/src/v4_materialize/PivotProof crates/compiler/src/v4_materialize/join.rs all_pivots_correct
 M7 rule crates/compiler/src/v4_materialize/FrontierProof crates/compiler/src/v4_materialize/frontier.rs seed_correct advance_correct
 M7 rule crates/compiler/src/v4_materialize/RoundProof crates/compiler/src/v4_materialize/saturation.rs round_correct
-M7 rule crates/compiler/src/v4_materialize/SaturationProof crates/compiler/src/v4_materialize/saturation.rs run_returns_least
-P1 pack crates/pack/src/v4/matching_kernel/IndexProof crates/pack/src/v4/matching_kernel.rs index_integrity_establishes_validity
+M7 rule crates/compiler/src/v4_materialize/SaturationProof crates/compiler/src/v4_materialize/saturation.rs run_returns_least facts_witness store_witness least_unique least_mono
+P1 pack crates/pack/src/v4/matching_kernel/IndexProof crates/pack/src/v4/matching_kernel.rs index_integrity_establishes_validity index_integrity_exact singleton_accepted matching_after_acceptance
 P2 pack crates/pack/src/v4/matching_kernel/Proof crates/pack/src/v4/matching.rs pack_v4_matching_refines_scan
 P3 pack crates/pack/src/v4/matching_kernel/UnionProof crates/pack/src/v4/matching_kernel.rs union_after_acceptance
 P4 wire crates/pack/src/v4/wire_layout/Proof crates/pack/src/v4/wire_layout.rs matches_body_size_correct section_end_correct
@@ -42,9 +42,9 @@ Q3 query src/query/RequestProof src/query/request.rs accepted_correct local_corr
 Q3 dataset crates/reasoner/src/parameters/PolicyProof crates/reasoner/src/parameters/policy.rs table_correct fill_correct
 Q3 traversal crates/reasoner/src/parameters/TraversalProof crates/reasoner/src/parameters.rs edges_correct visit_correct
 Q4 dataset crates/reasoner/src/v4/DeliveryProof crates/reasoner/src/v4/delivery.rs deliver_correct
-E1 manifest src/engine/PublicationProof src/engine/publication.rs publish_correct built_correct missing_entailment original_or_collision
+E1 manifest src/engine/PublicationProof src/engine/publication.rs publish_correct built_correct missing_entailment original_or_collision adapter_witness
 E1 lifecycle src/engine/LifecycleProof src/engine.rs trusted_build
-E2 manifest src/engine/IsolationProof src/engine/isolation.rs fetch_sound fresh_validation derive_correct
+E2 manifest src/engine/IsolationProof src/engine/isolation.rs fetch_sound fresh_validation derive_correct cache_witness
 S1 shacl src/shacl/BudgetProof src/shacl/budget.rs admission_exact
 S2 shacl src/shacl/TargetsProof src/shacl/targets.rs choose_correct discover_correct
 S3 shacl src/shacl/PathProof src/shacl/path.rs resolve_correct render_correct

@@ -25,24 +25,44 @@ class InterfaceTests(unittest.TestCase):
             # Both the specification and its proof must compile before rejection.
             compile_module("Fixture", source)
             return inspect_group(lean, [tmp], {("Fixture", "checked")},
-                                 {} if specs is None else specs)
+                                 {} if specs is None else specs)[0]
 
     def test_type_contract(self):
-        original = self.read("theorem checked (p : Prop) : p → p := fun h => h")
-        compare(original, self.read("theorem checked (q : Prop) : q → q := by intro h; exact h"))
-        weakened = self.read("theorem checked (p : Prop) : False → p := False.elim")
+        original = self.read("theorem checked (p q : Prop) : p ∧ q → p := And.left")
+        compare(original, self.read("theorem checked (a b : Prop) : a ∧ b → a := by intro h; exact h.1"))
+        weakened = self.read("theorem checked (p q : Prop) : p ∧ q → q := And.right")
         with self.assertRaisesRegex(ValueError, "proposition changed"):
             compare(original, weakened)
 
     def test_same_name_replacements(self):
         for bad, reason in [
             ("theorem checked : True := by trivial", "trivial proposition"),
+            ("theorem checked (x : Nat) : x = x := rfl", "trivial proposition"),
+            ("theorem checked (p : Prop) : p ↔ p := Iff.rfl", "trivial proposition"),
+            ("theorem checked (p : Prop) : p → p := fun h => h", "restated premise"),
             ("def checked : Nat := 0", "public theorem"),
             ("axiom extra : False\ntheorem checked : False := extra", "unexpected axiom"),
             ("/-\ntheorem checked : True := by trivial\n-/", "unique theorem"),
         ]:
             with self.subTest(reason=reason), self.assertRaisesRegex(RuntimeError, reason):
                 self.read(bad)
+
+    def test_inconsistent_premises(self):
+        # All inputs below are accepted by the Lean kernel as theorems.
+        for source in [
+            "theorem checked (p : Prop) : False → p := False.elim",
+            "theorem checked (p : Prop) (h : p) (bad : ¬p) : False := bad h",
+            "theorem checked (h : (0 : Nat) = 1) : False := by contradiction",
+            "structure Input : Prop where\n  ok : False\n"
+            "theorem checked (h : Input) : False := h.ok",
+            "structure Input (p : Prop) : Prop where\n  ok : p ∧ ¬p\n"
+            "theorem checked (p : Prop) (h : Input p) : False := h.ok.2 h.ok.1",
+        ]:
+            with self.subTest(source=source), self.assertRaisesRegex(RuntimeError, "contradictory premises"):
+                self.read(source)
+        self.read("theorem checked (p : Prop) (h : p ∨ ¬p) : ¬p ∨ p := h.symm")
+        with self.assertRaisesRegex(RuntimeError, "trivial proposition"):
+            self.read("theorem checked (_ : Nat) : True := trivial")
 
     def test_indirect_definition_changes(self):
         model = ("private def accepts (x : Nat) := x = 8\n"
@@ -66,10 +86,10 @@ class InterfaceTests(unittest.TestCase):
     def test_assumption_fields_and_opaque_definitions(self):
         for model, weak, proof, name in [
             ("structure Input : Prop where\n  ok : True",
-             "structure Input : Prop where\n  ok : False",
-             "theorem checked (_ : Input) : 1 = 1 := rfl", "Input.mk"),
+             "structure Input : Prop where\n  ok : 1 = 1",
+             "theorem checked (_ : Input) (x : Nat) : 0 ≤ x := Nat.zero_le _", "Input.mk"),
             ("opaque limit : Nat := 7", "opaque limit : Nat := 0",
-             "theorem checked : limit = limit := rfl", "limit"),
+             "theorem checked : 0 ≤ limit := Nat.zero_le _", "limit"),
         ]:
             with self.subTest(name=name):
                 original, different = {}, {}

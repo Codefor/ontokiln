@@ -22,6 +22,11 @@ structure Adapter (reader : Reader O P E) (marked : P → Bool) (openPack : P �
   init : ∀ p, reader.«initialize» p ⦃ r => r = openPack p ⦄
   error : reader.incomplete ⦃ e => e = incomplete ⦄
 
+/-- Construct a reader for any marker, opening function and failure value. -/
+theorem adapter_witness (mark : P → Bool) (start : P → O) (err : E) :
+    ∃ gate : Reader O P E, Adapter gate mark start err := by
+  refine ⟨⟨fun p => .ok (mark p), .ok err, fun p => .ok (start p)⟩, ?_, ?_, ?_⟩ <;> simp
+
 theorem publish_correct (law : Adapter reader marked openPack incomplete)
     (candidate : core.result.Result P E) :
     publish reader candidate ⦃ r =>

@@ -99,7 +99,17 @@ OntoKiln 先用独立规格说明结果应是什么，再验证查询与物化�
 
 ## 前提能否成立
 
-两个构造定理专门排查因前提无法满足而空洞成立的证明。[C4 的 valid_witness](../crates/compiler/src/v4/TermRemapProof.lean)对任意三个词典值给出同时包含默认图和三个有效下标的四元组。[bound_operations_witness](../src/engine/ApiProof.lean)对任意请求计划和视图构造满足请求约定的适配器，允许计划返回错误。这证明约定可实现。实际求值器是否遵守约定仍依赖对应实现和原生对照。其他合同的前提仍需要逐项检查。
+如果验收器总是拒绝，那么“通过验收的索引一定可以正确查询”依然成立。为避免这样的遗漏，[P1](../crates/pack/src/v4/matching_kernel/IndexProof.lean) 同时证明合法索引一定通过，并为任意四元组构造能通过索引检查的单行布局。这个例子只验证索引，不检查词典、来源和元数据。[Rust 对照](../crates/pack/src/v4/matching_verification.rs)直接排序四条物理行，逐个改变 SPO、POS、OSP，枚举长度 0 到 5、行号来自 0 到 4 及 u32 最大值的 27,993 种输入。
+
+[编译产物检查](../scripts/InspectObligations.lean)打开最外层量词，拒绝直接写成 True、两侧相同的等式或等价式、原样复述前提的结论。它在外层假设中搜索直接矛盾，沿结构体的证明字段和合取最多展开四层。它不会把析取的两边同时当成已知，也无法判定任意前提是否相容。复杂算术、隐藏在定义或后置条件中的矛盾仍可能遗漏。
+
+构造证明可以进一步说明特定前提有解。
+
+- [C4](../crates/compiler/src/v4/TermRemapProof.lean) 为任意三个词典值构造含默认图和三个有效下标的四元组。
+- [M7](../crates/compiler/src/v4_materialize/SaturationProof.lean) 用列表和按键存储的切片分别实现事实集与索引桶的约定。追加仍需有剩余空间。
+- [请求](../src/engine/ApiProof.lean)、[发布](../src/engine/PublicationProof.lean)与[缓存](../src/engine/IsolationProof.lean)分别构造满足适配约定的操作，包括允许失败的请求计划和只改变指定键的缓存写入。
+
+每个构造只说明相应约定可以实现。它们没有证明生产哈希表和全部回调同时满足所有前提。[原生对照](../tests/v4_api_composition.rs)对三个谓词之间的 64 种无自环有向图和 7 种非空初始集运行 448 次构建，用 Warshall 算法独立计算可达集，核对闭包、断言标记、去重和增加初始事实时的单调性。这里仅枚举保持主宾语的单体规则。
 
 ## 规格与反例
 

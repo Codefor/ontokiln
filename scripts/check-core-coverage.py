@@ -200,7 +200,7 @@ def main():
     if printing:
         if missing:
             raise ValueError(f"Missing or stale Lean outputs {missing}")
-        observed, dependencies = obligations.compiled_evidence(entries)
+        observed, dependencies, premises = obligations.compiled_evidence(entries)
         if args.print_specs:
             print("# Lean 4.36.0 | module\tdeclaration\tSHA-256 of elaborated declaration")
             for (module, name), digest in sorted(dependencies.items()):
@@ -212,14 +212,23 @@ def main():
         return
     audit = ""
     if args.compiled and not missing:
-        observed, dependencies = obligations.compiled_evidence(entries)
+        observed, dependencies, premises = obligations.compiled_evidence(entries)
         obligations.compare(expected, observed)
         obligations.check_specs(specs, dependencies)
         engine_api.audit(methods)
+        # Only outer proof arguments are counted. A search finding no
+        # contradiction does not construct an inhabitant of the assumptions.
+        rows = ["contract\tmodule\ttheorem\touter_proof_arguments"]
+        for (module, name), count in sorted(premises.items()):
+            rows.append(f"{entries[module][0]}\t{module}\t{observed[module, name][0]}\t{count}")
+        Path("target/core-premises.tsv").write_text("\n".join(rows) + "\n")
+        conditional = sum(n > 0 for n in premises.values())
         audit = (f"Checked {len(observed)}/{len(expected)} theorem types and axioms "
                  f"in {len(entries)} modules and {len(dependencies)} local specification dependencies. "
                  f"Checked registration and omission of {len(methods)} public Engine methods. "
-                 "This count does not measure specification completeness.")
+                 f"Screened {len(premises)} theorems for contradictory premises "
+                 f"({conditional} with outer proof arguments, {sum(premises.values())} arguments). "
+                 "This is not a proof of satisfiability or specification completeness.")
         print(audit, flush=True)
         subprocess.run([sys.executable, "scripts/test-lean-audit.py"], check=True)
         subprocess.run([sys.executable, "scripts/check-spec-controls.py"], check=True)

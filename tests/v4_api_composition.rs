@@ -286,3 +286,98 @@ fn public_views_match_reachability_before_and_after_reload() {
         }
     }
 }
+
+#[test]
+fn all_three_predicate_graphs_match_reachability() {
+    let dir = tempdir().unwrap();
+    let names = ["p0", "p1", "p2"];
+    let edges = [(0, 1), (0, 2), (1, 0), (1, 2), (2, 0), (2, 1)];
+    let inputs: Vec<_> = (1u8..8)
+        .map(|mask| {
+            let mut rdf = String::new();
+            for (i, name) in names.iter().enumerate() {
+                if mask & (1 << i) != 0 {
+                    rdf.push_str(&format!("<urn:item> <urn:{name}> <urn:object> .\n"));
+                }
+            }
+            let document_id = format!("seed-{mask}.ttl");
+            let path = dir.path().join(&document_id);
+            fs::write(&path, &rdf).unwrap();
+            Source {
+                path,
+                document_id,
+                format: "turtle".into(),
+                expected_sha256: format!("{:x}", Sha256::digest(rdf)),
+                base_iri: None,
+            }
+        })
+        .collect();
+    for graph in 0u8..64 {
+        let mut rules = Vec::new();
+        let mut reach = [1u8, 2, 4];
+        for (bit, &(from, to)) in edges.iter().enumerate() {
+            if graph & (1 << bit) != 0 {
+                rules.push(Rule {
+                    rule_id: format!("edge-{from}-{to}"),
+                    ..rule(names[from], names[to])
+                });
+                reach[from] |= 1 << to;
+            }
+        }
+        // Warshall's algorithm is independent of rule order and delta scheduling.
+        for k in 0..3 {
+            let via = reach[k];
+            for bits in &mut reach {
+                if *bits & (1 << k) != 0 {
+                    *bits |= via;
+                }
+            }
+        }
+        let mut closures = [0u8; 8];
+        for (offset, input) in inputs.iter().enumerate() {
+            let seed = offset + 1;
+            let mut expected = 0u8;
+            for (i, bits) in reach.iter().enumerate() {
+                if seed & (1 << i) != 0 {
+                    expected |= bits;
+                }
+            }
+            let (engine, _) =
+                OntologyEngine::build(std::slice::from_ref(input), "datalog-v1", &rules).unwrap();
+            let pack = engine.pack();
+            let mut actual = 0u8;
+            let mut asserted = 0u8;
+            for row in pack.statements() {
+                let [g, s, p, o] = row.quad;
+                assert_eq!(g, ontokiln_pack::v4::DEFAULT_GRAPH);
+                assert_eq!(pack.term(s), Some("<urn:item>"));
+                assert_eq!(pack.term(o), Some("<urn:object>"));
+                let bit = match pack.term(p).unwrap() {
+                    "<urn:p0>" => 1,
+                    "<urn:p1>" => 2,
+                    "<urn:p2>" => 4,
+                    other => panic!("unexpected predicate {other}"),
+                };
+                actual |= bit;
+                if row.asserted {
+                    asserted |= bit;
+                }
+            }
+            assert_eq!(
+                (actual, asserted, pack.quad_count()),
+                (expected, seed as u8, expected.count_ones() as usize),
+                "graph={graph} seed={seed}"
+            );
+            for (subset, earlier) in closures[..seed].iter().enumerate() {
+                if subset & seed == subset {
+                    assert_eq!(
+                        earlier & !actual,
+                        0,
+                        "graph={graph} subset={subset} seed={seed}"
+                    );
+                }
+            }
+            closures[seed] = actual;
+        }
+    }
+}

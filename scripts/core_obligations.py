@@ -77,11 +77,18 @@ def inspect_group(lean, paths, obligations, specs):
         result = subprocess.run([lean, "-DwarningAsError=true", source], env=env,
                                 stdout=subprocess.PIPE, text=True, check=False)
     if result.returncode:
-        diagnostics = [line for line in result.stdout.splitlines() if not line.startswith(("OBLIGATION ", "SPEC "))]
+        diagnostics = [line for line in result.stdout.splitlines() if not line.startswith(("OBLIGATION ", "SPEC ", "PREMISES "))]
         raise RuntimeError("Lean obligation audit failed\n" + "\n".join(diagnostics))
-    observed = {}
+    observed, premises = {}, {}
     local = set()
     for line in result.stdout.splitlines():
+        if line.startswith("PREMISES "):
+            _, module, name, count = line.split()
+            key = module.replace(".", "/"), name
+            if key in premises or not count.isdecimal():
+                raise ValueError(f"Invalid premise audit for {key}")
+            premises[key] = int(count)
+            continue
         if line.startswith("SPEC "):
             encoded = line[5:]
             module, name, _ = json.loads(encoded)
@@ -102,7 +109,9 @@ def inspect_group(lean, paths, obligations, specs):
         observed[key] = (qualified, sha256(encoded.encode()).hexdigest())
     if observed.keys() != obligations:
         raise ValueError(f"Incomplete Lean audit {observed.keys() ^ obligations}")
-    return observed
+    if premises.keys() != obligations:
+        raise ValueError(f"Incomplete premise audit {premises.keys() ^ obligations}")
+    return observed, premises
 
 
 def compiled_evidence(entries):
@@ -113,7 +122,7 @@ def compiled_evidence(entries):
     groups = defaultdict(set)
     for module, name in keys(entries):
         groups[entries[module][1]].add((module, name))
-    result, specs = {}, {}
+    result, specs, premises = {}, {}, {}
     with TemporaryDirectory() as tmp:
         # Lean resolves a shared module prefix (e.g. crates) in one directory.
         # The lifecycle proof imports modules from earlier captures.
@@ -132,8 +141,10 @@ def compiled_evidence(entries):
                     link.symlink_to(file.resolve())
                 root = Path(tmp)
             paths = [root, os.environ["PACK_AENEAS_LIB"], deps]
-            result.update(inspect_group(lean / "lean", paths, obligations, specs))
-    return result, specs
+            group, counts = inspect_group(lean / "lean", paths, obligations, specs)
+            result.update(group)
+            premises.update(counts)
+    return result, specs, premises
 
 
 def compare(expected, actual):

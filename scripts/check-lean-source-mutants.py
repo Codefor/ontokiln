@@ -803,6 +803,11 @@ cases = {
         "&self.pos,\n            &self.osp,",
         "&self.osp,\n            &self.pos,",
     ),
+    "index-reject-valid": (
+        "crates/pack/src/v4/matching_kernel.rs",
+        "if index.len() != quads.len() {",
+        "if index.len() <= quads.len() {",
+    ),
     "index": (
         "crates/pack/src/v4/matching_kernel.rs",
         "before(previous, current, false)",
@@ -829,7 +834,7 @@ rule_cases = {
 
 pack_cases = {
     "bitmap-encode", "bitmap-padding", "provenance-duplicate", "provenance-inferred",
-    "midpoint", "iterator", "adapter", "index", "union",
+    "midpoint", "iterator", "adapter", "index", "index-reject-valid", "union",
 }
 
 standalone = {

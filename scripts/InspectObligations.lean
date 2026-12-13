@@ -60,6 +60,45 @@ private def inspectSpecs (env : Environment) (owners : NameSet) (roots : Array N
     let record := Json.arr #[toJson owner.toString, toJson n.toString, contractDecl ci]
     IO.println s!"SPEC {record.compress}"
 
+open Lean.Meta
+
+-- Inspect only unconditional premises of the elaborated theorem. Project
+-- proof records and conjunctions, never assume either side of a disjunction.
+private def addFields (goal : MVarId) (h : Expr) (fuel : Nat) : MetaM MVarId := do
+  match fuel with
+  | 0 => return goal
+  | Nat.succ fuel =>
+    let ty ← inferType h
+    let some structName := ty.getAppFn.constName? | return goal
+    let mut g := goal
+    for field in getStructureFields (← getEnv) structName do
+      let v ← mkProjection h field
+      if ← isProof v then
+        let (_, next) ← g.note (← mkFreshUserName field) v
+        g ← addFields next v fuel
+    return g
+
+private def checkPremises (n : Name) (ty : Expr) : MetaM Nat :=
+  forallTelescope ty fun args conclusion => do
+    -- Use syntactic equality only. Unfolding may turn a legitimate refinement
+    -- into a reflexive equality when the implementation reduces to its spec.
+    let conclusion := conclusion.consumeMData
+    if conclusion.isConstOf ``True ||
+        ((conclusion.isAppOfArity ``Eq 3 || conclusion.isAppOfArity ``Iff 2) &&
+         conclusion.appFn!.appArg! == conclusion.appArg!) then
+      throwError "trivial proposition in {n}"
+    let mut goal := (← mkFreshExprSyntheticOpaqueMVar (mkConst ``False)).mvarId!
+    let mut count := 0
+    for arg in args do
+      if ← isProof arg then
+        count := count + 1
+        if (← inferType arg).consumeMData == conclusion then
+          throwError "restated premise in {n}"
+        goal ← addFields goal arg 4
+    if ← goal.contradictionCore {} then
+      throwError "contradictory premises in {n}"
+    return count
+
 run_cmd do
   let env ← getEnv
   let some path ← IO.getEnv "CORE_OBLIGATIONS" | throwError "missing obligation list"
@@ -82,6 +121,8 @@ run_cmd do
       (ci.levelParams.zipIdx.map fun (_, j) => .param (.num `u j))
     if ty.hasMVar || ty.hasFVar || ty.hasLooseBVars || ty.isConstOf ``True then
       throwError "{n} has an open or trivial proposition"
+    let count ← Lean.Elab.Command.liftTermElabM do checkPremises n ci.type
+    IO.println s!"PREMISES {owner} {short} {count}"
     owners := owners.insert owner.toName
     roots := roots ++ ty.getUsedConstants
     IO.println s!"OBLIGATION {owner} {short} {n} {Json.compress (encode ty)}"

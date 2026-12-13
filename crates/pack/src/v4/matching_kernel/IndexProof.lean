@@ -204,6 +204,56 @@ theorem index_integrity_establishes_validity (p : ontokiln_pack.v4.PackV4) :
   simpa [Storage.model, rowAt, List.map_map, Function.comp_def] using
     (List.nodup_range : (List.range s.quads.val.length).Nodup)
 
+/-- Physical rows must occur in each index exactly once, in strict key
+order. Bounds, strictness and equal lengths imply the permutation. -/
+def IndexReady (s : Storage) (o : Order) : Prop :=
+  (s.index o).val.length = s.quads.val.length ∧
+    OrderedIds s.quads s.bitmap o (s.index o).val
+
+private theorem accepted_iff {r : Result matching_kernel.IndexCheck} {P : Prop}
+    (h : r ⦃ x => x = .Valid ↔ P ⦄) : r = .ok .Valid ↔ P := by
+  cases r <;> simp_all
+
+/-- Completeness matters: rejecting every layout would make refinement
+after successful acceptance vacuous. This checks only the index gate. -/
+theorem index_integrity_exact (p : ontokiln_pack.v4.PackV4) :
+    ontokiln_pack.v4.matching.PackV4.index_integrity p = .ok .Valid ↔
+      ∀ o, IndexReady (Storage.ofPack p) o := by
+  let s := Storage.ofPack p
+  have check (o : Order) :
+      matching_kernel.check_index s.quads (s.index o) (orderCode o) ⦃ r =>
+        r = .Valid ↔ IndexReady s o ⦄ := by
+    simpa only [IndexReady, orderRoundTrip] using
+      check_index_spec s.quads s.bitmap (s.index o) (orderCode o)
+  have all : (∀ o, IndexReady s o) ↔
+      IndexReady s .spo ∧ IndexReady s .pos ∧ IndexReady s .osp :=
+    ⟨fun h => ⟨h _, h _, h _⟩, fun h o => by cases o <;> simp [h]⟩
+  rw [all]
+  apply accepted_iff
+  unfold ontokiln_pack.v4.matching.PackV4.index_integrity
+  apply Aeneas.Std.WP.spec_bind (check .spo)
+  intro spo hs
+  cases spo <;> simp [← hs]
+  apply Aeneas.Std.WP.spec_bind (check .pos)
+  intro pos hp
+  cases pos <;> simp [← hp]
+  exact check .osp
+
+/-- For every quad there is a nonempty accepted index layout. This is
+not a claim about metadata, dictionary or provenance validation. -/
+theorem singleton_accepted (q : RawQuad) :
+    ∃ p : ontokiln_pack.v4.PackV4, p.quads.val = [q] ∧
+      ontokiln_pack.v4.matching.PackV4.index_integrity p = .ok .Valid := by
+  let idx := alloc.vec.Vec.from [0#u32] (by simp; scalar_tac)
+  let p : ontokiln_pack.v4.PackV4 :=
+    ⟨.new _, .from [q] (by simp; scalar_tac), .new _, idx, idx, idx, .new _, .new _,
+      ⟨"", "", true, "", "", .new _⟩⟩
+  refine ⟨p, rfl, (index_integrity_exact p).mpr ?_⟩
+  intro o
+  have one : ((Storage.ofPack p).index o).val = [0#u32] := by cases o <;> rfl
+  have rows : (Storage.ofPack p).quads.val = [q] := rfl
+  simp [IndexReady, OrderedIds, one, rows]
+
 theorem matching_after_acceptance
     (p : ontokiln_pack.v4.PackV4) (q : matching_kernel.Query)
     (accepted : ontokiln_pack.v4.matching.PackV4.index_integrity p = .ok .Valid) :

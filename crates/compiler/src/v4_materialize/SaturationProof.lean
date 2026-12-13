@@ -337,4 +337,76 @@ theorem run_returns_least (facts : FactsContract api members pending)
 #guard_msgs in
 #print axioms run_returns_least
 
+/-- A list-backed set with a duplicate-free drain realizes the frontier
+laws, independently of the production hash table and its iteration order. -/
+theorem facts_witness :
+    ∃ a : frontier.FactSet (List Quad) (List Quad),
+      FactsContract a (fun xs q => q ∈ xs) id := by
+  classical
+  let a : frontier.FactSet (List Quad) (List Quad) := {
+    joinOutputInst := ⟨fun xs q => .ok (q :: xs)⟩
+    empty := .ok []
+    with_capacity := fun _ => .ok []
+    insert := fun xs q => .ok (decide (q ∉ xs), q :: xs)
+    contains := fun xs q => .ok (decide (q ∈ xs))
+    drain := fun xs => .ok xs.dedup
+    next := fun xs => .ok (xs.head?, xs.tail)
+    sort := fun xs => .ok xs }
+  refine ⟨a, ⟨?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro xs q
+    simp [a, or_comm]
+  · simp [a]
+  · intro n
+    simp [a]
+  · intro xs q
+    simp [a, or_comm]
+  · intro xs q
+    simp [a]
+  · intro xs
+    simp [a, List.nodup_dedup]
+  · intro xs
+    cases xs <;> simp [a]
+  · intro xs
+    simp [a]
+
+/-- Slices indexed by keys realize the bucket laws for both key types.
+The store law requires append only while there is room. -/
+theorem store_witness (K : Type) [DecidableEq K] :
+    ∃ b : relation.BucketStore (K → Slice Usize) K,
+      StoreContract b (fun buckets k => (buckets k).val.map UScalar.val) := by
+  let b : relation.BucketStore (K → Slice Usize) K := {
+    empty := .ok (fun _ => Slice.from [] (by simp))
+    append := fun t k i =>
+      if h : (t k).val.length < Usize.max then
+        .ok (fun j => if k = j then
+          Slice.from ((t k).val ++ [i]) (by simp; omega) else t j)
+      else .ok t
+    lookup := fun t k => .ok (t k) }
+  refine ⟨b, ?_, ?_, ?_⟩
+  · simp [b]
+  · intro t k i room
+    simp only [List.length_map] at room
+    simp only [b, dite_eq_left room, Aeneas.Std.WP.spec_ok]
+    intro j
+    by_cases h : k = j
+    · subst j
+      simp
+    · simp [h]
+  · intro t k
+    simp [b]
+
+/-- Any two least results have the same members, independent of scheduling. -/
+theorem least_unique {p : List Program} {k : Slice U8} {seed left right : List Quad}
+    (a : Least p k seed left) (b : Least p k seed right) (q : Quad) :
+    q ∈ left ↔ q ∈ right :=
+  ⟨a.minimum _ b.closed (fun _ h => b.seeds h) q,
+   b.minimum _ a.closed (fun _ h => a.seeds h) q⟩
+
+/-- Growing the seed preserves previously reachable facts when both runs
+complete under the same rules and term interpretation. -/
+theorem least_mono {p : List Program} {k : Slice U8} {seed extra left right : List Quad}
+    (small : Least p k seed left) (large : Least p k extra right)
+    (inc : seed ⊆ extra) : left ⊆ right :=
+  fun _ mem => small.minimum _ large.closed (fun _ h => large.seeds (inc h)) _ mem
+
 end RuleSaturation

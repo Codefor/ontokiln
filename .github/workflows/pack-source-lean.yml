@@ -121,6 +121,7 @@ jobs:
         with:
           name: ontokiln-kernel-translations
           path: |
+            target/core-premises.tsv
             target/pack-source-lean/full_pack.llbc
             target/pack-source-lean/FullPack.lean
             target/rule-source-lean/RuleRust.llbc
