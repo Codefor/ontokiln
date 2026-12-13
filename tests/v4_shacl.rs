@@ -292,4 +292,19 @@ fn external_shapes_scope_blank_nodes_inside_triple_terms_per_document() {
         .validate_shape_sources(&shapes, None, None, 64)
         .unwrap();
     assert_eq!(report["report"]["target_count"], 2, "{report}");
+    // Either position alone can distinguish the two documents. Within one
+    // document, the two occurrences of _:x must still name the same node.
+    let nodes = report["report"]["coverage"][0]["focus_nodes"]
+        .as_array()
+        .unwrap();
+    assert_eq!(nodes.len(), 2);
+    for node in nodes {
+        let oxrdf::Term::Triple(triple) = node.as_str().unwrap().parse().unwrap() else {
+            panic!("expected a triple term, got {node}");
+        };
+        let oxrdf::NamedOrBlankNode::BlankNode(subject) = triple.subject else {
+            panic!("expected a blank subject, got {node}");
+        };
+        assert_eq!(triple.object, oxrdf::Term::BlankNode(subject));
+    }
 }
