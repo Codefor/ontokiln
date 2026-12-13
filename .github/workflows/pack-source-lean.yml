@@ -35,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 0 checks the positive proofs and the five Pack controls. The
+        # 0 checks the positive proofs and specification controls. The
         # other runners partition every case in check-lean-source-mutants.
         shard: [0, 1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-24.04
@@ -104,50 +104,7 @@ jobs:
           scripts/check-lean-lifecycle.sh
           scripts/check-lean-traversal.sh
           python3 scripts/check-core-coverage.py --compiled
-      - name: Reject Rust-only index, wrapper, search and graph iterator mutants
-        if: matrix.shard == 0
-        run: |
-          directory=crates/pack/src/v4
-          originals=$(mktemp -d)
-          cp "$directory"/{matching,matching_kernel}.rs "$originals"
-          restore() { cp "$originals"/{matching,matching_kernel}.rs "$directory"; }
-          trap 'restore; rm -rf -- "$originals"' EXIT
-          for mutant in midpoint iterator adapter index union; do
-            restore
-            python3 - "$directory" "$mutant" <<'PY'
-          from pathlib import Path
-          import sys
-
-          file, old, new = {
-              "midpoint": ("matching_kernel.rs", "size -= half;", "size -= half - 1;"),
-              "iterator": ("matching_kernel.rs", "self.cursor += 1;", "self.cursor += 2;"),
-              "index": (
-                  "matching_kernel.rs",
-                  "before(previous, current, false)",
-                  "before(previous, current, true)",
-              ),
-              "union": (
-                  "matching_kernel.rs",
-                  "if !same_triple(self.previous, triple) {",
-                  "if same_triple(self.previous, triple) {",
-              ),
-              "adapter": (
-                  "matching.rs",
-                  "&self.pos,\n            &self.osp,",
-                  "&self.osp,\n            &self.pos,",
-              ),
-          }[sys.argv[2]]
-          path = Path(sys.argv[1]) / file
-          source = path.read_text()
-          assert source.count(old) == 1
-          path.write_text(source.replace(old, new))
-          PY
-            status=0
-            PACK_PROOF_OUT="$PWD/target/pack-source-$mutant" \
-              crates/pack/src/v4/matching_kernel/check.sh || status=$?
-            test "$status" -eq 41
-          done
-      - name: Reject Rust-only rule, compiler, wire, Dataset and SHACL mutants
+      - name: Reject Rust-only mutations in the shared registry
         if: matrix.shard != 0
         run: python3 scripts/check-lean-source-mutants.py --shard ${{ matrix.shard }} 6
       - uses: actions/upload-artifact@v4

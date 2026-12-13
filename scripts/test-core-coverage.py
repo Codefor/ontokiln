@@ -95,6 +95,37 @@ class CoverageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             obligations.check_lock(entries, changed, expected)
 
+    def test_protect_specification_dependencies(self):
+        original = obligations.read_specs(Path(obligations.SPECS).read_text())
+        slot = ("crates/compiler/src/v4/term_remap", "TermRemap.At")
+        missing = dict(original)
+        del missing[slot]
+        for edited in (missing, {**original, slot: "0" * 64}):
+            with self.assertRaisesRegex(ValueError, "TermRemap.At"):
+                obligations.check_specs(original, edited, allow_additions=True)
+        extra = {**original, ("src/Model", "Extra"): "f" * 64}
+        obligations.check_specs(original, extra, allow_additions=True)
+        with self.assertRaisesRegex(ValueError, "Extra"):
+            obligations.check_specs(original, extra)
+
+    def test_duplicate_or_invalid_spec_approval(self):
+        row = "src/Model\tTermRemap.At\t" + "a" * 64
+        for bad in (row + "\n" + row, row[:-1], row + "g"):
+            with self.assertRaises(ValueError):
+                obligations.read_specs(bad)
+
+    def test_published_totals_match_registries(self):
+        specs = obligations.read_specs(Path(obligations.SPECS).read_text())
+        cases = list(spec_matrix.parse(Path(spec_matrix.REGISTRY).read_text()))
+        controls = spec_matrix.rust_controls(Path(spec_matrix.RUST_CONTROLS).read_text())
+        check = gate["check_totals"]
+        check(doc, entries, specs, cases, controls)
+        for label in ("行为合同", "证明模块", "必需定理", "其中入口语法检查",
+                      "规格依赖声明", "错误规格", "Rust 变体", "其中 API 接线变体"):
+            stale = doc.replace(f"| {label} | ", f"| {label} | 9")
+            with self.subTest(label=label), self.assertRaisesRegex(ValueError, label):
+                check(stale, entries, specs, cases, controls)
+
     def test_duplicate_approval(self):
         row = "src/query/RequestProof Request.Source.run_correct " + "a" * 64
         with self.assertRaises(ValueError):

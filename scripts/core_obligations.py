@@ -1,6 +1,7 @@
 """Compare the reviewed interfaces with declarations loaded by pinned Lean."""
 from collections import defaultdict
 from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import re
@@ -8,6 +9,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 LOCK = "scripts/core-types.lock"
+SPECS = "scripts/core-specs.lock"
 
 
 def folder(capture):
@@ -42,7 +44,28 @@ def check_lock(entries, expected, previous=None):
             raise ValueError(f"Changed approved proposition {key}. Retain the original obligation.")
 
 
-def inspect_group(lean, paths, obligations):
+def read_specs(text):
+    result = {}
+    for line in text.splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        module, name, digest = line.split("\t")
+        if (not name or not module or (module, name) in result
+                or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+            raise ValueError(f"Invalid or duplicate definition approval {line}")
+        result[module, name] = digest
+    return result
+
+
+def check_specs(expected, actual, *, allow_additions=False):
+    changed = {key for key in expected if actual.get(key) != expected[key]}
+    if not allow_additions:
+        changed.update(actual.keys() - expected.keys())
+    if changed:
+        raise ValueError(f"Changed Lean specification dependencies {sorted(changed)}")
+
+
+def inspect_group(lean, paths, obligations, specs):
     """Each capture has its own generated Rust namespace and import roots."""
     with TemporaryDirectory() as tmp:
         todo = Path(tmp, "obligations")
@@ -54,10 +77,22 @@ def inspect_group(lean, paths, obligations):
         result = subprocess.run([lean, "-DwarningAsError=true", source], env=env,
                                 stdout=subprocess.PIPE, text=True, check=False)
     if result.returncode:
-        diagnostics = [line for line in result.stdout.splitlines() if not line.startswith("OBLIGATION ")]
+        diagnostics = [line for line in result.stdout.splitlines() if not line.startswith(("OBLIGATION ", "SPEC "))]
         raise RuntimeError("Lean obligation audit failed\n" + "\n".join(diagnostics))
     observed = {}
+    local = set()
     for line in result.stdout.splitlines():
+        if line.startswith("SPEC "):
+            encoded = line[5:]
+            module, name, _ = json.loads(encoded)
+            decl = module.replace(".", "/"), name
+            digest = sha256(encoded.encode()).hexdigest()
+            # The lifecycle and standalone captures may share a dependency.
+            # Never let a second, different definition overwrite the first.
+            if decl in local or specs.setdefault(decl, digest) != digest:
+                raise ValueError(f"Duplicate or inconsistent Lean dependency {decl}")
+            local.add(decl)
+            continue
         if not line.startswith("OBLIGATION "):
             continue
         _, module, name, qualified, encoded = line.split(" ", 4)
@@ -70,7 +105,7 @@ def inspect_group(lean, paths, obligations):
     return observed
 
 
-def compiled_types(entries):
+def compiled_evidence(entries):
     lean = Path(os.environ["PACK_LEAN_BIN"]).resolve()
     project = os.getenv("PACK_AENEAS_PROJECT") or Path(os.environ["PACK_AENEAS_DIR"], "backends/lean")
     deps = subprocess.check_output([lean / "lake", "env", "printenv", "LEAN_PATH"],
@@ -78,7 +113,7 @@ def compiled_types(entries):
     groups = defaultdict(set)
     for module, name in keys(entries):
         groups[entries[module][1]].add((module, name))
-    result = {}
+    result, specs = {}, {}
     with TemporaryDirectory() as tmp:
         # Lean resolves a shared module prefix (e.g. crates) in one directory.
         # The lifecycle proof imports modules from earlier captures.
@@ -97,8 +132,8 @@ def compiled_types(entries):
                     link.symlink_to(file.resolve())
                 root = Path(tmp)
             paths = [root, os.environ["PACK_AENEAS_LIB"], deps]
-            result.update(inspect_group(lean / "lean", paths, obligations))
-    return result
+            result.update(inspect_group(lean / "lean", paths, obligations, specs))
+    return result, specs
 
 
 def compare(expected, actual):

@@ -52,6 +52,7 @@ OntoKiln 是可嵌入的 **Rust 全内存 RDF 编译与推理内核**。当前�
 - 评审时分开检查规格、调用位置和编译后的定理类型。给新增语义写独立预期，覆盖允许与拒绝的情况。除 Rust 错误实现外，给关键规格加入能编译但违反预期的对照。逐项标明仍需信任的解析器、回调和调用链。
 - 在[独立断言清单](scripts/core-cases.tsv)为每项合同登记相邻 Lean 断言与可编译的错误规格。纯模型用例同步加入 Lake。维护既有 Rust 反例名称及归属，禁止用同一处改动重复计数。改动六个公开入口或下层调用时，审阅[调用位置](scripts/ast-edges/src/api.rs)、[组合证明](src/engine/ApiProof.lean)、[校验组合](src/engine/ValidateProof.lean)及[跨接口回归](tests/v4_api_composition.rs)。明确检查覆盖哪些语句、跳过哪些适配操作。用 `python3 scripts/check-api-regressions.py` 确认各入口反例同时触发指定的原生测试。
 - 生产证明的完整名称和命题类型由 [类型清单](scripts/core-types.lock)记录。新增定理后用 `python3 scripts/check-core-coverage.py --print-types` 查看候选结果，核对命题及前提后只登记新增项。保持已有义务，增强保证时追加新定理。不得自动刷新基准使检查通过。
+- 定理签名相同也可能改变承诺。用 `python3 scripts/check-core-coverage.py --print-specs` 查看命题引用的本地声明，对照[规格依赖清单](scripts/core-specs.lock)审阅新增定义、间接依赖与前提字段。保留原规格和证明。若有意改变已有合同，单独说明兼容影响并评审基准迁移。同步核对覆盖表各项数量，不把依赖声明或反例计入合同数。
 - E1 面向可信生产者和 SCM 可追溯的原制品。保留外部替换 Pack 的反例。Lean 与源码提取工具只用于开发和 CI，普通加载不引入 Lean、签名服务或重复推理。
 - 运行 `python3 scripts/check-core-coverage.py` 和 `python3 scripts/test-core-coverage.py`。正向提取后运行 `scripts/check-lean-lifecycle.sh`、`scripts/check-lean-traversal.sh` 和 `python3 scripts/check-core-coverage.py --compiled`。审阅每项依赖，分段证明覆盖率不代表整个程序已获端到端证明。
 

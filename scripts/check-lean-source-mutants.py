@@ -765,6 +765,31 @@ cases = {
         "depth > max_depth",
         "depth >= max_depth",
     ),
+    "midpoint": (
+        "crates/pack/src/v4/matching_kernel.rs",
+        "size -= half;",
+        "size -= half - 1;",
+    ),
+    "iterator": (
+        "crates/pack/src/v4/matching_kernel.rs",
+        "self.cursor += 1;",
+        "self.cursor += 2;",
+    ),
+    "adapter": (
+        "crates/pack/src/v4/matching.rs",
+        "&self.pos,\n            &self.osp,",
+        "&self.osp,\n            &self.pos,",
+    ),
+    "index": (
+        "crates/pack/src/v4/matching_kernel.rs",
+        "before(previous, current, false)",
+        "before(previous, current, true)",
+    ),
+    "union": (
+        "crates/pack/src/v4/matching_kernel.rs",
+        "if !same_triple(self.previous, triple) {",
+        "if same_triple(self.previous, triple) {",
+    ),
 }
 
 rule_cases = {
@@ -779,7 +804,10 @@ rule_cases = {
     "rule-filter-name", "rule-fresh-id",
 }
 
-pack_cases = {"bitmap-encode", "bitmap-padding", "provenance-duplicate", "provenance-inferred"}
+pack_cases = {
+    "bitmap-encode", "bitmap-padding", "provenance-duplicate", "provenance-inferred",
+    "midpoint", "iterator", "adapter", "index", "union",
+}
 
 standalone = {
     **{k: "compiler" for k in cases if k.startswith("ids-")},
@@ -805,7 +833,8 @@ if not 1 <= index <= count <= len(cases):
 for kind, (filename, before, after) in list(cases.items())[index - 1::count]:
     path = Path(filename)
     original = path.read_text()
-    assert original.count(before) == 1
+    if original.count(before) != 1:
+        raise SystemExit(f"{kind}: expected a unique mutation site")
     check, envvar = (
         (["crates/compiler/src/v4_materialize/check.sh"], "RULE_PROOF_OUT")
         if kind in rule_cases

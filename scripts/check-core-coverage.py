@@ -72,6 +72,24 @@ def validate(entries, document, rust_files, modules, previous=None):
     return ids
 
 
+def check_totals(document, entries, specs, cases, controls):
+    """Keep the published inventory distinct from proof execution results."""
+    expected = {
+        "行为合同": len({entry[0] for entry in entries.values()}),
+        "证明模块": len(entries),
+        "必需定理": len(obligations.keys(entries)),
+        "其中入口语法检查": len(entries["src/engine/RoutesProof"][3]),
+        "规格依赖声明": len(specs),
+        "错误规格": len(cases),
+        "Rust 变体": len(controls),
+        "其中 API 接线变体": sum(name.startswith("api-") for name in controls),
+    }
+    for label, count in expected.items():
+        values = re.findall(rf"^\| {re.escape(label)} \| (\d+) \|", document, re.M)
+        if values != [str(count)]:
+            raise ValueError(f"Review coverage table {label}: expected {count}, found {values}")
+
+
 def fresh(output, module, owners, root=ROOT):
     """Check local source timestamps, including transitive Lean specs.
 
@@ -135,6 +153,8 @@ def main():
     mode.add_argument("--compiled", action="store_true")
     mode.add_argument("--print-types", action="store_true",
                       help="Print a candidate type inventory for review. Does not approve it.")
+    mode.add_argument("--print-specs", action="store_true",
+                      help="Print candidate hashes for declarations used by the reviewed types.")
     parser.add_argument("--base", help="Git commit from the PR base")
     args = parser.parse_args()
     os.chdir(ROOT)
@@ -145,39 +165,55 @@ def main():
     roots = [Path("src"), *Path("crates").glob("*/src")]
     rust = {str(p) for root in roots for p in root.rglob("*.rs")}
     proofs = {str(p.with_suffix("")) for root in roots for p in root.rglob("*Proof.lean")}
-    ids = validate(entries, Path("docs/core-coverage.md").read_text(), rust, proofs, previous)
-    spec_matrix.validate(Path(spec_matrix.REGISTRY).read_text(), ids,
-                         from_base(args.base, spec_matrix.REGISTRY))
-    spec_matrix.validate_rust(Path(spec_matrix.RUST_CONTROLS).read_text(),
-                              from_base(args.base, spec_matrix.RUST_CONTROLS))
-    if not args.print_types:
+    document = Path("docs/core-coverage.md").read_text()
+    ids = validate(entries, document, rust, proofs, previous)
+    cases = spec_matrix.validate(Path(spec_matrix.REGISTRY).read_text(), ids,
+                                 from_base(args.base, spec_matrix.REGISTRY))
+    controls = spec_matrix.validate_rust(Path(spec_matrix.RUST_CONTROLS).read_text(),
+                                         from_base(args.base, spec_matrix.RUST_CONTROLS))
+    printing = args.print_types or args.print_specs
+    if not printing:
         expected = obligations.approved(Path(obligations.LOCK).read_text())
         old = obligations.approved(from_base(args.base, obligations.LOCK))
         obligations.check_lock(entries, expected, old)
+        specs = obligations.read_specs(Path(obligations.SPECS).read_text())
+        if not specs:
+            raise ValueError("Empty Lean specification inventory")
+        previous_specs = obligations.read_specs(from_base(args.base, obligations.SPECS))
+        obligations.check_specs(previous_specs, specs, allow_additions=True)
+        check_totals(document, entries, specs, cases, controls)
     owners = {m: e[2] for m, e in entries.items()}
     complete = set(ids)
     missing = []
     for module, (key, capture, _, names) in entries.items():
         proof = Path(module + ".lean")
         check_declarations(proof.read_text(), key, proof, names)
-        if args.compiled or args.print_types:
+        if args.compiled or printing:
             output = obligations.folder(capture) / (module + ".olean")
             if not fresh(output, module, owners):
                 missing.append(str(output))
                 complete.discard(key)
-    if args.print_types:
+    if printing:
         if missing:
             raise ValueError(f"Missing or stale Lean outputs {missing}")
+        observed, dependencies = obligations.compiled_evidence(entries)
+        if args.print_specs:
+            print("# Lean 4.36.0 | module\tdeclaration\tSHA-256 of elaborated declaration")
+            for (module, name), digest in sorted(dependencies.items()):
+                print(module, name, digest, sep="\t")
+            return
         print("# Production Lean 4.36.0 | module  full theorem name  SHA-256 of elaborated type")
-        for (module, _), (qualified, digest) in sorted(obligations.compiled_types(entries).items()):
+        for (module, _), (qualified, digest) in sorted(observed.items()):
             print(module, qualified, digest)
         return
     audit = ""
     if args.compiled and not missing:
-        observed = obligations.compiled_types(entries)
+        observed, dependencies = obligations.compiled_evidence(entries)
         obligations.compare(expected, observed)
+        obligations.check_specs(specs, dependencies)
         audit = (f"Checked {len(observed)}/{len(expected)} theorem types and axioms "
-                 f"in {len(entries)} modules. This count does not measure specification completeness.")
+                 f"in {len(entries)} modules and {len(dependencies)} local specification dependencies. "
+                 "This count does not measure specification completeness.")
         print(audit, flush=True)
         subprocess.run([sys.executable, "scripts/test-lean-audit.py"], check=True)
         subprocess.run([sys.executable, "scripts/check-spec-controls.py"], check=True)

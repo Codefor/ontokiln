@@ -5,17 +5,27 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
-from core_obligations import compare, inspect_group
+from core_obligations import check_specs, compare, inspect_group
 
 
 class InterfaceTests(unittest.TestCase):
-    def read(self, source):
+    def read(self, source, model=None, specs=None):
         lean = Path(os.environ["PACK_LEAN_BIN"]).resolve() / "lean"
         with TemporaryDirectory() as tmp:
-            Path(tmp, "Fixture.lean").write_text(source)
-            # The fixture must compile independently before the audit may reject it.
-            subprocess.run([lean, "-o", "Fixture.olean", "Fixture.lean"], cwd=tmp, check=True)
-            return inspect_group(lean, [tmp], {("Fixture", "checked")})
+            def compile_module(module, body):
+                path = Path(tmp, module + ".lean")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(body)
+                subprocess.run([lean, "-o", module + ".olean", module + ".lean"], cwd=tmp,
+                               env=dict(os.environ, LEAN_PATH=tmp), check=True)
+
+            if model is not None:
+                compile_module("src/Model", model)
+                source = "import src.Model\n" + source
+            # Both the specification and its proof must compile before rejection.
+            compile_module("Fixture", source)
+            return inspect_group(lean, [tmp], {("Fixture", "checked")},
+                                 {} if specs is None else specs)
 
     def test_type_contract(self):
         original = self.read("theorem checked (p : Prop) : p → p := fun h => h")
@@ -33,6 +43,39 @@ class InterfaceTests(unittest.TestCase):
         ]:
             with self.subTest(reason=reason), self.assertRaisesRegex(RuntimeError, reason):
                 self.read(bad)
+
+    def test_indirect_definition_changes(self):
+        model = ("private def accepts (x : Nat) := x = 8\n"
+                 "def target (x : Nat) : Prop := accepts x\n"
+                 "def unrelated := 4")
+        proof = "theorem checked : target 8 := by rfl"
+        original, changed, rewritten = {}, {}, {}
+        ty = self.read(proof, model, original)
+        other = self.read("theorem checked : target 8 := by exact Or.inl rfl",
+                          model.replace("x = 8", "x = 8 ∨ x = 0"), changed)
+        compare(ty, other)  # Type-only audit cannot distinguish these.
+        self.assertIn(("src/Model", "target"), original)
+        with self.assertRaisesRegex(ValueError, "accepts"):
+            check_specs(original, changed)
+        # Unrelated code, comments, binder names and proof tactics are free to change.
+        same = self.read("theorem checked : target 8 := by exact Eq.refl 8",
+                         model.replace(" := 4", " := 5").replace("x", "y") + "\n-- note", rewritten)
+        compare(ty, same)
+        check_specs(original, rewritten)
+
+    def test_assumption_fields_and_opaque_definitions(self):
+        for model, weak, proof, name in [
+            ("structure Input : Prop where\n  ok : True",
+             "structure Input : Prop where\n  ok : False",
+             "theorem checked (_ : Input) : 1 = 1 := rfl", "Input.mk"),
+            ("opaque limit : Nat := 7", "opaque limit : Nat := 0",
+             "theorem checked : limit = limit := rfl", "limit"),
+        ]:
+            with self.subTest(name=name):
+                original, different = {}, {}
+                compare(self.read(proof, model, original), self.read(proof, weak, different))
+                with self.assertRaisesRegex(ValueError, name):
+                    check_specs(original, different)
 
 
 if __name__ == "__main__":

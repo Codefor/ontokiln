@@ -99,6 +99,8 @@ OntoKiln 先用独立规格说明结果应是什么，再验证查询与物化�
 
 ## 规格与反例
 
+先检查规格会不会同时接受正确和错误的答案。例如词典 `[7, 8]` 的下标 `1` 应只接受 `8`。C4 的[独立断言](../crates/compiler/src/v4/RemapCases.lean)覆盖任意词典和下标的结果唯一性，[源码证明](../crates/compiler/src/v4/TermRemapProof.lean)在输入有效的前提下将四列与精确的查表结果联系起来。即使定理签名保持原样，放宽被引用的关系也会触发[规格依赖检查](core-coverage.md#自动核对)。
+
 [完整清单](../scripts/core-cases.tsv)为每项核心合同指定独立预期。以下是三组较大的矩阵。
 
 - [规则](../crates/compiler/src/v4_materialize/RuleCases.lean)独立列举 4 类词项与 4 个 RDF 位置的 16 种组合，并检查批次状态、输出顺序和首个错误。

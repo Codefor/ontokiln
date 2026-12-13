@@ -22,9 +22,49 @@ private partial def encode : Expr → Json
   | .proj n i b => Json.arr #["proj", reprStr n, toJson i, encode b]
   | .mvar _ | .fvar _ => panic! "unexpected open expression"
 
+-- Start from proposition types, never from their proofs. Follow definitions
+-- including private helpers, opaque values, and constructors (which contain
+-- the fields of assumptions expressed as structures). Generated Rust and
+-- libraries have separate review and re-extraction boundaries.
+private def contractDecl (ci : ConstantInfo) : Json :=
+  let norm := fun (e : Expr) => encode (e.instantiateLevelParams ci.levelParams
+    (ci.levelParams.zipIdx.map fun (_, j) => .param (.num `u j)))
+  let detail : Json := match ci with
+    | .defnInfo d => Json.arr #["def", norm d.value]
+    | .opaqueInfo d => Json.arr #["opaque", norm d.value]
+    | .inductInfo d => Json.arr #["inductive", toJson (d.ctors.map reprStr), toJson d.numParams]
+    | .ctorInfo d => Json.arr #["constructor", toJson d.cidx, toJson d.numFields]
+    | .recInfo d => Json.arr #["recursor", toJson (d.all.map reprStr)]
+    | .thmInfo _ => "theorem"
+    | .axiomInfo _ => "axiom"
+    | .quotInfo _ => "quotient"
+  Json.arr #[toJson ci.levelParams.length, norm ci.type, detail]
+
+private def inspectSpecs (env : Environment) (owners : NameSet) (roots : Array Name) :
+    Lean.Elab.Command.CommandElabM Unit := do
+  let mut todo := roots
+  let mut seen := NameSet.empty
+  while !todo.isEmpty do
+    let n := todo.back!
+    todo := todo.pop
+    if seen.contains n then continue
+    seen := seen.insert n
+    let some idx := env.getModuleIdxFor? n | throwError "missing defining module for {n}"
+    let owner := env.header.moduleNames[idx.toNat]!
+    unless owner.getRoot == `src || owner.getRoot == `crates || owners.contains owner do
+      continue
+    let some ci := env.find? n | throwError "missing specification dependency {n}"
+    let refs := if ci.isTheorem then ci.type.getUsedConstantsAsSet else ci.getUsedConstantsAsSet
+    for ref in refs do
+      if !seen.contains ref then todo := todo.push ref
+    let record := Json.arr #[toJson owner.toString, toJson n.toString, contractDecl ci]
+    IO.println s!"SPEC {record.compress}"
+
 run_cmd do
   let env ← getEnv
   let some path ← IO.getEnv "CORE_OBLIGATIONS" | throwError "missing obligation list"
+  let mut owners := NameSet.empty
+  let mut roots := #[]
   for line in (← IO.FS.readFile path).splitOn "\n" do
     if line.isEmpty then continue
     let [owner, short] := line.splitOn " " | throwError "invalid obligation {line}"
@@ -42,6 +82,10 @@ run_cmd do
       (ci.levelParams.zipIdx.map fun (_, j) => .param (.num `u j))
     if ty.hasMVar || ty.hasFVar || ty.hasLooseBVars || ty.isConstOf ``True then
       throwError "{n} has an open or trivial proposition"
+    owners := owners.insert owner.toName
+    roots := roots ++ ty.getUsedConstants
     IO.println s!"OBLIGATION {owner} {short} {n} {Json.compress (encode ty)}"
+
+  inspectSpecs env owners roots
 
 end InspectObligations

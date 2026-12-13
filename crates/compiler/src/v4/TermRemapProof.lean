@@ -71,4 +71,26 @@ theorem remap_quad_correct (q : RawQuad) (mapping : Slice U32) (sentinel : U32)
 #guard_msgs in
 #print axioms remap_quad_correct
 
+/-- For each of the four positions the actual Rust output is the unique
+candidate. State the dictionary lookup explicitly as well, so the result
+continues to specify the exact target rather than only membership in At. -/
+theorem remap_quad_exact (q : RawQuad) (mapping : Slice U32) (sentinel : U32)
+    (valid : Valid q mapping sentinel) :
+    term_remap.remap_quad q mapping sentinel ⦃ out =>
+      ∀ i : Fin 4,
+        let src := (digit q i.val).val
+        let dst := (digit out i.val).val
+        let dict := mapping.val.map UScalar.val
+        (if src = sentinel.val then some sentinel.val else dict[src]?) = some dst ∧
+        ∀ candidate, At sentinel.val dict src candidate ↔ candidate = dst ⦄ := by
+  apply Aeneas.Std.WP.spec_mono (remap_quad_correct q mapping sentinel valid)
+  intro out ok i
+  have correct := ok i
+  dsimp only
+  by_cases h : (digit q i.val).val = sentinel.val
+  · simp [At, h] at correct
+    simp [At, h, correct]
+  · simp only [At, ite_eq_right h] at correct ⊢
+    exact ⟨correct, fun candidate => by rw [correct, Option.some.injEq, eq_comm]⟩
+
 end TermRemap
