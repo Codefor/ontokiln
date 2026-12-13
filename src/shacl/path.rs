@@ -24,7 +24,7 @@ pub(super) trait Graph<T, E> {
     fn join(before: &str, between: &str, after: &str, children: Vec<T>) -> T;
 }
 
-fn resolve<T, E, G: Graph<T, E>>(graph: &G, key: &T) -> Result<Node<T>, E> {
+pub(super) fn resolve<T, E, G: Graph<T, E>>(graph: &G, key: &T) -> Result<Node<T>, E> {
     if G::iri(key) {
         return Ok(Node::Iri);
     }

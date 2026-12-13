@@ -448,6 +448,21 @@ cases = {
         "self.reasoner.execute(&parsed, view)",
         "self.reasoner.execute(&parsed, View::Closure)",
     ),
+    "api-validate-nullable": (
+        "src/shacl.rs",
+        "Op::Star | Op::Optional => Ok(true)",
+        "Op::Star | Op::Optional => Ok(false)",
+    ),
+    "api-validate-inverse": (
+        "src/shacl.rs",
+        "steps.reverse();",
+        "steps.rotate_left(0);",
+    ),
+    "api-validate-sibling": (
+        "src/shacl.rs",
+        "siblings.remove(&child);",
+        "",
+    ),
     "api-validate-external": (
         "src/engine.rs",
         "self.validate(Some(&shapes), selected_shapes, focus_node, max_depth)",

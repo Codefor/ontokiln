@@ -309,3 +309,36 @@ fn rdf_views_match_lean_before_and_after_delivery() {
     }
     assert_eq!(count, 64);
 }
+
+#[test]
+fn saved_sections_match_independent_v4_bytes() {
+    let mut masks = Vec::new();
+    for case in include_str!("fixtures/rdf-wire.tsv").lines() {
+        let (mask, expected) = case.split_once('\t').unwrap();
+        let mask = mask.parse::<usize>().unwrap();
+        masks.push(mask);
+        let expected: Vec<u8> = expected.split(',').map(|s| s.parse().unwrap()).collect();
+        let dir = tempdir().unwrap();
+        let (engine, _) =
+            OntologyEngine::build(&inputs(dir.path(), mask), "datalog-v1", &rules()).unwrap();
+        let path = dir.path().join("wire.pack");
+        engine.save_pack(&path).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        let body = &bytes[52..];
+        assert_eq!(&bytes[..8], b"ONTOKILN");
+        assert_eq!(&bytes[8..12], &4_u32.to_le_bytes());
+        assert_eq!(&bytes[12..20], &(body.len() as u64).to_le_bytes());
+        assert_eq!(&bytes[20..52], &Sha256::digest(body)[..]);
+        let metadata = serde_json::to_vec(engine.pack().metadata()).unwrap();
+        assert_eq!(&body[32..40], &(metadata.len() as u64).to_le_bytes());
+        let mut fields = body.strip_suffix(metadata.as_slice()).unwrap().to_vec();
+        // The Lean fixture uses an empty metadata payload. Check its actual
+        // length and bytes above, then compare every non-JSON field.
+        fields[32..40].fill(0);
+        assert_eq!(fields, expected, "mask {mask}");
+    }
+    assert_eq!(masks, [0, 1, 3, 13, 43, 63]);
+}
+
+#[path = "reference/kernel.rs"]
+mod kernel;

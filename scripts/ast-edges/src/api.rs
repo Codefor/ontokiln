@@ -620,6 +620,112 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             },
             caches,
         )
+    }) && route!(s, "native_path", {
+        use SHACLPath::*;
+        match path {
+            Predicate { .. } => {
+                if reversed {
+                    SHACLPath::inverse(path.clone())
+                } else {
+                    path.clone()
+                }
+            }
+            Inverse { path } => native_path(path, !reversed),
+            Sequence { paths } => {
+                let mut steps: Vec<_> = paths.iter().map(|p| native_path(p, reversed)).collect();
+                if reversed {
+                    steps.reverse();
+                }
+                SHACLPath::sequence(steps)
+            }
+            Alternative { paths } => {
+                SHACLPath::alternative(paths.iter().map(|p| native_path(p, reversed)).collect())
+            }
+            ZeroOrMore { path } => SHACLPath::zero_or_more(native_path(path, reversed)),
+            OneOrMore { path } => SHACLPath::one_or_more(native_path(path, reversed)),
+            ZeroOrOne { path } => SHACLPath::zero_or_one(native_path(path, reversed)),
+        }
+    }) && route!(s, "allows_empty_path", {
+        use path::{Node, Op};
+        ensure!(
+            fuel > 0,
+            ShaclBudgetExceeded("SHACL path depth budget exceeded")
+        );
+        let Node::Apply(op, children) = path::resolve(graph, key)? else {
+            return Ok(false);
+        };
+        match op {
+            Op::Star | Op::Optional => Ok(true),
+            Op::Plus | Op::Inverse | Op::Sequence | Op::Alternative => {
+                let any = matches!(op, Op::Alternative);
+                for child in &children {
+                    if allows_empty_path(graph, child, fuel - 1)? == any {
+                        return Ok(any);
+                    }
+                }
+                Ok(!any)
+            }
+        }
+    }) && route!(s, "Composed::evaluate_inner", {
+        ..;
+        if values.is_empty()
+            && let Some(key) = &path_key
+            && !key.starts_with('<')
+            && allows_empty_path(self.shapes, key, 32)?
+        {
+            ensure!(
+                focus.len().saturating_mul(2) <= 1024 * 1024,
+                ShaclBudgetExceeded("SHACL SELECT result budget exceeded")
+            );
+            values.insert(focus.to_owned());
+        }
+        ..;
+        for child in self
+            .shapes
+            .objects(shape, &iri(&format!("{SH}qualifiedValueShape")))
+        {
+            let mut siblings = BTreeSet::new();
+            if self
+                .shapes
+                .objects(shape, &iri(&format!("{SH}qualifiedValueShapesDisjoint")))
+                .iter()
+                .any(|t| value(t) == "true")
+            {
+                for parent in self.shapes.subjects(&iri(&format!("{SH}property")), shape) {
+                    for property in self.shapes.objects(&parent, &iri(&format!("{SH}property"))) {
+                        siblings.extend(
+                            self.shapes
+                                .objects(&property, &iri(&format!("{SH}qualifiedValueShape"))),
+                        );
+                    }
+                }
+                siblings.remove(&child);
+            }
+            let siblings: Vec<_> = siblings.into_iter().collect();
+            let mut count = 0;
+            for node in &values {
+                if self.evaluate(&child, node)?.is_empty() {
+                    let shared = constraints::tally(&siblings, true, |sibling: &String| {
+                        self.evaluate(sibling, node).map(|rows| rows.is_empty())
+                    })?;
+                    if !constraints::failed(Logical::None, siblings.len(), shared) {
+                        count += 1u64;
+                    }
+                }
+            }
+            for (local, component) in [
+                ("qualifiedMinCount", "QualifiedMinCountConstraintComponent"),
+                ("qualifiedMaxCount", "QualifiedMaxCountConstraintComponent"),
+            ] {
+                for bound in self.shapes.objects(shape, &iri(&format!("{SH}{local}"))) {
+                    let bound = value(&bound).parse::<u64>()?;
+                    if constraints::outside(local == "qualifiedMinCount", count, bound) {
+                        violations.push(violation(component));
+                    }
+                }
+            }
+        }
+        ..;
     }) && route!(s, "validate_composed", {
         ..;
         let result = report::aggregate(foci, context)?;

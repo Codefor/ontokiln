@@ -22,6 +22,9 @@ EXPECTED = {
     "api-query-bound-view": VIEWS,
     "api-query-bound-input": VIEWS,
     "api-derived-standalone": VIEWS,
+    "api-validate-nullable": ("v4_shacl", "explicit_focus_can_take_zero_steps_outside_the_graph"),
+    "api-validate-inverse": ("v4_shacl", "native_inverse_sequences_reverse_every_step"),
+    "api-validate-sibling": ("v4_shacl", "disjoint_siblings_exclude_the_current_value_shape_across_properties"),
     "api-validate-external": ("v4_shacl", "shacl_sparql_constraint_and_sequence_path_consume_closure"),
     **{f"api-{name}": CHAIN for name in (
         "prepare-digest", "prepare-rules", "materialize-user", "materialize-output",

@@ -14,6 +14,7 @@ use crate::rdf_graph::{
 };
 use anyhow::{Result, ensure};
 use constraints::Logical;
+use rudof_rdf::rdf_core::SHACLPath;
 use rudof_rdf::rdf_impl::InMemoryGraph;
 use rudof_rdf::{rdf_core::RDFFormat, rdf_impl::ReaderMode};
 use serde_json::{Value, json};
@@ -507,6 +508,110 @@ impl path::Graph<String, anyhow::Error> for IndexedGraph<'_> {
     }
 }
 
+// The SELECT evaluator enumerates graph nodes even for a pre-bound
+// variable. SHACL has a fixed focus. A focus absent from the data can
+// still reach itself without consuming an edge (SPARQL 18.5).
+fn allows_empty_path(graph: &IndexedGraph<'_>, key: &String, fuel: usize) -> Result<bool> {
+    use path::{Node, Op};
+    ensure!(
+        fuel > 0,
+        ShaclBudgetExceeded("SHACL path depth budget exceeded")
+    );
+    let Node::Apply(op, children) = path::resolve(graph, key)? else {
+        return Ok(false);
+    };
+    match op {
+        Op::Star | Op::Optional => Ok(true),
+        Op::Plus | Op::Inverse | Op::Sequence | Op::Alternative => {
+            let any = matches!(op, Op::Alternative);
+            for child in &children {
+                if allows_empty_path(graph, child, fuel - 1)? == any {
+                    return Ok(any);
+                }
+            }
+            Ok(!any)
+        }
+    }
+}
+
+// The native graph API requires a predicate immediately below Inverse.
+// Push reversal to the leaves once, before publishing the cached schema.
+// The original shapes still drive SPARQL rendering and delegated checks.
+fn native_path(path: &SHACLPath, reversed: bool) -> SHACLPath {
+    use SHACLPath::*;
+    match path {
+        Predicate { .. } => {
+            if reversed {
+                SHACLPath::inverse(path.clone())
+            } else {
+                path.clone()
+            }
+        }
+        Inverse { path } => native_path(path, !reversed),
+        Sequence { paths } => {
+            let mut steps: Vec<_> = paths.iter().map(|p| native_path(p, reversed)).collect();
+            if reversed {
+                steps.reverse();
+            }
+            SHACLPath::sequence(steps)
+        }
+        Alternative { paths } => {
+            SHACLPath::alternative(paths.iter().map(|p| native_path(p, reversed)).collect())
+        }
+        ZeroOrMore { path } => SHACLPath::zero_or_more(native_path(path, reversed)),
+        OneOrMore { path } => SHACLPath::one_or_more(native_path(path, reversed)),
+        ZeroOrOne { path } => SHACLPath::zero_or_one(native_path(path, reversed)),
+    }
+}
+
+fn native_schema(mut schema: SchemaIR) -> Result<SchemaIR> {
+    use shacl_ir::compiled::{
+        closed_info::ClosedInfo, property_shape::PropertyShapeIR, shape::ShapeIR,
+    };
+    let mut replacements = Vec::new();
+    for (id, shape) in schema.iter() {
+        let ShapeIR::PropertyShape(property) = shape else {
+            continue;
+        };
+        let path = native_path(property.path(), false);
+        if &path == property.path() {
+            continue;
+        }
+        // The IR exposes the union used for closed validation, not its
+        // original partition into ignored and declared predicates.
+        let closed = if shape.closed() {
+            ClosedInfo::Yes {
+                ignored_properties: Default::default(),
+                defined_properties: shape.allowed_properties(),
+                allowed_properties: shape.allowed_properties(),
+            }
+        } else {
+            ClosedInfo::No
+        };
+        let replacement = PropertyShapeIR::new(
+            id.clone(),
+            path,
+            shape.components().clone(),
+            shape.targets().clone(),
+            shape.property_shapes().clone(),
+            closed,
+            shape.deactivated(),
+            Some(shape.severity()),
+            shape.reifier_info(),
+        );
+        let idx = schema
+            .get_shape_idx(id)
+            .ok_or_else(|| anyhow::anyhow!("missing SHACL shape index"))?;
+        replacements.push((idx, ShapeIR::PropertyShape(Box::new(replacement))));
+    }
+    for (idx, replacement) in replacements {
+        schema
+            .add_shape(idx, replacement)
+            .map_err(|e| anyhow::anyhow!("invalid SHACL shape: {e}"))?;
+    }
+    Ok(schema)
+}
+
 impl evaluation::Bindings for BTreeMap<String, String> {
     fn set(&mut self, key: &str, value: &str) {
         self.insert(key.into(), value.into());
@@ -648,14 +753,16 @@ impl Composed<'_, '_, '_> {
         {
             return Ok(vec![]);
         }
-        let path = self
+        let path_key = self
             .shapes
             .objects(shape, &iri(&format!("{SH}path")))
-            .iter()
-            .next()
+            .into_iter()
+            .next();
+        let path = path_key
+            .as_ref()
             .map(|p| path::render(self.shapes, p, 32))
             .transpose()?;
-        let values = if let Some(path) = &path {
+        let mut values = if let Some(path) = &path {
             if path.starts_with('<') {
                 // Preserve the SELECT ?this ?v budget of the general path
                 // evaluator when taking this indexed IRI-path fast path.
@@ -684,6 +791,17 @@ impl Composed<'_, '_, '_> {
         } else {
             BTreeSet::from([focus.to_owned()])
         };
+        if values.is_empty()
+            && let Some(key) = &path_key
+            && !key.starts_with('<')
+            && allows_empty_path(self.shapes, key, 32)?
+        {
+            ensure!(
+                focus.len().saturating_mul(2) <= 1024 * 1024,
+                ShaclBudgetExceeded("SHACL SELECT result budget exceeded")
+            );
+            values.insert(focus.to_owned());
+        }
         let schema_key = shape.to_owned();
         if !self.schemas.contains_key(&schema_key) {
             let delegated = [
@@ -749,6 +867,7 @@ impl Composed<'_, '_, '_> {
                     &ReaderMode::default(),
                 )
                 .map_err(|e| anyhow::anyhow!("SHACL compilation failed: {e}"))
+                .and_then(native_schema)
             };
             let schema = if let Some(cache) = self.schema_cache {
                 cache.get_or_compile(&self.schema_configuration, &schema_key, compile)?
@@ -936,14 +1055,15 @@ impl Composed<'_, '_, '_> {
             {
                 for parent in self.shapes.subjects(&iri(&format!("{SH}property")), shape) {
                     for property in self.shapes.objects(&parent, &iri(&format!("{SH}property"))) {
-                        if property != shape {
-                            siblings.extend(
-                                self.shapes
-                                    .objects(&property, &iri(&format!("{SH}qualifiedValueShape"))),
-                            );
-                        }
+                        siblings.extend(
+                            self.shapes
+                                .objects(&property, &iri(&format!("{SH}qualifiedValueShape"))),
+                        );
                     }
                 }
+                // SHACL §4.7.3 excludes the value shape itself, even if another
+                // property of the same parent also references that value shape.
+                siblings.remove(&child);
             }
             let siblings: Vec<_> = siblings.into_iter().collect();
             let mut count = 0;

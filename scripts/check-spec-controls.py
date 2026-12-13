@@ -10,6 +10,22 @@ import core_obligations as obligations
 import spec_matrix
 
 
+# Reference controls must see their own mutated module. Compile only the
+# required independent imports with the same Lean, outside the Lake cache.
+RDF = "crates/pack/src/v4/Rdf"
+RULES = "crates/compiler/src/v4_materialize/RdfRules"
+ALGEBRA = "crates/reasoner/src/v4/Algebra"
+PATH = "src/shacl/RdfPath"
+REFERENCE_IMPORTS = {
+    "crates/compiler/src/v4_materialize/Datalog": [RDF, RULES],
+    ALGEBRA: [RDF],
+    "src/query/Derived": [RDF, ALGEBRA],
+    PATH: [RDF, RULES],
+    "src/shacl/RdfValidation": [RDF, RULES, PATH, ALGEBRA],
+    "crates/pack/src/v4/RdfWire": [RDF, RDF + "Image"],
+}
+
+
 def check(lean, case, deps, mutated):
     source = case.source()
     if mutated:
@@ -21,7 +37,13 @@ def check(lean, case, deps, mutated):
         # Lean resolves a shared module prefix in one directory. Make imports
         # available without overwriting any trusted positive compilation.
         src = root / (case.model + ".lean")
-        if case.model.startswith("crates/pack/") or case.model.endswith("CandidatesProof"):
+        if case.model in REFERENCE_IMPORTS:
+            for name in REFERENCE_IMPORTS[case.model]:
+                output = root / (name + ".olean")
+                output.parent.mkdir(parents=True, exist_ok=True)
+                subprocess.run([lean, "-o", output, name + ".lean"],
+                               env=dict(os.environ, LEAN_PATH=tmp), check=True)
+        elif case.model.startswith("crates/pack/") or case.model.endswith("CandidatesProof"):
             capture = obligations.folder("pack" if case.model.startswith("crates/pack/") else "rule")
             for f in capture.rglob("*.olean*"):
                 target = root / f.relative_to(capture)

@@ -23,9 +23,28 @@ RDF 部分以 [W3C RDF 1.2 Concepts 候选推荐草案，2026-11-16](https://www
 | RDF §§3.1–3.6，词项与位置 | [Rdf.lean](../crates/pack/src/v4/Rdf.lean) 用构造器区分 IRI、空白节点、字面量和嵌套三元组。`check_exact` 双向刻画合法列位。`language_identity` 保留词法、大小写折叠后的语言和方向 | Rust 原生对照词项身份、合法与非法位置。假设 IRI 已解析、标签合法、带语言的词项经 `tagged` 构造、普通文本使用 xsd:string。没有验证通用解析器、BCP 47 或数值比较 |
 | RDF §4 和文档来源 | 同一文档的空白节点在各图共享身份。跨文档由文档与局部标识区分。`sources_exact` 给出每个四元组的无重复来源集合 | C2、C3 分段证明及原生用例。未证明解析到节点身份的完整映射、空具名图存在性或一般图同构 |
 | 三种视图和默认图并集 | `views_partition` 先在四元组上区分断言与新增推导。`union_exact` 对任意有限输入证明投影到三元组后恰好一次 | P3 的[生产证明](../crates/pack/src/v4/matching_kernel/UnionProof.lean)通过 [RdfRows.lean](../crates/pack/src/v4/RdfRows.lean) 接到 `defaultGraph`，详细条件见下文 |
-| 有限正向规则 | [RdfRules.lean](../crates/compiler/src/v4_materialize/RdfRules.lean) 将应推导事实定义为所有满足输入和规则的模型的交集。`evaluate_exact` 证明参考算法会终止且无遗漏、无额外事实、无重复 | [RdfLeast.lean](../crates/compiler/src/v4_materialize/RdfLeast.lean) 证明非空规则体下旧半朴素 Lean 模型与参考答案成员相同。变量已代入。Rust 中变量替换、过滤和错误传播到该定义的完整证明尚缺 |
-| [SPARQL 1.1 §§15.2–15.3](https://www.w3.org/TR/sparql11-query/) 和 [SHACL §4.2.1](https://www.w3.org/TR/shacl/#MinCountConstraintComponent) | [RdfAnswers.lean](../src/engine/RdfAnswers.lean) 证明单谓词投影中一个主语出现的次数等于其值节点数，用同一集合判断直接路径的最小基数 | 对照普通 SELECT、DISTINCT 和单一焦点的 minCount。未涵盖任意查询代数、复合路径及报告字段 |
-| 可信制品往返 | `preservation` 证明断言与推导集合成员不变时，默认图、投影重数和基数判断不变 | E1、P8 另行检查交付条件与编解码。此处通过真实保存和重载核对结果，仍缺从 Pack 字节到 RDF 词项的组合证明 |
+| 带变量的正向规则 | [Datalog.lean](../crates/compiler/src/v4_materialize/Datalog.lean) 将事实与规则常量、物理默认图组成有限取值域。变量按名字绑定。所有满足输入和规则的模型共有的事实才算后果。`build_exact` 说明成功结果无重，且恰好包含所有后果。`rejection_exact` 刻画准入失败和可触发的非法推导头 | [RdfRules.lean](../crates/compiler/src/v4_materialize/RdfRules.lean) 对已代入变量的规则证明最小闭包。[RdfLeast.lean](../crates/compiler/src/v4_materialize/RdfLeast.lean) 对非空规则体连接半朴素模型。M1–M7 的生产分段证明尚未给出从 Rust 变量槽到这套名字赋值的整体等价定理 |
+| 规则配置 | [Profiles.lean](../crates/compiler/src/v4_materialize/Profiles.lean) 定义关闭推理、自定义规则、六条 RDFS 模板和扩展配置。扩展包括反向、对称及物理默认图中的属性链。列表成员可逆向，长度为 1 至 16 | 采用内核的正向规则子集。输入已解析，生成的内部规则名视为独立命名空间，不模拟摘要、碰撞或错误优先级。用四种真实配置对照同一组输入 |
+| [SPARQL 1.1 §§15、18](https://www.w3.org/TR/sparql11-query/) | [Algebra.lean](../crates/reasoner/src/v4/Algebra.lean) 表示部分绑定和可重复的解。定义物理具名图和默认图、BGP、JOIN、UNION、MINUS、OPTIONAL、FILTER、EXISTS、VALUES、BIND、相关子查询、分组计数、投影、去重、排序、截取和 ASK。证明兼容性、联接成员及重数、MINUS、左行保留、投影与去重等性质 | 每行每个变量至多绑定一次，缺项表示未绑定。比较器、标量表达式和相关右子查询由调用方给出。LATERAL 是内核扩展。未证明一般语法翻译、优化器、所有聚合与第三方 SPARQL 求值器 |
+| 请求级派生 | [Derived.lean](../src/query/Derived.lean) 定义逐行 CONSTRUCT、SELECT 三列、按序叠加以及原始行和唯一事实两种上限。`request_exact` 给出成功条件，`isolation` 证明具名图不受影响 | 输入已解析、参数已替换。构造模板的空白节点作用域须新鲜。仅比较最终结果或失败，未规定外部执行器产生中间结果的时间与空间 |
+| [SHACL 属性路径](https://www.w3.org/TR/shacl/#property-paths) | [RdfPath.lean](../src/shacl/RdfPath.lean) 独立定义谓词、逆向、顺序、备选及三种重复。`edges_exact` 对任意有限图把可执行结果接到二元关系和有限行走。`orient_values` 证明下推逆向操作保留全部值节点 | 只看可达节点集合，不用路径条数作为基数。固定焦点按 [SPARQL §18.5](https://www.w3.org/TR/sparql11-query/#defn_evalPP_ZeroOrOnePath) 的 term 起点解释。没有改动一般 SPARQL 查询的第三方实现 |
+| [SHACL Core 与 SPARQL](https://www.w3.org/TR/shacl/) | [RdfValidation.lean](../src/shacl/RdfValidation.lean) 从目标或外部指定焦点取得值集合。组合类别、词项种类、类型、语言、长度、比较、基数、枚举、闭合、逻辑、限定数量、ASK/SELECT 校验及去重报告。证明焦点覆盖、限定兄弟集合、基数区间、停用和失败传播 | 假设已解析且无递归的形状。词法合法性、正则、比较、扩展目标和报告访问器为显式输入。未证明第三方组件、全部错误消息和报告 JSON。S1–S4 另检查预算及部分执行步骤 |
+| 逻辑交付与 Pack 字节 | [RdfImage.lean](../crates/pack/src/v4/RdfImage.lean) 从四元组构造词典和来源表并证明编号往返。[RdfWire.lean](../crates/pack/src/v4/RdfWire.lean) 独立生成正文、位图、三套索引及文件框架，证明小端字宽内往返和拆帧条件 | 词典排序、RDF 拼写、JSON 及摘要函数为边界输入。正文按满足 v4 字宽的有效输入生成。用实际文件逐字节对照有限样本。尚缺任意 Rust 文件解码到逻辑快照的组合证明 |
+| 构建至使用 | [Reference.lean](../src/engine/Reference.lean) 从文档中的四元组与变量规则构建快照。`delivered_quads`、`delivered_views`、`delivered_sources` 给出交付后的物理事实、默认图和文档来源。`delivered_answers` 保证同一请求和校验条件得到相同答案 | 假设成功构建，词项数小于保留编号，使用完整表和同一制品。证明对象是参考语义。P3 的实际生产桥接如下，P8、E1 另有各自前提。运行时无需 Lean 或重推理 |
+
+### 第一层的完成条件
+
+给定有限、已解析的输入，可以直接从词项、文档和规则算出结果，再问生产引擎相同的问题。参考侧不使用 Rust 的词典编号、槽位分配、查桶顺序或查询计划决定期望答案。穷举所有变量赋值会随变量数指数增长，适合小图复核。生产引擎继续使用索引和增量算法。
+
+以 `a p b`、`b p c` 为例，规则先把每条 `p` 边变为 `r` 边，再由 `x r y`、`y p z` 推出 `x r z`。闭包应包含 `a r c`，不应包含 `c r a`。如果再加上 `c p a`，三个节点都可回到自身。递归产生多条到达路径，物理事实仍各一条。查询投影若只选起点，重复绑定则必须保留。
+
+这层回答结果应当是什么、哪些前提和原语需要调用方提供、哪些错误有独立反例。生产等价性要逐个连接提取后的 Rust 函数。这里只对表内列明的命题给出一般证明。冻结样本是有限对照，不能推导出任意输入上的实现等价性，也没有把外部标准的条文数当作覆盖率分母。
+
+### 对照发现的三个 SHACL 问题
+
+1. 两个属性共用同一个限定值形状时，不能将它自己当成竞争形状。[SHACL §4.7.3](https://www.w3.org/TR/shacl/#QualifiedValueShapeConstraintComponent) 要按形状身份排除当前值形状。两个不同形状恰好条件相同仍可互相排斥。
+2. 空图上显式指定 `a`，对 `p?` 要求含有 `a`。若预绑定查询返回空，允许走零步的路径仍须包含焦点。组合路径也用这一规则，普通 `p+` 不能凭空增加焦点。
+3. 对 `a p b`、`b q c` 从 `c` 反向走 `(p/q)`，应只到达 `a`。原生库直接反转复合表达式会崩溃。编译校验模式时将它转为依次逆向走 `q`、`p`，缓存该等价形式。覆盖空图与非空图、双重反转、备选和重复路径的[原生回归](../tests/v4_shacl.rs)也检查错误顺序会被拒绝。
 
 ### P3 的生产证明具体保证了什么
 
@@ -35,11 +54,14 @@ RDF 部分以 [W3C RDF 1.2 Concepts 候选推荐草案，2026-11-16](https://www
 
 ## 如何独立复核
 
-[参考输入和答案](../tests/RdfVectors.lean)只导入参考模块。编译时 [CoreProofs.lean](../CoreProofs.lean) 检查实际依赖方向、关键定理的公理和[冻结结果](../tests/fixtures/rdf-reference.tsv)。[Rust 对照](../tests/v4_rdf_reference.rs)只读取该文件，在没有 Lean 的环境也能运行。
+[参考输入和答案](../tests/RdfVectors.lean)只导入参考模块。编译时 [CoreProofs.lean](../CoreProofs.lean) 检查实际依赖方向、关键定理的公理和[冻结结果](../tests/fixtures/rdf-reference.tsv)。[Rust 对照](../tests/v4_rdf_reference.rs)读取同一组冻结文件，在没有 Lean 的环境也能运行。
 
 - `roles` 穷举 5 种图位置（含默认图）和 4 种主语、谓词、宾语类别，共 320 种。检查 `PackV4::from_statements` 对已解析词项的接受和拒绝。
 - `pair` 记录是否跨文档、两种 Turtle 拼写和预期是否合并。包括语言、方向、整数词法、IRI、空白节点和嵌套三元组。
 - `graph` 以 6 条候选事实的全部 64 个子集为种子。位从低到高依次为 Dpa、Dpb、Gpa、Gpb、Dqa、Gqa。D 是物理默认图，G 是具名图，后两字母表示谓词和宾语。文档 A 内重复，宾语 a 同时来自文档 B。五条规则包含跨图联接、循环和多轮推导。每行依次记录编号、来源、三个视图各自的四元组、默认图、投影行数、去重行数，最后一列是闭包上的 minCount 结论。空集合写作 `-`。结果排序仅用于忽略未承诺的顺序，保留重复次数。
+- [递归图](../tests/fixtures/kernel-reference.tsv)由 [KernelVectors.lean](../tests/KernelVectors.lean) 生成。六条候选边依次为 ab、ba、ac、bc、cc、ca。全部 64 张图分别核对可达对、自环、二跳联接、OPTIONAL、MINUS、LATERAL、UNION 后去重、派生图、分组计数、七个路径判断。`_` 表示未绑定，空结果写作 `-`。[原生测试](../tests/reference/kernel.rs)在构建和重载后各执行一次，并检查派生事实不泄漏。
+- [配置](../tests/fixtures/profile-reference.tsv)核对相同输入在四种配置下的全部新增三元组。另以手写正反例检查循环 RDF 列表、图范围、错误头部、未绑定变量、拒绝整批以及 SHACL 失败和报告合并。
+- [字节](../tests/fixtures/rdf-wire.tsv)的六个样本覆盖空表、单条及混合事实。先检查文件头、实际正文长度、SHA-256、元数据长度和 JSON，再把元数据部分还原为参考端的空输入，比较其余全部正文。JSON 由实际元数据重新序列化，这一步只检查写出一致性。
 
 修改规格前先核对上表的依据和[手写正反例](../crates/pack/src/v4/RdfCases.lean)。独立评审预期变动后再更新冻结结果，禁止用 Rust 输出刷新预期。
 
@@ -48,6 +70,12 @@ lake build tests.RdfVectors
 mkdir -p target
 lake env lean --run tests/RdfVectors.lean > target/rdf-candidate.tsv
 diff -u tests/fixtures/rdf-reference.tsv target/rdf-candidate.tsv
+lake env lean --run tests/RdfVectors.lean kernel > target/kernel.tsv
+diff -u tests/fixtures/kernel-reference.tsv target/kernel.tsv
+lake env lean --run tests/RdfVectors.lean wire > target/wire.tsv
+diff -u tests/fixtures/rdf-wire.tsv target/wire.tsv
+lake env lean --run tests/RdfVectors.lean profiles > target/profiles.tsv
+diff -u tests/fixtures/profile-reference.tsv target/profiles.tsv
 lake build
 cargo test --locked --test v4_rdf_reference
 ```

@@ -561,3 +561,117 @@ fn constraints_reject_unavailable_shapes_graph_and_explicit_failure() {
     let data_only = direct.replace("BOUND($shapesGraph)", "STRLEN('$shapesGraph') > 0");
     assert_eq!(validate(root.path(), &engine, &data_only)["violations"], 1);
 }
+
+#[test]
+fn disjoint_siblings_exclude_the_current_value_shape_across_properties() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        "<urn:s> <urn:p> <urn:a> .",
+        "turtle",
+        "no-rules-v1",
+    );
+    // Two property shapes of the same parent may reuse a value shape.
+    // Only a *different* sibling value shape can disqualify <urn:a>.
+    for (sibling, disjoint, conforms) in [
+        ("A", true, true),
+        ("AlsoA", true, false),
+        ("AlsoA", false, true),
+        ("B", true, true),
+    ] {
+        let shapes = format!(
+            r#"
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            <urn:Parent> a sh:NodeShape; sh:targetNode <urn:s>; sh:property <urn:P>, <urn:Q> .
+            <urn:P> sh:path <urn:p>; sh:qualifiedValueShape <urn:A>; sh:qualifiedMinCount 1;
+                sh:qualifiedValueShapesDisjoint {disjoint} .
+            <urn:Q> sh:path <urn:q>; sh:qualifiedValueShape <urn:{sibling}>; sh:qualifiedMinCount 0 .
+            <urn:A> sh:hasValue <urn:a> .
+            <urn:AlsoA> sh:hasValue <urn:a> .
+            <urn:B> sh:hasValue <urn:b> .
+        "#
+        );
+        let result = validate(root.path(), &engine, &shapes);
+        assert_eq!(
+            result["conforms"], conforms,
+            "{sibling} {disjoint} {result}"
+        );
+        assert_eq!(result["violations"], u64::from(!conforms));
+    }
+}
+
+#[test]
+fn explicit_focus_can_take_zero_steps_outside_the_graph() {
+    let root = tempdir().unwrap();
+    for data in ["", "<urn:b> <urn:p> <urn:c> ."] {
+        let engine = build(root.path(), data, "turtle", "no-rules-v1");
+        for (path, expected) in [
+            ("[ sh:zeroOrOnePath <urn:p> ]", true),
+            ("[ sh:zeroOrMorePath <urn:p> ]", true),
+            ("[ sh:oneOrMorePath <urn:p> ]", false),
+            ("[ sh:inversePath [ sh:zeroOrOnePath <urn:p> ] ]", true),
+            (
+                "( [ sh:zeroOrMorePath <urn:p> ] [ sh:zeroOrOnePath <urn:q> ] )",
+                true,
+            ),
+            ("( [ sh:zeroOrMorePath <urn:p> ] <urn:q> )", false),
+            (
+                "[ sh:alternativePath ( <urn:q> [ sh:zeroOrOnePath <urn:p> ] ) ]",
+                true,
+            ),
+            ("[ sh:oneOrMorePath [ sh:zeroOrOnePath <urn:p> ] ]", true),
+        ] {
+            let shapes = format!(
+                "@prefix sh: <http://www.w3.org/ns/shacl#> .
+                <urn:S> a sh:PropertyShape; sh:targetNode <urn:a>;
+                    sh:path {path}; sh:hasValue <urn:a> ."
+            );
+            let report = validate(root.path(), &engine, &shapes);
+            assert_eq!(report["conforms"], expected, "{path} {report}");
+            let count = shapes.replace("sh:hasValue <urn:a>", "sh:minCount 1");
+            let report = validate(root.path(), &engine, &count);
+            assert_eq!(report["conforms"], expected, "{path} count {report}");
+        }
+    }
+}
+
+#[test]
+fn native_inverse_sequences_reverse_every_step() {
+    let dir = tempdir().unwrap();
+    let engine = build(
+        dir.path(),
+        "<urn:a> <urn:p> <urn:b>. <urn:b> <urn:q> <urn:c>. <urn:c> <urn:q> <urn:d>.",
+        "turtle",
+        "no-rules-v1",
+    );
+    for (path, start, end) in [
+        ("[ sh:inversePath ( <urn:p> <urn:q> ) ]", "c", "a"),
+        ("[ sh:inversePath [ sh:inversePath <urn:p> ] ]", "a", "b"),
+        (
+            "[ sh:inversePath [ sh:alternativePath ( <urn:p> <urn:q> ) ] ]",
+            "c",
+            "b",
+        ),
+        (
+            "[ sh:inversePath ( <urn:p> [ sh:oneOrMorePath <urn:q> ] ) ]",
+            "d",
+            "a",
+        ),
+        (
+            "[ sh:inversePath ( <urn:p> [ sh:zeroOrMorePath <urn:q> ] ) ]",
+            "b",
+            "a",
+        ),
+    ] {
+        let shapes = format!(
+            "@prefix sh: <http://www.w3.org/ns/shacl#> .
+            <urn:S> a sh:PropertyShape; sh:targetNode <urn:{start}>;
+                sh:path {path}; sh:minCount 1; sh:maxCount 1; sh:in ( <urn:{end}> ) ."
+        );
+        let report = validate(dir.path(), &engine, &shapes);
+        assert_eq!(report["conforms"], true, "{path} {report}");
+        let wrong = shapes.replace(&format!("sh:in ( <urn:{end}> )"), "sh:in ( <urn:wrong> )");
+        let report = validate(dir.path(), &engine, &wrong);
+        assert_eq!(report["conforms"], false, "{path} {report}");
+    }
+}

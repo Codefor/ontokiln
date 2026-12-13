@@ -57,6 +57,22 @@ import src.engine.PublicationCases
 import src.shacl.BudgetCases
 import src.shacl.ConstraintCases
 import src.shacl.ReportCases
+import src.query.DerivedCases
+import crates.pack.src.v4.WireCases
+import src.shacl.PathValueCases
+import src.shacl.ValidationCases
+import crates.reasoner.src.v4.AlgebraCases
+import crates.compiler.src.v4_materialize.DatalogCases
+import tests.KernelVectors
+import src.engine.Reference
+import crates.pack.src.v4.RdfWire
+import crates.pack.src.v4.RdfImage
+import src.shacl.RdfValidation
+import src.shacl.RdfPath
+import src.query.Derived
+import crates.reasoner.src.v4.Algebra
+import crates.compiler.src.v4_materialize.Profiles
+import crates.compiler.src.v4_materialize.Datalog
 import tests.RdfVectors
 import src.engine.RdfAnswers
 import crates.compiler.src.v4_materialize.RdfLeast
@@ -97,27 +113,86 @@ import crates.pack.src.v4.RdfCases
 reviewing a semantic change, as described in docs/rdf-reference.md. -/
 #guard RDF.Vectors.vectors == include_str "tests/fixtures/rdf-reference.tsv"
 
+#guard RDF.Vectors.wires == include_str "tests/fixtures/rdf-wire.tsv"
+#guard RDF.KernelVectors.vectors == include_str "tests/fixtures/kernel-reference.tsv"
+#guard RDF.KernelVectors.profiles == include_str "tests/fixtures/profile-reference.tsv"
+
 /- Keep the reference evaluator independent. Inspect compiled imports so
 even an indirect dependency through one of these modules fails the build.
 RdfLeast and RdfRows are bridges and may depend on both sides. -/
 open Lean in
 run_cmd do
   let env ← getEnv
-  let rdf := `crates.pack.src.v4.Rdf
-  let rules := `crates.compiler.src.v4_materialize.RdfRules
-  let answers := `src.engine.RdfAnswers
-  for (name, allowed) in [(rdf, []), (rules, [rdf]), (answers, [rdf]),
-      (`crates.pack.src.v4.RdfCases, [rdf]), (`tests.RdfVectors, [rules, answers])] do
+  for (name, allowed) in [
+      (`crates.pack.src.v4.Rdf, []),
+      (`crates.pack.src.v4.RdfCases, [`crates.pack.src.v4.Rdf]),
+      (`crates.compiler.src.v4_materialize.RdfRules, [`crates.pack.src.v4.Rdf]),
+      (`src.engine.RdfAnswers, [`crates.pack.src.v4.Rdf]),
+      (`crates.compiler.src.v4_materialize.Datalog, [`crates.compiler.src.v4_materialize.RdfRules]),
+      (`crates.compiler.src.v4_materialize.Profiles, [`crates.compiler.src.v4_materialize.Datalog]),
+      (`crates.reasoner.src.v4.Algebra, [`crates.pack.src.v4.Rdf]),
+      (`src.query.Derived, [`crates.reasoner.src.v4.Algebra]),
+      (`src.shacl.RdfPath, [`crates.compiler.src.v4_materialize.RdfRules]),
+      (`src.shacl.RdfValidation, [`src.shacl.RdfPath, `crates.reasoner.src.v4.Algebra]),
+      (`src.engine.Reference, [`crates.compiler.src.v4_materialize.Datalog, `crates.pack.src.v4.RdfImage, `src.query.Derived, `src.shacl.RdfValidation]),
+      (`crates.pack.src.v4.RdfImage, [`crates.pack.src.v4.Rdf]),
+      (`crates.pack.src.v4.RdfWire, [`crates.pack.src.v4.RdfImage]),
+      (`crates.compiler.src.v4_materialize.DatalogCases, [`crates.compiler.src.v4_materialize.Datalog]),
+      (`crates.reasoner.src.v4.AlgebraCases, [`crates.reasoner.src.v4.Algebra]),
+      (`src.shacl.ValidationCases, [`src.shacl.RdfValidation]),
+      (`src.shacl.PathValueCases, [`src.shacl.RdfPath]),
+      (`crates.pack.src.v4.WireCases, [`crates.pack.src.v4.RdfWire]),
+      (`src.query.DerivedCases, [`src.query.Derived]),
+      (`tests.KernelVectors, [`src.engine.Reference, `crates.compiler.src.v4_materialize.Profiles]),
+      (`tests.RdfVectors, [`tests.KernelVectors, `crates.compiler.src.v4_materialize.Datalog, `crates.pack.src.v4.RdfWire, `src.engine.RdfAnswers])] do
     let some idx := env.header.moduleNames.findIdx? (· == name)
       | throwError "Missing reference module {name}"
     for dep in env.header.moduleData[idx]!.imports do
       unless dep.module == `Init || dep.module == `Std || allowed.contains dep.module do
         throwError "Unexpected reference dependency {name} → {dep.module}"
-  for thm in [``RDF.check_exact, ``RDF.language_identity, ``RDF.views_partition,
-      ``RDF.closure_union, ``RDF.sources_exact, ``RDF.quads_exact, ``RDF.union_exact,
-      ``RDF.Rules.entails_model, ``RDF.Rules.evaluate_exact, ``RDF.Rules.equivalent,
-      ``RDF.Rules.ground_refinement, ``RDF.Answers.values_exact,
-      ``RDF.Answers.projection_count, ``RDF.Answers.min_count, ``RDF.Answers.preservation] do
+  for thm in [
+      ``RDF.check_exact, ``RDF.language_identity,
+      ``RDF.views_partition, ``RDF.closure_union,
+      ``RDF.mem_distinct, ``RDF.distinct_nodup, ``RDF.quads_exact,
+      ``RDF.union_exact, ``RDF.sources_exact,
+      ``RDF.Examples.position_cases, ``RDF.Examples.term_cases,
+      ``RDF.Examples.separate_occurrences, ``RDF.Examples.view_cases,
+      ``RDF.Examples.logical_views, ``RDF.Examples.named_only,
+      ``RDF.Rules.entails_model, ``RDF.Rules.evaluate_exact,
+      ``RDF.Rules.equivalent,
+      ``RDF.Answers.values_exact, ``RDF.Answers.projection_count,
+      ``RDF.Answers.min_count, ``RDF.Answers.preservation,
+      ``RDF.Datalog.assignments_exact, ``RDF.Datalog.instances_exact,
+      ``RDF.Datalog.models_exact, ``RDF.Datalog.closure_exact,
+      ``RDF.Datalog.rejection_exact, ``RDF.Datalog.build_exact,
+      ``RDF.Profiles.disabled,
+      ``RDF.Algebra.compatible_iff, ``RDF.Algebra.join_exact,
+      ``RDF.Algebra.multiplicity, ``RDF.Algebra.minus_exact,
+      ``RDF.Algebra.optional_unmatched, ``RDF.Algebra.projection_size,
+      ``RDF.Algebra.distinct_exact, ``RDF.Algebra.named_isolation,
+      ``RDF.Derived.request_exact, ``RDF.Derived.isolation,
+      ``RDF.Paths.reachable_exact, ``RDF.Paths.compose_exact,
+      ``RDF.Paths.values_exact, ``RDF.Paths.star_exact,
+      ``RDF.Paths.zero_step, ``RDF.Paths.orient_exact,
+      ``RDF.Paths.edges_exact, ``RDF.Paths.orient_values,
+      ``RDF.Validation.siblings_exact, ``RDF.Validation.failure_aborts,
+      ``RDF.Validation.disabled, ``RDF.Validation.focus_override,
+      ``RDF.Validation.cardinality_exact,
+      ``RDF.Reference.delivered_views, ``RDF.Reference.delivered_sources,
+      ``RDF.Reference.delivered_quads, ``RDF.Reference.delivered_answers,
+      ``RDF.Image.tables_cover, ``RDF.Image.roundtrip,
+      ``RDF.Image.snapshot_exact, ``RDF.Image.observations,
+      ``RDF.Wire.number_le, ``RDF.Wire.le_length,
+      ``RDF.Wire.unframe_exact,
+      ``RDF.DatalogCases.both_guards, ``RDF.DatalogCases.range_restricted,
+      ``RDF.AlgebraCases.minus_disjoint, ``RDF.AlgebraCases.bag_count,
+      ``RDF.AlgebraCases.unbound,
+      ``RDF.ValidationCases.child_identity,
+      ``RDF.PathValueCases.absent_focus, ``RDF.PathValueCases.composite,
+      ``RDF.PathValueCases.inverse_order,
+      ``RDF.WireCases.byte_boundary,
+      ``RDF.DerivedCases.two_limits,
+      ``RDF.Rules.ground_refinement] do
     unless (env.find? thm).any (·.isTheorem) do throwError "Missing reference theorem {thm}"
     for ax in ← collectAxioms thm do
       unless ax ∈ [``propext, ``Classical.choice, ``Quot.sound] do
