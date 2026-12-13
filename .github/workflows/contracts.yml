@@ -35,6 +35,11 @@ jobs:
       - name: Frozen Full million-fact corpus on Pack v4 (release)
         run: |
           RAYON_NUM_THREADS=1 python3 -B benchmarks/v4_baseline_regression.py --binary target/release/ontokiln --facts 1000000 --shacl
+      - name: Require API tests to detect the Rust wiring controls
+        if: runner.os == 'Linux'
+        env:
+          CARGO_PROFILE_TEST_DEBUG: '0'
+        run: python3 scripts/check-api-regressions.py
   tag-initial-pack-v4:
     name: Tag v0.1.0 after green main CI
     needs: contracts

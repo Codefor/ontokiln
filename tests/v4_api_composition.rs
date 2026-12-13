@@ -14,7 +14,9 @@ fn input(dir: &Path) -> Source {
         <urn:invoice> <urn:paid> <urn:bank> .
         <urn:needsReceipt> a sh:NodeShape ;
             sh:targetSubjectsOf <urn:closed> ;
-            sh:property <urn:receiptShape> .
+            sh:property <urn:receiptShape>, <urn:closedShape> .
+        <urn:closedShape> sh:path <urn:closed> ; sh:minCount 1 .
+        <urn:empty> a sh:NodeShape .
         <urn:receiptShape> sh:path <urn:receipt> ; sh:minCount 1 .
     "#;
     fs::write(&path, rdf).unwrap();
@@ -53,6 +55,19 @@ fn check_reads(engine: &OntologyEngine) -> Value {
     ] {
         assert_eq!(boolean(engine.query(closed, view).unwrap()), expected);
     }
+    for (who, expected) in [("<urn:invoice>", true), ("<urn:other>", false)] {
+        let bindings = BTreeMap::from([("who".to_string(), who.to_string())]);
+        let reply = engine
+            .query_bound(
+                "ASK { ?who <urn:closed> <urn:bank> }",
+                View::Inferred,
+                &BTreeMap::new(),
+                &bindings,
+                &[],
+            )
+            .unwrap();
+        assert_eq!(boolean(reply), expected);
+    }
     let assets = [
         "CONSTRUCT { ?s <urn:pending> ?o } WHERE { ?s <urn:closed> ?o }".into(),
         "CONSTRUCT { ?s <urn:receipt> ?o } WHERE { ?s <urn:pending> ?o }".into(),
@@ -86,9 +101,16 @@ fn check_reads(engine: &OntologyEngine) -> Value {
 
     // The inferred target must be visited, with no receipt from the overlay.
     let report = engine.validate(None, None, None, 64).unwrap();
+    assert_eq!(report["checked_shapes"], 2);
     assert_eq!(report["report"]["target_count"], 1);
     assert_eq!(report["violations"], 1);
     assert_eq!(report["conforms"], false);
+    // Changing focus to another node loses both properties. The default
+    // target above has one inferred property but no persistent receipt.
+    let focused = engine
+        .validate(None, None, Some("<urn:other>"), 64)
+        .unwrap();
+    assert_eq!(focused["violations"], 2);
     assert!(engine.validate(None, None, None, 0).is_err());
     assert_eq!(engine.validate(None, None, None, 64).unwrap(), report);
     report
@@ -136,4 +158,46 @@ fn incomplete_inputs_do_not_publish_an_engine() {
             )
             .unwrap()
     ));
+}
+
+#[test]
+fn duplicate_documents_and_inferred_graph_catalog_survive_reload() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("facts.trig");
+    let rdf = "<urn:source> { <urn:s> <urn:p> <urn:o> }";
+    fs::write(&path, rdf).unwrap();
+    let sources = ["a", "b", "c"].map(|document_id| Source {
+        path: path.clone(),
+        document_id: document_id.into(),
+        format: "trig".into(),
+        expected_sha256: format!("{:x}", Sha256::digest(rdf)),
+        base_iri: None,
+    });
+    // Three provenance entries must fit even though there are only two quads.
+    let mut copy = rule("p", "q");
+    copy.body[0].insert(0, "<urn:source>".into());
+    copy.head.insert(0, "<urn:derived>".into());
+    let (engine, _) = OntologyEngine::build(&sources, "datalog-v1", &[copy]).unwrap();
+    let file = dir.path().join("named.pack");
+    engine.save_pack(&file).unwrap();
+    let loaded = OntologyEngine::load_pack(&file).unwrap();
+    for reader in [&engine, &loaded] {
+        let pack = reader.pack();
+        assert_eq!(pack.quad_count(), 2);
+        let row = (0..2).find(|i| pack.is_asserted(*i)).unwrap();
+        assert_eq!(pack.sources(row).unwrap(), &[0, 1, 2]);
+        for (view, name) in [
+            (View::Asserted, "urn:source"),
+            (View::Inferred, "urn:derived"),
+        ] {
+            let bytes = reader
+                .query("SELECT ?g WHERE { GRAPH ?g {} }", view)
+                .unwrap();
+            let result: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(
+                result["results"]["bindings"],
+                serde_json::json!([{"g":{"type":"uri","value":name}}])
+            );
+        }
+    }
 }

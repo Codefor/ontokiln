@@ -1,0 +1,75 @@
+"""Replay the Rust entry-point controls against specific public API tests."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+
+import spec_matrix
+
+CHAIN = "v4_api_composition", "custom_chain_views_overlay_and_validation_survive_delivery"
+NAMES = "v4_api_composition", "duplicate_documents_and_inferred_graph_catalog_survive_reload"
+LOADER = "v4_artifact_contract", "ordinary_loader_checks_semantics_and_completion_independently"
+EXPECTED = {
+    **{f"api-{name}": CHAIN for name in (
+        "prepare-digest", "prepare-rules", "materialize-user", "materialize-output",
+        "save-index", "query-local", "query-view", "dataset-bindings", "derived-overlay",
+        "derived-budget", "validate-focus", "validate-view", "validate-count",
+    )},
+    "api-load-provenance": NAMES,
+    "api-dataset-names": NAMES,
+    "api-load-validate": LOADER,
+    "api-load-flag": LOADER,
+}
+
+
+def run(root, env, case, expected):
+    suite, name = case
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "--test", suite, "--", "--exact", name],
+        cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    code, status = (0, "ok") if expected else (101, "FAILED")
+    # A broken build, a filtered-out test, or a different failure cannot pass.
+    if result.returncode != code or f"test {name} ... {status}" not in result.stdout.splitlines():
+        raise RuntimeError(f"Expected {name} ... {status}\n{result.stdout}")
+
+
+def main():
+    os.chdir(Path(__file__).resolve().parents[1])
+    controls = spec_matrix.validate_rust(Path(spec_matrix.RUST_CONTROLS).read_text())
+    entries = {k for k in controls if k.startswith("api-")}
+    if entries != EXPECTED.keys():
+        raise ValueError(f"Review API controls {entries ^ EXPECTED.keys()}")
+    # Keep the checkout intact even on interruption. Use the same revision
+    # as the parent checkout for the build script in the isolated copy.
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        # Sharing a target directory across checkouts can let ordinary
+        # tests link a mutant library whose source path has the same name.
+        env = dict(os.environ, ONTOKILN_BUILD_REVISION=revision,
+                   CARGO_TARGET_DIR=str(root / "target"))
+        for path in subprocess.check_output(["git", "ls-files", "-z"], text=True).split("\0"):
+            if path:
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, root / path)
+        for case in sorted(set(EXPECTED.values())):
+            run(root, env, case, True)
+        for kind, case in EXPECTED.items():
+            filename, old, new = controls[kind]
+            path = root / filename
+            original = path.read_text()
+            try:
+                path.write_text(original.replace(old, new))
+                run(root, env, case, False)
+                print(f"Native rejection of {kind} by {case[1]}", flush=True)
+            finally:
+                path.write_text(original)
+        for case in sorted(set(EXPECTED.values())):
+            run(root, env, case, True)
+    print(f"Restored API tests passed after {len(entries)} Rust controls.")
+
+
+if __name__ == "__main__":
+    main()
