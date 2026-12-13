@@ -1,3 +1,4 @@
+import crates.pack.src.v4.RdfRows
 import crates.pack.src.v4.matching_kernel.IndexProof
 import crates.pack.src.v4.dataset_union
 
@@ -191,6 +192,31 @@ theorem union_after_acceptance (pack : ontokiln_pack.v4.PackV4)
     rfl
   rw [same]
   exact DatasetUnion.unionTriples_correct (decodeQuery q) store.model valid.1
+
+/-- Enumerating all visible SPOs and decoding them returns exactly the RDF
+default graph, once per triple. The two representation assumptions concern
+physical rows only, never the output of the iterator. -/
+theorem rdf_union_after_acceptance (pack : ontokiln_pack.v4.PackV4)
+    (v : matching_kernel.View) (d : RdfRows.Dictionary)
+    (accepted : ontokiln_pack.v4.matching.PackV4.index_integrity pack = .ok .Valid)
+    (faithful : RdfRows.Faithful d (Storage.ofPack pack).model.physical) :
+    runUnion pack none none none v ⦃ ts =>
+      (ts.map (RdfRows.decode d)).Nodup ∧ ∀ t, t ∈ ts.map (RdfRows.decode d) ↔
+        RDF.defaultGraph (RdfRows.interpret d (Storage.ofPack pack).model.physical)
+          (RdfRows.view (decodeView v)) t ⦄ := by
+  apply Aeneas.Std.WP.spec_mono (union_after_acceptance pack none none none v accepted)
+  intro ts h
+  exact RdfRows.decoded_union d _ faithful (decodeView v) ts h.1 h.2
+
+/-- Both premises hold simultaneously on nonempty physical storage. -/
+theorem rdf_union_witness (q : RawQuad) (d : RdfRows.Dictionary) :
+    ∃ p : ontokiln_pack.v4.PackV4, p.quads.val = [q] ∧
+      ontokiln_pack.v4.matching.PackV4.index_integrity p = .ok .Valid ∧
+      RdfRows.Faithful d (Storage.ofPack p).model.physical := by
+  obtain ⟨p, one, accepted⟩ := singleton_accepted q
+  refine ⟨p, one, accepted, ?_⟩
+  have one' : (Storage.ofPack p).quads.val = [q] := by simp [Storage.ofPack, alloc.vec.Vec.deref, one]
+  constructor <;> simp [Storage.model, one', List.range_succ]
 
 /-- info: 'PackMatching.Source.union_after_acceptance' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in

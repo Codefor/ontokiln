@@ -833,6 +833,11 @@ cases = {
         "before(previous, current, false)",
         "before(previous, current, true)",
     ),
+    "union-omit-object": (
+        "crates/pack/src/v4/matching_kernel.rs",
+        " && previous[2] == current[2]",
+        "",
+    ),
     "union": (
         "crates/pack/src/v4/matching_kernel.rs",
         "if !same_triple(self.previous, triple) {",
@@ -854,7 +859,7 @@ rule_cases = {
 
 pack_cases = {
     "bitmap-encode", "bitmap-padding", "provenance-duplicate", "provenance-inferred",
-    "midpoint", "iterator", "adapter", "index", "index-reject-valid", "union",
+    "midpoint", "iterator", "adapter", "index", "index-reject-valid", "union", "union-omit-object",
 }
 
 standalone = {

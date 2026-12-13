@@ -56,6 +56,7 @@ OntoKiln 是可嵌入的 **Rust 全内存 RDF 编译与推理内核**。当前�
 - 定理签名相同也可能改变承诺。用 `python3 scripts/check-core-coverage.py --print-specs` 查看命题引用的本地声明，对照[规格依赖清单](scripts/core-specs.lock)审阅新增定义、间接依赖与前提字段。保留原规格和证明。若有意改变已有合同，单独说明兼容影响并评审基准迁移。同步核对覆盖表各项数量，不把依赖声明或反例计入合同数。
 - E1 面向可信生产者和 SCM 可追溯的原制品。保留外部替换 Pack 的反例。Lean 与源码提取工具只用于开发和 CI，普通加载不引入 Lean、签名服务或重复推理。
 - 运行 `python3 scripts/check-core-coverage.py` 和 `python3 scripts/test-core-coverage.py`。正向提取后运行 `scripts/check-lean-lifecycle.sh`、`scripts/check-lean-traversal.sh` 和 `python3 scripts/check-core-coverage.py --compiled`。审阅每项依赖，分段证明覆盖率不代表整个程序已获端到端证明。
+- 涉及[独立 RDF 参考语义](docs/rdf-reference.md)的改动，先注明依据属于外部规范还是内核约定。参考定义和生成预期的程序只依赖标准库及其他独立定义。生产证明和算法模型通过单独的文件与之比较。保留手写正反例，核对冻结答案差异，禁止从被测 Rust 生成预期。
 
 ## 功能与性能门禁
 

@@ -33,7 +33,7 @@ RUSTUP_TOOLCHAIN="$nightly" LD_LIBRARY_PATH="$sysroot/lib${LD_LIBRARY_PATH:+:$LD
 lake_paths=$(cd "${PACK_AENEAS_PROJECT:-$PACK_AENEAS_DIR/backends/lean}" && lake env printenv LEAN_PATH)
 export LEAN_PATH="$out:$PACK_AENEAS_LIB:$lake_paths"
 (cd "$out" && lean -o FullPack.olean FullPack.lean)
-for model in crates/pack/src/v4/matching_bounds/OrderSpec crates/pack/src/v4/matching crates/pack/src/v4/dataset_union; do
+for model in crates/pack/src/v4/matching_bounds/OrderSpec crates/pack/src/v4/matching crates/pack/src/v4/dataset_union crates/pack/src/v4/Rdf crates/pack/src/v4/RdfRows; do
   lean -o "$out/$model.olean" "$model.lean"
 done
 lean -DwarningAsError=true -o "$out/crates/pack/src/v4/matching_kernel/Proof.olean" \

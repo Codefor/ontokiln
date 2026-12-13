@@ -1,6 +1,9 @@
+import Lean
 import crates.pack.src.v4.matching
 import crates.compiler.src.v4_materialize
 import crates.pack.src.v4.dataset_union
+import crates.pack.src.v4.Rdf
+import crates.pack.src.v4.RdfRows
 import crates.pack.src.v4.compile_rows
 import crates.pack.src.v4.frame
 import crates.pack.src.v4.body
@@ -54,6 +57,11 @@ import src.engine.PublicationCases
 import src.shacl.BudgetCases
 import src.shacl.ConstraintCases
 import src.shacl.ReportCases
+import tests.RdfVectors
+import src.engine.RdfAnswers
+import crates.compiler.src.v4_materialize.RdfLeast
+import crates.compiler.src.v4_materialize.RdfRules
+import crates.pack.src.v4.RdfCases
 
 /-! Fail CI if a public core theorem picks up additional axioms. -/
 
@@ -84,3 +92,33 @@ import src.shacl.ReportCases
 /-- info: 'DatasetUnion.unionTriples_correct' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms DatasetUnion.unionTriples_correct
+
+/- Native tests read the same immutable observations. Regenerate only after
+reviewing a semantic change, as described in docs/rdf-reference.md. -/
+#guard RDF.Vectors.vectors == include_str "tests/fixtures/rdf-reference.tsv"
+
+/- Keep the reference evaluator independent. Inspect compiled imports so
+even an indirect dependency through one of these modules fails the build.
+RdfLeast and RdfRows are bridges and may depend on both sides. -/
+open Lean in
+run_cmd do
+  let env ← getEnv
+  let rdf := `crates.pack.src.v4.Rdf
+  let rules := `crates.compiler.src.v4_materialize.RdfRules
+  let answers := `src.engine.RdfAnswers
+  for (name, allowed) in [(rdf, []), (rules, [rdf]), (answers, [rdf]),
+      (`crates.pack.src.v4.RdfCases, [rdf]), (`tests.RdfVectors, [rules, answers])] do
+    let some idx := env.header.moduleNames.findIdx? (· == name)
+      | throwError "Missing reference module {name}"
+    for dep in env.header.moduleData[idx]!.imports do
+      unless dep.module == `Init || dep.module == `Std || allowed.contains dep.module do
+        throwError "Unexpected reference dependency {name} → {dep.module}"
+  for thm in [``RDF.check_exact, ``RDF.language_identity, ``RDF.views_partition,
+      ``RDF.closure_union, ``RDF.sources_exact, ``RDF.quads_exact, ``RDF.union_exact,
+      ``RDF.Rules.entails_model, ``RDF.Rules.evaluate_exact, ``RDF.Rules.equivalent,
+      ``RDF.Rules.ground_refinement, ``RDF.Answers.values_exact,
+      ``RDF.Answers.projection_count, ``RDF.Answers.min_count, ``RDF.Answers.preservation] do
+    unless (env.find? thm).any (·.isTheorem) do throwError "Missing reference theorem {thm}"
+    for ax in ← collectAxioms thm do
+      unless ax ∈ [``propext, ``Classical.choice, ``Quot.sound] do
+        throwError "Unexpected axiom {ax} in {thm}"

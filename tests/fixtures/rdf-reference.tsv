@@ -1,0 +1,78 @@
+roles	11110000000000001111000000000000000000000000000000000000000000001111000000000000111100000000000000000000000000000000000000000000111100000000000011110000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+pair	0	"x"	"x"^^<http://www.w3.org/2001/XMLSchema#string>	1
+pair	0	"x"@EN-gb	"x"@en-GB	1
+pair	0	"x"@en	"x"@fr	0
+pair	0	"x"@ar--ltr	"x"@ar--rtl	0
+pair	0	"01"^^<http://www.w3.org/2001/XMLSchema#integer>	"1"^^<http://www.w3.org/2001/XMLSchema#integer>	0
+pair	0	"1"	"1"^^<http://www.w3.org/2001/XMLSchema#integer>	0
+pair	1	<urn:%41>	<urn:A>	0
+pair	1	<urn:x>	"urn:x"	0
+pair	1	<urn:x>	<urn:x>	1
+pair	0	_:n	_:n	1
+pair	1	_:n	_:n	0
+pair	0	<<( <urn:s> <urn:p> <<( <urn:s> <urn:q> _:n )>> )>>	<<( <urn:s> <urn:p> <<( <urn:s> <urn:q> _:n )>> )>>	1
+pair	1	<<( <urn:s> <urn:p> <<( <urn:s> <urn:q> _:n )>> )>>	<<( <urn:s> <urn:p> <<( <urn:s> <urn:q> _:n )>> )>>	0
+graph	0	-	-	-	0	0	-	-	0	0	-	-	0	0	0
+graph	1	Dpa:AB,Dqa:	Dpa	pa	0	0	Dqa	qa	1	1	Dpa,Dqa	pa,qa	1	1	0
+graph	2	Dpb:A,Dqb:	Dpb	pb	0	0	Dqb	qb	1	1	Dpb,Dqb	pb,qb	1	1	0
+graph	3	Dpa:AB,Dpb:A,Dqa:,Dqb:	Dpa,Dpb	pa,pb	0	0	Dqa,Dqb	qa,qb	2	1	Dpa,Dpb,Dqa,Dqb	pa,pb,qa,qb	2	1	1
+graph	4	Gpa:AB	Gpa	pa	0	0	-	-	0	0	Gpa	pa	0	0	0
+graph	5	Dpa:AB,Dqa:,Dra:,Gpa:AB,Gqa:,Gra:	Dpa,Gpa	pa	0	0	Dqa,Dra,Gqa,Gra	qa,ra	1	1	Dpa,Dqa,Dra,Gpa,Gqa,Gra	pa,qa,ra	1	1	0
+graph	6	Dpb:A,Dqb:,Gpa:AB	Dpb,Gpa	pa,pb	0	0	Dqb	qb	1	1	Dpb,Dqb,Gpa	pa,pb,qb	1	1	0
+graph	7	Dpa:AB,Dpb:A,Dqa:,Dqb:,Dra:,Gpa:AB,Gqa:,Gra:	Dpa,Dpb,Gpa	pa,pb	0	0	Dqa,Dqb,Dra,Gqa,Gra	qa,qb,ra	2	1	Dpa,Dpb,Dqa,Dqb,Dra,Gpa,Gqa,Gra	pa,pb,qa,qb,ra	2	1	1
+graph	8	Gpb:A	Gpb	pb	0	0	-	-	0	0	Gpb	pb	0	0	0
+graph	9	Dpa:AB,Dqa:,Gpb:A	Dpa,Gpb	pa,pb	0	0	Dqa	qa	1	1	Dpa,Dqa,Gpb	pa,pb,qa	1	1	0
+graph	10	Dpb:A,Dqb:,Drb:,Gpb:A,Gqb:,Grb:	Dpb,Gpb	pb	0	0	Dqb,Drb,Gqb,Grb	qb,rb	1	1	Dpb,Dqb,Drb,Gpb,Gqb,Grb	pb,qb,rb	1	1	0
+graph	11	Dpa:AB,Dpb:A,Dqa:,Dqb:,Drb:,Gpb:A,Gqb:,Grb:	Dpa,Dpb,Gpb	pa,pb	0	0	Dqa,Dqb,Drb,Gqb,Grb	qa,qb,rb	2	1	Dpa,Dpb,Dqa,Dqb,Drb,Gpb,Gqb,Grb	pa,pb,qa,qb,rb	2	1	1
+graph	12	Gpa:AB,Gpb:A	Gpa,Gpb	pa,pb	0	0	-	-	0	0	Gpa,Gpb	pa,pb	0	0	0
+graph	13	Dpa:AB,Dqa:,Dra:,Gpa:AB,Gpb:A,Gqa:,Gra:	Dpa,Gpa,Gpb	pa,pb	0	0	Dqa,Dra,Gqa,Gra	qa,ra	1	1	Dpa,Dqa,Dra,Gpa,Gpb,Gqa,Gra	pa,pb,qa,ra	1	1	0
+graph	14	Dpb:A,Dqb:,Drb:,Gpa:AB,Gpb:A,Gqb:,Grb:	Dpb,Gpa,Gpb	pa,pb	0	0	Dqb,Drb,Gqb,Grb	qb,rb	1	1	Dpb,Dqb,Drb,Gpa,Gpb,Gqb,Grb	pa,pb,qb,rb	1	1	0
+graph	15	Dpa:AB,Dpb:A,Dqa:,Dqb:,Dra:,Drb:,Gpa:AB,Gpb:A,Gqa:,Gqb:,Gra:,Grb:	Dpa,Dpb,Gpa,Gpb	pa,pb	0	0	Dqa,Dqb,Dra,Drb,Gqa,Gqb,Gra,Grb	qa,qb,ra,rb	2	1	Dpa,Dpb,Dqa,Dqb,Dra,Drb,Gpa,Gpb,Gqa,Gqb,Gra,Grb	pa,pb,qa,qb,ra,rb	2	1	1
+graph	16	Dqa:AB	Dqa	qa	1	1	-	-	0	0	Dqa	qa	1	1	0
+graph	17	Dpa:AB,Dqa:AB	Dpa,Dqa	pa,qa	1	1	-	-	0	0	Dpa,Dqa	pa,qa	1	1	0
+graph	18	Dpb:A,Dqa:AB,Dqb:	Dpb,Dqa	pb,qa	1	1	Dqb	qb	1	1	Dpb,Dqa,Dqb	pb,qa,qb	2	1	1
+graph	19	Dpa:AB,Dpb:A,Dqa:AB,Dqb:	Dpa,Dpb,Dqa	pa,pb,qa	1	1	Dqb	qb	1	1	Dpa,Dpb,Dqa,Dqb	pa,pb,qa,qb	2	1	1
+graph	20	Dqa:AB,Dra:,Gpa:AB,Gqa:,Gra:	Dqa,Gpa	pa,qa	1	1	Dra,Gqa,Gra	qa,ra	1	1	Dqa,Dra,Gpa,Gqa,Gra	pa,qa,ra	1	1	0
+graph	21	Dpa:AB,Dqa:AB,Dra:,Gpa:AB,Gqa:,Gra:	Dpa,Dqa,Gpa	pa,qa	1	1	Dra,Gqa,Gra	qa,ra	1	1	Dpa,Dqa,Dra,Gpa,Gqa,Gra	pa,qa,ra	1	1	0
+graph	22	Dpb:A,Dqa:AB,Dqb:,Dra:,Gpa:AB,Gqa:,Gra:	Dpb,Dqa,Gpa	pa,pb,qa	1	1	Dqb,Dra,Gqa,Gra	qa,qb,ra	2	1	Dpb,Dqa,Dqb,Dra,Gpa,Gqa,Gra	pa,pb,qa,qb,ra	2	1	1
+graph	23	Dpa:AB,Dpb:A,Dqa:AB,Dqb:,Dra:,Gpa:AB,Gqa:,Gra:	Dpa,Dpb,Dqa,Gpa	pa,pb,qa	1	1	Dqb,Dra,Gqa,Gra	qa,qb,ra	2	1	Dpa,Dpb,Dqa,Dqb,Dra,Gpa,Gqa,Gra	pa,pb,qa,qb,ra	2	1	1
+graph	24	Dqa:AB,Gpb:A	Dqa,Gpb	pb,qa	1	1	-	-	0	0	Dqa,Gpb	pb,qa	1	1	0
+graph	25	Dpa:AB,Dqa:AB,Gpb:A	Dpa,Dqa,Gpb	pa,pb,qa	1	1	-	-	0	0	Dpa,Dqa,Gpb	pa,pb,qa	1	1	0
+graph	26	Dpb:A,Dqa:AB,Dqb:,Drb:,Gpb:A,Gqb:,Grb:	Dpb,Dqa,Gpb	pb,qa	1	1	Dqb,Drb,Gqb,Grb	qb,rb	1	1	Dpb,Dqa,Dqb,Drb,Gpb,Gqb,Grb	pb,qa,qb,rb	2	1	1
+graph	27	Dpa:AB,Dpb:A,Dqa:AB,Dqb:,Drb:,Gpb:A,Gqb:,Grb:	Dpa,Dpb,Dqa,Gpb	pa,pb,qa	1	1	Dqb,Drb,Gqb,Grb	qb,rb	1	1	Dpa,Dpb,Dqa,Dqb,Drb,Gpb,Gqb,Grb	pa,pb,qa,qb,rb	2	1	1
+graph	28	Dqa:AB,Dra:,Gpa:AB,Gpb:A,Gqa:,Gra:	Dqa,Gpa,Gpb	pa,pb,qa	1	1	Dra,Gqa,Gra	qa,ra	1	1	Dqa,Dra,Gpa,Gpb,Gqa,Gra	pa,pb,qa,ra	1	1	0
+graph	29	Dpa:AB,Dqa:AB,Dra:,Gpa:AB,Gpb:A,Gqa:,Gra:	Dpa,Dqa,Gpa,Gpb	pa,pb,qa	1	1	Dra,Gqa,Gra	qa,ra	1	1	Dpa,Dqa,Dra,Gpa,Gpb,Gqa,Gra	pa,pb,qa,ra	1	1	0
+graph	30	Dpb:A,Dqa:AB,Dqb:,Dra:,Drb:,Gpa:AB,Gpb:A,Gqa:,Gqb:,Gra:,Grb:	Dpb,Dqa,Gpa,Gpb	pa,pb,qa	1	1	Dqb,Dra,Drb,Gqa,Gqb,Gra,Grb	qa,qb,ra,rb	2	1	Dpb,Dqa,Dqb,Dra,Drb,Gpa,Gpb,Gqa,Gqb,Gra,Grb	pa,pb,qa,qb,ra,rb	2	1	1
+graph	31	Dpa:AB,Dpb:A,Dqa:AB,Dqb:,Dra:,Drb:,Gpa:AB,Gpb:A,Gqa:,Gqb:,Gra:,Grb:	Dpa,Dpb,Dqa,Gpa,Gpb	pa,pb,qa	1	1	Dqb,Dra,Drb,Gqa,Gqb,Gra,Grb	qa,qb,ra,rb	2	1	Dpa,Dpb,Dqa,Dqb,Dra,Drb,Gpa,Gpb,Gqa,Gqb,Gra,Grb	pa,pb,qa,qb,ra,rb	2	1	1
+graph	32	Gqa:AB,Gra:	Gqa	qa	1	1	Gra	ra	0	0	Gqa,Gra	qa,ra	1	1	0
+graph	33	Dpa:AB,Dqa:,Gqa:AB,Gra:	Dpa,Gqa	pa,qa	1	1	Dqa,Gra	qa,ra	1	1	Dpa,Dqa,Gqa,Gra	pa,qa,ra	1	1	0
+graph	34	Dpb:A,Dqb:,Gqa:AB,Gra:	Dpb,Gqa	pb,qa	1	1	Dqb,Gra	qb,ra	1	1	Dpb,Dqb,Gqa,Gra	pb,qa,qb,ra	2	1	1
+graph	35	Dpa:AB,Dpb:A,Dqa:,Dqb:,Gqa:AB,Gra:	Dpa,Dpb,Gqa	pa,pb,qa	1	1	Dqa,Dqb,Gra	qa,qb,ra	2	1	Dpa,Dpb,Dqa,Dqb,Gqa,Gra	pa,pb,qa,qb,ra	2	1	1
+graph	36	Gpa:AB,Gqa:AB,Gra:	Gpa,Gqa	pa,qa	1	1	Gra	ra	0	0	Gpa,Gqa,Gra	pa,qa,ra	1	1	0
+graph	37	Dpa:AB,Dqa:,Dra:,Gpa:AB,Gqa:AB,Gra:	Dpa,Gpa,Gqa	pa,qa	1	1	Dqa,Dra,Gra	qa,ra	1	1	Dpa,Dqa,Dra,Gpa,Gqa,Gra	pa,qa,ra	1	1	0
+graph	38	Dpb:A,Dqb:,Gpa:AB,Gqa:AB,Gra:	Dpb,Gpa,Gqa	pa,pb,qa	1	1	Dqb,Gra	qb,ra	1	1	Dpb,Dqb,Gpa,Gqa,Gra	pa,pb,qa,qb,ra	2	1	1
+graph	39	Dpa:AB,Dpb:A,Dqa:,Dqb:,Dra:,Gpa:AB,Gqa:AB,Gra:	Dpa,Dpb,Gpa,Gqa	pa,pb,qa	1	1	Dqa,Dqb,Dra,Gra	qa,qb,ra	2	1	Dpa,Dpb,Dqa,Dqb,Dra,Gpa,Gqa,Gra	pa,pb,qa,qb,ra	2	1	1
+graph	40	Gpb:A,Gqa:AB,Gra:	Gpb,Gqa	pb,qa	1	1	Gra	ra	0	0	Gpb,Gqa,Gra	pb,qa,ra	1	1	0
+graph	41	Dpa:AB,Dqa:,Gpb:A,Gqa:AB,Gra:	Dpa,Gpb,Gqa	pa,pb,qa	1	1	Dqa,Gra	qa,ra	1	1	Dpa,Dqa,Gpb,Gqa,Gra	pa,pb,qa,ra	1	1	0
+graph	42	Dpb:A,Dqb:,Drb:,Gpb:A,Gqa:AB,Gqb:,Gra:,Grb:	Dpb,Gpb,Gqa	pb,qa	1	1	Dqb,Drb,Gqb,Gra,Grb	qb,ra,rb	1	1	Dpb,Dqb,Drb,Gpb,Gqa,Gqb,Gra,Grb	pb,qa,qb,ra,rb	2	1	1
+graph	43	Dpa:AB,Dpb:A,Dqa:,Dqb:,Drb:,Gpb:A,Gqa:AB,Gqb:,Gra:,Grb:	Dpa,Dpb,Gpb,Gqa	pa,pb,qa	1	1	Dqa,Dqb,Drb,Gqb,Gra,Grb	qa,qb,ra,rb	2	1	Dpa,Dpb,Dqa,Dqb,Drb,Gpb,Gqa,Gqb,Gra,Grb	pa,pb,qa,qb,ra,rb	2	1	1
+graph	44	Gpa:AB,Gpb:A,Gqa:AB,Gra:	Gpa,Gpb,Gqa	pa,pb,qa	1	1	Gra	ra	0	0	Gpa,Gpb,Gqa,Gra	pa,pb,qa,ra	1	1	0
+graph	45	Dpa:AB,Dqa:,Dra:,Gpa:AB,Gpb:A,Gqa:AB,Gra:	Dpa,Gpa,Gpb,Gqa	pa,pb,qa	1	1	Dqa,Dra,Gra	qa,ra	1	1	Dpa,Dqa,Dra,Gpa,Gpb,Gqa,Gra	pa,pb,qa,ra	1	1	0
+graph	46	Dpb:A,Dqb:,Drb:,Gpa:AB,Gpb:A,Gqa:AB,Gqb:,Gra:,Grb:	Dpb,Gpa,Gpb,Gqa	pa,pb,qa	1	1	Dqb,Drb,Gqb,Gra,Grb	qb,ra,rb	1	1	Dpb,Dqb,Drb,Gpa,Gpb,Gqa,Gqb,Gra,Grb	pa,pb,qa,qb,ra,rb	2	1	1
+graph	47	Dpa:AB,Dpb:A,Dqa:,Dqb:,Dra:,Drb:,Gpa:AB,Gpb:A,Gqa:AB,Gqb:,Gra:,Grb:	Dpa,Dpb,Gpa,Gpb,Gqa	pa,pb,qa	1	1	Dqa,Dqb,Dra,Drb,Gqb,Gra,Grb	qa,qb,ra,rb	2	1	Dpa,Dpb,Dqa,Dqb,Dra,Drb,Gpa,Gpb,Gqa,Gqb,Gra,Grb	pa,pb,qa,qb,ra,rb	2	1	1
+graph	48	Dqa:AB,Gqa:AB,Gra:	Dqa,Gqa	qa	1	1	Gra	ra	0	0	Dqa,Gqa,Gra	qa,ra	1	1	0
+graph	49	Dpa:AB,Dqa:AB,Gqa:AB,Gra:	Dpa,Dqa,Gqa	pa,qa	1	1	Gra	ra	0	0	Dpa,Dqa,Gqa,Gra	pa,qa,ra	1	1	0
+graph	50	Dpb:A,Dqa:AB,Dqb:,Gqa:AB,Gra:	Dpb,Dqa,Gqa	pb,qa	1	1	Dqb,Gra	qb,ra	1	1	Dpb,Dqa,Dqb,Gqa,Gra	pb,qa,qb,ra	2	1	1
+graph	51	Dpa:AB,Dpb:A,Dqa:AB,Dqb:,Gqa:AB,Gra:	Dpa,Dpb,Dqa,Gqa	pa,pb,qa	1	1	Dqb,Gra	qb,ra	1	1	Dpa,Dpb,Dqa,Dqb,Gqa,Gra	pa,pb,qa,qb,ra	2	1	1
+graph	52	Dqa:AB,Dra:,Gpa:AB,Gqa:AB,Gra:	Dqa,Gpa,Gqa	pa,qa	1	1	Dra,Gra	ra	0	0	Dqa,Dra,Gpa,Gqa,Gra	pa,qa,ra	1	1	0
+graph	53	Dpa:AB,Dqa:AB,Dra:,Gpa:AB,Gqa:AB,Gra:	Dpa,Dqa,Gpa,Gqa	pa,qa	1	1	Dra,Gra	ra	0	0	Dpa,Dqa,Dra,Gpa,Gqa,Gra	pa,qa,ra	1	1	0
+graph	54	Dpb:A,Dqa:AB,Dqb:,Dra:,Gpa:AB,Gqa:AB,Gra:	Dpb,Dqa,Gpa,Gqa	pa,pb,qa	1	1	Dqb,Dra,Gra	qb,ra	1	1	Dpb,Dqa,Dqb,Dra,Gpa,Gqa,Gra	pa,pb,qa,qb,ra	2	1	1
+graph	55	Dpa:AB,Dpb:A,Dqa:AB,Dqb:,Dra:,Gpa:AB,Gqa:AB,Gra:	Dpa,Dpb,Dqa,Gpa,Gqa	pa,pb,qa	1	1	Dqb,Dra,Gra	qb,ra	1	1	Dpa,Dpb,Dqa,Dqb,Dra,Gpa,Gqa,Gra	pa,pb,qa,qb,ra	2	1	1
+graph	56	Dqa:AB,Gpb:A,Gqa:AB,Gra:	Dqa,Gpb,Gqa	pb,qa	1	1	Gra	ra	0	0	Dqa,Gpb,Gqa,Gra	pb,qa,ra	1	1	0
+graph	57	Dpa:AB,Dqa:AB,Gpb:A,Gqa:AB,Gra:	Dpa,Dqa,Gpb,Gqa	pa,pb,qa	1	1	Gra	ra	0	0	Dpa,Dqa,Gpb,Gqa,Gra	pa,pb,qa,ra	1	1	0
+graph	58	Dpb:A,Dqa:AB,Dqb:,Drb:,Gpb:A,Gqa:AB,Gqb:,Gra:,Grb:	Dpb,Dqa,Gpb,Gqa	pb,qa	1	1	Dqb,Drb,Gqb,Gra,Grb	qb,ra,rb	1	1	Dpb,Dqa,Dqb,Drb,Gpb,Gqa,Gqb,Gra,Grb	pb,qa,qb,ra,rb	2	1	1
+graph	59	Dpa:AB,Dpb:A,Dqa:AB,Dqb:,Drb:,Gpb:A,Gqa:AB,Gqb:,Gra:,Grb:	Dpa,Dpb,Dqa,Gpb,Gqa	pa,pb,qa	1	1	Dqb,Drb,Gqb,Gra,Grb	qb,ra,rb	1	1	Dpa,Dpb,Dqa,Dqb,Drb,Gpb,Gqa,Gqb,Gra,Grb	pa,pb,qa,qb,ra,rb	2	1	1
+graph	60	Dqa:AB,Dra:,Gpa:AB,Gpb:A,Gqa:AB,Gra:	Dqa,Gpa,Gpb,Gqa	pa,pb,qa	1	1	Dra,Gra	ra	0	0	Dqa,Dra,Gpa,Gpb,Gqa,Gra	pa,pb,qa,ra	1	1	0
+graph	61	Dpa:AB,Dqa:AB,Dra:,Gpa:AB,Gpb:A,Gqa:AB,Gra:	Dpa,Dqa,Gpa,Gpb,Gqa	pa,pb,qa	1	1	Dra,Gra	ra	0	0	Dpa,Dqa,Dra,Gpa,Gpb,Gqa,Gra	pa,pb,qa,ra	1	1	0
+graph	62	Dpb:A,Dqa:AB,Dqb:,Dra:,Drb:,Gpa:AB,Gpb:A,Gqa:AB,Gqb:,Gra:,Grb:	Dpb,Dqa,Gpa,Gpb,Gqa	pa,pb,qa	1	1	Dqb,Dra,Drb,Gqb,Gra,Grb	qb,ra,rb	1	1	Dpb,Dqa,Dqb,Dra,Drb,Gpa,Gpb,Gqa,Gqb,Gra,Grb	pa,pb,qa,qb,ra,rb	2	1	1
+graph	63	Dpa:AB,Dpb:A,Dqa:AB,Dqb:,Dra:,Drb:,Gpa:AB,Gpb:A,Gqa:AB,Gqb:,Gra:,Grb:	Dpa,Dpb,Dqa,Gpa,Gpb,Gqa	pa,pb,qa	1	1	Dqb,Dra,Drb,Gqb,Gra,Grb	qb,ra,rb	1	1	Dpa,Dpb,Dqa,Dqb,Dra,Drb,Gpa,Gpb,Gqa,Gqb,Gra,Grb	pa,pb,qa,qb,ra,rb	2	1	1

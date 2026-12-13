@@ -13,6 +13,7 @@ LOADER = "v4_artifact_contract", "ordinary_loader_checks_semantics_and_completio
 VIEWS = "v4_api_composition", "public_views_match_reachability_before_and_after_reload"
 PATH_CASE = "v4_shacl", "compact_property_path_never_becomes_a_wildcard"
 EXPECTED = {
+    "union-omit-object": ("v4_rdf_reference", "rdf_views_match_lean_before_and_after_delivery"),
     "eval-scope": ("v4_shacl", "direct_select_binds_the_current_shape_on_each_evaluation"),
     "eval-solution-row": ("v4_shacl", "direct_select_preserves_each_solution_before_deduplication"),
     "eval-solution-failure": ("v4_shacl", "direct_select_failure_is_not_an_ordinary_violation"),
@@ -49,7 +50,7 @@ def run(root, env, case, expected):
 def main():
     os.chdir(Path(__file__).resolve().parents[1])
     controls = spec_matrix.validate_rust(Path(spec_matrix.RUST_CONTROLS).read_text())
-    entries = {k for k in controls if k.startswith(("api-", "query-iri-", "query-comment-", "eval-solution-", "eval-scope"))}
+    entries = {k for k in controls if k.startswith(("api-", "query-iri-", "query-comment-", "eval-solution-", "eval-scope", "union-"))}
     if entries != EXPECTED.keys():
         raise ValueError(f"Review API controls {entries ^ EXPECTED.keys()}")
     # Keep the checkout intact even on interruption. Use the same revision

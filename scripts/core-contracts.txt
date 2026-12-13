@@ -28,7 +28,7 @@ M7 rule crates/compiler/src/v4_materialize/RoundProof crates/compiler/src/v4_mat
 M7 rule crates/compiler/src/v4_materialize/SaturationProof crates/compiler/src/v4_materialize/saturation.rs run_returns_least facts_witness store_witness least_unique least_mono
 P1 pack crates/pack/src/v4/matching_kernel/IndexProof crates/pack/src/v4/matching_kernel.rs index_integrity_establishes_validity index_integrity_exact singleton_accepted matching_after_acceptance
 P2 pack crates/pack/src/v4/matching_kernel/Proof crates/pack/src/v4/matching.rs pack_v4_matching_refines_scan
-P3 pack crates/pack/src/v4/matching_kernel/UnionProof crates/pack/src/v4/matching_kernel.rs union_after_acceptance
+P3 pack crates/pack/src/v4/matching_kernel/UnionProof crates/pack/src/v4/matching_kernel.rs union_after_acceptance rdf_union_after_acceptance rdf_union_witness
 P4 wire crates/pack/src/v4/wire_layout/Proof crates/pack/src/v4/wire_layout.rs matches_body_size_correct section_end_correct
 P5 dictionary crates/pack/src/v4/dictionary/Proof crates/pack/src/v4/dictionary.rs canonical_spelling_correct lookup_key_on_acceptance
 P6 pack crates/pack/src/v4/matching_kernel/BitmapProof crates/pack/src/v4/bitmap.rs generated_flags generated_canonical
