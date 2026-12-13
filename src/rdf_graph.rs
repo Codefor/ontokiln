@@ -351,11 +351,16 @@ impl ValidationData<'_> {
     }
 }
 
+struct QueryPlan {
+    query: spargebra::Query,
+    variables: BTreeSet<String>,
+}
+
 /// One immutable in-memory SHACL data graph and per-validation query plans.
 pub struct PreparedQueries<'a> {
     source: &'a Graph,
     dataset: RefCell<Option<oxrdf::Dataset>>,
-    queries: RefCell<BTreeMap<String, spargebra::Query>>,
+    queries: RefCell<BTreeMap<String, QueryPlan>>,
 }
 impl PreparedQueries<'_> {
     pub fn select_focus(&self, text: &str, focus: &str) -> Result<Vec<BTreeMap<String, Term>>> {
@@ -370,21 +375,22 @@ impl PreparedQueries<'_> {
         bindings: &BTreeMap<String, String>,
     ) -> Result<BoundQueryResult> {
         use oxigraph::{model::Variable, sparql::SparqlEvaluator};
-        crate::query::local_query(text)?;
-        let bindings = bindings
-            .iter()
-            .filter(|(name, _)| crate::query::contains_variable(text, name))
-            .map(|(name, term)| (name.clone(), term.clone()))
-            .collect::<BTreeMap<_, _>>();
         let mut plans = self.queries.borrow_mut();
         if !plans.contains_key(text) {
-            plans.insert(
-                text.to_owned(),
-                spargebra::SparqlParser::new().parse_query(text)?,
-            );
+            crate::query::local_query(text)?;
+            let query = spargebra::SparqlParser::new().parse_query(text)?;
+            let variables = crate::query::query_variables(&query);
+            plans.insert(text.to_owned(), QueryPlan { query, variables });
         }
+        let plan = &plans[text];
+        // Only variable names are cached. Every focus supplies its own values.
+        let bindings = bindings
+            .iter()
+            .filter(|(name, _)| plan.variables.contains(*name))
+            .map(|(name, term)| (name.clone(), term.clone()))
+            .collect::<BTreeMap<_, _>>();
         // Exposing bindings mutates the projection; never mutate the cached plan.
-        let mut parsed = plans[text].clone();
+        let mut parsed = plan.query.clone();
         drop(plans);
         let was_ask = matches!(parsed, spargebra::Query::Ask { .. });
         if let spargebra::Query::Ask {

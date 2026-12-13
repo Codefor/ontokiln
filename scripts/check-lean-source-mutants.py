@@ -362,6 +362,16 @@ cases = {
         "if dataset {",
         "if !dataset {",
     ),
+    "query-iri-whitespace": (
+        "src/query/request.rs",
+        """if byte <= b' ' || matches!(byte, b'"' | b'<' | b'^' | b'`' | b'{' | b'|' | b'}') {""",
+        "if byte <= b' ' {",
+    ),
+    "query-comment-cr": (
+        "src/query/request.rs",
+        "byte == b'\\n' || byte == b'\\r'",
+        "byte == b'\\n'",
+    ),
     "query-local": (
         "src/query/request.rs",
         "&& !token.qualified(source)",

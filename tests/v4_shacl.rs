@@ -308,3 +308,88 @@ fn external_shapes_scope_blank_nodes_inside_triple_terms_per_document() {
         assert_eq!(triple.object, oxrdf::Term::BlankNode(subject));
     }
 }
+
+#[test]
+fn compact_ask_preserves_prebindings_and_cached_focus_changes() {
+    use ontokiln::rdf_graph::Graph;
+    use std::collections::BTreeMap;
+    let graph = Graph::default();
+    let prepared = graph.prepare_queries().unwrap();
+    for query in [
+        "ASK { FILTER(1 < 2 && $this = <urn:a>) }",
+        "ASK { FILTER(1<2&&$this=<urn:a>) }",
+        "ASK { # ignored\r FILTER($this=<urn:a>) }",
+        r"PREFIX ex: <urn:> ASK { VALUES ?v { ex:x\#y } FILTER($this=<urn:a>) }",
+    ] {
+        for (focus, expected) in [("<urn:a>", true), ("<urn:b>", false), ("<urn:a>", true)] {
+            let bindings = BTreeMap::from([("this".into(), focus.into())]);
+            assert_eq!(
+                prepared.query_bindings(query, &bindings).unwrap().0,
+                Some(expected),
+                "{query:?} {focus}"
+            );
+        }
+    }
+    for (x, expected) in [(1, true), (0, false)] {
+        let bindings = BTreeMap::from([(
+            "x".into(),
+            format!("\"{x}\"^^<http://www.w3.org/2001/XMLSchema#integer>"),
+        )]);
+        let query = "ASK { FILTER(1<2&&$x>0) }";
+        assert_eq!(
+            prepared.query_bindings(query, &bindings).unwrap().0,
+            Some(expected)
+        );
+    }
+}
+
+#[test]
+fn compact_property_path_never_becomes_a_wildcard() {
+    let root = tempdir().unwrap();
+    for (predicate, conforms) in [("other", true), ("p", false)] {
+        let engine = build(
+            root.path(),
+            &format!("<urn:a> <urn:p> <urn:good> ; <urn:{predicate}> <urn:bad> ."),
+            "turtle",
+            "no-rules-v1",
+        );
+        for query in [
+            "SELECT $this WHERE { FILTER(1 < 2 && EXISTS { $this $PATH <urn:bad> }) }",
+            "SELECT $this WHERE { FILTER(1<2&&EXISTS{$this$PATH<urn:bad>}) }",
+            r"SELECT $this WHERE { # ignored\r $this $PATH <urn:bad> }",
+        ] {
+            let shapes = format!(
+                r#"
+                @prefix sh: <http://www.w3.org/ns/shacl#> .
+                <urn:Shape> a sh:PropertyShape; sh:targetNode <urn:a>;
+                  sh:path <urn:p>; sh:sparql [ sh:select "{query}" ] .
+            "#
+            );
+            let report = validate(root.path(), &engine, &shapes);
+            assert_eq!(report["conforms"], conforms, "{query:?} {report}");
+        }
+    }
+}
+
+#[test]
+fn path_substitution_preserves_data_and_escaped_local_names() {
+    use ontokiln::query::{contains_variable, shacl_path};
+    let prefix = r#"PREFIX ex: <urn:> SELECT $this WHERE {
+        VALUES ?v { ex:x\#y ex:x\$PATH ex:x\?PATH ex:x\'y <urn:$PATH> "$PATH" '''?PATH''' }
+        # $PATH
+        $this "#;
+    let suffix = " ?o . FILTER(BOUND(?PATHsuffix)) }";
+    for variable in ["$PATH", "?PATH"] {
+        let input = format!("{prefix}{variable}{suffix}");
+        assert_eq!(
+            shacl_path(&input, Some("<urn:p>")).unwrap(),
+            format!("{prefix}<urn:p>{suffix}")
+        );
+        assert!(shacl_path(&input, None).is_err());
+    }
+    let query = format!("{prefix}<urn:p>{suffix}");
+    assert_eq!(shacl_path(&query, None).unwrap(), query);
+    assert!(!contains_variable(&query, "PATH"));
+    assert!(contains_variable(&query, "PATHsuffix"));
+    assert!(contains_variable("ASK { FILTER(1<2&&$x>0) }", "x"));
+}

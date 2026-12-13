@@ -11,7 +11,10 @@ CHAIN = "v4_api_composition", "custom_chain_views_overlay_and_validation_survive
 NAMES = "v4_api_composition", "duplicate_documents_and_inferred_graph_catalog_survive_reload"
 LOADER = "v4_artifact_contract", "ordinary_loader_checks_semantics_and_completion_independently"
 VIEWS = "v4_api_composition", "public_views_match_reachability_before_and_after_reload"
+PATH_CASE = "v4_shacl", "compact_property_path_never_becomes_a_wildcard"
 EXPECTED = {
+    "query-iri-whitespace": PATH_CASE,
+    "query-comment-cr": PATH_CASE,
     "api-query-bound-view": VIEWS,
     "api-query-bound-input": VIEWS,
     "api-derived-standalone": VIEWS,
@@ -43,7 +46,7 @@ def run(root, env, case, expected):
 def main():
     os.chdir(Path(__file__).resolve().parents[1])
     controls = spec_matrix.validate_rust(Path(spec_matrix.RUST_CONTROLS).read_text())
-    entries = {k for k in controls if k.startswith("api-")}
+    entries = {k for k in controls if k.startswith(("api-", "query-iri-", "query-comment-"))}
     if entries != EXPECTED.keys():
         raise ValueError(f"Review API controls {entries ^ EXPECTED.keys()}")
     # Keep the checkout intact even on interruption. Use the same revision

@@ -81,6 +81,8 @@ case "$kind" in
     pkg=ontokiln
     symbol=ontokiln::query::request::accepted
     symbols+=(--start-from ontokiln::query::request::local_tokens)
+    symbols+=(--start-from ontokiln::query::request::iri_end)
+    symbols+=(--start-from ontokiln::query::request::comment_end)
     symbols+=(--start-from ontokiln::query::request::project)
     symbols+=(--start-from ontokiln::query::request::run)
     symbols+=(--start-from ontokiln::query::request::derived_columns)

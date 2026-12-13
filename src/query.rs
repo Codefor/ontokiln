@@ -49,8 +49,13 @@ fn tokens(text: &str) -> Vec<Token> {
     let mut i = 0;
     let mut result = vec![];
     while i < b.len() {
+        // PN_LOCAL_ESC in a prefixed name is data, even for #, ?, $ and '.
+        if b[i] == b'\\' && b.get(i + 1).is_some_and(u8::is_ascii_punctuation) {
+            i += 2;
+            continue;
+        }
         if b[i] == b'#' {
-            while i < b.len() && b[i] != b'\n' {
+            while i < b.len() && !request::comment_end(b[i]) {
                 i += 1;
             }
             continue;
@@ -66,7 +71,7 @@ fn tokens(text: &str) -> Vec<Token> {
             while i < b.len() {
                 if b[i] == b'\\' {
                     i = (i + 2).min(b.len());
-                } else if b[i..].starts_with(&vec![q; n]) {
+                } else if b[i..].starts_with(&[q; 3][..n]) {
                     i += n;
                     break;
                 } else {
@@ -76,8 +81,7 @@ fn tokens(text: &str) -> Vec<Token> {
             continue;
         }
         if b[i] == b'<'
-            && let Some(n) = b[i + 1..].iter().position(|x| *x == b'>')
-            && !b[i + 1..i + 1 + n].iter().any(|c| c.is_ascii_whitespace())
+            && let Some(n) = request::iri_end(&b[i + 1..])
         {
             i += n + 2;
             continue;
@@ -165,10 +169,32 @@ pub fn local_query(text: &str) -> Result<()> {
     )
 }
 
-pub fn contains_variable(text: &str, name: &str) -> bool {
+fn variable_names(text: &str) -> std::collections::BTreeSet<String> {
     tokens(text)
-        .iter()
-        .any(|token| token.word.strip_prefix(['?', '$']) == Some(name))
+        .into_iter()
+        .filter_map(|token| {
+            token
+                .word
+                .strip_prefix(['?', '$'])
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+// In 1<2&&$x>0 the substring <2&&$x> also looks like a relative IRI.
+// Use the parser's unambiguous spelling for discovery only. The evaluator
+// always receives the original algebra, never a reparsed rendering.
+pub(crate) fn query_variables(query: &spargebra::Query) -> std::collections::BTreeSet<String> {
+    variable_names(&query.to_string())
+}
+
+pub fn contains_variable(text: &str, name: &str) -> bool {
+    match spargebra::SparqlParser::new().parse_query(text) {
+        Ok(query) => query_variables(&query),
+        Err(_) => variable_names(text), // Also support query fragments.
+    }
+    .contains(name)
 }
 
 pub fn local_select(text: &str) -> Result<()> {

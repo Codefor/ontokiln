@@ -38,7 +38,7 @@ P8 wire crates/pack/src/v4/FrameProof crates/pack/src/v4/frame.rs verify_correct
 P9 manifest src/artifact/BindingProof src/artifact/binding.rs bound_iff
 Q1 dataset crates/reasoner/src/v4/DatasetRouteProof crates/reasoner/src/v4/dataset_route.rs routing_exact
 Q2 dataset crates/reasoner/src/v4/OverlayProof crates/reasoner/src/v4/overlay.rs merge_correct
-Q3 query src/query/RequestProof src/query/request.rs accepted_correct local_correct project_correct run_correct derived_columns_correct
+Q3 query src/query/RequestProof src/query/request.rs accepted_correct local_correct project_correct run_correct derived_columns_correct comment_end_correct iri_end_correct
 Q3 dataset crates/reasoner/src/parameters/PolicyProof crates/reasoner/src/parameters/policy.rs table_correct fill_correct
 Q3 traversal crates/reasoner/src/parameters/TraversalProof crates/reasoner/src/parameters.rs edges_correct visit_correct
 Q4 dataset crates/reasoner/src/v4/DeliveryProof crates/reasoner/src/v4/delivery.rs deliver_correct
