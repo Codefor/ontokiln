@@ -432,6 +432,41 @@ cases = {
         "&f.var,",
         '"?g",',
     ),
+    "rule-constants-column": (
+        "crates/compiler/src/v4_materialize/constants.rs",
+        "while i < 4 {",
+        "while i < 3 {",
+    ),
+    "api-materialize-head": (
+        "crates/compiler/src/v4_materialize.rs",
+        "std::iter::once(&rule.head).chain(&rule.body).map(tokens)",
+        "rule.body.iter().map(tokens)",
+    ),
+    "api-materialize-body": (
+        "crates/compiler/src/v4_materialize.rs",
+        ".chain(&rule.body).map(tokens)",
+        ".chain(rule.body.iter().take(1)).map(tokens)",
+    ),
+    "compact-key": (
+        "crates/pack/src/v4/compile_rows.rs",
+        "    row.quad\n}",
+        "    [row.quad[1], row.quad[2], row.quad[3], row.quad[0]]\n}",
+    ),
+    "pack-assemble": (
+        "crates/pack/src/v4.rs",
+        "source_ids: facts.source_ids,\n            metadata,",
+        "source_ids: Vec::new(),\n            metadata,",
+    ),
+    "pack-borrow": (
+        "crates/pack/src/v4.rs",
+        "source_ids: &self.source_ids,",
+        "source_ids: &self.pos,",
+    ),
+    "api-save-columns": (
+        "crates/pack/src/v4.rs",
+        "source_ids: facts.source_ids,\n                metadata: &metadata,",
+        "source_ids: &self.pos,\n                metadata: &metadata,",
+    ),
     "ids-interval-end": (
         "crates/compiler/src/v4/source_ids.rs",
         "offsets[row + 1] as usize",
@@ -941,6 +976,7 @@ cases = {
 }
 
 rule_cases = {
+    "rule-constants-column",
     "rule-quoted", "rule-subject",
     "rule-admission-size", "rule-plan-arity", "rule-plan-body",
     "rule-batch-start", "rule-batch-error", "rule-canonical", "rule-text-column",
@@ -953,6 +989,7 @@ rule_cases = {
 }
 
 pack_cases = {
+    "pack-assemble", "pack-borrow",
     "bitmap-encode", "bitmap-padding", "provenance-duplicate", "provenance-inferred",
     "midpoint", "iterator", "adapter", "index", "index-reject-valid", "union", "union-omit-object",
 }

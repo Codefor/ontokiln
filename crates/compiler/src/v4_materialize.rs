@@ -48,6 +48,7 @@ mod candidates;
 #[path = "v4_materialize/relation.rs"]
 mod relation;
 
+mod constants;
 #[path = "v4_materialize/filters.rs"]
 mod filters;
 use filters::Check;
@@ -77,8 +78,21 @@ struct Program {
     variables: usize,
 }
 
-fn var(s: &str) -> bool {
-    rule_contract::variable_name(s.as_bytes())
+struct Missing<'a> {
+    old: &'a [String],
+    extra: BTreeSet<String>,
+}
+
+impl constants::Dictionary<&str> for Missing<'_> {
+    fn known(&self, key: &str) -> bool {
+        self.old
+            .binary_search_by(|word| word.as_str().cmp(key))
+            .is_ok()
+    }
+
+    fn insert(&mut self, key: &str) {
+        self.extra.insert(key.to_owned());
+    }
 }
 
 struct RdfCodec;
@@ -617,17 +631,17 @@ pub(crate) fn materialize_compiled(
     }
     rules.extend(user_rules.iter().cloned());
     let rules = normalize_rules(&rules)?;
-    let mut constants = BTreeSet::new();
-    for rule in &rules {
-        for constant in rule.head.iter().chain(rule.body.iter().flatten()) {
-            if constant != "DEFAULT"
-                && !var(constant)
-                && input.terms.binary_search(constant).is_err()
-            {
-                constants.insert(constant.clone());
-            }
-        }
-    }
+    let atoms = rules
+        .iter()
+        .flat_map(|rule| std::iter::once(&rule.head).chain(&rule.body).map(tokens));
+    let constants = constants::collect(
+        atoms,
+        Missing {
+            old: &input.terms,
+            extra: BTreeSet::new(),
+        },
+    )
+    .extra;
     ensure!(
         input
             .terms

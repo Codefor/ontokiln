@@ -2,6 +2,10 @@
 //! until every assertion and document of the quad has been seen.
 use super::{Quad, Statement};
 
+pub(super) fn statement_key(row: &Statement) -> Quad {
+    row.quad
+}
+
 pub(super) struct Columns {
     pub quads: Vec<Quad>,
     pub flags: Vec<bool>,

@@ -1,5 +1,6 @@
 """Compare the reviewed interfaces with declarations loaded by pinned Lean."""
 from collections import defaultdict
+from filecmp import cmp
 from hashlib import sha256
 import json
 import os
@@ -129,10 +130,16 @@ def compiled_evidence(entries):
         for capture, obligations in sorted(groups.items()):
             root = folder(capture)
             if capture == "lifecycle":
-                for dep in ("wire", "rule", "compiler", "manifest", "api", "query", "lifecycle"):
+                for dep in ("wire", "rule", "compiler", "manifest", "api", "query", "lifecycle", "pack"):
                     for file in folder(dep).rglob("*.olean*"):
                         link = Path(tmp) / file.relative_to(folder(dep))
                         link.parent.mkdir(parents=True, exist_ok=True)
+                        # Pack and the compiler also import several of the
+                        # same models. Only identical artifacts can be shared.
+                        if link.exists():
+                            if not cmp(link, file, shallow=False):
+                                raise ValueError(f"Inconsistent shared Lean module {file}")
+                            continue
                         link.symlink_to(file.resolve())
                 # Import the shared report model without the colliding ShaclRust capture.
                 for file in (folder("shacl") / "src/shacl").glob("report.olean*"):

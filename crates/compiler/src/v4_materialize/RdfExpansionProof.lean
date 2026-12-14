@@ -9,13 +9,13 @@ open RdfRefinement (Vocabulary)
 open scoped Aeneas
 namespace Expansion.Source
 
-theorem dictionary {out : Expanded String} {tag : String → U8} {extra : List String}
+theorem dictionary_image {out : Expanded String} {tag : String → U8} {extra : List String}
     (old : Vocabulary) (spell : RDF.Term → String) (parse : String → RDF.Term)
     (restore : ∀ t ∈ old.terms, parse (spell t) = t)
     (canon : ∀ s ∈ extra, spell (parse s) = s)
     (fits : old.terms.length + extra.length < RDF.Image.defaultId)
     (done : Built tag (old.terms.map spell) extra out) :
-    ∃ dst : Vocabulary, dst.terms.Nodup ∧ dst.terms.map spell = out.words.val ∧
+    ∃ dst : Vocabulary, dst.terms = out.words.val.map parse ∧ dst.terms.Nodup ∧ dst.terms.map spell = out.words.val ∧
       (∀ s ∈ extra, parse s ∈ dst.terms) ∧
       out.mapping.val = old.terms.map dst.number ∧
       RdfRefinement.Remap.Corresponds old dst out.mapping.slice := by
@@ -50,7 +50,7 @@ theorem dictionary {out : Expanded String} {tag : String → U8} {extra : List S
       simp [dst, List.getElem_idxOf, restore t ht]
     exact ((congrArg (List.idxOf · dst.terms) atWord).symm.trans
       (nd.idxOf_getElem _ ok)).symm.trans (dst.number_val t).symm
-  refine ⟨dst, nd, ?_, ?_, written, ?_⟩
+  refine ⟨dst, rfl, nd, ?_, ?_, written, ?_⟩
   · change (out.words.val.map parse).map spell = _
     rw [List.map_map]
     conv => rhs; rw [← List.map_id (l := out.words.val)]
@@ -62,5 +62,18 @@ theorem dictionary {out : Expanded String} {tag : String → U8} {extra : List S
     rw [written]
     simpa only [RdfRefinement.Remap.dictionary, Slice.from_val] using
       (RdfRefinement.Remap.extension old dst sub t ht)
+
+theorem dictionary {out : Expanded String} {tag : String → U8} {extra : List String}
+    (old : Vocabulary) (spell : RDF.Term → String) (parse : String → RDF.Term)
+    (restore : ∀ t ∈ old.terms, parse (spell t) = t)
+    (canon : ∀ s ∈ extra, spell (parse s) = s)
+    (fits : old.terms.length + extra.length < RDF.Image.defaultId)
+    (done : Built tag (old.terms.map spell) extra out) :
+    ∃ dst : Vocabulary, dst.terms.Nodup ∧ dst.terms.map spell = out.words.val ∧
+      (∀ s ∈ extra, parse s ∈ dst.terms) ∧
+      out.mapping.val = old.terms.map dst.number ∧
+      RdfRefinement.Remap.Corresponds old dst out.mapping.slice := by
+  obtain ⟨dst, _, rest⟩ := dictionary_image old spell parse restore canon fits done
+  exact ⟨dst, rest⟩
 
 end Expansion.Source

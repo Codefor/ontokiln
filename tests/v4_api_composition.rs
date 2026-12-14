@@ -579,3 +579,106 @@ fn grouped_sources_stay_with_their_rows_when_constants_interleave() {
         assert_eq!(pack.sources(pack.quad_count()), None);
     }
 }
+
+#[test]
+fn inactive_body_and_head_constants_are_in_the_delivered_dictionary() {
+    use ontokiln_pack::v4::DEFAULT_GRAPH;
+    let dir = tempdir().unwrap();
+    let text = "<urn:s> <urn:p> <urn:o> .";
+    let path = dir.path().join("seed.ttl");
+    fs::write(&path, text).unwrap();
+    let sources = [Source {
+        path,
+        document_id: "seed".into(),
+        format: "turtle".into(),
+        expected_sha256: format!("{:x}", Sha256::digest(text)),
+        base_iri: None,
+    }];
+    let row = |words: [&str; 4]| words.map(str::to_owned).to_vec();
+    let rules = [Rule {
+        rule_id: "never".into(),
+        head: row(["<urn:a>", "?s", "<urn:z>", "<urn:y>"]),
+        body: vec![
+            row(["DEFAULT", "?s", "<urn:p>", "?o"]),
+            row(["<urn:b>", "<urn:c>", "<urn:x>", "<urn:y>"]),
+        ],
+        filters: vec![],
+    }];
+    let (built, _) = OntologyEngine::build(&sources, "datalog-v1", &rules).unwrap();
+    let path = dir.path().join("inactive.pack");
+    built.save_pack(&path).unwrap();
+    let restored = OntologyEngine::load_pack(&path).unwrap();
+    for pack in [built.pack(), restored.pack()] {
+        assert_eq!(
+            pack.terms(),
+            [
+                "<urn:a>", "<urn:b>", "<urn:c>", "<urn:o>", "<urn:p>", "<urn:s>", "<urn:x>",
+                "<urn:y>", "<urn:z>"
+            ]
+        );
+        assert_eq!(pack.quad_count(), 1);
+        assert_eq!(pack.quad(0), Some([DEFAULT_GRAPH, 5, 4, 3]));
+        assert_eq!(pack.sources(0), Some([0].as_slice()));
+        assert!(pack.is_asserted(0));
+    }
+}
+
+#[test]
+fn equal_keys_across_parallel_partitions_keep_flags_and_sources() {
+    use ontokiln_pack::v4::{DEFAULT_GRAPH, Document, Metadata, PackV4, Statement};
+    let mut metadata = Metadata::new("datalog-v1", true);
+    for id in 0..4 {
+        metadata.documents.push(Document {
+            document_id: format!("d{id}"),
+            sha256: "0".repeat(64),
+            format: "turtle".into(),
+            base_iri: None,
+        });
+    }
+    // Object 2 is asserted only in graph 0. Object 1 sorts first by SPO,
+    // but must come after the named graph in physical GSPO order.
+    let mixed = [0, 4, 3, 2];
+    let derived = [DEFAULT_GRAPH, 4, 3, 2];
+    let explicit = [DEFAULT_GRAPH, 4, 3, 1];
+    let terms = ["<urn:g>", "<urn:o1>", "<urn:o2>", "<urn:p>", "<urn:s>"].map(str::to_owned);
+    let mut rows = Vec::new();
+    for _ in 0..5000 {
+        for (quad, sources) in [
+            (explicit, vec![2]),
+            (mixed, vec![3, 1]),
+            (derived, vec![]),
+            (mixed, vec![]),
+            (mixed, vec![0, 1]),
+        ] {
+            rows.push(Statement {
+                quad,
+                asserted: !sources.is_empty(),
+                sources,
+            });
+        }
+    }
+    for reverse in [false, true] {
+        if reverse {
+            rows.reverse();
+        }
+        let pack = PackV4::from_statements(terms.to_vec(), rows.clone(), metadata.clone()).unwrap();
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("ties.pack");
+        pack.save(&path).unwrap();
+        for p in [pack, PackV4::load(&path).unwrap()] {
+            assert_eq!(p.quad_count(), 3);
+            for (i, (q, ids)) in [
+                (mixed, vec![0, 1, 3]),
+                (explicit, vec![2]),
+                (derived, vec![]),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                assert_eq!(p.quad(i), Some(q));
+                assert_eq!(p.is_asserted(i), !ids.is_empty());
+                assert_eq!(p.sources(i), Some(ids.as_slice()));
+            }
+        }
+    }
+}

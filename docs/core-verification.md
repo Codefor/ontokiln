@@ -35,11 +35,14 @@ OntoKiln 先用独立规格说明结果应是什么，再验证查询与物化�
 | [Pack 重复事实合并](../crates/pack/src/v4/CompileRowsProof.lean) | 同一四元组的任一断言均保留，各文档来源取并，最后一行保留。输出行、断言位和来源偏移与合并顺序一致 | 四元组有序，行数和来源总量可表示，依赖迭代器、数组相等、数值排序、相邻去重与向量追加 |
 | [全局词典编号](../crates/compiler/src/v4/RdfDictionaryProof.lean) | 提取的分配器成功当且仅当不同拼写数小于默认图保留值。每项局部写入都等于该词在唯一的有序词典中的位置 | 空词表起步，规范拼写已排序且可往返，局部槽位唯一有效，流与表满足读取和写入约定 |
 | [编译词项重映射](../crates/compiler/src/v4/TermRemapProof.lean) · [RDF 编码](../crates/compiler/src/v4/RdfRemapProof.lean) | 生产四列重映射等价于直接使用目标词典编码。逐行调用保留行序、重复和默认图，适用于文档合并和规则扩表 | 局部词表包含输入词项，映射切片反映已分配的槽位。规则扩表的对应关系由下一项给出 |
+| [规则常量](../crates/compiler/src/v4_materialize/ConstantProof.lean) · [活动域](../crates/compiler/src/v4_materialize/RdfConstantsProof.lean) | 扫描每个原子的四列，恰好加入头和体中的缺失常量。复用或扩展词典后均覆盖参考活动域 | 已规范化的词元流，旧词典覆盖种子，规范拼写可往返，二分查找与有序集合操作正确 |
+| [整行排序](../crates/pack/src/v4/SortProof.lean) | 提取的排序键使用 GSPO。任意满足键顺序的输入位置排列都保留各行及其断言和文档列表 | Rayon 按指定键重排输入位置，无需稳定排序 |
+| [内核组合](../src/engine/RdfKernelProof.lean) · [交付](../src/engine/RdfDeliveryProof.lean) | 同一运行给出物化结果或拒绝。成功时从压实列经位图、[Rust 装配](../crates/pack/src/v4/matching_kernel/ColumnsProof.lean)、借用、正文及重装配推出物理 Pack 相等，结合索引验收得到两端查询观察 | 来源准备、容器、容量、字典和元数据还原、相同字节、读写和发布合同。完整边界见[第二层](rdf-reference.md#第二层如何消除中间假设) |
 | [规则词典扩展](../crates/compiler/src/v4_materialize/ExpansionProof.lean) · [RDF 词项编号](../crates/compiler/src/v4_materialize/RdfExpansionProof.lean) | 生产 `expand_terms` 输出严格有序的两路并集，词项与类型标签对齐，旧编号对应的写入等于该词项在新词典中的下标。由此推出实际映射切片满足 `Corresponds` | 两路输入严格有序且互斥，容量足够。依赖按序拉取、字符串比较、旧类型标签正确、新常量解析成功与规范拼写往返 |
 | [文档到来源列](../crates/compiler/src/v4/RdfSourceProof.lean) | 从逐文档重映射和生产展开得到两列。每条断言出现都有且只有一个对应的来源编号，空文档照常占位。可直接推出初次压实的来源条件 | 文档名唯一，容器和枚举保持元数据顺序，初始列为空，行数和编号可表示。外层串行和并行遍历由 Lean 顺序组装 |
 | [来源区间](../crates/compiler/src/v4/IntervalProof.lean) · [分组来源重建](../crates/compiler/src/v4/RdfGroupedProof.lean) | 生产 `interval` 在无偏移表时取单个编号，有偏移表时精确取两端。按物理行重建累计长度后读回完整来源，规则扩表与再次压实保持原始来源关系 | 已有 Pack 的列满足 `Aligned`，全部是断言。依赖原列按行传递、容器按序追加与切片、偏移可表示 |
 | [RDF 物理列](../crates/pack/src/v4/RdfCompactProof.lean) | 由成功的物化结果和提取的行合并推出词典覆盖、四元组唯一、断言和来源逐行一致。新编译路径的 `compact_sources` 和已有 Pack 的 `compact_again` 同时给出 `rdf_build` 所需的行排列 | 四列排序保留整行，词表覆盖活动域，容量足够 |
-| [位图到读取](../crates/pack/src/v4/matching_kernel/StoredProof.lean) | 从标志构造位图，推出三个视图使用的物理列与参考快照一致，每行来源对应同一排列。通过索引验收即可应用默认图观察定理 | [共用列定义](../crates/pack/src/v4/RdfColumns.lean)连接两个独立提取环境。标志交给位图构造，生成的四个字段原样装配，解码适配器保留字段 |
+| [位图到读取](../crates/pack/src/v4/matching_kernel/StoredProof.lean) | 从标志构造位图，推出三个视图使用的物理列与参考快照一致，每行来源对应同一排列。通过索引验收即可应用默认图观察定理 | [共用列定义](../crates/pack/src/v4/RdfColumns.lean)连接分别提取的生产函数。组合定理已从同一批压实列和装配函数推出这组条件 |
 | [Pack 断言位图](../crates/pack/src/v4/matching_kernel/BitmapProof.lean) | 实际编码后读回的每一位与输入标志相同，超出行数的位为零。实际验收当且仅当长度和剩余位合法 | 输入为相同物理行顺序下的合并后断言标志 |
 | [Pack 来源表](../crates/pack/src/v4/matching_kernel/ProvenanceProof.lean) | 实际验收当且仅当来源偏移量覆盖事实行，区间顺序、边界和文档序号合法，每行来源严格递增，推导行没有来源 | 证明构建和加载共同使用的数值表验收，不证明 metadata 文档字符串或原始 RDF 的来源语义 |
 | [Pack 正文长度验收](../crates/pack/src/v4/wire_layout/Proof.lean) | 读入的正文长度当且仅当等于规范中各段长度之和时通过。加宽后的中间运算不会溢出 | 解码在分配向量前调用。未覆盖摘要、各段内容与 IO |
@@ -72,7 +75,7 @@ OntoKiln 先用独立规格说明结果应是什么，再验证查询与物化�
 | 模块 | 尚未连接到 Lean 的生产行为 |
 |---|---|
 | [编译](../crates/compiler/src/v4.rs) | 文档枚举、空白节点映射表、并行排序、外层重映射与 Statement 适配器接线。已证明源字节绑定摘要与解析、空白节点的数字命名隔离，RDF 外部解析边界另列 |
-| [物化](../crates/compiler/src/v4_materialize.rs) | Rule IR 分段证明之间的闭包和字段投影、常量收集的完整性、标准集合原语和最终 Pack 输出接线。词典合并和旧编号写入已提取，仍须验证调用方传入所有新增常量与正确标签 |
+| [物化](../crates/compiler/src/v4_materialize.rs) | Rule IR 分段证明之间的闭包和字段投影、规范化词元枚举、标准集合原语以及最终 Pack 调用点。常量收集与词典合并已提取，仍要求规范拼写和外部解析提供正确标签 |
 | [Pack](../crates/pack/src/v4.rs) | 数值与切片原语、字典字符串边界、UTF-8、JSON 和文件操作适配器接线。位图与来源表的数值校验、Manifest 绑定另验 |
 | [查询适配](../crates/reasoner/src/v4.rs) | 词法拆分及歧义词元的解析与前缀展开、AST 单个槽位转换、初始绑定词项解析、投影变量增补、CONSTRUCT 模板与已绑定空白节点的区分、结果序列化与外部求值契约。Q2、Q4 的词典、集合及流接口依赖由原生测试核对 |
 | [引擎](../src/engine.rs) | 排序和 Statement 转接、字段装配、外部生产者可信性、共享图初始化、配置键生成和请求回调装配 |

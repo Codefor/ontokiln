@@ -310,22 +310,32 @@ fn expansion_and_sources(m: &Bodies) -> bool {
 }
 
 fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
-    route!(m, "materialize_compiled", {
+    route!(m, "Missing::known", {
+        self.old
+            .binary_search_by(|word| word.as_str().cmp(key))
+            .is_ok()
+    }) && route!(m, "Missing::insert", {
+        self.extra.insert(key.to_owned());
+    }) && route!(m, "tokens", {
+        row.each_ref().map(|value| {
+            rule_text::token::<_, _, _, _, slot_plan::Text, RdfCodec>(value.as_str(), "DEFAULT")
+        })
+    }) && route!(m, "materialize_compiled", {
         let mut rules = profile_rules(profile)?;
         ..;
         rules.extend(user_rules.iter().cloned());
         let rules = normalize_rules(&rules)?;
-        let mut constants = BTreeSet::new();
-        for rule in &rules {
-            for constant in rule.head.iter().chain(rule.body.iter().flatten()) {
-                if constant != "DEFAULT"
-                    && !var(constant)
-                    && input.terms.binary_search(constant).is_err()
-                {
-                    constants.insert(constant.clone());
-                }
-            }
-        }
+        let atoms = rules
+            .iter()
+            .flat_map(|rule| std::iter::once(&rule.head).chain(&rule.body).map(tokens));
+        let constants = constants::collect(
+            atoms,
+            Missing {
+                old: &input.terms,
+                extra: BTreeSet::new(),
+            },
+        )
+        .extra;
         ensure!(
             input
                 .terms
@@ -464,7 +474,7 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
             .collect()
     }) && route!(p, "PackV4::from_statements", {
         ..;
-        statements.par_sort_unstable_by_key(|record| record.quad);
+        statements.par_sort_unstable_by_key(compile_rows::statement_key);
         let capacity = statements.len();
         let compile_rows::Columns {
             mut quads,
@@ -483,17 +493,19 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
         ..;
         let asserted = bitmap::build(&flags);
         ..;
-        let pack = Self {
+        let pack = Self::assemble(
             terms,
-            quads,
-            asserted,
+            FactColumns {
+                quads,
+                asserted,
+                source_offsets,
+                source_ids,
+            },
             spo,
             pos,
             osp,
-            source_offsets,
-            source_ids,
             metadata,
-        };
+        );
         pack.validate_with_terms(Some(&parsed))?;
         Ok(pack)
     }) && route!(p, "PackV4::is_asserted", {
@@ -520,19 +532,20 @@ fn save(e: &Bodies, r: &Bodies, p: &Bodies) -> bool {
                 strings.extend_from_slice(term.as_bytes());
                 term_offsets.push(strings.len() as u64);
             }
+            let facts = self.fact_columns();
             let mut body = Vec::new();
             body::encode(
                 &mut body,
                 &body::Fields {
                     offsets: &term_offsets,
                     strings: &strings,
-                    quads: &self.quads,
-                    bitmap: &self.asserted,
+                    quads: facts.quads,
+                    bitmap: facts.asserted,
                     spo: &self.spo,
                     pos: &self.pos,
                     osp: &self.osp,
-                    source_offsets: &self.source_offsets,
-                    source_ids: &self.source_ids,
+                    source_offsets: facts.source_offsets,
+                    source_ids: facts.source_ids,
                     metadata: &metadata,
                 },
             );
@@ -572,17 +585,19 @@ fn decode(p: &Bodies) -> bool {
         let asserted = bitmap.to_vec();
         let metadata: Metadata = serde_json::from_slice(encoded_metadata)?;
         ensure!(input.offset == body.len(), "Pack v4 trailing bytes");
-        let pack = Self {
+        let pack = Self::assemble(
             terms,
-            quads,
-            asserted,
+            FactColumns {
+                quads,
+                asserted,
+                source_offsets,
+                source_ids,
+            },
             spo,
             pos,
             osp,
-            source_offsets,
-            source_ids,
             metadata,
-        };
+        );
         pack.validate()?;
         Ok((pack, encoded_metadata))
     })

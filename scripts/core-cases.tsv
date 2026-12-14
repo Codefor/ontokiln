@@ -68,3 +68,6 @@ C3	crates/compiler/src/v4/source_ids	BatchCases	empty_slot		"ds.zipIdx.map"	"(ds
 C3	crates/compiler/src/v4/source_ids	SourceCases	later_shared_spelling	section	"lastText x.entries = some w.text"	"x.entries.head?.map Prod.fst = some w.text"
 C3	crates/pack/src/v4/compile_rows	CompileRowsCases	grouped_ranges		"(List.range count).mapM"	"(List.range (count - 1)).mapM"
 C4	crates/compiler/src/v4_materialize/expansion	ExpansionCases	interleaved		"words.idxOf word"	"words.idxOf word + 1"
+C4	crates/compiler/src/v4_materialize/constants	ConstantCases	all_positions		"some s ∈ rows.flatten"	"some s ∈ (rows.drop 1).flatten"
+C3	crates/pack/src/v4/transfer	TransferCases	whole_rows		"after.Perm before"	"(after.map key).Perm (before.map key)"
+E1	crates/pack/src/v4/transfer	TransferCases	columns		"(quads, bits, offsets, ids)"	"(quads, bits, offsets, ids.reverse)"

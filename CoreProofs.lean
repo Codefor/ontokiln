@@ -6,6 +6,8 @@ import crates.pack.src.v4.Rdf
 import crates.pack.src.v4.RdfRows
 import crates.pack.src.v4.RdfDelivery
 import crates.pack.src.v4.compile_rows
+import crates.compiler.src.v4_materialize.ConstantCases
+import crates.pack.src.v4.TransferCases
 import crates.pack.src.v4.CompileRowsCases
 import crates.pack.src.v4.RdfColumns
 import crates.pack.src.v4.frame
@@ -191,6 +193,7 @@ run_cmd do
       ``RDF.Reference.delivered_views, ``RDF.Reference.delivered_sources,
       ``RDF.Reference.delivered_quads, ``RDF.Reference.delivered_answers,
       ``SourceIds.Cases.empty_slot, ``later_shared_spelling,
+      ``RuleConstants.Cases.all_positions, ``RowTransfer.Cases.whole_rows, ``RowTransfer.Cases.columns,
       ``CompileRows.Cases.grouped_ranges, ``Expansion.Cases.interleaved,
       ``CompileRows.unique_keys, ``CompileRows.source_slice, ``CompileRows.Cases.adjacent_ranges,
       ``RDF.Image.tables_cover, ``RDF.Image.roundtrip,

@@ -69,6 +69,22 @@ RDF 部分以 [W3C RDF 1.2 Concepts 候选推荐草案，2026-11-16](https://www
 
 ### 第二层如何消除中间假设
 
+第二层的内核入口是 [Lifecycle.pipeline](../src/engine/RdfKernelProof.lean)。起点是规范化后的合法规则、覆盖初始事实的旧词典和对应的来源记录。终点是同一份制品交付前后的物理 Pack 及其查询观察。规则头可能在绑定后产生非法 RDF，这种情况下必须拒绝，交付结论只适用于成功分支。
+
+例如，一条规则把新谓词写进头部，但规则体中的第二个原子需要图 `<urn:b>`，数据中没有该图。这条规则没有推导结果。编译仍需给新谓词和图名分配编号，已有谓词不重复收录，变量和 `DEFAULT` 不占词典槽位。[原生测试](../tests/v4_api_composition.rs)预期词典有九项，保存前后都只有一条断言。
+
+| 连接点 | 从源码和已有结论推出 | 仍依赖的输入 |
+|---|---|---|
+| [常量扫描](../crates/compiler/src/v4_materialize/ConstantProof.lean)与[活动域](../crates/compiler/src/v4_materialize/RdfConstantsProof.lean) | 每个原子的四列都被检查。收集结果精确等于规则所需拼写减去旧词典。没有新增项时直接复用旧表，有新增项时合并、得到标签和实际映射，再重编码初始事实 | 规范拼写可往返，头和全部体原子以相同词元供给，二分查找、集合插入与有序枚举满足合同 |
+| [排序](../crates/pack/src/v4/SortProof.lean)与来源 | 提取的键为完整 GSPO。从输入位置上的有序排列推出四元组、断言位、全部来源共同移动，任意同键顺序均能接到压实证明 | Rayon 按给定键重排输入位置，迭代器逐项提供所得记录。未验证 Rayon 的并行算法。位置列表只存在于证明中 |
+| [装配](../crates/pack/src/v4/matching_kernel/ColumnsProof.lean)与[交付](../src/engine/RdfDeliveryProof.lean) | 从同一次压实得到四列和断言位图。用 Rust 构造器装配，借出列写入正文，再把同一次解码的结果送入构造器和发布检查。重建的 Pack 与原值相等，两端有相同的来源及视图 | P8 读写、容量和布局条件，E1 完成标记与原字节交付，词典与元数据还原。索引验收后才应用扫描定理 |
+
+`Start` 串联词典的两条分支。`Kernel` 把实际编译和物化的成功或拒绝接到参考语义。`Finish` 使用同一批新增行及来源，`Ships` 和 `Handoff` 使用同一组物理列。`Observed` 逐一刻画三个视图下的默认图并集，并比较参考 BGP 投影、去重、路径和值节点基数。`collector_witness` 和 `records_witness` 分别为词典操作和整行排序给出可满足的构造。
+
+这些是对提取函数的组合证明。外层 Rust 调用的参数、迭代顺序及构造表达式另由[入口语法检查](../scripts/ast-edges/src/api.rs)和原生反例约束。外部解析器、SPARQL 优化与求值、完整 SHACL 执行及任意外来文件的真实性都不在这个命题内。
+
+#### 文档与词典
+
 文档编号、来源和词典容量属于内核约定。对新编译的文档，以下两步给出后续证明使用的词典和来源。
 
 - [词典分配](../crates/compiler/src/v4/RdfDictionaryProof.lean)从已排序的规范拼写和唯一的局部槽位出发。生产 `allocate` 成功恰好要求不同拼写数小于 `4294967295`。例如 A、B、B 只占两个编号，三个槽位依次写入 0、1、1。拼写可往返且切片按文档读出这些写入时，所有文档共用一个无重复的 RDF 词典。
@@ -79,15 +95,19 @@ RDF 部分以 [W3C RDF 1.2 Concepts 候选推荐草案，2026-11-16](https://www
 - [恢复分组来源](../crates/compiler/src/v4/RdfGroupedProof.lean)。已有 Pack 必须与原始断言快照满足 `Aligned`，而且物理断言标志全为真。`regroup` 按物理行读取原区间，恢复每条四元组与所有断言文档的对应关系。`rebuild_layout` 证明重建的 ID 列是所有列表的拼接，偏移列从 0 开始逐行累加长度。`statement_at` 将[生产区间计算](../crates/compiler/src/v4/IntervalProof.lean)与排序前的完整记录对齐。`compact_again` 由这批记录、成功物化和有序排列推出新快照的 `Aligned`，沿用原始文档来源。
 - [合并词典](../crates/compiler/src/v4_materialize/ExpansionProof.lean)。旧词典与新增常量均按规范拼写严格升序，彼此不相交。两路迭代器按序取值、比较和类型标签正确且容量足够时，生产 `expand_terms` 逐个取出较小的词，保留所有词及其类型标签，每个旧编号都指向原词的新位置。[RDF 映射证明](../crates/compiler/src/v4_materialize/RdfExpansionProof.lean)在规范拼写可往返时把这些写入转成 `Corresponds`。同一张表可重映射新文档和已有 Pack 的事实，无需预先给出每个旧编号的目标值。
 
+#### 从编号到默认图观察
+
 1. [词典](../crates/compiler/src/v4_materialize/RdfCodecProof.lean)按词项在给定表中首次出现的位置编号，物理默认图单独使用保留值。只要求词项表覆盖活动域、长度小于保留编号。`read_code` 给出左逆，`codec` 推出单射和过滤标签一致性，`image_coordinates` 对齐逻辑快照的四列。规则头独有的常量也必须收录。`active_codec` 在容量足够时直接给出满足条件的表。
 2. [规则编译](../crates/compiler/src/v4_materialize/RdfPlanProof.lean)调用提取出的 `slots`、`resolve` 和 `lower`。先由变量在规则体中的出现位置得到唯一槽位，再以同一套槽位解释每一个原子和过滤器。`compile_program` 对整批双向证明 `Compiled`，`compile_checked` 进一步从种子构造初始行，得到 `Exact`。两者都无需调用方再提供槽位表或成品程序。`adapter_witness` 从词项拼写在词表上可还原构造字符串相等和查表回调。
 3. [物化到交付](../src/engine/LifecycleProof.lean)的 `rdf_build` 用参考闭包的编码作为有限上界，证明包含全部种子且对规则封闭。同一次求值既给出成功或拒绝，也在成功且压实输入恰为原行加新增行的重排、字段正确装配时给出 `Saved`。[重载](../src/engine/ApiProof.lean)的 `rdf_save_load` 消费这次构建的 `Compiled` 和 `Saved`。交付原字节并满足读写、发布适配器合同后，加载出的行恰好是 RDF 逻辑后果的编码。对同一逻辑快照行为相同的请求计划，答案和失败在交付前后保持一致。
 4. [压实行](../crates/pack/src/v4/RdfCompactProof.lean)的 `prepared_order` 由原始断言和新增行的排序条件给出 `rdf_build` 要求的排列。`compact_image` 消费同一次物化成功的 `Exact`，从生产 `compact` 推出 [Aligned](../crates/pack/src/v4/RdfColumns.lean)。物理行按完整四元组去重，四列、断言位和每行来源共用同一份参考快照排列。来源与输入中实际断言这条四元组的文档编号按排列相等，既不重复也不遗漏。纯推导行有成功的空区间，越界行没有区间。
-5. [位图和读回](../crates/pack/src/v4/matching_kernel/StoredProof.lean)的 `bitmap_delivery` 由 `Aligned` 和生产位图构造推出 `Stored` 与每行来源。位图输入必须是压实后的标志。四元组、位图、来源偏移和来源 ID 按原值装配为 `Attached` 后，[saved_columns](../src/engine/ApiProof.lean) 证明可信交付前后均满足同一个 `Attached`。索引验收通过时，两端的无绑定扫描都可以使用下面的默认图结论。规则与 Pack 分别提取，跨提取单元共用列定义，Rust 字段赋值仍由适配条件和入口检查连接。
+5. [位图和读回](../crates/pack/src/v4/matching_kernel/StoredProof.lean)的 `bitmap_delivery` 由 `Aligned` 和生产位图构造推出 `Stored` 与每行来源。位图输入必须是压实后的标志。四元组、位图、来源偏移和来源 ID 按原值装配为 `Attached` 后，[saved_columns](../src/engine/ApiProof.lean) 证明可信交付前后均满足同一个 `Attached`。索引验收通过时，两端的无绑定扫描都可以使用下面的默认图结论。组合定理从提取的装配和借用函数推出所需字段关系。
 
-这些定理仍要求已解析、合法的规则，文档名唯一，规范拼写查表正确，事实集、桶和容器满足存储合同，各列表及闭包能由机器整数表示。两路输入完整收录哪些规则常量、字段如何交给下一阶段、并行枚举和排序、来源列表的追加与切片仍有适配前提。[入口语法检查](../scripts/ast-edges/src/api.rs)核对这些位置的调用和参数，[跨接口回归](../tests/v4_api_composition.rs)检验具体执行。通过 Pack 格式校验本身不能证明输入与原始文档对应。普通加载不重做物化。
+这些定理仍要求已解析、合法的规则，文档名唯一，规范拼写查表正确，事实集、桶和容器满足存储合同，各列表及闭包能由机器整数表示。外层迭代器、文档并行枚举、来源列表的追加和切片仍有适配前提。通过 Pack 格式校验本身不能证明输入与原始文档对应。普通加载不重做物化。
 
 ### 一条事实如何保留自己的来源
+
+[排序回归](../tests/v4_api_composition.rs)把 25,000 条记录正序、逆序各构建一次。具名图 0 的宾语 2 同时有断言和推导，合并后保留来源 `[0, 1, 3]`。默认图的宾语 1 只有来源 `[2]`，宾语 2 为无来源的纯推导。按 GSPO 排序，具名图的 2 在默认图的 1 前面。误用 SPO 优先会让它们换位，即使三行都在也会被测试发现。
 
 [空文档回归](../tests/v4_api_composition.rs)按 `z、empty、a、last` 的顺序输入四份文档，其中第二份和第四份为空。默认图中的同一条事实在 z 出现两次、在 a 出现一次，压实后只有一行，来源是 `[0, 2]`。具名图中的同一主谓宾只出现在 a，来源是 `[2]`。规则引入排在所有旧词之前的 `<urn:0new>`，所有普通词项编号随之移动。测试对直接构建、分批准备后构建和重载逐行核对，纯推导行的来源均为空。
 
@@ -132,7 +152,7 @@ RDF 部分以 [W3C RDF 1.2 Concepts 候选推荐草案，2026-11-16](https://www
 |---|---|---|
 | 两层同时误读关联形状的失败规则 | 用规范、手写成功与失败预期、交换兄弟顺序和关闭互斥作对照。`qualifies_failure` 与 [qualifies_correct](../src/shacl/ConstraintsProof.lean) 分别约束规格和生产函数 | 子形状枚举完整，回调和缓存对同一输入给出一致的成功、违规或失败。证明不区分多次失败的错误文本 |
 | 新常量改变旧编号，过滤器取错槽 | [head_only_term](../crates/compiler/src/v4_materialize/DatalogCases.lean) 检查常量域。新谓词排在已有词项前，跨默认图和具名图，重复变量排除干扰事实，三种过滤器分别检查重载前后结果 | 规范化、跨模块字段投影和集合适配器 |
-| 错误数据被原样保存 | 从逻辑后果独立解释加载行，再比较同一请求的答案。检查错误视图中不应出现的行 | `Saved` 本身不推出 `Stored`。前者保留十个字段并给出四元组成员关系，后者还要求物理行的重数和断言位正确。新编译时从文档枚举与来源展开推出输入来源关系，再结合成功的物化、排序和字段复制推出额外条件。任意来源的外部 Pack 仍不具备这项保证 |
+| 错误数据被原样保存 | 从逻辑后果独立解释加载行，再比较同一请求的答案。检查错误视图中不应出现的行 | `Saved` 本身不推出 `Stored`。前者保留十个字段并给出四元组成员关系，后者还要求物理行的重数和断言位正确。组合证明使用同一次物化、压实和位图构建，同时给出两个结论。任意来源的外部 Pack 仍不具备这项保证 |
 | 图正确但外部求值器返回错误答案 | 区分无绑定扫描、参考代数和公开 API 的有限对照 | 外部 SPARQL 优化器、完整 SHACL 递归执行、任意文件字节到逻辑词项的解析不在上述等价证明内 |
 
 ## 如何独立复核

@@ -19,6 +19,8 @@ cd "$repo"
 RUSTUP_TOOLCHAIN="$nightly" LD_LIBRARY_PATH="$sysroot/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
   CARGO_TARGET_DIR="${PACK_CAPTURE_TARGET:-$out/cargo}" \
   "$PACK_AENEAS_DIR/charon" cargo --preset=aeneas --sysroot default \
+  --start-from 'ontokiln_pack::v4::PackV4::assemble' \
+  --start-from 'ontokiln_pack::v4::PackV4::fact_columns' \
   --start-from 'ontokiln_pack::v4::PackV4::matching' \
   --start-from 'ontokiln_pack::v4::PackV4::index_integrity' \
   --start-from 'ontokiln_pack::v4::PackV4::union_triples' \
@@ -57,3 +59,6 @@ lean -DwarningAsError=true -o "$out/crates/pack/src/v4/matching_kernel/RdfQueryP
   "$here/RdfQueryProof.lean" || exit 41
 lean -DwarningAsError=true -o "$out/crates/pack/src/v4/matching_kernel/StoredProof.olean" \
   "$here/StoredProof.lean" || exit 41
+lean -DwarningAsError=true -o "$out/crates/pack/src/v4/transfer.olean" crates/pack/src/v4/transfer.lean
+lean -DwarningAsError=true -o "$out/crates/pack/src/v4/matching_kernel/ColumnsProof.olean" \
+  "$here/ColumnsProof.lean" || exit 41

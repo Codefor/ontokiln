@@ -8,10 +8,13 @@ C3 lifecycle crates/compiler/src/v4/RdfGroupedProof crates/compiler/src/v4_mater
 C3 lifecycle crates/compiler/src/v4/RdfDictionaryProof crates/compiler/src/v4/source_ids.rs allocation_ranks allocated_dictionary
 C3 lifecycle crates/compiler/src/v4/RdfSourceProof crates/compiler/src/v4/source_ids.rs remap_documents numbered_exact flatten_occurrences prepared_columns flatten_prepared compact_sources
 C3 wire crates/pack/src/v4/CompileRowsProof crates/pack/src/v4/compile_rows.rs compact_correct
+C3 wire crates/pack/src/v4/SortProof crates/pack/src/v4/compile_rows.rs possible key_exact whole_records
 C3 lifecycle crates/pack/src/v4/RdfCompactProof crates/pack/src/v4/compile_rows.rs prepared_inputs prepared_order compact_image
 C4 compiler crates/compiler/src/v4/TermRemapProof crates/compiler/src/v4/term_remap.rs remap_quad_correct remap_quad_exact valid_witness
+C4 rule crates/compiler/src/v4_materialize/ConstantProof crates/compiler/src/v4_materialize/constants.rs collect_exact
+C4 lifecycle crates/compiler/src/v4_materialize/RdfConstantsProof crates/compiler/src/v4_materialize.rs missing_exact unchanged expanded
 C4 compiler crates/compiler/src/v4_materialize/ExpansionProof crates/compiler/src/v4_materialize.rs expand_exact ranks
-C4 lifecycle crates/compiler/src/v4_materialize/RdfExpansionProof crates/compiler/src/v4_materialize.rs dictionary
+C4 lifecycle crates/compiler/src/v4_materialize/RdfExpansionProof crates/compiler/src/v4_materialize.rs dictionary dictionary_image
 C4 lifecycle crates/compiler/src/v4/RdfRemapProof crates/compiler/src/v4/term_remap.rs extension encoded_quad encoded_rows
 M1 rule crates/compiler/src/v4_materialize/RuleAdmissionProof crates/compiler/src/v4_materialize/rule_admission.rs validate_correct
 M1 rule crates/compiler/src/v4_materialize/RuleBatchProof crates/compiler/src/v4_materialize/rule_batch.rs traverse_correct
@@ -69,5 +72,8 @@ S3 shacl src/shacl/ConstraintsProof src/shacl/constraints.rs tally_correct decla
 S3 shacl src/shacl/EvaluationProof src/shacl/evaluation.rs native_correct direct_correct scope_correct check_correct product_correct solution_witness solutions_correct
 S4 shacl src/shacl/ReportProof src/shacl/report.rs aggregate_correct
 E1 api src/engine/RoutesProof src/engine.rs build_path save_path load_path query_path derived_path validation_path
+E1 pack crates/pack/src/v4/matching_kernel/ColumnsProof crates/pack/src/v4.rs assemble_exact borrow_exact
+E1 lifecycle src/engine/RdfDeliveryProof crates/pack/src/v4.rs restore_fields handoff ship
+E1 lifecycle src/engine/RdfKernelProof crates/compiler/src/v4_materialize.rs fresh_sources grouped_sources sorted_sources kernel pipeline collector_witness records_witness
 E1 lifecycle src/engine/ApiProof src/engine.rs build save_pack load_pack query query_with_derived save_load_answers query_bound bound_operations_witness rdf_save_load saved_columns
 S4 shacl src/engine/ValidateProof src/engine.rs validate

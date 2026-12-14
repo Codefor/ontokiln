@@ -99,7 +99,48 @@ fn resource(term: &oxrdf::Term) -> bool {
     matches!(term, oxrdf::Term::NamedNode(_) | oxrdf::Term::BlankNode(_))
 }
 
+// Keep the four columns tied to physical row order together while moving
+// them into the Pack and borrowing them for the wire encoder.
+struct FactColumns<Q, B, O, I> {
+    quads: Q,
+    asserted: B,
+    source_offsets: O,
+    source_ids: I,
+}
+
+type OwnedFacts = FactColumns<Vec<Quad>, Vec<u8>, Vec<u64>, Vec<u32>>;
+type BorrowedFacts<'a> = FactColumns<&'a [Quad], &'a [u8], &'a [u64], &'a [u32]>;
+
 impl PackV4 {
+    fn assemble(
+        terms: Vec<String>,
+        facts: OwnedFacts,
+        spo: Vec<u32>,
+        pos: Vec<u32>,
+        osp: Vec<u32>,
+        metadata: Metadata,
+    ) -> Self {
+        Self {
+            terms,
+            quads: facts.quads,
+            asserted: facts.asserted,
+            spo,
+            pos,
+            osp,
+            source_offsets: facts.source_offsets,
+            source_ids: facts.source_ids,
+            metadata,
+        }
+    }
+
+    fn fact_columns(&self) -> BorrowedFacts<'_> {
+        FactColumns {
+            quads: &self.quads,
+            asserted: &self.asserted,
+            source_offsets: &self.source_offsets,
+            source_ids: &self.source_ids,
+        }
+    }
     pub fn from_statements(
         terms: Vec<String>,
         mut statements: Vec<Statement>,
@@ -161,7 +202,7 @@ impl PackV4 {
                 );
             }
         }
-        statements.par_sort_unstable_by_key(|record| record.quad);
+        statements.par_sort_unstable_by_key(compile_rows::statement_key);
         let capacity = statements.len();
         let compile_rows::Columns {
             mut quads,
@@ -202,17 +243,19 @@ impl PackV4 {
         }
         pos.par_sort_unstable_by_key(|&i| key(quads[i as usize], 1));
         osp.par_sort_unstable_by_key(|&i| key(quads[i as usize], 2));
-        let pack = Self {
+        let pack = Self::assemble(
             terms,
-            quads,
-            asserted,
+            FactColumns {
+                quads,
+                asserted,
+                source_offsets,
+                source_ids,
+            },
             spo,
             pos,
             osp,
-            source_offsets,
-            source_ids,
             metadata,
-        };
+        );
         pack.validate_with_terms(Some(&parsed))?;
         Ok(pack)
     }
@@ -295,19 +338,20 @@ impl PackV4 {
             strings.extend_from_slice(term.as_bytes());
             term_offsets.push(strings.len() as u64);
         }
+        let facts = self.fact_columns();
         let mut body = Vec::new();
         body::encode(
             &mut body,
             &body::Fields {
                 offsets: &term_offsets,
                 strings: &strings,
-                quads: &self.quads,
-                bitmap: &self.asserted,
+                quads: facts.quads,
+                bitmap: facts.asserted,
                 spo: &self.spo,
                 pos: &self.pos,
                 osp: &self.osp,
-                source_offsets: &self.source_offsets,
-                source_ids: &self.source_ids,
+                source_offsets: facts.source_offsets,
+                source_ids: facts.source_ids,
                 metadata: &metadata,
             },
         );
@@ -371,17 +415,19 @@ impl PackV4 {
         let asserted = bitmap.to_vec();
         let metadata: Metadata = serde_json::from_slice(encoded_metadata)?;
         ensure!(input.offset == body.len(), "Pack v4 trailing bytes");
-        let pack = Self {
+        let pack = Self::assemble(
             terms,
-            quads,
-            asserted,
+            FactColumns {
+                quads,
+                asserted,
+                source_offsets,
+                source_ids,
+            },
             spo,
             pos,
             osp,
-            source_offsets,
-            source_ids,
             metadata,
-        };
+        );
         pack.validate()?;
         Ok((pack, encoded_metadata))
     }
