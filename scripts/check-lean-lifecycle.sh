@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run after rule, wire, manifest, query and SHACL in the same checkout.
+# Run after compiler, rule, wire, manifest, query and SHACL in the same checkout.
 set -euo pipefail
 cd "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 export PATH="$PACK_LEAN_BIN:$PATH"
@@ -14,13 +14,14 @@ shacl="$PWD/target/source-shacl"
 LEAN_PATH="$shacl:$PACK_AENEAS_LIB:$lake_paths" lean -DwarningAsError=true \
   -o "$shacl/src/engine/ValidateProof.olean" src/engine/ValidateProof.lean
 # Lean resolves the shared "crates" module prefix in a single directory.
-for source in target/{rule-source-lean,source-wire,source-manifest,source-query,source-api}; do
+for source in target/{rule-source-lean,source-compiler,source-wire,source-manifest,source-query,source-api}; do
   (cd "$source" && find . -name '*.olean*' -exec cp --parents -t "$out" {} +)
 done
 (cd "$shacl" && cp --parents src/shacl/report.olean* "$out")
-mkdir -p target/source-lifecycle/{src/engine,crates/pack/src/v4}
+mkdir -p target/source-lifecycle/{src/engine,crates/pack/src/v4,crates/compiler/src/v4}
 export LEAN_PATH="$out:$PACK_AENEAS_LIB:$lake_paths"
-for module in crates/pack/src/v4/{RdfColumns,RdfCompactProof}; do
+for module in crates/pack/src/v4/{RdfColumns,RdfCompactProof} \
+    crates/compiler/src/v4/{RdfRemapProof,RdfDictionaryProof,RdfSourceProof}; do
   lean -DwarningAsError=true -o "$out/$module.olean" "$module.lean"
   cp "$out/$module.olean" "target/source-lifecycle/$module.olean"
 done

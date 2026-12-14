@@ -129,7 +129,7 @@ def compiled_evidence(entries):
         for capture, obligations in sorted(groups.items()):
             root = folder(capture)
             if capture == "lifecycle":
-                for dep in ("wire", "rule", "manifest", "api", "query", "lifecycle"):
+                for dep in ("wire", "rule", "compiler", "manifest", "api", "query", "lifecycle"):
                     for file in folder(dep).rglob("*.olean*"):
                         link = Path(tmp) / file.relative_to(folder(dep))
                         link.parent.mkdir(parents=True, exist_ok=True)

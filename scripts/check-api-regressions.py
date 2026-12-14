@@ -28,6 +28,8 @@ EXPECTED = {
     "api-validate-sibling-child": ("v4_shacl", "qualified_sibling_failure_survives_an_earlier_match"),
     "api-validate-sibling": ("v4_shacl", "disjoint_siblings_exclude_the_current_value_shape_across_properties"),
     "api-validate-external": ("v4_shacl", "shacl_sparql_constraint_and_sequence_path_consume_closure"),
+    **{f"api-prepare-{name}": ("v4_api_composition", "empty_document_keeps_its_slot_across_preparation_and_rule_remapping")
+       for name in ("documents", "repeat", "pairing", "local-id")},
     **{f"api-{name}": CHAIN for name in (
         "prepare-digest", "prepare-rules", "materialize-user", "materialize-output",
         "save-index", "query-local", "query-view", "dataset-bindings", "derived-overlay",

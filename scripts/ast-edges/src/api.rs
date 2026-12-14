@@ -129,8 +129,35 @@ fn prepare(e: &Bodies, c: &Bodies) -> bool {
             self.parsed_sources.extend(additional);
             compile_parsed(self.parsed_sources)
         })
+        && route!(c, "Dictionary::last_is", {
+            self.vocabulary.last() == Some(text)
+        })
+        && route!(c, "Dictionary::append", {
+            self.vocabulary.push(text);
+            self.kind.push(tag);
+        })
+        && route!(c, "Dictionary::write", {
+            self.mappings[document][local as usize] = id;
+        })
         && route!(c, "compile_parsed", {
-            ..;
+            let mappings = parsed_sources
+                .iter()
+                .map(|parsed| vec![DEFAULT_GRAPH; parsed.terms.len()])
+                .collect::<Vec<_>>();
+            let mut words = parsed_sources
+                .iter_mut()
+                .enumerate()
+                .flat_map(|(document, parsed)| {
+                    std::mem::take(&mut parsed.terms)
+                        .into_iter()
+                        .map(move |(term, local)| source_ids::Word {
+                            text: term.to_string(),
+                            document,
+                            local,
+                            tag: term_kind(&term),
+                        })
+                })
+                .collect::<Vec<_>>();
             words.par_sort_unstable_by(|left, right| left.text.cmp(&right.text));
             let Dictionary {
                 vocabulary,
@@ -146,6 +173,10 @@ fn prepare(e: &Bodies, c: &Bodies) -> bool {
             )
             .context("Pack v4 term ID space exhausted")?;
             ..;
+            meta.documents = parsed_sources
+                .iter()
+                .map(|parsed| parsed.document.clone())
+                .collect();
             let remap = |(document, mut parsed): (usize, ParsedSource)| -> Result<_> {
                 let document_id = u32::try_from(document)?;
                 let mapping = &mappings[document];
@@ -154,6 +185,20 @@ fn prepare(e: &Bodies, c: &Bodies) -> bool {
                 }
                 Ok((parsed.quads, document_id))
             };
+            let remapped = if parsed_sources.len() == 1 {
+                parsed_sources
+                    .into_iter()
+                    .enumerate()
+                    .map(remap)
+                    .collect::<Vec<Result<_>>>()
+            } else {
+                parsed_sources
+                    .into_par_iter()
+                    .enumerate()
+                    .map(remap)
+                    .collect::<Vec<Result<_>>>()
+            };
+            let remapped = remapped.into_iter().collect::<Result<Vec<_>>>()?;
             ..;
             let Facts { quads, source_ids } = source_ids::flatten(
                 remapped.into_iter(),
@@ -163,6 +208,20 @@ fn prepare(e: &Bodies, c: &Bodies) -> bool {
                 },
             );
             ..;
+            Ok(CompiledSources {
+                terms: vocabulary,
+                quads,
+                source_offsets: Vec::new(),
+                source_ids,
+                metadata: meta,
+                kind,
+            })
+        })
+        && route!(c, "Facts::repeat", {
+            self.source_ids.extend(std::iter::repeat_n(document, count));
+        })
+        && route!(c, "Facts::extend", {
+            self.quads.extend(rows);
         })
 }
 

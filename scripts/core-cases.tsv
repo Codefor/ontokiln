@@ -64,3 +64,5 @@ M7	crates/compiler/src/v4_materialize/Datalog	DatalogCases	bad_after_closure	the
 S3	src/shacl/RdfValidation	ValidationCases	sibling_failure	theorem siblings_exact	"let results ← other.mapM test"	"let results ← (other.take 1).mapM test"
 M1	crates/compiler/src/v4_materialize/Datalog	DatalogCases	head_only_term	theorem assignments_exact	"(r.head :: r.body).flatMap cells"	"r.body.flatMap cells"
 C3	crates/pack/src/v4/compile_rows	CompileRowsCases	adjacent_ranges	private theorem runs	"offsets[i+1]?"	"offsets[i]?"
+C3	crates/compiler/src/v4/source_ids	BatchCases	empty_slot		"ds.zipIdx.map"	"(ds.filter (fun x => !x.2.isEmpty)).zipIdx.map"
+C3	crates/compiler/src/v4/source_ids	SourceCases	later_shared_spelling	section	"lastText x.entries = some w.text"	"x.entries.head?.map Prod.fst = some w.text"

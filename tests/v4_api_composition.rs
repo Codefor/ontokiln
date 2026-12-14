@@ -443,3 +443,79 @@ fn physical_rows_keep_their_own_assertion_and_sources() {
         assert_eq!(pack.sources(pack.quad_count()), None);
     }
 }
+
+#[test]
+fn empty_document_keeps_its_slot_across_preparation_and_rule_remapping() {
+    use ontokiln_compiler::v4::prepare_sources;
+    use ontokiln_pack::v4::DEFAULT_GRAPH;
+    let dir = tempdir().unwrap();
+    let sources = [
+        ("z", "<urn:s> <urn:p> <urn:o> . <urn:s> <urn:p> <urn:o> ."),
+        ("empty", "# still a document\n"),
+        (
+            "a",
+            "<urn:g> { <urn:s> <urn:p> <urn:o> }
+               <urn:t> <urn:p> <urn:o> . <urn:s> <urn:p> <urn:o> .",
+        ),
+        ("last", "# no facts\n"),
+    ]
+    .map(|(doc, rdf)| {
+        let path = dir.path().join(format!("{doc}.trig"));
+        fs::write(&path, rdf).unwrap();
+        Source {
+            path,
+            document_id: doc.into(),
+            format: "trig".into(),
+            expected_sha256: format!("{:x}", Sha256::digest(rdf)),
+            base_iri: None,
+        }
+    });
+    // Insert a new predicate before every original term. All ordinary IDs
+    // move while the sentinel and document slots must stay in place.
+    let rules = [rule("p", "0new")];
+    let (direct, _) = OntologyEngine::build(&sources, "datalog-v1", &rules).unwrap();
+    let prepared = prepare_sources(&sources[..2]).unwrap();
+    let (split, _) =
+        OntologyEngine::build_prepared(prepared, &sources[2..], "datalog-v1", &rules).unwrap();
+    let path = dir.path().join("sources.pack");
+    split.save_pack(&path).unwrap();
+    let loaded = OntologyEngine::load_pack(&path).unwrap();
+    for engine in [&direct, &split, &loaded] {
+        let pack = engine.pack();
+        let docs: Vec<_> = pack
+            .metadata()
+            .documents
+            .iter()
+            .map(|d| d.document_id.as_str())
+            .collect();
+        assert_eq!(docs, ["z", "empty", "a", "last"]);
+        let id = |t| pack.term_id(&format!("<urn:{t}>")).unwrap();
+        assert_eq!(id("0new"), 0);
+        let mut rows = BTreeMap::from([
+            ([DEFAULT_GRAPH, id("s"), id("p"), id("o")], vec![0, 2]),
+            ([DEFAULT_GRAPH, id("t"), id("p"), id("o")], vec![2]),
+            ([id("g"), id("s"), id("p"), id("o")], vec![2]),
+            ([DEFAULT_GRAPH, id("s"), id("0new"), id("o")], vec![]),
+            ([DEFAULT_GRAPH, id("t"), id("0new"), id("o")], vec![]),
+        ]);
+        assert_eq!(pack.quad_count(), rows.len());
+        for i in 0..pack.quad_count() {
+            let quad = pack.quad(i).unwrap();
+            let expected = rows.remove(&quad).expect("new or duplicate quad");
+            assert_eq!(pack.sources(i), Some(expected.as_slice()), "{quad:?}");
+            assert_eq!(pack.is_asserted(i), !expected.is_empty());
+        }
+    }
+    // Duplicate names would make the document-to-index mapping ambiguous.
+    let mut dup = sources[2].clone();
+    dup.document_id = "empty".into();
+    assert!(
+        OntologyEngine::build_prepared(
+            prepare_sources(&sources[..2]).unwrap(),
+            &[dup],
+            "datalog-v1",
+            &rules
+        )
+        .is_err()
+    );
+}

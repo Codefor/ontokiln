@@ -33,8 +33,10 @@ OntoKiln 先用独立规格说明结果应是什么，再验证查询与物化�
 | [跨文档空白节点命名](../crates/compiler/src/v4/blank_scope/Proof.lean) | 实际 Rust 把文档位置加到基准序号，再按既有 `f<document>n<ordinal>` 格式构造 ASCII 标签。从标签可唯一恢复文档号和节点号，同一批和不重叠的增量批之间不会串名 | 文件枚举及 RDF parser 保留各文档的局部作用域，标准 UTF-8 和 RDF 标签构造器保留 ASCII 字节，不证明 parser 或集合内部 |
 | [编译词项与来源编号](../crates/compiler/src/v4/SourceIdsProof.lean) | 核对本地词项的复用与分配、全局词典构建和上限、文档槽位查回原词项、事实与来源 ID 按批次对齐 | 依赖已排序词项、唯一有效的文档槽位、映射和向量原语，文档枚举和适配器接线由原生测试核对 |
 | [Pack 重复事实合并](../crates/pack/src/v4/CompileRowsProof.lean) | 同一四元组的任一断言均保留，各文档来源取并，最后一行保留。输出行、断言位和来源偏移与合并顺序一致 | 四元组有序，行数和来源总量可表示，依赖迭代器、数组相等、数值排序、相邻去重与向量追加 |
-| [编译词项重映射](../crates/compiler/src/v4/TermRemapProof.lean) | 四个位置逐列按同一映射表重编号，默认图哨兵保持不变 | 编译与规则词典扩展共用。非哨兵词项 ID 必须落在映射表内。映射表构造另验 |
-| [RDF 物理列](../crates/pack/src/v4/RdfCompactProof.lean) | 由成功的物化结果和提取的行合并推出词典覆盖、四元组唯一、断言和来源逐行一致。`prepared_inputs` 构造逐次出现的输入和排序 | 输入适配器按文档提供完整来源，四列排序不丢行，词表覆盖活动域，容量足够 |
+| [全局词典编号](../crates/compiler/src/v4/RdfDictionaryProof.lean) | 提取的分配器成功当且仅当不同拼写数小于默认图保留值。每项局部写入都等于该词在唯一的有序词典中的位置 | 空词表起步，规范拼写已排序且可往返，局部槽位唯一有效，流与表满足读取和写入约定 |
+| [编译词项重映射](../crates/compiler/src/v4/TermRemapProof.lean) · [RDF 编码](../crates/compiler/src/v4/RdfRemapProof.lean) | 生产四列重映射等价于直接使用目标词典编码。逐行调用保留行序、重复和默认图，适用于文档合并和规则扩表 | 局部词表包含输入词项，映射切片反映已分配的槽位。规则扩表时需提供新旧词项的对应关系 |
+| [文档到来源列](../crates/compiler/src/v4/RdfSourceProof.lean) | 从逐文档重映射和生产展开得到两列。每条断言出现都有且只有一个对应的来源编号，空文档照常占位。可直接推出初次压实的来源条件 | 文档名唯一，容器和枚举保持元数据顺序，初始列为空，行数和编号可表示。外层串行和并行遍历由 Lean 顺序组装 |
+| [RDF 物理列](../crates/pack/src/v4/RdfCompactProof.lean) | 由成功的物化结果和提取的行合并推出词典覆盖、四元组唯一、断言和来源逐行一致。新编译路径的 `compact_sources` 同时给出 `rdf_build` 所需的行排列 | 四列排序保留整行，词表覆盖活动域，容量足够。已有 Pack 的分组来源仍要求适配器正确读出区间 |
 | [位图到读取](../crates/pack/src/v4/matching_kernel/StoredProof.lean) | 从标志构造位图，推出三个视图使用的物理列与参考快照一致，每行来源对应同一排列。通过索引验收即可应用默认图观察定理 | [共用列定义](../crates/pack/src/v4/RdfColumns.lean)连接两个独立提取环境。标志交给位图构造，生成的四个字段原样装配，解码适配器保留字段 |
 | [Pack 断言位图](../crates/pack/src/v4/matching_kernel/BitmapProof.lean) | 实际编码后读回的每一位与输入标志相同，超出行数的位为零。实际验收当且仅当长度和剩余位合法 | 输入为相同物理行顺序下的合并后断言标志 |
 | [Pack 来源表](../crates/pack/src/v4/matching_kernel/ProvenanceProof.lean) | 实际验收当且仅当来源偏移量覆盖事实行，区间顺序、边界和文档序号合法，每行来源严格递增，推导行没有来源 | 证明构建和加载共同使用的数值表验收，不证明 metadata 文档字符串或原始 RDF 的来源语义 |

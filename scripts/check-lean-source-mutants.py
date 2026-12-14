@@ -382,6 +382,26 @@ cases = {
         "&& !token.qualified(source)",
         "&& token.qualified(source)",
     ),
+    "api-prepare-local-id": (
+        "crates/compiler/src/v4.rs",
+        "self.mappings[document][local as usize] = id;",
+        "self.mappings[document][local as usize] = local;",
+    ),
+    "api-prepare-documents": (
+        "crates/compiler/src/v4.rs",
+        ".map(|parsed| parsed.document.clone())",
+        ".rev().map(|parsed| parsed.document.clone())",
+    ),
+    "api-prepare-repeat": (
+        "crates/compiler/src/v4.rs",
+        "std::iter::repeat_n(document, count)",
+        "std::iter::repeat_n(document.saturating_sub(1), count)",
+    ),
+    "api-prepare-pairing": (
+        "crates/compiler/src/v4.rs",
+        "source_offsets: Vec::new(),\n        source_ids,",
+        "source_offsets: Vec::new(),\n        source_ids: source_ids.into_iter().rev().collect(),",
+    ),
     "api-prepare-digest": (
         "crates/compiler/src/v4.rs",
         "source.base_iri.clone(),\n        &source.expected_sha256,",
