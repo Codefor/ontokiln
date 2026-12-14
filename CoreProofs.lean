@@ -38,6 +38,7 @@ import src.engine.isolation
 
 import crates.compiler.src.ClosureCases
 import crates.compiler.src.v4.RemapCases
+import crates.compiler.src.v4_materialize.ExpansionCases
 import crates.compiler.src.v4.SourceCases
 import crates.compiler.src.v4.BatchCases
 import crates.compiler.src.v4.blank_scope.LabelCases
@@ -190,6 +191,7 @@ run_cmd do
       ``RDF.Reference.delivered_views, ``RDF.Reference.delivered_sources,
       ``RDF.Reference.delivered_quads, ``RDF.Reference.delivered_answers,
       ``SourceIds.Cases.empty_slot, ``later_shared_spelling,
+      ``CompileRows.Cases.grouped_ranges, ``Expansion.Cases.interleaved,
       ``CompileRows.unique_keys, ``CompileRows.source_slice, ``CompileRows.Cases.adjacent_ranges,
       ``RDF.Image.tables_cover, ``RDF.Image.roundtrip,
       ``RDF.Image.snapshot_exact, ``RDF.Image.observations,

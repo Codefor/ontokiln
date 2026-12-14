@@ -66,11 +66,7 @@ pub(crate) fn source_statements(
         .into_iter()
         .enumerate()
         .map(|(row, quad)| {
-            let (start, end) = if offsets.is_empty() {
-                (row, row + 1)
-            } else {
-                (offsets[row] as usize, offsets[row + 1] as usize)
-            };
+            let (start, end) = source_ids::interval(&offsets, row);
             Statement {
                 quad,
                 asserted: true,

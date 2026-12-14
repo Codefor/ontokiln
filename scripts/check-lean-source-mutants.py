@@ -432,6 +432,26 @@ cases = {
         "&f.var,",
         '"?g",',
     ),
+    "ids-interval-end": (
+        "crates/compiler/src/v4/source_ids.rs",
+        "offsets[row + 1] as usize",
+        "offsets[row] as usize",
+    ),
+    "ids-expand-order": (
+        "crates/compiler/src/v4_materialize.rs",
+        "=> next.before(word),",
+        "=> word.before(next),",
+    ),
+    "ids-expand-index": (
+        "crates/compiler/src/v4_materialize.rs",
+        "mapping[old] = words.len() as u32;",
+        "mapping[old] = 0;",
+    ),
+    "api-materialize-groups": (
+        "crates/compiler/src/v4_materialize.rs",
+        'source_ids.extend_from_slice(pack.sources(row).expect("validated Pack provenance"));',
+        'source_ids.extend(pack.sources(row).expect("validated Pack provenance").iter().take(1));',
+    ),
     "api-materialize-remap": (
         "crates/compiler/src/v4_materialize.rs",
         "mapping[old] = words.len() as u32;",

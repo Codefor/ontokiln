@@ -10,4 +10,9 @@ theorem adjacent_ranges :
     rangeAt [0,4] [5,8,7] 0 = none ∧
     rangeAt [2,1] [5,8,7] 0 = none := by decide
 
+theorem grouped_ranges :
+    intervals [0,2,3,6] [0,2,1,0,1,3] 3 = some [[0,2],[1],[0,1,3]] ∧
+    intervals [0,2,3] [0,2,1,0,1,3] 3 = none ∧
+    intervals [0] ([] : List Nat) 0 = some [] := by decide
+
 end CompileRows.Cases

@@ -23,7 +23,6 @@ BOUNDARIES = {
     "crates/pack/src/v4/matching_verification.rs",  # Kani
     "crates/pack/src/v4/index_selection.rs", "crates/pack/src/v4/matching_bounds.rs",  # Anneal
     # Adapters spanning multiple entries. The inventory does not certify whole files.
-    "crates/compiler/src/v4_materialize.rs",
     "crates/pack/src/v4.rs", "crates/reasoner/src/v4.rs", "src/artifact.rs",
     "src/rdf_graph.rs", "src/query.rs", "src/shacl.rs",
 }

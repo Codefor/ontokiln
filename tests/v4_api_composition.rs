@@ -519,3 +519,63 @@ fn empty_document_keeps_its_slot_across_preparation_and_rule_remapping() {
         .is_err()
     );
 }
+
+#[test]
+fn grouped_sources_stay_with_their_rows_when_constants_interleave() {
+    use ontokiln_compiler::{v4::compile_sources, v4_materialize::materialize};
+    use ontokiln_pack::v4::DEFAULT_GRAPH;
+    let dir = tempdir().unwrap();
+    let sources = [
+        ("z", "<urn:s> <urn:d> <urn:b> . <urn:t> <urn:d> <urn:b> ."),
+        ("a", "<urn:f> { <urn:s> <urn:d> <urn:b> }"),
+        ("m", "<urn:s> <urn:d> <urn:b> . <urn:t> <urn:d> <urn:b> ."),
+        ("n", "<urn:t> <urn:d> <urn:b> . <urn:t> <urn:d> <urn:b> ."),
+    ]
+    .map(|(document, text)| {
+        let path = dir.path().join(format!("{document}.trig"));
+        fs::write(&path, text).unwrap();
+        Source {
+            path,
+            document_id: document.into(),
+            format: "trig".into(),
+            expected_sha256: format!("{:x}", Sha256::digest(text)),
+            base_iri: None,
+        }
+    });
+    // The new predicates sort before, between and after the original terms.
+    // Use literal indices to keep the oracle independent of Pack term lookup.
+    let rules = [rule("c", "z"), rule("a", "c"), rule("d", "a")];
+    let (direct, _) = OntologyEngine::build(&sources, "datalog-v1", &rules).unwrap();
+    let base = compile_sources(&sources).unwrap();
+    let (again, _) = materialize(base, "datalog-v1", &rules).unwrap();
+    let path = dir.path().join("grouped.pack");
+    direct.save_pack(&path).unwrap();
+    let loaded = OntologyEngine::load_pack(&path).unwrap();
+    for pack in [direct.pack(), &again, loaded.pack()] {
+        assert_eq!(
+            pack.terms(),
+            [
+                "<urn:a>", "<urn:b>", "<urn:c>", "<urn:d>", "<urn:f>", "<urn:s>", "<urn:t>",
+                "<urn:z>"
+            ]
+        );
+        let mut rows = BTreeMap::from([
+            ([4, 5, 3, 1], vec![1]),
+            ([DEFAULT_GRAPH, 5, 3, 1], vec![0, 2]),
+            ([DEFAULT_GRAPH, 6, 3, 1], vec![0, 2, 3]),
+        ]);
+        for subject in [5, 6] {
+            for predicate in [0, 2, 7] {
+                rows.insert([DEFAULT_GRAPH, subject, predicate, 1], vec![]);
+            }
+        }
+        for i in 0..pack.quad_count() {
+            let q = pack.quad(i).unwrap();
+            let expected = rows.remove(&q).expect("unexpected or repeated row");
+            assert_eq!(pack.sources(i), Some(expected.as_slice()), "{q:?}");
+            assert_eq!(pack.is_asserted(i), !expected.is_empty());
+        }
+        assert!(rows.is_empty());
+        assert_eq!(pack.sources(pack.quad_count()), None);
+    }
+}

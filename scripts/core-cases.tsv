@@ -66,3 +66,5 @@ M1	crates/compiler/src/v4_materialize/Datalog	DatalogCases	head_only_term	theore
 C3	crates/pack/src/v4/compile_rows	CompileRowsCases	adjacent_ranges	private theorem runs	"offsets[i+1]?"	"offsets[i]?"
 C3	crates/compiler/src/v4/source_ids	BatchCases	empty_slot		"ds.zipIdx.map"	"(ds.filter (fun x => !x.2.isEmpty)).zipIdx.map"
 C3	crates/compiler/src/v4/source_ids	SourceCases	later_shared_spelling	section	"lastText x.entries = some w.text"	"x.entries.head?.map Prod.fst = some w.text"
+C3	crates/pack/src/v4/compile_rows	CompileRowsCases	grouped_ranges		"(List.range count).mapM"	"(List.range (count - 1)).mapM"
+C4	crates/compiler/src/v4_materialize/expansion	ExpansionCases	interleaved		"words.idxOf word"	"words.idxOf word + 1"

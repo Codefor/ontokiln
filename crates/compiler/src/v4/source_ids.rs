@@ -70,3 +70,14 @@ pub(super) fn intern<T, M: Local<T>>(map: &mut M, term: T) -> Option<u32> {
         Some(map.get_or_insert(term, next as u32))
     }
 }
+
+/// Fresh sources have one ID per occurrence. An asserted Pack has already
+/// grouped the IDs, so use both adjacent boundaries of that physical row.
+#[inline]
+pub(super) fn interval(offsets: &[u64], row: usize) -> (usize, usize) {
+    if offsets.is_empty() {
+        (row, row + 1)
+    } else {
+        (offsets[row] as usize, offsets[row + 1] as usize)
+    }
+}

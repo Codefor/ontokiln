@@ -3,11 +3,15 @@ C1 frozen-input crates/compiler/src/v4/frozen_input/Proof crates/compiler/src/v4
 C2 blank-scope crates/compiler/src/v4/blank_scope/Proof crates/compiler/src/v4/blank_scope.rs source_number_correct label_correct
 C2 traversal crates/compiler/src/v4/blank_scope/WalkProof crates/compiler/src/v4.rs scoped_at_both_entries
 C3 compiler crates/compiler/src/v4/SourceIdsProof crates/compiler/src/v4/source_ids.rs allocate_resolves flatten_correct intern_correct
+C3 compiler crates/compiler/src/v4/IntervalProof crates/compiler/src/v4/source_ids.rs fresh_interval grouped_interval
+C3 lifecycle crates/compiler/src/v4/RdfGroupedProof crates/compiler/src/v4_materialize.rs rebuild_layout read_back statement_at regroup compact_again
 C3 lifecycle crates/compiler/src/v4/RdfDictionaryProof crates/compiler/src/v4/source_ids.rs allocation_ranks allocated_dictionary
 C3 lifecycle crates/compiler/src/v4/RdfSourceProof crates/compiler/src/v4/source_ids.rs remap_documents numbered_exact flatten_occurrences prepared_columns flatten_prepared compact_sources
 C3 wire crates/pack/src/v4/CompileRowsProof crates/pack/src/v4/compile_rows.rs compact_correct
 C3 lifecycle crates/pack/src/v4/RdfCompactProof crates/pack/src/v4/compile_rows.rs prepared_inputs prepared_order compact_image
 C4 compiler crates/compiler/src/v4/TermRemapProof crates/compiler/src/v4/term_remap.rs remap_quad_correct remap_quad_exact valid_witness
+C4 compiler crates/compiler/src/v4_materialize/ExpansionProof crates/compiler/src/v4_materialize.rs expand_exact ranks
+C4 lifecycle crates/compiler/src/v4_materialize/RdfExpansionProof crates/compiler/src/v4_materialize.rs dictionary
 C4 lifecycle crates/compiler/src/v4/RdfRemapProof crates/compiler/src/v4/term_remap.rs extension encoded_quad encoded_rows
 M1 rule crates/compiler/src/v4_materialize/RuleAdmissionProof crates/compiler/src/v4_materialize/rule_admission.rs validate_correct
 M1 rule crates/compiler/src/v4_materialize/RuleBatchProof crates/compiler/src/v4_materialize/rule_batch.rs traverse_correct

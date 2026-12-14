@@ -142,4 +142,9 @@ theorem source_slice (canonical : List D → List D) (xs : List (Row Q D))
     rangeAt out.offsets out.ids i = some (canonical r.docs) := by
   simpa using slice_aux canonical xs empty [] rfl i r atRow
 
+/-- Read every stored interval in physical row order. Missing bounds
+are distinct from an empty interval, including on the final row. -/
+def intervals (offsets : List Nat) (ids : List D) (count : Nat) : Option (List (List D)) :=
+  (List.range count).mapM (rangeAt offsets ids)
+
 end CompileRows

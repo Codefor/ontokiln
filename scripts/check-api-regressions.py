@@ -39,6 +39,8 @@ EXPECTED = {
        for name in ("remap", "filter")},
     **{f"api-materialize-{name}": ("v4_api_composition", "physical_rows_keep_their_own_assertion_and_sources")
        for name in ("bitmap", "range", "origins")},
+    **{name: ("v4_api_composition", "grouped_sources_stay_with_their_rows_when_constants_interleave")
+       for name in ("api-materialize-groups", "ids-expand-order", "ids-expand-index", "ids-interval-end")},
     "api-load-provenance": NAMES,
     "api-dataset-names": NAMES,
     "api-load-validate": LOADER,
@@ -61,7 +63,7 @@ def run(root, env, case, expected):
 def main():
     os.chdir(Path(__file__).resolve().parents[1])
     controls = spec_matrix.validate_rust(Path(spec_matrix.RUST_CONTROLS).read_text())
-    entries = {k for k in controls if k.startswith(("api-", "query-iri-", "query-comment-", "eval-solution-", "eval-scope", "union-", "constraint-sibling-"))}
+    entries = {k for k in controls if k.startswith(("api-", "ids-expand-", "ids-interval-", "query-iri-", "query-comment-", "eval-solution-", "eval-scope", "union-", "constraint-sibling-"))}
     if entries != EXPECTED.keys():
         raise ValueError(f"Review API controls {entries ^ EXPECTED.keys()}")
     # Keep the checkout intact even on interruption. Use the same revision

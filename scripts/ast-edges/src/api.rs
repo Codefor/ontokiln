@@ -225,6 +225,90 @@ fn prepare(e: &Bodies, c: &Bodies) -> bool {
         })
 }
 
+fn expansion_and_sources(m: &Bodies) -> bool {
+    route!(m, "String::before", { self < other })
+        && route!(m, "String::parse_kind", {
+            Ok(term_kind(&self.parse::<Term>()?))
+        })
+        && route!(m, "I::pull", { self.next() })
+        && route!(m, "expand_terms", {
+            let Expanded {
+                mut words,
+                mut kinds,
+                mut mapping,
+            } = output;
+            let mut old = 0;
+            let mut current = original.pull();
+            let mut extra = additions.pull();
+            loop {
+                let insert = match (&current, &extra) {
+                    (Some(word), Some(next)) => next.before(word),
+                    (None, Some(_)) => true,
+                    (_, None) => false,
+                };
+                if insert {
+                    let next = extra.expect("pending rule constant");
+                    kinds.push(next.parse_kind()?);
+                    words.push(next);
+                    extra = additions.pull();
+                } else if let Some(word) = current {
+                    mapping[old] = words.len() as u32;
+                    words.push(word);
+                    kinds.push(old_kinds[old]);
+                    old += 1;
+                    current = original.pull();
+                } else {
+                    return Ok(Expanded {
+                        words,
+                        kinds,
+                        mapping,
+                    });
+                }
+            }
+        })
+        && route!(m, "materialize", {
+            ..;
+            ensure!(
+                (0..pack.quad_count()).all(|row| pack.is_asserted(row)),
+                "Pack v4 materialization requires asserted-only input"
+            );
+            if profile == "no-rules-v1"
+                && pack.metadata().profile_id == "no-rules-v1"
+                && pack.metadata().fixpoint_reached
+            {
+                let stats = Materialization {
+                    explicit_facts: pack.quad_count(),
+                    ..Materialization::default()
+                };
+                return Ok((pack, stats));
+            }
+            let kind = pack
+                .terms()
+                .iter()
+                .map(|text| text.parse::<Term>().map(|term| term_kind(&term)))
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            let mut quads = Vec::with_capacity(pack.quad_count());
+            let mut source_offsets = Vec::with_capacity(pack.quad_count() + 1);
+            let mut source_ids = Vec::new();
+            source_offsets.push(0);
+            for row in 0..pack.quad_count() {
+                quads.push(pack.quad(row).expect("validated Pack row"));
+                source_ids.extend_from_slice(pack.sources(row).expect("validated Pack provenance"));
+                source_offsets.push(source_ids.len() as u64);
+            }
+            let input = CompiledSources {
+                terms: pack.terms().to_vec(),
+                quads,
+                source_offsets,
+                source_ids,
+                metadata: pack.metadata().clone(),
+                kind,
+            };
+            drop(pack);
+            materialize_compiled(input, profile, user_rules)
+        })
+}
+
 fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
     route!(m, "materialize_compiled", {
         let mut rules = profile_rules(profile)?;
@@ -254,24 +338,22 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
         let (vocabulary, kind) = if constants.is_empty() {
             (input.terms, input.kind)
         } else {
-            let mut mapping = vec![0; input.terms.len()];
-            let mut words = Vec::with_capacity(input.terms.len() + constants.len());
-            let mut kinds = Vec::with_capacity(words.capacity());
-            let mut constants = constants.into_iter().peekable();
-            for (old, word) in input.terms.into_iter().enumerate() {
-                while constants.peek().is_some_and(|constant| constant < &word) {
-                    let constant = constants.next().expect("peeked constant");
-                    kinds.push(term_kind(&constant.parse::<Term>()?));
-                    words.push(constant);
-                }
-                mapping[old] = words.len() as u32;
-                words.push(word);
-                kinds.push(input.kind[old]);
-            }
-            for constant in constants {
-                kinds.push(term_kind(&constant.parse::<Term>()?));
-                words.push(constant);
-            }
+            let capacity = input.terms.len() + constants.len();
+            let output = Expanded {
+                mapping: vec![0; input.terms.len()],
+                words: Vec::with_capacity(capacity),
+                kinds: Vec::with_capacity(capacity),
+            };
+            let Expanded {
+                words,
+                kinds,
+                mapping,
+            } = expand_terms(
+                input.terms.into_iter(),
+                &input.kind,
+                constants.into_iter(),
+                output,
+            )?;
             for quad in &mut quads {
                 *quad = crate::v4::term_remap::remap_quad(*quad, &mapping, DEFAULT_GRAPH);
             }
@@ -372,11 +454,7 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
             .into_iter()
             .enumerate()
             .map(|(row, quad)| {
-                let (start, end) = if offsets.is_empty() {
-                    (row, row + 1)
-                } else {
-                    (offsets[row] as usize, offsets[row + 1] as usize)
-                };
+                let (start, end) = source_ids::interval(&offsets, row);
                 Statement {
                     quad,
                     asserted: true,
@@ -940,7 +1018,7 @@ pub fn extract() {
     let r = read("crates/reasoner/src/v4.rs");
     let s = read("src/shacl.rs");
     let prepare = prepare(&e, &c);
-    let materialize = materialize(&m, &p, &c);
+    let materialize = expansion_and_sources(&m) && materialize(&m, &p, &c);
     let save = save(&e, &r, &p);
     let load = load(&e, &a, &p);
     let dataset = dataset(&e, &r);

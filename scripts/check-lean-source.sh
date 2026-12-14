@@ -11,7 +11,9 @@ case "$kind" in
     symbol=ontokiln_compiler::v4::term_remap::remap_quad
     symbols+=(--start-from ontokiln_compiler::v4::source_ids::allocate)
     symbols+=(--start-from ontokiln_compiler::v4::source_ids::flatten)
+    symbols+=(--start-from ontokiln_compiler::v4::source_ids::interval)
     symbols+=(--start-from ontokiln_compiler::v4::source_ids::intern)
+    symbols+=(--start-from ontokiln_compiler::v4_materialize::expand_terms)
     module=CompilerRust
     model=crates/compiler/src/v4/term_remap
     proof=crates/compiler/src/v4/TermRemapProof
@@ -172,6 +174,11 @@ if [[ "$kind" == compiler ]]; then
   model=crates/compiler/src/v4/source_ids
   lean -DwarningAsError=true -o "$out/$model.olean" "$model.lean"
   lean -DwarningAsError=true -o "$out/crates/compiler/src/v4/SourceIdsProof.olean" crates/compiler/src/v4/SourceIdsProof.lean || exit 41
+  lean -DwarningAsError=true -o "$out/crates/compiler/src/v4/IntervalProof.olean" crates/compiler/src/v4/IntervalProof.lean || exit 41
+  mkdir -p "$out/crates/compiler/src/v4_materialize"
+  model=crates/compiler/src/v4_materialize/expansion
+  lean -DwarningAsError=true -o "$out/$model.olean" "$model.lean"
+  lean -DwarningAsError=true -o "$out/crates/compiler/src/v4_materialize/ExpansionProof.olean" crates/compiler/src/v4_materialize/ExpansionProof.lean || exit 41
 fi
 if [[ "$kind" == wire ]]; then
   model=crates/pack/src/v4/compile_rows

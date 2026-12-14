@@ -47,6 +47,8 @@ roots = [
   "src.engine.isolation",
   "crates.compiler.src.ClosureCases",
   "crates.compiler.src.v4.RemapCases",
+  "crates.compiler.src.v4_materialize.expansion",
+  "crates.compiler.src.v4_materialize.ExpansionCases",
   "crates.compiler.src.v4.SourceCases",
   "crates.compiler.src.v4.BatchCases",
   "crates.compiler.src.v4.blank_scope.LabelCases",
