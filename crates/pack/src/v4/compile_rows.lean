@@ -81,6 +81,11 @@ def rangeAt (offsets : List Nat) (ids : List D) (i : Nat) : Option (List D) := d
   let hi ← offsets[i+1]?
   if lo ≤ hi ∧ hi ≤ ids.length then some ((ids.drop lo).take (hi-lo)) else none
 
+/-- Read every stored interval in physical row order. Missing bounds
+are distinct from an empty interval, including on the final row. -/
+def intervals (offsets : List Nat) (ids : List D) (count : Nat) : Option (List (List D)) :=
+  (List.range count).mapM (rangeAt offsets ids)
+
 private theorem runs [DecidableEq Q] (le : Q → Q → Prop)
     (anti : ∀ a b, le a b → le b a → a = b) (p : Row Q D) (xs : List (Row Q D))
     (order : (p.quad :: xs.map Row.quad).Pairwise le) :
@@ -141,10 +146,5 @@ theorem source_slice (canonical : List D → List D) (xs : List (Row Q D))
     let out := xs.foldl (emit canonical) empty
     rangeAt out.offsets out.ids i = some (canonical r.docs) := by
   simpa using slice_aux canonical xs empty [] rfl i r atRow
-
-/-- Read every stored interval in physical row order. Missing bounds
-are distinct from an empty interval, including on the final row. -/
-def intervals (offsets : List Nat) (ids : List D) (count : Nat) : Option (List (List D)) :=
-  (List.range count).mapM (rangeAt offsets ids)
 
 end CompileRows
