@@ -166,7 +166,7 @@ fn prepare(e: &Bodies, c: &Bodies) -> bool {
         })
 }
 
-fn materialize(m: &Bodies, p: &Bodies) -> bool {
+fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
     route!(m, "materialize_compiled", {
         let mut rules = profile_rules(profile)?;
         ..;
@@ -308,6 +308,23 @@ fn materialize(m: &Bodies, p: &Bodies) -> bool {
             )
             .context("missing normalized rule term or variable")
         })
+    }) && route!(c, "source_statements", {
+        quads
+            .into_iter()
+            .enumerate()
+            .map(|(row, quad)| {
+                let (start, end) = if offsets.is_empty() {
+                    (row, row + 1)
+                } else {
+                    (offsets[row] as usize, offsets[row + 1] as usize)
+                };
+                Statement {
+                    quad,
+                    asserted: true,
+                    sources: ids[start..end].to_vec(),
+                }
+            })
+            .collect()
     }) && route!(p, "PackV4::from_statements", {
         ..;
         statements.par_sort_unstable_by_key(|record| record.quad);
@@ -329,8 +346,25 @@ fn materialize(m: &Bodies, p: &Bodies) -> bool {
         ..;
         let asserted = bitmap::build(&flags);
         ..;
+        let pack = Self {
+            terms,
+            quads,
+            asserted,
+            spo,
+            pos,
+            osp,
+            source_offsets,
+            source_ids,
+            metadata,
+        };
         pack.validate_with_terms(Some(&parsed))?;
         Ok(pack)
+    }) && route!(p, "PackV4::is_asserted", {
+        is_asserted(&self.asserted, row)
+    }) && route!(p, "PackV4::sources", {
+        let start = *self.source_offsets.get(row)? as usize;
+        let end = *self.source_offsets.get(row + 1)? as usize;
+        self.source_ids.get(start..end)
     })
 }
 
@@ -847,7 +881,7 @@ pub fn extract() {
     let r = read("crates/reasoner/src/v4.rs");
     let s = read("src/shacl.rs");
     let prepare = prepare(&e, &c);
-    let materialize = materialize(&m, &p);
+    let materialize = materialize(&m, &p, &c);
     let save = save(&e, &r, &p);
     let load = load(&e, &a, &p);
     let dataset = dataset(&e, &r);

@@ -381,3 +381,65 @@ fn all_three_predicate_graphs_match_reachability() {
         }
     }
 }
+
+#[test]
+fn physical_rows_keep_their_own_assertion_and_sources() {
+    use ontokiln_pack::v4::DEFAULT_GRAPH;
+    let dir = tempdir().unwrap();
+    let sources = [
+        (
+            "z",
+            "<urn:s0> <urn:p> <urn:o> . <urn:s0> <urn:p> <urn:o> .
+               <urn:s1> <urn:p> <urn:o> . <urn:s2> <urn:p> <urn:o> .",
+        ),
+        (
+            "a",
+            "<urn:s0> <urn:q> <urn:o> . <urn:s3> <urn:p> <urn:o> .
+               <urn:g> { <urn:s0> <urn:p> <urn:o> }",
+        ),
+        ("m", "<urn:s0> <urn:p> <urn:o> . <urn:s4> <urn:p> <urn:o> ."),
+    ]
+    .map(|(doc, rdf)| {
+        let path = dir.path().join(format!("{doc}.trig"));
+        fs::write(&path, rdf).unwrap();
+        Source {
+            path,
+            document_id: doc.into(),
+            format: "trig".into(),
+            expected_sha256: format!("{:x}", Sha256::digest(rdf)),
+            base_iri: None,
+        }
+    });
+    // Building from files supplies one source per occurrence. Re-materializing
+    // an asserted Pack supplies a multi-document slice for the same quad.
+    let rules = [rule("p", "q")];
+    let (engine, _) = OntologyEngine::build(&sources, "datalog-v1", &rules).unwrap();
+    let asserted = ontokiln_compiler::v4::compile_sources(&sources).unwrap();
+    let (grouped, _) =
+        ontokiln_compiler::v4_materialize::materialize(asserted, "datalog-v1", &rules).unwrap();
+    let path = dir.path().join("rows.pack");
+    engine.save_pack(&path).unwrap();
+    let loaded = OntologyEngine::load_pack(&path).unwrap();
+    for pack in [engine.pack(), loaded.pack(), &grouped] {
+        let id = |name: &str| pack.term_id(&format!("<urn:{name}>")).unwrap();
+        let mut expected = BTreeMap::new();
+        // The named copy has a different source. The asserted q for s0 is
+        // also derivable and must keep only its own asserting document.
+        expected.insert([id("g"), id("s0"), id("p"), id("o")], vec![1]);
+        for (idx, docs) in [vec![0, 2], vec![0], vec![0], vec![1], vec![2]]
+            .into_iter()
+            .enumerate()
+        {
+            let quad = |p| [DEFAULT_GRAPH, id(&format!("s{idx}")), id(p), id("o")];
+            expected.insert(quad("p"), docs);
+            expected.insert(quad("q"), if idx == 0 { vec![1] } else { vec![] });
+        }
+        assert_eq!(pack.quad_count(), expected.len());
+        for (row, (quad, docs)) in expected.into_iter().enumerate() {
+            assert_eq!(pack.quad(row), Some(quad), "row {row}");
+            assert_eq!(pack.is_asserted(row), !docs.is_empty(), "row {row}");
+            assert_eq!(pack.sources(row), Some(docs.as_slice()), "row {row}");
+        }
+        assert_eq!(pack.sources(pack.quad_count()), None);
+    }
+}

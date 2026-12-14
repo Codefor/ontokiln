@@ -35,6 +35,8 @@ EXPECTED = {
     )},
     **{f"api-materialize-{name}": ("v4_rdf_reference", "kernel::new_constants_keep_slots_and_graphs_after_delivery")
        for name in ("remap", "filter")},
+    **{f"api-materialize-{name}": ("v4_api_composition", "physical_rows_keep_their_own_assertion_and_sources")
+       for name in ("bitmap", "range", "origins")},
     "api-load-provenance": NAMES,
     "api-dataset-names": NAMES,
     "api-load-validate": LOADER,

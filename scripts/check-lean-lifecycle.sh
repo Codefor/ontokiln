@@ -18,8 +18,12 @@ for source in target/{rule-source-lean,source-wire,source-manifest,source-query,
   (cd "$source" && find . -name '*.olean*' -exec cp --parents -t "$out" {} +)
 done
 (cd "$shacl" && cp --parents src/shacl/report.olean* "$out")
-mkdir -p target/source-lifecycle/src/engine
+mkdir -p target/source-lifecycle/{src/engine,crates/pack/src/v4}
 export LEAN_PATH="$out:$PACK_AENEAS_LIB:$lake_paths"
+for module in crates/pack/src/v4/{RdfColumns,RdfCompactProof}; do
+  lean -DwarningAsError=true -o "$out/$module.olean" "$module.lean"
+  cp "$out/$module.olean" "target/source-lifecycle/$module.olean"
+done
 lean -DwarningAsError=true -o "$out/src/engine/LifecycleProof.olean" src/engine/LifecycleProof.lean
 cp "$out/src/engine/LifecycleProof.olean" target/source-lifecycle/src/engine/
 lean -DwarningAsError=true -o target/source-lifecycle/src/engine/ApiProof.olean src/engine/ApiProof.lean

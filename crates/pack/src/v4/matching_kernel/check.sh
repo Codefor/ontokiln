@@ -49,9 +49,11 @@ done
 
 for dep in crates/pack/src/v4/RdfImage crates/compiler/src/v4_materialize/RdfRules \
     crates/reasoner/src/v4/Algebra src/shacl/RdfPath src/shacl/RdfValidation \
-    crates/pack/src/v4/RdfDelivery; do
+    crates/pack/src/v4/RdfDelivery crates/pack/src/v4/compile_rows crates/pack/src/v4/RdfColumns; do
   mkdir -p "$out/$(dirname "$dep")"
   lean -DwarningAsError=true -o "$out/$dep.olean" "$dep.lean"
 done
 lean -DwarningAsError=true -o "$out/crates/pack/src/v4/matching_kernel/RdfQueryProof.olean" \
   "$here/RdfQueryProof.lean" || exit 41
+lean -DwarningAsError=true -o "$out/crates/pack/src/v4/matching_kernel/StoredProof.olean" \
+  "$here/StoredProof.lean" || exit 41

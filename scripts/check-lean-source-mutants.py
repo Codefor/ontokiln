@@ -422,6 +422,21 @@ cases = {
         "rows.extend(inferred.into_iter().map(|quad| Statement {",
         "rows.extend(inferred.into_iter().take(0).map(|quad| Statement {",
     ),
+    "api-materialize-bitmap": (
+        "crates/pack/src/v4.rs",
+        "let asserted = bitmap::build(&flags);",
+        "let asserted = bitmap::build(&flags.iter().rev().copied().collect::<Vec<_>>());",
+    ),
+    "api-materialize-range": (
+        "crates/pack/src/v4.rs",
+        "let end = *self.source_offsets.get(row + 1)? as usize;",
+        "let end = *self.source_offsets.get(row)? as usize;",
+    ),
+    "api-materialize-origins": (
+        "crates/compiler/src/v4.rs",
+        "sources: ids[start..end].to_vec(),",
+        "sources: ids[start..end].iter().copied().take(1).collect(),",
+    ),
     "api-save-index": (
         "crates/pack/src/v4.rs",
         "pos: &self.pos,",

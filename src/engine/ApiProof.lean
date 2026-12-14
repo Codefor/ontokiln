@@ -2,6 +2,7 @@ import crates.compiler.src.v4_materialize.RdfCodecProof
 import crates.compiler.src.v4_materialize.RdfSaturationProof
 import src.engine.RoutesProof
 import src.engine.LifecycleProof
+import crates.pack.src.v4.RdfCompactProof
 import src.engine.IsolationProof
 import crates.pack.src.v4.FrameProof
 import src.query.RequestProof
@@ -246,5 +247,52 @@ theorem rdf_save_load {p f} (v : RdfRefinement.Vocabulary)
   rintro a ⟨loaded, loadedOk, same, least, answersEq⟩
   exact ⟨loaded, loadedOk, same,
     RdfRefinement.least_exact (v.codec _ cover) ok hc (fun _ => Iff.rfl) least, answersEq⟩
+
+/-- The four adapter copies needed by bitmap_delivery, expressed on
+the actual logical fields carried through Engine publication. -/
+def attached (c : CompileRows.Source.Output) (bytes : List U8) (f : Logical) : Prop :=
+  RDF.Image.Attached c bytes (f.quads.map (·.val)) f.bitmap
+    (f.sourceOffsets.map UScalar.val) f.sourceIds
+
+/-- Apply with the columns from compact_image and bytes from bitmap.build.
+Both Engines can use the same bitmap_delivery continuation. No ordering
+or provenance premise is needed on the loaded Engine. -/
+theorem saved_columns {p k seed f} (saved : Lifecycle.Saved p k seed f)
+    {c : CompileRows.Source.Output} {bytes : List U8}
+    (copy : attached c bytes (fields f)) :
+  ∀ {W R E P O S : Type} {writer : body.Writer W} {out : W → List U8}
+    {reader : body.Reader R E} {rest : R → List U8}
+    {gate : Reader O P E} {marked : P → Bool} {init : P → O} {err : E}
+    (restore : Logical → P) (observe : O → Logical) (stats : S) (w : W),
+    Publication.Source.Adapter gate marked init err →
+    (∀ x, observe (init (restore x)) = x) →
+    marked (restore (fields f)) = true →
+    out w = [] → valid (fields f) → fits (fields f) →
+    Writes writer v4Format out (encode v4Format (fields f)) → Reads reader v4Format rest →
+    (∀ (r : R) (t q s l m : Usize), rest r = dataBytes v4Format (fields f) →
+      t.val = f.offsets.val.length - 1 → q.val = f.quads.val.length →
+      s.val = f.source_ids.val.length → l.val = f.strings.val.length →
+      m.val = f.metadata.val.length → reader.check r t q s l m ⦃ u => u = .Ok () ⦄) →
+    built gate (.Ok (restore (fields f), stats)) ⦃ b =>
+      ∃ original, b = .Ok (original, stats) ∧ attached c bytes (observe original) ∧
+      body.encode writer w f ⦃ z => ∀ input, rest input = out z →
+        body.decode reader input ⦃ d => ∃ v, d.1 = .Ok v ∧ rest d.2 = [] ∧
+          publish gate (.Ok (restore (decoded v))) ⦃ a =>
+            ∃ loaded, a = .Ok loaded ∧ observe loaded = observe original ∧
+              attached c bytes (observe loaded) ∧
+              RuleSaturation.Least p k seed (observe loaded).quads ⦄ ⦄ ⦄ ⦄ := by
+  intro W R E' P O S' writer out reader rest gate marked init err
+    restore observe stats w adapter view flag empty valid fits write read checked
+  apply Aeneas.Std.WP.spec_mono
+    (saved restore observe stats w adapter view flag empty valid fits write read checked)
+  rintro b ⟨original, builtOk, originalFields, encoded⟩
+  have orig : attached c bytes (observe original) := originalFields.symm ▸ copy
+  refine ⟨original, builtOk, orig, Aeneas.Std.WP.spec_mono encoded ?_⟩
+  intro z next input identical
+  apply Aeneas.Std.WP.spec_mono (next input identical)
+  rintro d ⟨v, decodedOk, exhausted, published⟩
+  refine ⟨v, decodedOk, exhausted, Aeneas.Std.WP.spec_mono published ?_⟩
+  rintro a ⟨loaded, loadedOk, same, least⟩
+  exact ⟨loaded, loadedOk, same, same.symm ▸ orig, least⟩
 
 end Api

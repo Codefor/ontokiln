@@ -13,6 +13,8 @@ roots = [
   "crates.pack.src.v4.RdfRows",
   "crates.pack.src.v4.RdfDelivery",
   "crates.pack.src.v4.compile_rows",
+  "crates.pack.src.v4.CompileRowsCases",
+  "crates.pack.src.v4.RdfColumns",
   "crates.pack.src.v4.frame",
   "crates.pack.src.v4.body",
   "crates.compiler.src.v4_materialize",

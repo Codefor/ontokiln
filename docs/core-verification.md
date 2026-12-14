@@ -34,6 +34,8 @@ OntoKiln 先用独立规格说明结果应是什么，再验证查询与物化�
 | [编译词项与来源编号](../crates/compiler/src/v4/SourceIdsProof.lean) | 核对本地词项的复用与分配、全局词典构建和上限、文档槽位查回原词项、事实与来源 ID 按批次对齐 | 依赖已排序词项、唯一有效的文档槽位、映射和向量原语，文档枚举和适配器接线由原生测试核对 |
 | [Pack 重复事实合并](../crates/pack/src/v4/CompileRowsProof.lean) | 同一四元组的任一断言均保留，各文档来源取并，最后一行保留。输出行、断言位和来源偏移与合并顺序一致 | 四元组有序，行数和来源总量可表示，依赖迭代器、数组相等、数值排序、相邻去重与向量追加 |
 | [编译词项重映射](../crates/compiler/src/v4/TermRemapProof.lean) | 四个位置逐列按同一映射表重编号，默认图哨兵保持不变 | 编译与规则词典扩展共用。非哨兵词项 ID 必须落在映射表内。映射表构造另验 |
+| [RDF 物理列](../crates/pack/src/v4/RdfCompactProof.lean) | 由成功的物化结果和提取的行合并推出词典覆盖、四元组唯一、断言和来源逐行一致。`prepared_inputs` 构造逐次出现的输入和排序 | 输入适配器按文档提供完整来源，四列排序不丢行，词表覆盖活动域，容量足够 |
+| [位图到读取](../crates/pack/src/v4/matching_kernel/StoredProof.lean) | 从标志构造位图，推出三个视图使用的物理列与参考快照一致，每行来源对应同一排列。通过索引验收即可应用默认图观察定理 | [共用列定义](../crates/pack/src/v4/RdfColumns.lean)连接两个独立提取环境。标志交给位图构造，生成的四个字段原样装配，解码适配器保留字段 |
 | [Pack 断言位图](../crates/pack/src/v4/matching_kernel/BitmapProof.lean) | 实际编码后读回的每一位与输入标志相同，超出行数的位为零。实际验收当且仅当长度和剩余位合法 | 输入为相同物理行顺序下的合并后断言标志 |
 | [Pack 来源表](../crates/pack/src/v4/matching_kernel/ProvenanceProof.lean) | 实际验收当且仅当来源偏移量覆盖事实行，区间顺序、边界和文档序号合法，每行来源严格递增，推导行没有来源 | 证明构建和加载共同使用的数值表验收，不证明 metadata 文档字符串或原始 RDF 的来源语义 |
 | [Pack 正文长度验收](../crates/pack/src/v4/wire_layout/Proof.lean) | 读入的正文长度当且仅当等于规范中各段长度之和时通过。加宽后的中间运算不会溢出 | 解码在分配向量前调用。未覆盖摘要、各段内容与 IO |

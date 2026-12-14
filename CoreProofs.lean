@@ -6,6 +6,8 @@ import crates.pack.src.v4.Rdf
 import crates.pack.src.v4.RdfRows
 import crates.pack.src.v4.RdfDelivery
 import crates.pack.src.v4.compile_rows
+import crates.pack.src.v4.CompileRowsCases
+import crates.pack.src.v4.RdfColumns
 import crates.pack.src.v4.frame
 import crates.pack.src.v4.body
 
@@ -186,6 +188,7 @@ run_cmd do
       ``RDF.Validation.cardinality_exact,
       ``RDF.Reference.delivered_views, ``RDF.Reference.delivered_sources,
       ``RDF.Reference.delivered_quads, ``RDF.Reference.delivered_answers,
+      ``CompileRows.unique_keys, ``CompileRows.source_slice, ``CompileRows.Cases.adjacent_ranges,
       ``RDF.Image.tables_cover, ``RDF.Image.roundtrip,
       ``RDF.Image.snapshot_exact, ``RDF.Image.observations,
       ``RDF.Wire.number_le, ``RDF.Wire.le_length,
