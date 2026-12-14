@@ -23,6 +23,10 @@ private def reverse : Rule :=
   ⟨"reverse", {atom "urn:r" with s := .var "x"}, [atom "urn:q"], []⟩
 private def fact (p : String) : Quad := ⟨none, ⟨.iri "urn:a", p, .literal (plain "text")⟩⟩
 
+theorem head_only_term :
+    some (.resource (.iri "urn:q")) ∈ domain [fact "urn:p"] [copy] ∧
+    some (.resource (.iri "urn:q")) ∉ domain [fact "urn:p"] [] := by decide
+
 /-- The bad subject is first reachable after adding q. A resource guard
 must skip that grounding, leaving exactly the original and the copy. -/
 theorem bad_after_closure :

@@ -1,6 +1,7 @@
 import Lean.Util.CollectAxioms
 import Lean.Elab.Command
 import ShaclRust
+import src.shacl.RdfValidation
 import src.shacl.constraints
 
 open Aeneas Aeneas.Std ontokiln.shacl
@@ -104,10 +105,55 @@ theorem tally_correct
   simp only [show (0#usize).val = 0 from rfl, List.drop_zero]
   cases tally evaluate first (state f) xs.val <;> simp [Except.map]
 
+private theorem tally_all (test : T → Option Bool)
+    (agrees : ∀ s x, (evaluate s x).1.toOption = test x) (s : S) (xs : List T) :
+    (tally evaluate false s xs).toOption.map (· == 0) =
+      (xs.mapM test).map (fun bs => !(bs.any id)) := by
+  induction xs generalizing s with
+  | nil => rfl
+  | cons x xs ih =>
+    have a := agrees s x
+    rw [tally, List.mapM_cons, ← a]
+    cases h : evaluate s x with
+    | mk result next =>
+      cases result with
+      | error => rfl
+      | ok b =>
+        have tail := ih next
+        cases t : tally evaluate false next xs <;> cases l : xs.mapM test <;>
+          cases b <;> simp [t, l, Except.toOption, Except.map] at tail ⊢; simp_all
+
+/-- A callback may change its private state but must implement the same
+partial conformance test. No order, success or early-exit premise. -/
+theorem qualifies_correct
+    (stepLaw : ∀ f t, api.test f t ⦃ p => (answer p.1, state p.2) = evaluate (state f) t ⦄)
+    (test : T → Option Bool) (agrees : ∀ s x, (evaluate s x).1.toOption = test x)
+    (passed : Bool) (xs : Slice T) (f : F) :
+    constraints.qualifies api passed xs f ⦃ r =>
+      (answer r).toOption = RDF.Validation.qualifies passed xs.val test ⦄ := by
+  unfold constraints.qualifies
+  apply Aeneas.Std.WP.spec_bind (tally_correct stepLaw xs false f)
+  intro result h
+  have all := tally_all test agrees (state f) xs.val
+  rw [← h] at all
+  cases result with
+  | Err e =>
+    cases l : xs.val.mapM test <;> simp [count, Except.toOption, l] at all
+    simp [answer, Except.toOption, RDF.Validation.qualifies, l]
+  | Ok n =>
+    cases l : xs.val.mapM test with
+    | none => simp [count, Except.toOption, l] at all
+    | some bs =>
+      simp only [count, Except.toOption, l, Option.map_some, Option.some.injEq] at all
+      cases passed <;> simp [answer, Except.toOption, RDF.Validation.qualifies, l,
+        constraints.failed, ← all]
+      apply Bool.eq_iff_iff.mpr
+      simp [UScalar.eq_equiv]
+
 open Lean in
 run_cmd do
   for n in [``logical_correct, ``bound_correct, ``declaration_correct, ``violation_correct,
-      ``tally_correct] do
+      ``tally_correct, ``qualifies_correct] do
     for ax in ← Lean.collectAxioms n do
       unless ax ∈ [``propext, ``Classical.choice, ``Quot.sound] do
         throwError "{n} uses unexpected axiom {ax}"

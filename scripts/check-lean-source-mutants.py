@@ -407,6 +407,16 @@ cases = {
         "rules.extend(user_rules.iter().cloned());",
         "rules.extend(user_rules.iter().take(0).cloned());",
     ),
+    "api-materialize-filter": (
+        "crates/compiler/src/v4_materialize.rs",
+        "&f.var,",
+        '"?g",',
+    ),
+    "api-materialize-remap": (
+        "crates/compiler/src/v4_materialize.rs",
+        "mapping[old] = words.len() as u32;",
+        "mapping[old] = old as u32;",
+    ),
     "api-materialize-output": (
         "crates/compiler/src/v4_materialize.rs",
         "rows.extend(inferred.into_iter().map(|quad| Statement {",
@@ -462,6 +472,16 @@ cases = {
         "src/shacl.rs",
         "steps.reverse();",
         "steps.rotate_left(0);",
+    ),
+    "constraint-sibling-stop": (
+        "src/shacl/constraints.rs",
+        "match tally(siblings, false, check)",
+        "match tally(siblings, true, check)",
+    ),
+    "api-validate-sibling-child": (
+        "src/shacl.rs",
+        "constraints::qualifies(passed, &siblings,",
+        "constraints::qualifies(!passed, &siblings,",
     ),
     "api-validate-sibling": (
         "src/shacl.rs",

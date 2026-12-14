@@ -28,8 +28,9 @@ def violation : Form → Option Bool → Nat → Option Bool
   | .select, none, n => some (decide (0 < n))
   | _, _, _ => none
 
-/-- Each child can consume request state and fail. For sibling exclusion,
-    stop at the first match. Logical lists evaluate every member. -/
+/-- Each child can consume request state and fail. The optional early
+    exit is only valid when later errors cannot affect the answer.
+    Qualified counts and logical lists must visit all members. -/
 def tally {S T E : Type} (evaluate : S → T → Except E Bool × S)
     (first : Bool) (s : S) : List T → Except E Nat
   | [] => .ok 0

@@ -172,7 +172,57 @@ fn materialize(m: &Bodies, p: &Bodies) -> bool {
         ..;
         rules.extend(user_rules.iter().cloned());
         let rules = normalize_rules(&rules)?;
-        ..;
+        let mut constants = BTreeSet::new();
+        for rule in &rules {
+            for constant in rule.head.iter().chain(rule.body.iter().flatten()) {
+                if constant != "DEFAULT"
+                    && !var(constant)
+                    && input.terms.binary_search(constant).is_err()
+                {
+                    constants.insert(constant.clone());
+                }
+            }
+        }
+        ensure!(
+            input
+                .terms
+                .len()
+                .checked_add(constants.len())
+                .is_some_and(|len| len < u32::MAX as usize),
+            "Pack v4 term ID space exhausted"
+        );
+        let mut quads = input.quads;
+        let (vocabulary, kind) = if constants.is_empty() {
+            (input.terms, input.kind)
+        } else {
+            let mut mapping = vec![0; input.terms.len()];
+            let mut words = Vec::with_capacity(input.terms.len() + constants.len());
+            let mut kinds = Vec::with_capacity(words.capacity());
+            let mut constants = constants.into_iter().peekable();
+            for (old, word) in input.terms.into_iter().enumerate() {
+                while constants.peek().is_some_and(|constant| constant < &word) {
+                    let constant = constants.next().expect("peeked constant");
+                    kinds.push(term_kind(&constant.parse::<Term>()?));
+                    words.push(constant);
+                }
+                mapping[old] = words.len() as u32;
+                words.push(word);
+                kinds.push(input.kind[old]);
+            }
+            for constant in constants {
+                kinds.push(term_kind(&constant.parse::<Term>()?));
+                words.push(constant);
+            }
+            for quad in &mut quads {
+                *quad = crate::v4::term_remap::remap_quad(*quad, &mapping, DEFAULT_GRAPH);
+            }
+            (words, kinds)
+        };
+        let dictionary: HashMap<_, _> = vocabulary
+            .iter()
+            .enumerate()
+            .map(|(id, term)| (term.as_str(), id as u32))
+            .collect();
         let program = compile_rules(&rules, &dictionary)?;
         let (result, explicit_facts) =
             saturation::checked::<_, HashSet<Quad>, HashMap<_, _>, HashMap<_, _>>(
@@ -194,6 +244,56 @@ fn materialize(m: &Bodies, p: &Bodies) -> bool {
         metadata.fixpoint_reached = true;
         ..;
         Ok((PackV4::from_statements(vocabulary, rows, metadata)?, stats))
+    }) && route!(m, "normalize_rules", {
+        use rule_admission::Invalid;
+        use rule_plan::InvalidFilter;
+        rule_admission::validate(
+            rules,
+            HashSet::new(),
+            "",
+            slot_plan::Text,
+            |rule: &Rule| -> Result<Normalized> {
+                let body = rule_batch::traverse(&rule.body, |a: &Vec<String>| atom(a))?;
+                let head = atom(&rule.head)?;
+                let rows: Vec<_> = body.iter().map(tokens).collect();
+                let names = rule_plan::slots::<_, slot_plan::Text>(rows.as_flattened());
+                if let Some(h) = rule_plan::unbound::<_, slot_plan::Text>(&names, &tokens(&head)) {
+                    bail!("UNSAFE_RULE: unbound head variable {h}");
+                }
+                let checks = rule_batch::traverse(&rule.filters, |f: &Filter| {
+                    rule_plan::resolve::<_, slot_plan::Text>(
+                        &names,
+                        &f.var,
+                        &f.op,
+                        "isIRI",
+                        "isResource",
+                        "isLiteral",
+                    )
+                })
+                .map_err(|e| {
+                    anyhow::anyhow!(match e {
+                        InvalidFilter::Unbound =>
+                            "UNSUPPORTED_RULE_PROFILE: unbound filter variable",
+                        InvalidFilter::Unsupported =>
+                            "UNSUPPORTED_RULE_PROFILE: unsupported term-kind filter",
+                    })
+                })?;
+                let slots = names.into_iter().map(str::to_owned).collect();
+                Ok(Normalized {
+                    rule_id: rule.rule_id.clone(),
+                    head,
+                    body,
+                    filters: rule.filters.clone(),
+                    slots,
+                    checks,
+                })
+            },
+        )
+        .map_err(|error| match error {
+            Invalid::Id => anyhow::anyhow!("RULE_INVALID: duplicate or empty rule id"),
+            Invalid::Arity => anyhow::anyhow!("RULE_INVALID: rule requires 1..16 atoms"),
+            Invalid::Rule(source) => source,
+        })
     }) && route!(m, "compile_rules", {
         rule_batch::traverse(rules, |rule: &Normalized| {
             let slots: Vec<_> = rule.slots.iter().map(String::as_str).collect();
@@ -704,13 +804,11 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             let siblings: Vec<_> = siblings.into_iter().collect();
             let mut count = 0;
             for node in &values {
-                if self.evaluate(&child, node)?.is_empty() {
-                    let shared = constraints::tally(&siblings, true, |sibling: &String| {
-                        self.evaluate(sibling, node).map(|rows| rows.is_empty())
-                    })?;
-                    if !constraints::failed(Logical::None, siblings.len(), shared) {
-                        count += 1u64;
-                    }
+                let passed = self.evaluate(&child, node)?.is_empty();
+                if constraints::qualifies(passed, &siblings, |sibling: &String| {
+                    self.evaluate(sibling, node).map(|rows| rows.is_empty())
+                })? {
+                    count += 1u64;
                 }
             }
             for (local, component) in [

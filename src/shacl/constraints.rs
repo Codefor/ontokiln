@@ -79,3 +79,16 @@ pub(super) fn tally<T, E, F: Check<T, E>>(
     }
     Ok(passed)
 }
+
+// SHACL §4.7.3 requires failure propagation even when this value cannot
+// contribute to the count. Visit every distinct sibling until an error.
+pub(super) fn qualifies<T, E, F: Check<T, E>>(
+    passed: bool,
+    siblings: &[T],
+    check: F,
+) -> Result<bool, E> {
+    match tally(siblings, false, check) {
+        Err(error) => Err(error),
+        Ok(shared) => Ok(passed && !failed(Logical::None, siblings.len(), shared)),
+    }
+}

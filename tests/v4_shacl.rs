@@ -675,3 +675,48 @@ fn native_inverse_sequences_reverse_every_step() {
         assert_eq!(report["conforms"], false, "{path} {report}");
     }
 }
+
+#[test]
+fn qualified_sibling_failure_survives_an_earlier_match() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        "<urn:s> <urn:p> <urn:a> .",
+        "turtle",
+        "no-rules-v1",
+    );
+    let pack = root.path().join("qualified.pack");
+    engine.save_pack(&pack).unwrap();
+    let restored = OntologyEngine::load_pack(&pack).unwrap();
+    // Only p has a value. The siblings can fail only when visited from P.
+    for (first, last) in [("A", "Z"), ("Z", "A")] {
+        for (target, disjoint, failure, expected) in [
+            ("a", true, true, None),
+            ("b", true, true, None),
+            ("a", false, true, Some(true)),
+            ("a", true, false, Some(false)),
+        ] {
+            let shapes = format!(
+                r#"
+                @prefix sh: <http://www.w3.org/ns/shacl#> .
+                <urn:Parent> a sh:NodeShape; sh:targetNode <urn:s>; sh:property <urn:P>, <urn:Q>, <urn:R> .
+                <urn:P> sh:path <urn:p>; sh:qualifiedValueShape <urn:Child>; sh:qualifiedMinCount 1;
+                    sh:qualifiedValueShapesDisjoint {disjoint} .
+                <urn:Child> sh:hasValue <urn:{target}> .
+                <urn:Q> sh:path <urn:q>; sh:qualifiedValueShape <urn:{first}>; sh:qualifiedMinCount 0 .
+                <urn:R> sh:path <urn:r>; sh:qualifiedValueShape <urn:{last}>; sh:qualifiedMinCount 0 .
+                <urn:{first}> sh:hasValue <urn:a> .
+                <urn:{last}> sh:sparql [ sh:select "SELECT $this ({failure} AS ?failure) WHERE {{ }}" ] .
+            "#
+            );
+            let input = source(root.path(), "siblings.ttl", "turtle", &shapes);
+            for e in [&engine, &restored] {
+                let result = e.validate_shape_sources(std::slice::from_ref(&input), None, None, 64);
+                match expected {
+                    None => assert!(result.unwrap_err().to_string().contains("failure=true")),
+                    Some(pass) => assert_eq!(result.unwrap()["conforms"], pass),
+                }
+            }
+        }
+    }
+}

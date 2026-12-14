@@ -4,6 +4,7 @@ import crates.compiler.src.v4_materialize
 import crates.pack.src.v4.dataset_union
 import crates.pack.src.v4.Rdf
 import crates.pack.src.v4.RdfRows
+import crates.pack.src.v4.RdfDelivery
 import crates.pack.src.v4.compile_rows
 import crates.pack.src.v4.frame
 import crates.pack.src.v4.body
@@ -164,6 +165,8 @@ run_cmd do
       ``RDF.Rules.equivalent,
       ``RDF.Answers.values_exact, ``RDF.Answers.projection_count,
       ``RDF.Answers.min_count, ``RDF.Answers.preservation,
+      ``PackMatching.Delivery.faithful, ``PackMatching.Delivery.graph,
+      ``PackMatching.Delivery.query_perm, ``PackMatching.Delivery.path_perm,
       ``RDF.Datalog.assignments_exact, ``RDF.Datalog.instances_exact,
       ``RDF.Datalog.models_exact, ``RDF.Datalog.closure_exact,
       ``RDF.Datalog.consequence_inside, ``RDF.Datalog.consequence_model,
@@ -178,7 +181,7 @@ run_cmd do
       ``RDF.Paths.values_exact, ``RDF.Paths.star_exact,
       ``RDF.Paths.zero_step, ``RDF.Paths.orient_exact,
       ``RDF.Paths.edges_exact, ``RDF.Paths.orient_values,
-      ``RDF.Validation.siblings_exact, ``RDF.Validation.failure_aborts,
+      ``RDF.Validation.qualifies_failure, ``RDF.Validation.siblings_exact, ``RDF.Validation.failure_aborts,
       ``RDF.Validation.disabled, ``RDF.Validation.focus_override,
       ``RDF.Validation.cardinality_exact,
       ``RDF.Reference.delivered_views, ``RDF.Reference.delivered_sources,
@@ -188,10 +191,10 @@ run_cmd do
       ``RDF.Wire.number_le, ``RDF.Wire.le_length,
       ``RDF.Wire.unframe_exact,
       ``RDF.DatalogCases.both_guards, ``RDF.DatalogCases.range_restricted,
-      ``RDF.DatalogCases.bad_after_closure,
+      ``RDF.DatalogCases.head_only_term, ``RDF.DatalogCases.bad_after_closure,
       ``RDF.AlgebraCases.minus_disjoint, ``RDF.AlgebraCases.bag_count,
       ``RDF.AlgebraCases.unbound,
-      ``RDF.ValidationCases.child_identity,
+      ``RDF.ValidationCases.child_identity, ``RDF.ValidationCases.sibling_failure,
       ``RDF.PathValueCases.absent_focus, ``RDF.PathValueCases.composite,
       ``RDF.PathValueCases.inverse_order,
       ``RDF.WireCases.byte_boundary,

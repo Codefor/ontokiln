@@ -46,3 +46,12 @@ for proof in BitmapProof ProvenanceProof; do
   lean -DwarningAsError=true -o "$out/crates/pack/src/v4/matching_kernel/$proof.olean" \
     "$here/$proof.lean" || exit 41
 done
+
+for dep in crates/pack/src/v4/RdfImage crates/compiler/src/v4_materialize/RdfRules \
+    crates/reasoner/src/v4/Algebra src/shacl/RdfPath src/shacl/RdfValidation \
+    crates/pack/src/v4/RdfDelivery; do
+  mkdir -p "$out/$(dirname "$dep")"
+  lean -DwarningAsError=true -o "$out/$dep.olean" "$dep.lean"
+done
+lean -DwarningAsError=true -o "$out/crates/pack/src/v4/matching_kernel/RdfQueryProof.olean" \
+  "$here/RdfQueryProof.lean" || exit 41

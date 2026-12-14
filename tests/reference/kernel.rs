@@ -315,3 +315,71 @@ fn invalid_head_after_a_delta_is_rejected_unless_filtered() {
     assert_eq!(rows[0]["o"]["type"], "literal");
     assert_eq!(rows[0]["o"]["value"], "text");
 }
+
+/// The head introduces a key before all existing IRIs. A repeated variable
+/// eliminates the decoy, while the last slot selects values by RDF kind.
+/// Moving a filter to slot zero tests the graph instead of the object.
+#[test]
+fn new_constants_keep_slots_and_graphs_after_delivery() {
+    let dir = tempdir().unwrap();
+    let input = [source(
+        dir.path(),
+        "data.trig",
+        r#"
+        <urn:s> <urn:p> <urn:s> ; <urn:q> "text", <urn:x> .
+        <urn:g> {
+          <urn:s> <urn:p> <urn:s> ; <urn:q> "text", <urn:y> .
+          <urn:w> <urn:p> <urn:s> ; <urn:q> "decoy" .
+        }
+    "#,
+    )];
+    for (op, expected) in [
+        ("isLiteral", vec!["text"]),
+        ("isIRI", vec!["urn:x", "urn:y"]),
+        ("isResource", vec!["urn:x", "urn:y"]),
+    ] {
+        let atom =
+            |p: &str, o: &str| vec!["?g".into(), "?s".into(), format!("<urn:{p}>"), o.into()];
+        let program = [Rule {
+            rule_id: "joined".into(),
+            head: atom("a", "?value"),
+            body: vec![atom("p", "?s"), atom("q", "?value"), atom("p", "?s")],
+            filters: vec![Filter {
+                op: op.into(),
+                var: "?value".into(),
+            }],
+        }];
+        let (engine, _) = OntologyEngine::build(&input, "datalog-v1", &program).unwrap();
+        let path = dir.path().join(format!("{op}.pack"));
+        engine.save_pack(&path).unwrap();
+        let restored = OntologyEngine::load_pack(&path).unwrap();
+        for e in [&engine, &restored] {
+            let q = "SELECT ?s ?v WHERE { ?s <urn:a> ?v } ORDER BY ?v";
+            assert!(query(e, View::Asserted, q).is_empty());
+            for view in [View::Closure, View::Inferred] {
+                let rows = query(e, view, q);
+                assert_eq!(rows.len(), expected.len(), "{op} {rows:?}");
+                for (r, v) in rows.iter().zip(&expected) {
+                    assert_eq!(r["s"]["value"], "urn:s");
+                    assert_eq!(r["v"]["type"], if *v == "text" { "literal" } else { "uri" });
+                    assert_eq!(r["v"]["value"], *v);
+                }
+                let named = query(
+                    e,
+                    view,
+                    "SELECT ?g ?v WHERE { GRAPH ?g { <urn:s> <urn:a> ?v } }",
+                );
+                assert_eq!(named.len(), 1);
+                assert_eq!(named[0]["g"]["value"], "urn:g");
+                assert_eq!(named[0]["v"]["value"], *expected.last().unwrap());
+            }
+            assert_eq!(
+                e.pack()
+                    .union_triples(None, None, None, View::Asserted)
+                    .count(),
+                6
+            );
+            assert_eq!(e.pack().quad_count(), 10);
+        }
+    }
+}

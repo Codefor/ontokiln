@@ -24,6 +24,8 @@ EXPECTED = {
     "api-derived-standalone": VIEWS,
     "api-validate-nullable": ("v4_shacl", "explicit_focus_can_take_zero_steps_outside_the_graph"),
     "api-validate-inverse": ("v4_shacl", "native_inverse_sequences_reverse_every_step"),
+    "constraint-sibling-stop": ("v4_shacl", "qualified_sibling_failure_survives_an_earlier_match"),
+    "api-validate-sibling-child": ("v4_shacl", "qualified_sibling_failure_survives_an_earlier_match"),
     "api-validate-sibling": ("v4_shacl", "disjoint_siblings_exclude_the_current_value_shape_across_properties"),
     "api-validate-external": ("v4_shacl", "shacl_sparql_constraint_and_sequence_path_consume_closure"),
     **{f"api-{name}": CHAIN for name in (
@@ -31,6 +33,8 @@ EXPECTED = {
         "save-index", "query-local", "query-view", "dataset-bindings", "derived-overlay",
         "derived-budget", "validate-focus", "validate-view", "validate-count",
     )},
+    **{f"api-materialize-{name}": ("v4_rdf_reference", "kernel::new_constants_keep_slots_and_graphs_after_delivery")
+       for name in ("remap", "filter")},
     "api-load-provenance": NAMES,
     "api-dataset-names": NAMES,
     "api-load-validate": LOADER,
@@ -53,7 +57,7 @@ def run(root, env, case, expected):
 def main():
     os.chdir(Path(__file__).resolve().parents[1])
     controls = spec_matrix.validate_rust(Path(spec_matrix.RUST_CONTROLS).read_text())
-    entries = {k for k in controls if k.startswith(("api-", "query-iri-", "query-comment-", "eval-solution-", "eval-scope", "union-"))}
+    entries = {k for k in controls if k.startswith(("api-", "query-iri-", "query-comment-", "eval-solution-", "eval-scope", "union-", "constraint-sibling-"))}
     if entries != EXPECTED.keys():
         raise ValueError(f"Review API controls {entries ^ EXPECTED.keys()}")
     # Keep the checkout intact even on interruption. Use the same revision

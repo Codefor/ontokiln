@@ -8,6 +8,7 @@ OntoKiln 先用独立规格说明结果应是什么，再验证查询与物化�
 | [Pack 索引验收源码证明](../crates/pack/src/v4/matching_kernel/IndexProof.lean) | 实际验收器接受后，SPO、POS、OSP 各自全覆盖、无重复、ID 在范围内且排序正确 | 构建与解码的共同验收子程序。字节编解码、校验和及来源表另列 |
 | [Pack 生产匹配源码证明](pack-matching-verification.md#生产匹配的组合定理) | 索引验收通过后，公开 `PackV4::matching` 加反复 `Matches::next` 成功结束，结果与逐行扫描互为排列 | 保留物理行身份与重数，不承诺 SPARQL 结果顺序 |
 | [默认图并集源码证明](../crates/pack/src/v4/matching_kernel/UnionProof.lean) | 索引验收通过后，实际 `PackV4::union_triples` 发出视图中的不同 SPO，每个恰好一次 | 无绑定扫描在词典与断言状态前提下还证明了解码结果等于参考图。词典实现、SPARQL 或 SHACL 求值器另行核对 |
+| [默认图观察](../crates/pack/src/v4/matching_kernel/RdfQueryProof.lean) | 索引验收后，物理扫描与参考默认图一致，保留基本图模式解的重复次数、路径值和基数判断 | 词典覆盖，GSPO 和断言位与逻辑快照按行置换一致。代数结果仅适用于参考求值器 |
 | [正向规则闭包模型](../crates/compiler/src/v4_materialize.lean) | 增量求值和朴素单轮在相同前提下产出同一事实集合。有限输入上终止，并返回最小闭包 | 已实例化的有限正向规则，不验证 RDF 解析、Rule IR 实例化、联接、过滤或 Rust 循环 |
 | [规则原子绑定与回滚](../crates/compiler/src/v4_materialize/BindingProof.lean) | 当且仅当四列约束存在共同解时接受。成功产生唯一的最小环境扩展。无论拒绝或接受，撤销实际记录的赋值后都恢复原环境 | 变量槽位在环境范围内。验的是生产 `bind_atom` 和 `undo`，不是递归联接、过滤或外层闭包循环 |
 | [规则桶键](../crates/compiler/src/v4_materialize/BucketKeyProof.lean) | 生产建桶键和选桶键的坐标一致，命中原有绑定的行一定满足选中键。选择允许使用的最多绑定列 | 坐标合同不依赖标准 `HashMap` 的内部实现。桶维护另见索引与扫描的组合证明 |
@@ -22,9 +23,11 @@ OntoKiln 先用独立规格说明结果应是什么，再验证查询与物化�
 | [规则 ID 与过滤名称](../crates/compiler/src/v4_materialize/RuleNamesProof.lean) | 空名称不写入集合，新名称只接受一次；三个公开过滤名称分别映射到自己的枚举，其他名称不产出过滤器 | 字符串相等和 HashSet 插入使用显式适配器合同 |
 | [批量准入](../crates/compiler/src/v4_materialize/RuleAdmissionProof.lean) · [顺序遍历](../crates/compiler/src/v4_materialize/RuleBatchProof.lean) | 在空集合上开始，逐条验收 ID 和 1 至 16 个规则体原子。实际遍历把回调状态传给下一条。成功的输出按输入顺序一一对应，失败只交付首个错误 | ID、长度访问器和单条转换有显式前提。定理没有假设整批成功或预先去重 |
 | [规则词项规范化](../crates/compiler/src/v4_materialize/RuleTextProof.lean) · [规则体与程序构造](../crates/compiler/src/v4_materialize/RulePlanProof.lean) | 词项先区分默认图、变量和非法变量。其余项按 RDF parser 的解析结果检查列位并取同一项的规范拼写。槽表只含规则体变量。检查未绑定头和过滤器，按原序保留每个原子，任一行无法编码时不产出程序 | 分段证明。依赖 UTF-8、RDF parser、类型标签和 formatter、字符串相等、词典、标准切片投影和回调组装。Serde 与语义指纹用字节回归核对 |
+| [具名规则到闭包](../crates/compiler/src/v4_materialize/RdfPlanProof.lean) | 提取的槽位、过滤器解析、原子编码与实际物化组合后满足独立 RDF 成功和拒绝条件 | 已解析合法规则、词项覆盖与查表合同、容量和存储合同。调用编排由 Lean 定义 |
 | [冻结 RDF 读入](../crates/compiler/src/v4/frozen_input/Proof.lean) | 生产编排对同一不可变字节切片校验 SHA-256、按选定格式和基址解码。只有无基址的 Turtle／TriG 语法失败才可用文件基址重试 | 文件读入、SHA-256、实际 RDF 语法解析与路径转 URL 是边界。不保证文件系统身份、安全锁定或摘要无碰撞 |
 | [Manifest 字节绑定](../src/artifact/BindingProof.lean) | 生成描述和验收读取同一数据快照；载入的 Pack、描述长度、摘要与原始 JSON 元数据必须来自同一字节切片 | SHA-256 算法、Pack 格式解码及原生相等适配器是边界。不验证生产者声明、签名或防碰撞；Schema 准入和原子保存另列 |
 | [生产最小闭包](../crates/compiler/src/v4_materialize/SaturationProof.lean) | 真实 Rust 从编码四元组装载初始事实、遍历全部规则、剔除已知事实并更新 delta。只要继续，每轮至少新增一条不同事实。成功时结果是规则最小闭包；错误必须对应一个从种子可达的非法推导。满足合法推导前提时证明必定成功 | 输入为编码事实和带合法槽位的规则，有限闭合域能用机器整数表示。标准容器通过显式契约接入；不验证堆分配、RDF 编解码、规则编译或最终 Pack 写入 |
+| [构建与交付](../src/engine/LifecycleProof.lean) | 同一物化结果满足 RDF 后果语义和成功交付条件。[重载](../src/engine/ApiProof.lean)后的行恰为逻辑后果的编码 | 依赖压实输入、字段装配、原字节交付和读写发布合同。[两层复核](rdf-reference.md#两层复核结论)列明未连接的部分 |
 | [规则候选迭代与单原子扫描](../crates/compiler/src/v4_materialize/AtomScanProof.lean) | 真实候选游标按顺序读完返回的桶，保留重数。与真实原子绑定组合后，若桶包含所有可匹配行，则单原子结果和扫描整个关系一致 | 桶内 ID 必须有效。哈希索引建桶与选桶正确性仍是前提，该单原子定理不含多原子调用 |
 | [嵌套空白节点遍历](../crates/compiler/src/v4/blank_scope/WalkProof.lean) | 以结构归纳证明两条宾语路径在任意嵌套深度按文档映射处理每个空白节点，保留其余结构。删除任一入口、嵌套主语或末端宾语动作会使证明失败 | [受限语法提取器](../scripts/ast-edges/src/blank_scope.rs)识别指定循环、游标和写入位置。假定解析和存储符合接口、每个文档内的映射稳定。没有验证整个解析函数的控制流 |
 | [跨文档空白节点命名](../crates/compiler/src/v4/blank_scope/Proof.lean) | 实际 Rust 把文档位置加到基准序号，再按既有 `f<document>n<ordinal>` 格式构造 ASCII 标签。从标签可唯一恢复文档号和节点号，同一批和不重叠的增量批之间不会串名 | 文件枚举及 RDF parser 保留各文档的局部作用域，标准 UTF-8 和 RDF 标签构造器保留 ASCII 字节，不证明 parser 或集合内部 |

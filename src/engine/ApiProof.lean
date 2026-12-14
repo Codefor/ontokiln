@@ -1,3 +1,5 @@
+import crates.compiler.src.v4_materialize.RdfCodecProof
+import crates.compiler.src.v4_materialize.RdfSaturationProof
 import src.engine.RoutesProof
 import src.engine.LifecycleProof
 import src.engine.IsolationProof
@@ -198,5 +200,51 @@ theorem save_load_answers {p k seed f} (saved : Lifecycle.Saved p k seed f)
   refine ⟨v, decodedOk, exhausted, Aeneas.Std.WP.spec_mono published ?_⟩
   rintro a ⟨loaded, loadedOk, same, least⟩
   exact ⟨loaded, loadedOk, same, least, congrArg (answers plan) same⟩
+
+/-- Interpret the delivered rows against RDF consequence, using the
+program correspondence returned by the lowering proof. Only the answer
+stability part is parametric in the read plan. -/
+theorem rdf_save_load {p f} (v : RdfRefinement.Vocabulary)
+    (qs : List RDF.Quad) (rs : List RDF.Datalog.Rule)
+    (ok : RDF.Datalog.valid rs)
+    (cover : ∀ t, some t ∈ RDF.Datalog.domain qs rs → t ∈ v.terms)
+    (hc : RdfRefinement.Compiled v.code rs p)
+    (saved : Lifecycle.Saved p v.tags (qs.map (RdfRefinement.encode v.code)) f)
+    {X : Type} [BEq X] (plan : ReadPlan T F S Q B C D X E) :
+  ∀ {W R E P O S : Type} {writer : body.Writer W} {out : W → List U8}
+    {reader : body.Reader R E} {rest : R → List U8}
+    {gate : Reader O P E} {marked : P → Bool} {init : P → O} {err : E}
+    (restore : Logical → P) (observe : O → Logical) (stats : S) (w : W),
+    Publication.Source.Adapter gate marked init err →
+    (∀ x, observe (init (restore x)) = x) →
+    marked (restore (fields f)) = true →
+    out w = [] → valid (fields f) → fits (fields f) →
+    Writes writer v4Format out (encode v4Format (fields f)) → Reads reader v4Format rest →
+    (∀ (r : R) (t q s l m : Usize), rest r = dataBytes v4Format (fields f) →
+      t.val = f.offsets.val.length - 1 → q.val = f.quads.val.length →
+      s.val = f.source_ids.val.length → l.val = f.strings.val.length →
+      m.val = f.metadata.val.length → reader.check r t q s l m ⦃ u => u = .Ok () ⦄) →
+    built gate (.Ok (restore (fields f), stats)) ⦃ b =>
+      ∃ original, b = .Ok (original, stats) ∧ observe original = fields f ∧
+      body.encode writer w f ⦃ z => ∀ input, rest input = out z →
+        body.decode reader input ⦃ d => ∃ value, d.1 = .Ok value ∧ rest d.2 = [] ∧
+          publish gate (.Ok (restore (decoded value))) ⦃ a =>
+            ∃ loaded, a = .Ok loaded ∧ observe loaded = observe original ∧
+              (∀ row, row ∈ (observe loaded).quads ↔ ∃ q,
+                RDF.Datalog.consequence qs rs q ∧ RdfRefinement.encode v.code q = row) ∧
+              answers plan (observe loaded) = answers plan (observe original) ⦄ ⦄ ⦄ ⦄ := by
+  intro W R E' P O S' writer out reader rest gate marked init err
+    restore observe stats w adapter view flag empty valid fits write read checked
+  apply Aeneas.Std.WP.spec_mono
+    (save_load_answers saved plan restore observe stats w adapter view flag empty valid fits write read checked)
+  rintro b ⟨original, builtOk, originalFields, encoded⟩
+  refine ⟨original, builtOk, originalFields, Aeneas.Std.WP.spec_mono encoded ?_⟩
+  intro z next input identical
+  apply Aeneas.Std.WP.spec_mono (next input identical)
+  rintro d ⟨value, decodedOk, exhausted, published⟩
+  refine ⟨value, decodedOk, exhausted, Aeneas.Std.WP.spec_mono published ?_⟩
+  rintro a ⟨loaded, loadedOk, same, least, answersEq⟩
+  exact ⟨loaded, loadedOk, same,
+    RdfRefinement.least_exact (v.codec _ cover) ok hc (fun _ => Iff.rfl) least, answersEq⟩
 
 end Api

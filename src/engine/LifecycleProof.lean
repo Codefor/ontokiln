@@ -1,3 +1,4 @@
+import crates.compiler.src.v4_materialize.RdfPlanProof
 import crates.compiler.src.v4_materialize.RuleContractProof
 import crates.pack.src.v4.CompileRowsProof
 import crates.pack.src.v4.BodyProof
@@ -123,6 +124,64 @@ theorem trusted_build {I F S P : Type} {api : frontier.FactSet F I}
   intro x
   rw [assembled, compact_members (items i) cols compacted]
   exact order.mem_iff
+
+open RdfRefinement RdfRefinement.Plan RuleIR.Source in
+/-- The same run supplies both the RDF success/error result and the
+producer postcondition for Api.rdf_save_load. The sort, provenance and
+field adapters are still explicit at the compaction boundary. -/
+theorem rdf_build {E D : Type} {eq : slot_plan.Equality E String}
+    {voc : rule_ir.Vocabulary D String} {dict : String → Option U32}
+    {v : RdfRefinement.Vocabulary} {spell : Spell}
+    {seed : List RDF.Quad} {rs : List RDF.Datalog.Rule}
+    {I F S P : Type} {api : frontier.FactSet F I}
+    {members : F → Row → Prop} {pending : I → List Row}
+    {m : relation.BucketStore S U32} {n : relation.BucketStore P RuleRelation.Pair}
+    {one : S → U32 → List Nat} {two : P → RuleRelation.Pair → List Nat}
+    (facts : RuleFrontier.FactsContract api members pending)
+    (single : RuleRelation.StoreContract m one) (pair : RuleRelation.StoreContract n two)
+    (same : SlotPlan.EqualityLaw eq) (cp : core.marker.Copy String)
+    (terms : D) (law : DictionaryLaw (vocab := voc) terms dict) (keys : Keys v spell dict)
+    (cover : ∀ t, some t ∈ RDF.Datalog.domain seed rs → t ∈ v.terms)
+    (ok : RDF.Datalog.valid rs) (filtersFit : ∀ r ∈ rs, r.filters.length ≤ Usize.max)
+    (rulesFit : rs.length ≤ Usize.max) (inputFit : seed.length ≤ Usize.max)
+    (capacity : (closure seed rs).length ≤ Usize.max) :
+    let initial := seed.map (RdfRefinement.encode v.code)
+    each (compile cp eq voc terms spell) rs ⦃ ps =>
+      Compiled v.code rs ps ∧ ∃ (hp : ps.length ≤ Usize.max) (hi : initial.length ≤ Usize.max),
+      saturation.checked api m n (Slice.from ps hp) v.tags (Slice.from initial hi) ⦃ r =>
+      (match r with
+       | none => False
+       | some result => Exact seed rs v.code initial result.1.status result.1.inferred.val) ∧
+      ∀ result, r = some result → result.1.status = .Done →
+      ∀ {A : Type} {input : compile_rows.Input A} {items : A → List Statement},
+      CompileRows.Source.Operations input items →
+      ∀ (i : A) (c : compile_rows.Columns),
+      ((items i).map Statement.quad).Perm (initial ++ result.1.inferred.val) →
+      c.quads.val = [] → c.flags.val = [] → c.offsets.val = [] → c.ids.val = [] →
+      (items i).length + 1 ≤ Usize.max →
+      ((items i).flatMap (fun s => s.sources.val)).length ≤ Usize.max →
+      compile_rows.compact input i c ⦃ cols => ∀ f : body.Fields, f.quads.val = cols.quads.val →
+        Saved ps v.tags initial f ⦄ ⦄ ⦄ := by
+  dsimp only
+  apply Aeneas.Std.WP.spec_mono (compile_program same cp terms law keys cover ok filtersFit rulesFit)
+  rintro ps ⟨hp, compiled⟩
+  have hi : (seed.map (RdfRefinement.encode v.code)).length ≤ Usize.max := by simpa using inputFit
+  refine ⟨compiled, hp, hi, ?_⟩
+  have hc : Compiled v.code rs (Slice.from ps hp).val := by rw [Slice.from_val]; exact compiled
+  have codec := v.codec _ cover
+  have inside : (Slice.from _ hi).val ⊆ (closure seed rs).map (RdfRefinement.encode v.code) := by
+    rw [Slice.from_val]
+    intro x hx
+    obtain ⟨q, hq, rfl⟩ := List.mem_map.mp hx
+    exact List.mem_map.mpr ⟨q, (RDF.Datalog.closure_exact _ _ _).mpr
+      ((RDF.Datalog.consequence_model seed rs).1 q hq), rfl⟩
+  have result := Aeneas.Std.WP.spec_and
+    (checked_exact facts single pair (Slice.from ps hp) v.tags (Slice.from _ hi) seed rs
+      v.code ok codec hc (fun _ => by rw [Slice.from_val]) capacity)
+    (trusted_build facts single pair (Slice.from ps hp) v.tags (Slice.from _ hi)
+      _ (by rw [List.length_map]; exact capacity) inside (closed codec ok hc))
+  simp only [Slice.from_val] at result
+  exact result
 
 open Lean in
 run_cmd do

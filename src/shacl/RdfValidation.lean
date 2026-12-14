@@ -135,17 +135,33 @@ of every parent, then exclude the current *value shape*, by identity. -/
 def siblings (child : Term) (disjoint : Bool) (allChildren : List Term) :=
   if disjoint then distinct (allChildren.filter (· != child)) else []
 
+/-- SHACL §4.7.3. A match does not mask a later conformance failure. -/
+def qualifies {α : Type} (passed : Bool) (other : List α) (test : α → Option Bool) :
+    Option Bool := do
+  let results ← other.mapM test
+  return passed && !(results.any id)
+
 theorem siblings_exact (child other : Term) (disjoint : Bool) (allChildren : List Term) :
     other ∈ siblings child disjoint allChildren ↔
       disjoint ∧ other ∈ allChildren ∧ other ≠ child := by
   cases disjoint <;> simp [siblings]
 
+theorem qualifies_failure {α : Type} (passed : Bool) (other : List α) (test : α → Option Bool) :
+    qualifies passed other test = none ↔ ∃ x ∈ other, test x = none := by
+  have failed : other.mapM test = none ↔ ∃ x ∈ other, test x = none := by
+    induction other with
+    | nil => simp
+    | cons x xs ih =>
+      cases h : test x <;> cases t : xs.mapM test <;> simp [h, ← ih, t]
+  rw [← failed]
+  cases h : other.mapM test <;> simp [qualifies, h]
+
 def qualified (lookup : Term → Shape) (child : Term) (disjoint : Bool)
     (allChildren : List Term) (lo : Nat) (hi : Option Nat) : Constraint := fun g x vs => do
   let other := siblings child disjoint allChildren
   let accepted ← vs.filterM fun v => do
-    if !(← lookup child g v) then return false
-    return !(← other.anyM fun id => lookup id g v)
+    let passed ← lookup child g v
+    qualifies passed other (fun id => lookup id g v)
   cardinality lo hi g x accepted
 
 def conforms (g : Graph) (ts : List Target) (focus : Option Term) (test : Shape) : Option Bool := do

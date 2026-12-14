@@ -11,6 +11,7 @@ roots = [
   "crates.pack.src.v4.dataset_union",
   "crates.pack.src.v4.Rdf",
   "crates.pack.src.v4.RdfRows",
+  "crates.pack.src.v4.RdfDelivery",
   "crates.pack.src.v4.compile_rows",
   "crates.pack.src.v4.frame",
   "crates.pack.src.v4.body",

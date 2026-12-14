@@ -98,7 +98,7 @@ case "$kind" in
     symbols+=(--start-from ontokiln::shacl::targets::choose)
     symbols+=(--start-from ontokiln::shacl::targets::data_view)
     symbols+=(--start-from ontokiln::shacl::path::render)
-    for entry in failed outside declaration violation tally; do
+    for entry in failed outside declaration violation tally qualifies; do
       symbols+=(--start-from "ontokiln::shacl::constraints::$entry")
     done
     for entry in native scope direct check product solutions; do
@@ -153,6 +153,11 @@ if [[ "$kind" == shacl ]]; then
   lean -DwarningAsError=true -o "$out/src/shacl/path.olean" src/shacl/path.lean
   lean -DwarningAsError=true -o "$out/src/shacl/PathProof.olean" src/shacl/PathProof.lean || exit 41
   lean -DwarningAsError=true -o "$out/src/shacl/constraints.olean" src/shacl/constraints.lean
+  for dep in crates/pack/src/v4/Rdf crates/compiler/src/v4_materialize/RdfRules \
+      crates/reasoner/src/v4/Algebra src/shacl/RdfPath src/shacl/RdfValidation; do
+    mkdir -p "$out/$(dirname "$dep")"
+    lean -DwarningAsError=true -o "$out/$dep.olean" "$dep.lean"
+  done
   lean -DwarningAsError=true -o "$out/src/shacl/ConstraintsProof.olean" src/shacl/ConstraintsProof.lean || exit 41
   lean -DwarningAsError=true -o "$out/src/shacl/EvaluationProof.olean" src/shacl/EvaluationProof.lean || exit 41
 fi

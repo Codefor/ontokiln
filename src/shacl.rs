@@ -1068,13 +1068,11 @@ impl Composed<'_, '_, '_> {
             let siblings: Vec<_> = siblings.into_iter().collect();
             let mut count = 0;
             for node in &values {
-                if self.evaluate(&child, node)?.is_empty() {
-                    let shared = constraints::tally(&siblings, true, |sibling: &String| {
-                        self.evaluate(sibling, node).map(|rows| rows.is_empty())
-                    })?;
-                    if !constraints::failed(Logical::None, siblings.len(), shared) {
-                        count += 1u64;
-                    }
+                let passed = self.evaluate(&child, node)?.is_empty();
+                if constraints::qualifies(passed, &siblings, |sibling: &String| {
+                    self.evaluate(sibling, node).map(|rows| rows.is_empty())
+                })? {
+                    count += 1u64;
                 }
             }
             for (local, component) in [

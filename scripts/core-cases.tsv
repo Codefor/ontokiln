@@ -61,3 +61,5 @@ P6	crates/pack/src/v4/RdfWire	WireCases	byte_boundary	theorem le_length	"then 2 
 Q2	src/query/Derived	DerivedCases	two_limits	theorem request_exact	"rows.length ≤ cap.rows"	"(distinct rows).length ≤ cap.rows"
 S3	src/shacl/RdfPath	PathValueCases	inverse_order	theorem compose_exact	".seq (orient q true) (orient p true)"	".seq (orient p true) (orient q true)"
 M7	crates/compiler/src/v4_materialize/Datalog	DatalogCases	bad_after_closure	theorem assignments_exact	"violation xs facts"	"violation xs seed"
+S3	src/shacl/RdfValidation	ValidationCases	sibling_failure	theorem siblings_exact	"let results ← other.mapM test"	"let results ← (other.take 1).mapM test"
+M1	crates/compiler/src/v4_materialize/Datalog	DatalogCases	head_only_term	theorem assignments_exact	"(r.head :: r.body).flatMap cells"	"r.body.flatMap cells"

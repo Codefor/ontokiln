@@ -31,9 +31,12 @@ M6 rule crates/compiler/src/v4_materialize/RdfGroundProof crates/compiler/src/v4
 M6 rule crates/compiler/src/v4_materialize/RdfTerminalProof crates/compiler/src/v4_materialize/head.rs completion
 M7 rule crates/compiler/src/v4_materialize/RdfSaturationProof crates/compiler/src/v4_materialize/saturation.rs admitted closed rejection least_exact checked_exact
 M7 rule crates/compiler/src/v4_materialize/RdfWitnessProof crates/compiler/src/v4_materialize/saturation.rs nonempty_run
+M7 rule crates/compiler/src/v4_materialize/RdfCodecProof crates/compiler/src/v4_materialize/saturation.rs read_code codec active_codec image_coordinates
+M1 rule crates/compiler/src/v4_materialize/RdfPlanProof crates/compiler/src/v4_materialize/rule_plan.rs slots resolved lower_layout compile_layout adapter_witness compile_program compile_checked
 P1 pack crates/pack/src/v4/matching_kernel/IndexProof crates/pack/src/v4/matching_kernel.rs index_integrity_establishes_validity index_integrity_exact singleton_accepted matching_after_acceptance
 P2 pack crates/pack/src/v4/matching_kernel/Proof crates/pack/src/v4/matching.rs pack_v4_matching_refines_scan
 P3 pack crates/pack/src/v4/matching_kernel/UnionProof crates/pack/src/v4/matching_kernel.rs union_after_acceptance rdf_union_after_acceptance rdf_union_witness
+P3 pack crates/pack/src/v4/matching_kernel/RdfQueryProof crates/pack/src/v4/matching_kernel.rs rdf_observations
 P4 wire crates/pack/src/v4/wire_layout/Proof crates/pack/src/v4/wire_layout.rs matches_body_size_correct section_end_correct
 P5 dictionary crates/pack/src/v4/dictionary/Proof crates/pack/src/v4/dictionary.rs canonical_spelling_correct lookup_key_on_acceptance
 P6 pack crates/pack/src/v4/matching_kernel/BitmapProof crates/pack/src/v4/bitmap.rs generated_flags generated_canonical
@@ -48,14 +51,14 @@ Q3 dataset crates/reasoner/src/parameters/PolicyProof crates/reasoner/src/parame
 Q3 traversal crates/reasoner/src/parameters/TraversalProof crates/reasoner/src/parameters.rs edges_correct visit_correct
 Q4 dataset crates/reasoner/src/v4/DeliveryProof crates/reasoner/src/v4/delivery.rs deliver_correct
 E1 manifest src/engine/PublicationProof src/engine/publication.rs publish_correct built_correct missing_entailment original_or_collision adapter_witness
-E1 lifecycle src/engine/LifecycleProof src/engine.rs trusted_build
+E1 lifecycle src/engine/LifecycleProof src/engine.rs trusted_build rdf_build
 E2 manifest src/engine/IsolationProof src/engine/isolation.rs fetch_sound fresh_validation derive_correct cache_witness
 S1 shacl src/shacl/BudgetProof src/shacl/budget.rs admission_exact
 S2 shacl src/shacl/TargetsProof src/shacl/targets.rs choose_correct discover_correct
 S3 shacl src/shacl/PathProof src/shacl/path.rs resolve_correct render_correct
-S3 shacl src/shacl/ConstraintsProof src/shacl/constraints.rs tally_correct declaration_correct violation_correct logical_correct bound_correct
+S3 shacl src/shacl/ConstraintsProof src/shacl/constraints.rs tally_correct declaration_correct violation_correct logical_correct bound_correct qualifies_correct
 S3 shacl src/shacl/EvaluationProof src/shacl/evaluation.rs native_correct direct_correct scope_correct check_correct product_correct solution_witness solutions_correct
 S4 shacl src/shacl/ReportProof src/shacl/report.rs aggregate_correct
 E1 api src/engine/RoutesProof src/engine.rs build_path save_path load_path query_path derived_path validation_path
-E1 lifecycle src/engine/ApiProof src/engine.rs build save_pack load_pack query query_with_derived save_load_answers query_bound bound_operations_witness
+E1 lifecycle src/engine/ApiProof src/engine.rs build save_pack load_pack query query_with_derived save_load_answers query_bound bound_operations_witness rdf_save_load
 S4 shacl src/engine/ValidateProof src/engine.rs validate
