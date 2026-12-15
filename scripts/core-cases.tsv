@@ -75,3 +75,7 @@ E1	crates/pack/src/v4/RdfIdentity	IdentityCases	term_identity	theorem agrees_iff
 E1	crates/pack/src/v4/RdfIdentity	IdentityCases	document_order	theorem agrees_iff	"expected.documents == actual.documents"	"expected.documents.length == actual.documents.length"
 P8	crates/pack/src/v4/RdfIdentity	IdentityCases	word_bytes	theorem agrees_iff	"bytes.take width"	"bytes.take (width+1)"
 P8	crates/pack/src/v4/RdfIdentity	IdentityCases	strict_offsets	theorem agrees_iff	"base < next"	"base ≤ next"
+Q4	crates/reasoner/src/v4/Algebra	AlgebraCases	catalog_views	theorem compatible_iff	"distinct (d.named.map Prod.fst)"	"d.named.map Prod.fst"
+Q4	crates/reasoner/src/v4/Algebra	AlgebraCases	mixed_graphs	theorem compatible_iff	"(quads seed closed v).filterMap"	"(quads seed closed .asserted).filterMap"
+Q4	crates/reasoner/src/v4/Algebra	AlgebraCases	graph_correlation	theorem compatible_iff	"matchTriple pat (← unify [] g (.resource n)) t"	"matchTriple pat [] t"
+Q4	crates/reasoner/src/v4/Algebra	AlgebraCases	mixed_graphs	theorem compatible_iff	"distinct (unionGraph seed closed v ++ overlay)"	"(quads seed closed v).map Quad.triple ++ overlay"

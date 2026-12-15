@@ -437,6 +437,36 @@ cases = {
         "self.metadata.documents.len(),\n            &self.asserted,",
         "self.quads.len(),\n            &self.asserted,",
     ),
+    "api-dataset-named-view": (
+        "crates/reasoner/src/v4.rs",
+        ".matching(s, p, o, graph, view)",
+        ".matching(s, p, o, graph, View::Closure)",
+    ),
+    "api-dataset-named-keys": (
+        "crates/reasoner/src/v4.rs",
+        "fn named(&self, [s, p, o]:",
+        "fn named(&self, [o, p, s]:",
+    ),
+    "api-dataset-named-graph": (
+        "crates/reasoner/src/v4.rs",
+        ".matching(s, p, o, graph, view)",
+        ".matching(s, p, o, graph.map(|_| DEFAULT_GRAPH), view)",
+    ),
+    "api-dataset-named-output": (
+        "crates/reasoner/src/v4.rs",
+        ".map(|([subject, predicate, object], graph)|",
+        ".map(|([object, predicate, subject], graph)|",
+    ),
+    "api-dataset-register-bit": (
+        "crates/reasoner/src/v4.rs",
+        "pack.is_asserted(row),",
+        "!pack.is_asserted(row),",
+    ),
+    "api-dataset-union-keys": (
+        "crates/reasoner/src/v4.rs",
+        ".union_triples(s, p, o, view)",
+        ".union_triples(s, o, p, view)",
+    ),
     "api-dataset-bindings": (
         "crates/reasoner/src/v4.rs",
         "query, view, bindings, added, |results| {\n            let mut output",

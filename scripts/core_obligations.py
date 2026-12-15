@@ -66,7 +66,7 @@ def check_specs(expected, actual, *, allow_additions=False):
         raise ValueError(f"Changed Lean specification dependencies {sorted(changed)}")
 
 
-def inspect_group(lean, paths, obligations, specs):
+def inspect_group(lean, paths, obligations, specs, boundaries=None):
     """Each capture has its own generated Rust namespace and import roots."""
     with TemporaryDirectory() as tmp:
         todo = Path(tmp, "obligations")
@@ -78,11 +78,19 @@ def inspect_group(lean, paths, obligations, specs):
         result = subprocess.run([lean, "-DwarningAsError=true", source], env=env,
                                 stdout=subprocess.PIPE, text=True, check=False)
     if result.returncode:
-        diagnostics = [line for line in result.stdout.splitlines() if not line.startswith(("OBLIGATION ", "SPEC ", "PREMISES "))]
+        diagnostics = [line for line in result.stdout.splitlines() if not line.startswith(("OBLIGATION ", "SPEC ", "PREMISES ", "BOUNDARY "))]
         raise RuntimeError("Lean obligation audit failed\n" + "\n".join(diagnostics))
     observed, premises = {}, {}
     local = set()
     for line in result.stdout.splitlines():
+        if line.startswith("BOUNDARY "):
+            kind, module, name = json.loads(line[9:])
+            # A capture may not supply a module under a reserved library prefix.
+            if kind == "library" and (Path(paths[0]) / (module.replace(".", "/") + ".olean")).exists():
+                raise ValueError(f"Local module shadows library boundary {module}")
+            if boundaries is not None:
+                boundaries.add((kind, module, name))
+            continue
         if line.startswith("PREMISES "):
             _, module, name, count = line.split()
             key = module.replace(".", "/"), name
@@ -115,7 +123,7 @@ def inspect_group(lean, paths, obligations, specs):
     return observed, premises
 
 
-def compiled_evidence(entries):
+def compiled_evidence(entries, boundaries=None):
     lean = Path(os.environ["PACK_LEAN_BIN"]).resolve()
     project = os.getenv("PACK_AENEAS_PROJECT") or Path(os.environ["PACK_AENEAS_DIR"], "backends/lean")
     deps = subprocess.check_output([lean / "lake", "env", "printenv", "LEAN_PATH"],
@@ -148,7 +156,10 @@ def compiled_evidence(entries):
                     link.symlink_to(file.resolve())
                 root = Path(tmp)
             paths = [root, os.environ["PACK_AENEAS_LIB"], deps]
-            group, counts = inspect_group(lean / "lean", paths, obligations, specs)
+            edges = set()
+            group, counts = inspect_group(lean / "lean", paths, obligations, specs, edges)
+            if boundaries is not None:
+                boundaries.update((capture, *edge) for edge in edges)
             result.update(group)
             premises.update(counts)
     return result, specs, premises

@@ -113,42 +113,62 @@ theorem graph (cover : Covers tab (snapshot input closed))
   intro g
   cases v <;> simp [RDF.visible, view, interpret, RDF.dataset, bits cover stored] <;> grind
 
+/-- Lift equality of encoded rows to decoded rows without erasing duplicate
+solutions. No assumption on the order chosen by either side. -/
+private theorem lift_columns {α β γ δ : Type} {xs : List α} {ys : List β}
+    (key : α → γ) (code : β → γ) (left : α → δ) (right : β → δ)
+    (pairs : (xs.map key).Perm (ys.map code))
+    (read : ∀ x ∈ xs, ∀ y ∈ ys, key x = code y → left x = right y) :
+    (xs.map left).Perm (ys.map right) := by
+  induction xs generalizing ys with
+  | nil =>
+    have nil := pairs.length_eq
+    simp at nil
+    simp [List.length_eq_zero_iff.mp nil.symm]
+  | cons x xs ih =>
+    obtain ⟨y, hy, eq⟩ := List.mem_map.mp (pairs.mem_iff.mp (List.mem_cons_self (a := key x)))
+    obtain ⟨a,b,rfl⟩ := List.append_of_mem hy
+    rw [List.map_cons, List.map_append, List.map_cons, eq] at pairs
+    rw [List.map_cons, read x List.mem_cons_self y hy eq.symm, List.map_append, List.map_cons]
+    apply List.perm_cons_append_cons
+    rw [← List.map_append]
+    refine ih ?_ ?_
+    · rw [List.map_append]
+      exact (pairs.trans List.perm_middle).cons_inv
+    · intro z hz t ht
+      exact read z (by simp [hz]) t (by simp at ht ⊢; grind)
+
+/-- The scan keeps individual graph IDs, including the physical default.
+Assertion status is tested before discarding any graph component. -/
+theorem visible_rows (cover : Covers tab (snapshot input closed))
+    (stored : Stored tab input closed rows) (v : View) :
+    ((rows.filter (matchesRow {view := v})).map (quad (dictionary tab))).Perm
+      (RDF.quads (input.map Prod.snd) closed (view v)) := by
+  have pairs := lift_columns columns (fields tab)
+    (fun r => (quad (dictionary tab) r, r.asserted)) (fun f => (f.quad, f.asserted))
+    stored (fun _ _ _ hf eq => Prod.ext (decoded cover hf eq).1 (decoded cover hf eq).2)
+  have seen := (pairs.filter (fun x => visible v x.2)).map Prod.fst
+  simp only [List.filter_map, List.map_map, snapshot, Function.comp_def] at seen
+  let seed := input.map Prod.snd
+  let selected := fun q : RDF.Quad => visible v (decide (q ∈ seed))
+  have equal : ((RDF.quads seed closed .closure).filter selected).Perm
+      (RDF.quads seed closed (view v)) := by
+    apply (List.perm_ext_iff_of_nodup
+      (List.Pairwise.filter _ (RDF.quads_exact _ _ _).1) (RDF.quads_exact _ _ _).1).mpr
+    intro q
+    cases v <;> simp [selected, view, visible, RDF.quads] <;> grind
+  apply List.Perm.trans _ equal
+  rw [show matchesRow {view := v} = fun x => visible v x.asserted from rfl]
+  rw [show (fun q : RDF.Quad => q) = id from rfl, List.map_id] at seen
+  exact seen
+
 open RDF.Algebra
-
-private theorem distinct_perm {α : Type} [DecidableEq α] {xs ys : List α} (h : xs.Perm ys) :
-    (RDF.distinct xs).Perm (RDF.distinct ys) :=
-  (List.perm_ext_iff_of_nodup (RDF.distinct_nodup _) (RDF.distinct_nodup _)).mpr
-    (fun x => by simp only [RDF.mem_distinct, h.mem_iff])
-
-private theorem join_perm {xs ys left right : Bag} (h : xs.Perm ys) (k : left.Perm right) :
-    (join xs left).Perm (join ys right) := by
-  unfold join
-  apply List.Perm.trans (h.flatMap_right _)
-  clear h
-  induction ys with
-  | nil => exact .refl _
-  | cons y ys ih =>
-    rw [List.flatMap_cons, List.flatMap_cons]
-    exact ((k.filter (compatible y)).map (merge y)).append ih
 
 theorem query_perm {g g' : List RDF.Triple} (h : g.Perm g')
     (ps : List Pattern) (initial : Bag) (cols : List String) (unique : Bool) :
     (select (bgp ⟨g, []⟩ ps initial) cols unique).Perm
-      (select (bgp ⟨g', []⟩ ps initial) cols unique) := by
-  have step (p : Pattern) : (scan ⟨g, []⟩ p).Perm (scan ⟨g', []⟩ p) := by
-    cases e : p.graph with
-    | none => simpa only [scan, e] using h.filterMap (matchTriple p [])
-    | some => simp [scan, e]
-  have bag (xs ys : Bag) (eq : xs.Perm ys) :
-      (bgp ⟨g, []⟩ ps xs).Perm (bgp ⟨g', []⟩ ps ys) := by
-    induction ps generalizing xs ys with
-    | nil => exact eq
-    | cons p ps ih => exact ih _ _ (join_perm eq (step p))
-  have proj : (project (bgp ⟨g, []⟩ ps initial) cols).Perm
-      (project (bgp ⟨g', []⟩ ps initial) cols) := (bag initial initial (.refl _)).map _
-  cases unique
-  · exact proj
-  · exact distinct_perm proj
+      (select (bgp ⟨g', []⟩ ps initial) cols unique) :=
+  answers_perm h (.refl []) ps initial cols unique
 
 open RDF.Paths
 

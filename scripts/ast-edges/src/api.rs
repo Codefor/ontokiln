@@ -4,7 +4,7 @@
 use std::{collections::BTreeMap, fs};
 use syn::{Block, Expr, ImplItem, Item, Stmt, Type, parse_quote};
 
-type Bodies = BTreeMap<String, Vec<Block>>;
+type Bodies = BTreeMap<String, Vec<(syn::Signature, Block)>>;
 
 fn read(path: &str) -> Bodies {
     let mut bodies = Bodies::new();
@@ -16,7 +16,7 @@ fn read(path: &str) -> Bodies {
             Item::Fn(f) => bodies
                 .entry(f.sig.ident.to_string())
                 .or_default()
-                .push(*f.block),
+                .push((f.sig, *f.block)),
             Item::Impl(i) => {
                 let Type::Path(ty) = *i.self_ty else { continue };
                 let owner = &ty.path.segments.last().unwrap().ident;
@@ -25,7 +25,7 @@ fn read(path: &str) -> Bodies {
                         bodies
                             .entry(format!("{owner}::{}", f.sig.ident))
                             .or_default()
-                            .push(f.block);
+                            .push((f.sig, f.block));
                     }
                 }
             }
@@ -47,10 +47,21 @@ fn matches(body: &[Stmt], pattern: &[Stmt]) -> bool {
 }
 
 fn check(src: &Bodies, name: &str, pattern: Block) -> bool {
-    let ok =
-        matches!(src.get(name).map(Vec::as_slice), Some([b]) if matches(&b.stmts, &pattern.stmts));
+    let ok = matches!(src.get(name).map(Vec::as_slice), Some([(_, b)]) if matches(&b.stmts, &pattern.stmts));
     if !ok {
         eprintln!("Review API route at {name}");
+    }
+    ok
+}
+
+// The Dataset stream methods destructure several same-typed arguments.
+// Changing [s, p, o] to [o, p, s] leaves the entire body unchanged.
+fn method(src: &Bodies, owner: &str, expected: syn::ImplItemFn) -> bool {
+    let name = format!("{owner}::{}", expected.sig.ident);
+    let ok = matches!(src.get(&name).map(Vec::as_slice), Some([(sig, body)])
+        if sig == &expected.sig && body == &expected.block);
+    if !ok {
+        eprintln!("Review Dataset signature and body at {name}");
     }
     ok
 }
@@ -58,7 +69,7 @@ fn check(src: &Bodies, name: &str, pattern: Block) -> bool {
 // These checks constrain the input and order of top-level matches. Their
 // arms are separate adapter obligations, not implied by this comparison.
 fn inputs(src: &Bodies, name: &str, expected: &[Expr]) -> bool {
-    let Some([body]) = src.get(name).map(Vec::as_slice) else {
+    let Some([(_, body)]) = src.get(name).map(Vec::as_slice) else {
         return false;
     };
     let mut observed = body.stmts.iter().filter_map(|stmt| match stmt {
@@ -75,7 +86,7 @@ fn inputs(src: &Bodies, name: &str, expected: &[Expr]) -> bool {
 // The result consumer differs between normal and derived queries. Both
 // must supply the very same four request arguments to the evaluator.
 fn dispatch(src: &Bodies, name: &str) -> bool {
-    let Some([body]) = src.get(name).map(Vec::as_slice) else {
+    let Some([(_, body)]) = src.get(name).map(Vec::as_slice) else {
         return false;
     };
     let [Stmt::Expr(Expr::MethodCall(call), None)] = body.stmts.as_slice() else {
@@ -757,7 +768,10 @@ fn dataset(e: &Bodies, r: &Bodies) -> bool {
             }
         })
         && route!(r, "EngineV4::with_bound_overlay", {
-            ..;
+            ensure!(
+                self.pack.metadata().fixpoint_reached || view == View::Asserted,
+                "inferred/closure view requires completed materialization"
+            );
             let names = delivery::names_for(
                 view,
                 &self.named_asserted,
@@ -778,12 +792,170 @@ fn dataset(e: &Bodies, r: &Bodies) -> bool {
             }
             consume(prepared.explain(graph).0?)
         })
-        && route!(r, "Dataset::internal_quads_for_pattern", {
-            let scan = delivery::plan(self.names, subject, predicate, object, graph);
-            let pattern = [subject.cloned(), predicate.cloned(), object.cloned()];
-            ..;
-            delivery::dispatch(self, scan, self.view, overlay_rows)
-        })
+        && method(
+            r,
+            "EngineV4",
+            parse_quote! {
+                pub fn new(pack: PackV4) -> Self {
+                    let mut asserted = BTreeSet::new();
+                    let mut inferred = BTreeSet::new();
+                    for (row, quad) in pack.matching(None, None, None, None, View::Closure) {
+                        delivery::register(
+                            &mut asserted,
+                            &mut inferred,
+                            quad[0],
+                            pack.is_asserted(row),
+                            DEFAULT_GRAPH,
+                        );
+                    }
+                    let named_closure: Vec<_> = asserted.union(&inferred).copied().collect();
+                    Self {
+                        pack,
+                        named_asserted: asserted.into_iter().collect(),
+                        named_inferred: inferred.into_iter().collect(),
+                        named_closure,
+                    }
+                }
+            },
+        )
+        && method(
+            r,
+            "BTreeSet",
+            parse_quote! {
+                fn insert_graph(&mut self, graph: u32) {
+                    self.insert(graph);
+                }
+            },
+        )
+        && method(
+            r,
+            "PackV4",
+            parse_quote! {
+                fn lookup(&self, term: &Term) -> Option<u32> {
+                    self.term_id(&term.to_string())
+                }
+            },
+        )
+        && method(
+            r,
+            "PackV4",
+            parse_quote! {
+                fn read(&self, id: u32) -> io::Result<Term> {
+                    self.term(id)
+                        .ok_or_else(|| io::Error::other("invalid Pack v4 term ID"))?
+                        .parse::<Term>()
+                        .map_err(io::Error::other)
+                }
+            },
+        )
+        && method(
+            r,
+            "Dataset",
+            parse_quote! {
+                fn internalize_term(&self, term: Term) -> io::Result<Encoded> {
+                    Ok(overlay::internalize(self.pack, &term))
+                }
+            },
+        )
+        && method(
+            r,
+            "Dataset",
+            parse_quote! {
+                fn externalize_term(&self, term: Encoded) -> io::Result<Term> {
+                    overlay::externalize(self.pack, term)
+                }
+            },
+        )
+        && method(
+            r,
+            "Dataset",
+            parse_quote! {
+                fn internal_named_graphs(&self) -> impl Iterator<Item = io::Result<Encoded>> + use<'a> {
+                    self.names.iter().copied().map(|id| Ok(Encoded::Stored(id)))
+                }
+            },
+        )
+        && method(
+            r,
+            "Dataset",
+            parse_quote! {
+                fn contains_internal_graph_name(&self, graph: &Encoded) -> io::Result<bool> {
+                    Ok(delivery::listed(self.names, graph))
+                }
+            },
+        )
+        && method(
+            r,
+            "Dataset",
+            parse_quote! {
+                fn internal_quads_for_pattern(
+                    &self,
+                    subject: Option<&Encoded>,
+                    predicate: Option<&Encoded>,
+                    object: Option<&Encoded>,
+                    graph: Option<Option<&Encoded>>,
+                ) -> impl Iterator<Item = io::Result<InternalQuad<Encoded>>> + use<'a> {
+                    let scan = delivery::plan(self.names, subject, predicate, object, graph);
+                    let pattern = [subject.cloned(), predicate.cloned(), object.cloned()];
+                    let overlay = self.overlay;
+                    let overlay_rows = overlay
+                        .iter()
+                        .filter(move |row| overlay::matches(&pattern, row))
+                        .map(|row| {
+                            Ok(InternalQuad {
+                                subject: row[0].clone(),
+                                predicate: row[1].clone(),
+                                object: row[2].clone(),
+                                graph_name: None,
+                            })
+                        });
+                    delivery::dispatch(self, scan, self.view, overlay_rows)
+                }
+            },
+        )
+        && method(
+            r,
+            "Dataset",
+            parse_quote! {
+                fn union(&self, [s, p, o]: [Option<u32>; 3], view: View, extra: A) -> Rows<'a> {
+                    let overlay = self.overlay;
+                    let base = self
+                        .pack
+                        .union_triples(s, p, o, view)
+                        .filter_map(move |row| overlay::base(overlay, row))
+                        .map(|[subject, predicate, object]| {
+                            Ok(InternalQuad {
+                                subject,
+                                predicate,
+                                object,
+                                graph_name: None,
+                            })
+                        });
+                    Box::new(base.chain(extra))
+                }
+            },
+        )
+        && method(
+            r,
+            "Dataset",
+            parse_quote! {
+                fn named(&self, [s, p, o]: [Option<u32>; 3], graph: Option<u32>, view: View) -> Rows<'a> {
+                    Box::new(
+                        self.pack
+                            .matching(s, p, o, graph, view)
+                            .filter_map(|(_, q)| delivery::project(&q, DEFAULT_GRAPH))
+                            .map(|([subject, predicate, object], graph)| {
+                                Ok(InternalQuad {
+                                    subject,
+                                    predicate,
+                                    object,
+                                    graph_name: Some(graph),
+                                })
+                            }),
+                    )
+                }
+            },
+        )
 }
 
 fn query(e: &Bodies, q: &Bodies, r: &Bodies) -> bool {

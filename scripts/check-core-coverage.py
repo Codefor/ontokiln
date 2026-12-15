@@ -128,8 +128,11 @@ def fresh(output, module, owners, root=ROOT):
         source = root / (name + ".lean")
         if not source.is_file() or source.stat().st_mtime_ns > compiled:
             return False
-        imports = re.findall(r"^import\s+((?:src|crates)\.[\w.]+)", source.read_text(), re.M)
-        todo.extend(dep.replace(".", "/") for dep in imports)
+        imports = re.findall(r"^import\s+([\w.]+)", source.read_text(), re.M)
+        for dep in imports:
+            path = dep.replace(".", "/")
+            if path.startswith(("src/", "crates/")) or (root / (path + ".lean")).is_file():
+                todo.append(path)
     return True
 
 
@@ -211,7 +214,17 @@ def main():
         return
     audit = ""
     if args.compiled and not missing:
-        observed, dependencies, premises = obligations.compiled_evidence(entries)
+        boundaries = set()
+        observed, dependencies, premises = obligations.compiled_evidence(entries, boundaries)
+        required = {
+            ("lifecycle", "rust", "FullPack", "ontokiln_pack.v4.matching.PackV4.matching"),
+            ("lifecycle", "rust", "GraphProjectionRust", "ontokiln_reasoner.v4.delivery.project"),
+        }
+        if not required <= boundaries:
+            raise ValueError(f"Missing captured graph operations {sorted(required - boundaries)}")
+        edges = ["capture\tkind\tmodule\tdeclaration"]
+        edges.extend("\t".join(edge) for edge in sorted(boundaries))
+        Path("target/core-boundaries.tsv").write_text("\n".join(edges) + "\n")
         obligations.compare(expected, observed)
         obligations.check_specs(specs, dependencies)
         engine_api.audit(methods)
@@ -224,6 +237,7 @@ def main():
         conditional = sum(n > 0 for n in premises.values())
         audit = (f"Checked {len(observed)}/{len(expected)} theorem types and axioms "
                  f"in {len(entries)} modules and {len(dependencies)} local specification dependencies. "
+                 f"Listed {len(boundaries)} captured Rust and library dependencies by capture. "
                  f"Checked registration and omission of {len(methods)} public Engine methods. "
                  f"Screened {len(premises)} theorems for contradictory premises "
                  f"({conditional} with outer proof arguments, {sum(premises.values())} arguments). "

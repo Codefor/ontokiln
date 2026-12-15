@@ -122,6 +122,9 @@ jobs:
           name: ontokiln-kernel-translations
           path: |
             target/core-premises.tsv
+            target/core-boundaries.tsv
+            target/source-lifecycle/GraphProjectionRust.lean
+            target/source-lifecycle/GraphProjectionRust.llbc
             target/pack-source-lean/full_pack.llbc
             target/pack-source-lean/FullPack.lean
             target/rule-source-lean/RuleRust.llbc

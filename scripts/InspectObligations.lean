@@ -40,6 +40,17 @@ private def contractDecl (ci : ConstantInfo) : Json :=
     | .quotInfo _ => "quotient"
   Json.arr #[toJson ci.levelParams.length, norm ci.type, detail]
 
+-- Classify by the module that actually supplied the declaration. A new
+-- handwritten module, even one outside src/crates, is local by default.
+-- Generated modules are exact names, not namespaces or suffix patterns.
+private def boundary (owner : Name) : Option String :=
+  if owner ∈ [`ApiRust, `BlankScopeRust, `BlankWalkRust, `CompilerRust, `DatasetRust,
+      `DictionaryRust, `FrozenInputRust, `FullPack, `GraphProjectionRust, `ManifestRust,
+      `PackWireRust, `QueryRust, `RuleRust, `ShaclRust, `VisitorRust] then some "rust"
+  else if owner.getRoot ∈ [`Init, `Lean, `Std, `Aeneas, `Mathlib, `Batteries, `Qq,
+      `Plausible, `Aesop] then some "library"
+  else none
+
 private def inspectSpecs (env : Environment) (owners : NameSet) (roots : Array Name) :
     Lean.Elab.Command.CommandElabM Unit := do
   let mut todo := roots
@@ -51,8 +62,11 @@ private def inspectSpecs (env : Environment) (owners : NameSet) (roots : Array N
     seen := seen.insert n
     let some idx := env.getModuleIdxFor? n | throwError "missing defining module for {n}"
     let owner := env.header.moduleNames[idx.toNat]!
-    unless owner.getRoot == `src || owner.getRoot == `crates || owners.contains owner do
-      continue
+    if !owners.contains owner then
+      if let some kind := boundary owner then
+        let edge := Json.arr #[toJson kind, toJson owner.toString, toJson n.toString]
+        IO.println s!"BOUNDARY {edge.compress}"
+        continue
     let some ci := env.find? n | throwError "missing specification dependency {n}"
     let refs := if ci.isTheorem then ci.type.getUsedConstantsAsSet else ci.getUsedConstantsAsSet
     for ref in refs do

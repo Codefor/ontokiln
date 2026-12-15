@@ -112,6 +112,13 @@ def scan (d : Data) (pat : Pattern) : Bag :=
 def bgp (d : Data) (ps : List Pattern) (initial : Bag := [[]]) : Bag :=
   ps.foldl (fun acc p => join acc (scan d p)) initial
 
+/-- Pack v4 exposes precisely the nonempty named graphs of the selected
+view. GRAPH ?g {} emits one binding per graph, independent of graph size. -/
+def names (d : Data) := distinct (d.named.map Prod.fst)
+
+def graphBindings (d : Data) (slot : Slot) : Bag :=
+  (names d).filterMap fun g => unify [] slot (.resource g)
+
 theorem compatible_iff (l r : Row) :
     compatible l r ↔ ∀ a ∈ l, ∀ b ∈ r, a.1 = b.1 → a.2 = b.2 := by
   simp [compatible, List.all_eq_true]
@@ -149,5 +156,67 @@ theorem distinct_exact (xs : Bag) (columns : List String) (r : Row) :
 
 theorem named_isolation (xs ys : List Quad) (v : View) (overlay : List Triple) :
     (data xs ys v overlay).named = (data xs ys v []).named := rfl
+
+theorem named_exact (seed closed : List Quad) (v : View) (extra : List Triple) :
+    (data seed closed v extra).named.Nodup ∧
+      ∀ g t, (g,t) ∈ (data seed closed v extra).named ↔ visible (dataset seed closed) v ⟨some g,t⟩ := by
+  constructor
+  · refine List.Pairwise.filterMap _ ?_ (quads_exact seed closed v).1
+    rintro ⟨_ | g,t⟩ ⟨_ | h,u⟩ <;> simp <;> grind
+  intro g t
+  rw [← (quads_exact seed closed v).2]
+  simp only [data, List.mem_filterMap]
+  constructor
+  · rintro ⟨⟨_ | h,u⟩,mem,eq⟩ <;> simp at eq
+    obtain ⟨rfl,rfl⟩ := eq
+    exact mem
+  · intro mem
+    exact ⟨⟨some g,t⟩,mem,rfl⟩
+
+theorem names_exact (seed closed : List Quad) (v : View) (extra : List Triple) :
+    (names (data seed closed v extra)).Nodup ∧ ∀ g,
+      g ∈ names (data seed closed v extra) ↔ ∃ t, visible (dataset seed closed) v ⟨some g,t⟩ := by
+  refine ⟨distinct_nodup _, fun g => ?_⟩
+  simp [names, (named_exact seed closed v extra).2]
+
+theorem distinct_perm {α : Type} [DecidableEq α] {xs ys : List α} (h : xs.Perm ys) :
+    (distinct xs).Perm (distinct ys) :=
+  (List.perm_ext_iff_of_nodup (distinct_nodup _) (distinct_nodup _)).mpr
+    (fun x => by simp only [mem_distinct, h.mem_iff])
+
+private theorem join_perm {xs ys left right : Bag} (h : xs.Perm ys) (k : left.Perm right) :
+    (join xs left).Perm (join ys right) := by
+  unfold join
+  apply List.Perm.trans (h.flatMap_right _)
+  clear h
+  induction ys with
+  | nil => exact .refl _
+  | cons y ys ih =>
+    rw [List.flatMap_cons, List.flatMap_cons]
+    exact ((k.filter (compatible y)).map (merge y)).append ih
+
+/-- Patterns may mix the default graph with any number of graph scopes.
+Project only after all joins, preserving duplicate solutions unless DISTINCT. -/
+theorem answers_perm {d e : Data} (plain : d.graph.Perm e.graph) (named : d.named.Perm e.named)
+    (ps : List Pattern) (initial : Bag) (cols : List String) (unique : Bool) :
+    (select (bgp d ps initial) cols unique).Perm (select (bgp e ps initial) cols unique) := by
+  have step (p : Pattern) : (scan d p).Perm (scan e p) := by
+    unfold scan
+    split
+    · exact plain.filterMap _
+    · exact named.filterMap _
+  have bag (xs ys : Bag) (eq : xs.Perm ys) : (bgp d ps xs).Perm (bgp e ps ys) := by
+    induction ps generalizing xs ys with
+    | nil => exact eq
+    | cons p ps ih => exact ih _ _ (join_perm eq (step p))
+  have proj : (project (bgp d ps initial) cols).Perm
+      (project (bgp e ps initial) cols) := (bag initial initial (.refl _)).map _
+  cases unique
+  · exact proj
+  · exact distinct_perm proj
+
+theorem bindings_perm {d e : Data} (named : d.named.Perm e.named) (slot : Slot) :
+    (graphBindings d slot).Perm (graphBindings e slot) :=
+  (distinct_perm (named.map Prod.fst)).filterMap _
 
 end RDF.Algebra

@@ -9,7 +9,7 @@ from core_obligations import check_specs, compare, inspect_group
 
 
 class InterfaceTests(unittest.TestCase):
-    def read(self, source, model=None, specs=None):
+    def read(self, source, model=None, specs=None, module="src/Model", boundaries=None):
         lean = Path(os.environ["PACK_LEAN_BIN"]).resolve() / "lean"
         with TemporaryDirectory() as tmp:
             def compile_module(module, body):
@@ -20,12 +20,12 @@ class InterfaceTests(unittest.TestCase):
                                env=dict(os.environ, LEAN_PATH=tmp), check=True)
 
             if model is not None:
-                compile_module("src/Model", model)
-                source = "import src.Model\n" + source
+                compile_module(module, model)
+                source = "import " + module.replace("/", ".") + "\n" + source
             # Both the specification and its proof must compile before rejection.
             compile_module("Fixture", source)
             return inspect_group(lean, [tmp], {("Fixture", "checked")},
-                                 {} if specs is None else specs)[0]
+                                 {} if specs is None else specs, boundaries)[0]
 
     def test_type_contract(self):
         original = self.read("theorem checked (p q : Prop) : p ∧ q → p := And.left")
@@ -82,6 +82,21 @@ class InterfaceTests(unittest.TestCase):
                          model.replace(" := 4", " := 5").replace("x", "y") + "\n-- note", rewritten)
         compare(ty, same)
         check_specs(original, rewritten)
+
+    def test_module_boundaries(self):
+        original, changed, edges = {}, {}, set()
+        model = "def accepts (x : Nat) := x = 8"
+        proof = "theorem checked : accepts 8 := by rfl"
+        # A suffix and a familiar namespace do not designate a generated module.
+        ty = self.read(proof, model, original, "OutsideRust")
+        compare(ty, self.read("theorem checked : accepts 8 := by exact Or.inl rfl",
+                             model + " ∨ x = 0", changed, "OutsideRust"))
+        with self.assertRaisesRegex(ValueError, "accepts"):
+            check_specs(original, changed)
+        self.read(proof, model, module="FullPack", boundaries=edges)
+        self.assertIn(("rust", "FullPack", "accepts"), edges)
+        with self.assertRaisesRegex(ValueError, "shadows library"):
+            self.read(proof, model, module="Mathlib/Local")
 
     def test_assumption_fields_and_opaque_definitions(self):
         for model, weak, proof, name in [

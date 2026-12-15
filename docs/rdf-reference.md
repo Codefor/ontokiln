@@ -159,8 +159,28 @@ RDF 部分以 [W3C RDF 1.2 Concepts 候选推荐草案，2026-11-16](https://www
 
 [物理列对照](../crates/pack/src/v4/RdfDelivery.lean)将前提提前到查询之前。要求词表覆盖快照，物理 GSPO 四列和断言位与快照编码按行置换相等，即 `Stored`。由此导出解码区分性、断言一致性和三种视图的成员关系。[rdf_observations](../crates/pack/src/v4/matching_kernel/RdfQueryProof.lean)再从真实的无绑定扫描输出，证明默认图上以下参考结果不受物理行顺序影响。
 
-- 任意基本图模式、初始解、投影列和 DISTINCT 选项的结果按多重集相等。这个查询模型只填入默认图，具名图集合为空。
+- 任意基本图模式、初始解、投影列和 DISTINCT 选项的结果按多重集相等。这条基础定理令具名图集合为空。下节保留两个图集合。
 - 任意焦点和路径的可达值按集合相同，最小及最大基数的判断相同。没有断言报告的输出顺序。
+
+### 同一条事实落在两个具名图时
+
+按内核约定，默认图是选中视图的 SPO 去重并集。Pack 只保存事实，图目录只列有可见事实的具名图，不能单独记录空图。按 SPARQL 的解序列语义，投影掉图名仍应保留两次匹配，除非使用 DISTINCT。这里比较解的多重集，不要求没有 ORDER BY 的结果按固定顺序排列。
+
+[独立用例](../crates/reasoner/src/v4/AlgebraCases.lean)在物理默认图和图 a 都断言 `s p o`，在 a 另有 `s q o`。规则在 a 重复推出 `s p o`，并在 b 首次推出它。重复推导不改变 a 中的断言身份。
+
+| 观察 | 断言 | 仅推导 | 闭包 |
+|---|---|---|---|
+| 默认图中 `s p o` 的出现次数 | 1 | 1 | 1 |
+| `GRAPH ?g {}` 给出的图名 | a | b | a、b |
+| `GRAPH ?g { ?s p o }` 只投影 s | s | s | s、s |
+| 上一行加 DISTINCT | s | s | s |
+| `GRAPH ?g { ?s p ?o . ?s q ?o }` 给出的图名 | a | 空 | a |
+
+[参考代数](../crates/reasoner/src/v4/Algebra.lean)的 `named_exact` 和 `names_exact` 给出具名事实、图名的成员条件及唯一性。`answers_perm` 允许模式混用默认图和具名图，也允许同一变量出现在图名和三元组中。初始解、投影列、DISTINCT 选择任意。
+
+[扫描证明](../crates/reasoner/src/v4/GraphProof.lean)把同一 Pack、同一视图的 `union_triples` 与 `matching` 接到参考代数。后者的实际 GSPO 行交给单独提取的 Rust `delivery::project`，去掉物理默认图。索引验收、词典覆盖及 `Stored` 成立时，两个无绑定全扫描的行、从行得出的图名绑定和混合基本图模式的投影结果都与参考值按重数相等。这个证明没有使用预先算好的查询结果，也不需要生产查询收集整张图。
+
+[交付证明](../src/engine/GraphDeliveryProof.lean)的 `graph_delivery` 从成功物化的 `Finish`、排序和来源前提出发，使用同一次压实、同一份词典和同一批事实。构建和原制品重载两端各自按 Pack 解释词项，验收索引后均有上述保证。仍依赖规范拼写可往返、元数据 JSON 解码、读写和发布适配器。实际图目录由 [DeliveryProof](../crates/reasoner/src/v4/DeliveryProof.lean) 分段检查。惰性迭代器装配、带绑定的扫描计划和外部求值器不在这个组合定理内。[公开接口回归](../tests/v4_api_composition.rs)另加一条仅物理默认图可见的干扰事实，在构建和重载后核对三种视图。
 
 ### 两层复核结论
 

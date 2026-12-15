@@ -13,6 +13,8 @@ LOADER = "v4_artifact_contract", "ordinary_loader_checks_semantics_and_completio
 VIEWS = "v4_api_composition", "public_views_match_reachability_before_and_after_reload"
 PATH_CASE = "v4_shacl", "compact_property_path_never_becomes_a_wildcard"
 EXPECTED = {
+    **{f"api-dataset-{name}": ("v4_api_composition", "mixed_graph_answers_preserve_view_scope_and_multiplicity")
+       for name in ("named-view", "named-keys", "named-graph", "named-output", "register-bit", "union-keys")},
     "union-omit-object": ("v4_rdf_reference", "rdf_views_match_lean_before_and_after_delivery"),
     "eval-scope": ("v4_shacl", "direct_select_binds_the_current_shape_on_each_evaluation"),
     "eval-solution-row": ("v4_shacl", "direct_select_preserves_each_solution_before_deduplication"),

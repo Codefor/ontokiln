@@ -61,6 +61,7 @@ Q2 dataset crates/reasoner/src/v4/OverlayProof crates/reasoner/src/v4/overlay.rs
 Q3 query src/query/RequestProof src/query/request.rs accepted_correct local_correct project_correct run_correct derived_columns_correct comment_end_correct iri_end_correct
 Q3 dataset crates/reasoner/src/parameters/PolicyProof crates/reasoner/src/parameters/policy.rs table_correct fill_correct
 Q3 traversal crates/reasoner/src/parameters/TraversalProof crates/reasoner/src/parameters.rs edges_correct visit_correct
+Q4 lifecycle crates/reasoner/src/v4/GraphProof crates/reasoner/src/v4/delivery.rs repack emit_exact named_after_acceptance mixed_after_acceptance
 Q4 dataset crates/reasoner/src/v4/DeliveryProof crates/reasoner/src/v4/delivery.rs deliver_correct
 E1 manifest src/engine/PublicationProof src/engine/publication.rs publish_correct built_correct missing_entailment original_or_collision adapter_witness
 E1 lifecycle src/engine/LifecycleProof src/engine.rs trusted_build rdf_build
@@ -76,5 +77,6 @@ E1 pack crates/pack/src/v4/matching_kernel/ColumnsProof crates/pack/src/v4.rs as
 E1 lifecycle src/engine/RdfDeliveryProof crates/pack/src/v4.rs restore_fields handoff ship
 E1 lifecycle src/engine/RdfKernelProof crates/compiler/src/v4_materialize.rs fresh_sources grouped_sources sorted_sources kernel pipeline collector_witness records_witness
 E1 lifecycle src/engine/RdfIdentityProof crates/pack/src/v4.rs named_sources text_fits read_terms reassemble ship_named finish_named
+E1 lifecycle src/engine/GraphDeliveryProof crates/pack/src/v4.rs graph_queries handoff_map graph_delivery
 E1 lifecycle src/engine/ApiProof src/engine.rs build save_pack load_pack query query_with_derived save_load_answers query_bound bound_operations_witness rdf_save_load saved_columns
 S4 shacl src/engine/ValidateProof src/engine.rs validate

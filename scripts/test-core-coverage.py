@@ -49,7 +49,8 @@ class CoverageTests(unittest.TestCase):
             files = {
                 "src/Proof.lean": "import src.Helper",
                 "src/Helper.lean": "import src.Spec",
-                "src/Spec.lean": "import Std",
+                "src/Spec.lean": "import Outside",
+                "Outside.lean": "import Std",
                 "src/helper.rs": "",
                 "src/other.rs": "",
                 "src/Proof.olean": "compiled",
@@ -62,7 +63,7 @@ class CoverageTests(unittest.TestCase):
             fresh = gate["fresh"]
             args = (root / "src/Proof.olean", "src/Proof", owners, root)
             self.assertTrue(fresh(*args))
-            for changed in ("src/Spec.lean", "src/helper.rs"):
+            for changed in ("src/Spec.lean", "src/helper.rs", "Outside.lean"):
                 utime(root / changed, (3, 3))
                 self.assertFalse(fresh(*args))
                 utime(root / changed, (1, 1))

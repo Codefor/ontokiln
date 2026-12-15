@@ -755,3 +755,91 @@ fn pack_ids_resolve_to_exact_words_and_document_names() {
         }
     }
 }
+
+#[test]
+fn mixed_graph_answers_preserve_view_scope_and_multiplicity() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("graphs.trig");
+    let rdf = "<urn:s> <urn:p> <urn:o> .
+               <urn:d> <urn:p> <urn:o> .
+               <urn:a> { <urn:s> <urn:p> <urn:o> ; <urn:q> <urn:o> . }";
+    fs::write(&path, rdf).unwrap();
+    let source = Source {
+        path,
+        document_id: "unrelated".into(),
+        format: "trig".into(),
+        expected_sha256: format!("{:x}", Sha256::digest(rdf)),
+        base_iri: None,
+    };
+    let copy = |from, to| {
+        let mut r = rule(from, "p");
+        r.rule_id = format!("copy-{to}");
+        r.body[0].insert(0, "<urn:a>".into());
+        r.head.insert(0, format!("<urn:{to}>"));
+        r
+    };
+    // a/p is also derivable. Only b/p belongs to the inferred view.
+    let rules = [copy("p", "b"), copy("q", "a")];
+    let (engine, _) = OntologyEngine::build(&[source], "datalog-v1", &rules).unwrap();
+    let file = dir.path().join("graphs.pack");
+    engine.save_pack(&file).unwrap();
+    let loaded = OntologyEngine::load_pack(&file).unwrap();
+    for reader in [&engine, &loaded] {
+        for (view, graphs, joined) in [
+            (View::Asserted, vec!["urn:a"], vec!["urn:a"]),
+            (View::Inferred, vec!["urn:b"], vec![]),
+            (View::Closure, vec!["urn:a", "urn:b"], vec!["urn:a"]),
+        ] {
+            let check = |query: &str, col: &str, expected: &[&str]| {
+                let bytes = reader.query(query, view).unwrap();
+                let res: Value = serde_json::from_slice(&bytes).unwrap();
+                let mut actual = res["results"]["bindings"].as_array().unwrap().clone();
+                actual.sort_by_cached_key(Value::to_string);
+                let rows: Vec<_> = expected
+                    .iter()
+                    .map(|name| serde_json::json!({(col): {"type": "uri", "value": name}}))
+                    .collect();
+                assert_eq!(actual, rows, "{query} in {view:?}");
+            };
+            check("SELECT ?g WHERE { GRAPH ?g {} }", "g", &graphs);
+            check(
+                "SELECT ?g WHERE { ?s <urn:p> <urn:o> . GRAPH ?g { ?s <urn:p> <urn:o> } }",
+                "g",
+                &graphs,
+            );
+            check(
+                "SELECT ?g WHERE { GRAPH ?g { ?s <urn:p> ?o . ?s <urn:q> ?o } }",
+                "g",
+                &joined,
+            );
+            check(
+                "SELECT ?s WHERE { GRAPH ?g { ?s <urn:p> ?o } }",
+                "s",
+                &vec!["urn:s"; graphs.len()],
+            );
+            check(
+                "SELECT DISTINCT ?s WHERE { GRAPH ?g { ?s <urn:p> ?o } }",
+                "s",
+                &["urn:s"],
+            );
+            check("SELECT ?s WHERE { GRAPH ?s { ?s <urn:p> ?o } }", "s", &[]);
+            check(
+                "SELECT ?s WHERE { GRAPH <urn:b> { ?s <urn:q> ?o } }",
+                "s",
+                &[],
+            );
+            check(
+                "SELECT ?s WHERE { GRAPH <urn:missing> { ?s <urn:p> ?o } }",
+                "s",
+                &[],
+            );
+            for name in ["urn:a", "urn:b"] {
+                let q = format!("ASK {{ GRAPH <{name}> {{ <urn:s> <urn:p> <urn:o> }} }}");
+                assert_eq!(
+                    boolean(reader.query(&q, view).unwrap()),
+                    graphs.contains(&name)
+                );
+            }
+        }
+    }
+}
