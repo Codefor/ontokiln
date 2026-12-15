@@ -79,3 +79,8 @@ Q4	crates/reasoner/src/v4/Algebra	AlgebraCases	catalog_views	theorem compatible_
 Q4	crates/reasoner/src/v4/Algebra	AlgebraCases	mixed_graphs	theorem compatible_iff	"(quads seed closed v).filterMap"	"(quads seed closed .asserted).filterMap"
 Q4	crates/reasoner/src/v4/Algebra	AlgebraCases	graph_correlation	theorem compatible_iff	"matchTriple pat (← unify [] g (.resource n)) t"	"matchTriple pat [] t"
 Q4	crates/reasoner/src/v4/Algebra	AlgebraCases	mixed_graphs	theorem compatible_iff	"distinct (unionGraph seed closed v ++ overlay)"	"(quads seed closed v).map Quad.triple ++ overlay"
+Q4	crates/reasoner/src/v4/Algebra	AlgebraCases	constant_columns	theorem compatible_iff	"accepts pat.s (.resource t.subject)"	"true"
+Q4	crates/reasoner/src/v4/Algebra	AlgebraCases	constant_columns	theorem compatible_iff	"accepts pat.p (.resource (.iri t.predicate))"	"true"
+Q4	crates/reasoner/src/v4/Algebra	AlgebraCases	constant_columns	theorem compatible_iff	"accepts pat.o t.object"	"true"
+Q4	crates/reasoner/src/v4/Algebra	AlgebraCases	constant_graph	theorem compatible_iff	"accepts g (.resource row.1)"	"true"
+Q4	crates/reasoner/src/v4/Algebra	AlgebraCases	repeated_slot	theorem compatible_iff	"some u => if u = t then some row else none"	"some _ => some row"

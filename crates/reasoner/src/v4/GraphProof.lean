@@ -61,7 +61,7 @@ def collect (d : RdfRows.Dictionary) : List (Nat × PackMatching.Quad) → Resul
     let tail ← collect d xs
     .ok (row.toList ++ tail)
 
-private theorem collected (d : RdfRows.Dictionary) (xs : List (Nat × PackMatching.Quad)) :
+theorem collected (d : RdfRows.Dictionary) (xs : List (Nat × PackMatching.Quad)) :
     collect d xs = .ok ((xs.map (interpret d)).filterMap namedPart) := by
   induction xs with
   | nil => rfl

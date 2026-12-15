@@ -30,8 +30,8 @@ theorem graph_queries {parse tab input closed pack}
 
 /-- Preserve the actual reader result and publication witness while
 deriving a further observation for that result. -/
-theorem handoff_map {ps k seed f pack} {obs more : PackV4 → Prop}
-    (orig : Handoff ps k seed f pack obs) (imply : ∀ p, obs p → more p) :
+theorem handoff_map_eq {ps k seed f pack} {obs more : PackV4 → Prop}
+    (orig : Handoff ps k seed f pack obs) (imply : ∀ p, p = pack → obs p → more p) :
     Handoff ps k seed f pack more := by
   intro W R E P O S writer out reader rest gate marked init err
     restore observe stats w adapter view flag empty valid fits write read checked
@@ -44,7 +44,12 @@ theorem handoff_map {ps k seed f pack} {obs more : PackV4 → Prop}
   rintro d ⟨v, success, exhausted, eq, reopened⟩
   refine ⟨v, success, exhausted, eq, Aeneas.Std.WP.spec_mono reopened ?_⟩
   rintro p ⟨copy, seen, pub⟩
-  exact ⟨copy, imply p seen, pub⟩
+  exact ⟨copy, imply p copy seen, pub⟩
+
+theorem handoff_map {ps k seed f pack} {obs more : PackV4 → Prop}
+    (orig : Handoff ps k seed f pack obs) (imply : ∀ p, obs p → more p) :
+    Handoff ps k seed f pack more := by
+  exact @handoff_map_eq ps k seed f pack obs more (@orig) (fun p _ => imply p)
 
 def GraphShipment (ps : List ontokiln_compiler.v4_materialize.Program) (k : Slice U8)
     (seed : List PackBody.Source.Quad) (tab : Tables) (input : List RDF.Occurrence)

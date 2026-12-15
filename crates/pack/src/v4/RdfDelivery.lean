@@ -66,6 +66,18 @@ private theorem row_fact (stored : Stored tab input closed rows) {r : Row} (hr :
   obtain ⟨f, hf, eq⟩ := List.mem_map.mp (stored.mem_iff.mp (List.mem_map_of_mem hr))
   exact ⟨f, hf, eq.symm⟩
 
+/-- Every physical coordinate refers to the first occurrence of the
+decoded term. This holds even if unused dictionary entries are repeated. -/
+theorem coordinates_for (cover : Covers tab (snapshot input closed))
+    (stored : Stored tab input closed rows) {r : Row} (hr : r ∈ rows) :
+    let q := quad (dictionary tab) r
+    columns r = fields tab ⟨q, r.asserted, []⟩ ∧ ∀ t ∈ terms q, t ∈ tab.terms := by
+  obtain ⟨f,hf,eq⟩ := row_fact stored hr
+  obtain ⟨h,b⟩ := decoded cover hf eq
+  dsimp only
+  rw [h,b]
+  exact ⟨eq,(cover.2 f hf).1⟩
+
 theorem faithful (cover : Covers tab (snapshot input closed))
     (stored : Stored tab input closed rows) : Faithful (dictionary tab) rows := by
   constructor

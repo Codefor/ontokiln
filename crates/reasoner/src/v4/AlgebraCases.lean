@@ -40,4 +40,26 @@ theorem graph_correlation :
     bgp allGraphs [named] [[("g",.resource (.iri "missing"))]] = [] ∧
     bgp allGraphs [pat (some (.var "s")) "p"] = [] := by decide
 
+private def iri (name : String) := Slot.fixed (.resource (.iri name))
+private def triple := (edge none "p").triple
+private def request : Pattern := ⟨some (iri "a"),iri "s",iri "p",iri "o"⟩
+
+theorem constant_columns :
+    acceptsTriple request triple = true ∧
+    acceptsTriple {request with s := iri "o"} triple = false ∧
+    acceptsTriple {request with p := iri "q"} triple = false ∧
+    acceptsTriple {request with o := iri "s"} triple = false ∧
+    acceptsTriple {request with s := .fixed (.literal (plain "s"))} triple = false := by decide
+
+theorem constant_graph :
+    allGraphs.named.filter (acceptsNamed request (iri "a")) = [(a,triple)] ∧
+    allGraphs.named.filter (acceptsNamed request (iri "missing")) = [] ∧
+    (allGraphs.named.filter (acceptsNamed request (.var "g"))).length = 2 := by decide
+
+theorem repeated_slot :
+    let p := {request with s := .var "x", o := .var "x"}
+    acceptsTriple p triple = true ∧ matchTriple p [] triple = none ∧
+    matchTriple p [] {triple with object := .resource (.iri "s")} =
+      some [("x",.resource (.iri "s"))] := by decide
+
 end RDF.AlgebraCases

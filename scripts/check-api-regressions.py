@@ -1,4 +1,4 @@
-"""Replay the Rust entry-point controls against specific public API tests."""
+"""Replay Rust entry-point and Dataset controls against named native tests."""
 import os
 from pathlib import Path
 import shutil
@@ -12,7 +12,10 @@ NAMES = "v4_api_composition", "duplicate_documents_and_inferred_graph_catalog_su
 LOADER = "v4_artifact_contract", "ordinary_loader_checks_semantics_and_completion_independently"
 VIEWS = "v4_api_composition", "public_views_match_reachability_before_and_after_reload"
 PATH_CASE = "v4_shacl", "compact_property_path_never_becomes_a_wildcard"
+ADAPTER = "ontokiln-reasoner", "v4::tests::dataset_bound_rows_match_direct_filtering"
 EXPECTED = {
+    **{name: ADAPTER for name in ("api-dataset-ignore-graph", "dataset-bound-foreign",
+                                 "dataset-bound-stored", "dataset-graph", "dataset-dispatch", "dataset-project")},
     **{f"api-dataset-{name}": ("v4_api_composition", "mixed_graph_answers_preserve_view_scope_and_multiplicity")
        for name in ("named-view", "named-keys", "named-graph", "named-output", "register-bit", "union-keys")},
     "union-omit-object": ("v4_rdf_reference", "rdf_views_match_lean_before_and_after_delivery"),
@@ -58,8 +61,9 @@ EXPECTED = {
 
 def run(root, env, case, expected):
     suite, name = case
+    target = ["-p", suite, "--lib"] if case == ADAPTER else ["--test", suite]
     result = subprocess.run(
-        ["cargo", "test", "--locked", "--test", suite, "--", "--exact", name],
+        ["cargo", "test", "--locked", *target, "--", "--exact", name],
         cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
     code, status = (0, "ok") if expected else (101, "FAILED")
@@ -71,7 +75,13 @@ def run(root, env, case, expected):
 def main():
     os.chdir(Path(__file__).resolve().parents[1])
     controls = spec_matrix.validate_rust(Path(spec_matrix.RUST_CONTROLS).read_text())
-    entries = {k for k in controls if k.startswith(("rule-constants-", "compact-key", "pack-assemble", "pack-borrow", "api-", "ids-expand-", "ids-interval-", "query-iri-", "query-comment-", "eval-solution-", "eval-scope", "union-", "constraint-sibling-"))}
+    prefixes = (
+        "dataset-bound-", "rule-constants-", "compact-key", "pack-assemble", "pack-borrow",
+        "api-", "ids-expand-", "ids-interval-", "query-iri-", "query-comment-", "eval-solution-",
+        "eval-scope", "union-", "constraint-sibling-",
+    )
+    entries = {k for k in controls if k.startswith(prefixes) or k in
+               ("dataset-graph", "dataset-dispatch", "dataset-project")}
     if entries != EXPECTED.keys():
         raise ValueError(f"Review API controls {entries ^ EXPECTED.keys()}")
     # Keep the checkout intact even on interruption. Use the same revision

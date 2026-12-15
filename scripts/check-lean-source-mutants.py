@@ -452,6 +452,11 @@ cases = {
         ".matching(s, p, o, graph, view)",
         ".matching(s, p, o, graph.map(|_| DEFAULT_GRAPH), view)",
     ),
+    "api-dataset-ignore-graph": (
+        "crates/reasoner/src/v4.rs",
+        ".matching(s, p, o, graph, view)",
+        ".matching(s, p, o, None, view)",
+    ),
     "api-dataset-named-output": (
         "crates/reasoner/src/v4.rs",
         ".map(|([subject, predicate, object], graph)|",
@@ -847,6 +852,16 @@ cases = {
         "crates/reasoner/src/v4/overlay.rs",
         "if added.contains_row(&triple) {",
         "if !added.contains_row(&triple) {",
+    ),
+    "dataset-bound-foreign": (
+        "crates/reasoner/src/v4/delivery.rs",
+        "Some(Encoded::External(_)) => None,",
+        "Some(Encoded::External(_)) => Some(None),",
+    ),
+    "dataset-bound-stored": (
+        "crates/reasoner/src/v4/delivery.rs",
+        "Some(Encoded::Stored(id)) => Some(Some(*id)),",
+        "Some(Encoded::Stored(_)) => Some(None),",
     ),
     "dataset-catalog": (
         "crates/reasoner/src/v4/delivery.rs",

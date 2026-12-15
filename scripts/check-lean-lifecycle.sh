@@ -21,22 +21,23 @@ done
 mkdir -p target/source-lifecycle/{src/engine,crates/pack/src/v4,crates/compiler/src/v4,crates/compiler/src/v4_materialize,crates/reasoner/src/v4}
 export LEAN_PATH="$out:$PACK_AENEAS_LIB:$lake_paths"
 # DatasetRust and FullPack both translate the Pack view enum. Re-extract
-# just the projection for this composition, without rewriting either IR.
+# key binding and projection for this composition, without rewriting either IR.
 nightly=nightly-2026-11-25
 sysroot=$(rustc "+$nightly" --print sysroot)
 RUSTUP_TOOLCHAIN="$nightly" LD_LIBRARY_PATH="$sysroot/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
   CARGO_TARGET_DIR="${PACK_CAPTURE_TARGET:-$out/cargo}" \
   "$PACK_AENEAS_DIR/charon" cargo --preset=aeneas --sysroot default \
+  --start-from ontokiln_reasoner::v4::delivery::bound \
   --start-from ontokiln_reasoner::v4::delivery::project \
   --dest-file "$out/GraphProjectionRust.llbc" -- -p ontokiln-reasoner --lib --locked
 "$PACK_AENEAS_DIR/aeneas" -backend lean -loops-to-rec -dest "$out" "$out/GraphProjectionRust.llbc"
 (cd "$out" && lean -o GraphProjectionRust.olean GraphProjectionRust.lean)
 cp "$out"/GraphProjectionRust.{llbc,lean,olean*} target/source-lifecycle/
-for module in crates/reasoner/src/v4/GraphProof \
+for module in crates/reasoner/src/v4/{GraphProof,IndexedProof} \
     crates/pack/src/v4/{RdfWire,RdfIdentity,RdfColumns,RdfCompactProof} \
     crates/compiler/src/v4/{RdfRemapProof,RdfDictionaryProof,RdfSourceProof,RdfGroupedProof} \
     crates/compiler/src/v4_materialize/{RdfExpansionProof,RdfConstantsProof} \
-    src/engine/{LifecycleProof,ApiProof,RdfDeliveryProof,RdfKernelProof,RdfIdentityProof,GraphDeliveryProof}; do
+    src/engine/{LifecycleProof,ApiProof,RdfDeliveryProof,RdfKernelProof,RdfIdentityProof,GraphDeliveryProof,IndexedDeliveryProof}; do
   lean -DwarningAsError=true -o "$out/$module.olean" "$module.lean"
   cp "$out/$module.olean" "target/source-lifecycle/$module.olean"
 done

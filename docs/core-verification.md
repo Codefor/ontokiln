@@ -54,6 +54,7 @@ OntoKiln 先用独立规格说明结果应是什么，再验证查询与物化�
 | [请求词项与 Overlay](../crates/reasoner/src/v4/OverlayProof.lean) | 规范词典下，词项转成内部值再读回得到原词项。缺失词项保留原值。实际集合构造只收当前请求，过滤检查三列，Pack 默认图与请求的交集仅从请求中返回，结果无重复 | 前提为词典成功查找可回读、词项相等、集合及标准迭代语义。默认图输入需满足 P3 的匹配和去重合同 |
 | [Dataset 供行](../crates/reasoner/src/v4/DeliveryProof.lean) | 逐行建立断言与推导图目录，闭包目录取并集。实际视图选择、词项绑定、路由和分派共同决定供行，具名图保留图 ID 并排除物理默认图 | 读入行和断言位符合 P2、P6。流接口的前提见 `StreamLaw`，包含迭代器装配与向外部求值器构造行。完整迭代器仍依赖接口约定 |
 | [默认图和具名图](../crates/reasoner/src/v4/GraphProof.lean) · [交付前后](../src/engine/GraphDeliveryProof.lean) | 同一份规则结果经压实、装配和原制品重载，默认图去重，具名图保留图 ID，参考 BGP 的解、投影与 DISTINCT 按多重集相等 | 词项和元数据往返、索引验收、全扫描、无请求 Overlay。图名绑定从行推导，外部优化与求值另验 |
+| [带常量的扫描](../crates/reasoner/src/v4/IndexedProof.lean) · [重载前后](../src/engine/IndexedDeliveryProof.lean) | 提取的 Rust 绑定函数区分通配符、已存词项与外部词项。按图和 SPO 常量读取的候选行与独立筛选一致。只需原 Pack 通过索引验收，原制品重载后继承该结论 | 沿用上述交付前提。词典查找按首次出现建模。Lean 组合器只下推模式常量，初始绑定经联接处理。图目录、实际迭代器接线和外部求值另验，无请求 Overlay |
 | [请求隔离](../src/engine/IsolationProof.lean) · [任意请求次序](../src/engine/isolation.lean) | 从有效缓存出发，任意锁内请求序列与独立编译逐项相符，拒绝复用上一配置。每次校验新建请求状态，派生事实由本次有序调用累积 | 假设标准互斥、不可变共享、配置和 Shape 唯一决定编译结果、容器容量可表示，单次求值遵守接口。线程与外层字段接线另有并发回归 |
 | [Engine 发布](../src/engine/PublicationProof.lean) · [反例](../src/engine/publication.lean) | 成功的候选且标记完成时才初始化，拒绝失败及未完成候选，构建统计原样传递 | 依赖读取完成位、初始化和错误构造。语义闭合的推论另要求可信生产者。见[加载边界](core-v4.md#加载的信任边界) |
 | [构建、保存和加载](../src/engine/LifecycleProof.lean) | 从生产物化成功结果证明合并后的事实集保持最小闭包，读回原构建正文并发布后十个字段和闭包保持一致 | [E1 前提](core-coverage.md#最后三项的成立条件)包含排序、原字节交付与字段适配器，不验证外来 Pack 的生成历史 |
@@ -113,7 +114,7 @@ OntoKiln 先用独立规格说明结果应是什么，再验证查询与物化�
 
 [Engine 公开方法的证据与前提](core-coverage.md#engine-公开方法如何连接)把 Rust 语法调用检查、Aeneas 源码定理、外部回调约定和原生往返测试分开列出。CI 先编译各模块的正向提取，然后由 `scripts/check-lean-lifecycle.sh` 检查入口和组合定理。普通应用的构建和加载均无需 Lean。
 
-同一组中导入整个 Dataset 和 Pack 翻译会重复定义视图。组合任务从生产代码单独提取 `delivery::project`，用 `repack` 证明传入的是扫描得到的四个字，不修改生成的翻译。CI 保留投影翻译、提取中间文件及[依赖清单](core-coverage.md#自动核对)。把投影的宾语列替换成主语列时，`emit_exact` 无法成立。
+同一组中导入整个 Dataset 和 Pack 翻译会重复定义视图。组合任务从生产代码单独提取 `delivery::bound` 和 `delivery::project`，用 `repack` 证明传入的是扫描得到的四个字，不修改生成的翻译。CI 保留投影翻译、提取中间文件及[依赖清单](core-coverage.md#自动核对)。把投影的宾语列替换成主语列时，`emit_exact` 无法成立。将外部词项视为通配符后重新提取，`bind_slot` 的外部词项分支失败。
 
 ## 前提能否成立
 

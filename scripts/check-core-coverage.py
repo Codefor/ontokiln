@@ -220,6 +220,7 @@ def main():
             ("lifecycle", "rust", "FullPack", "ontokiln_pack.v4.PackV4.union_triples"),
             ("lifecycle", "rust", "FullPack", "ontokiln_pack.v4.matching.PackV4.matching"),
             ("lifecycle", "rust", "GraphProjectionRust", "ontokiln_reasoner.v4.delivery.project"),
+            ("lifecycle", "rust", "GraphProjectionRust", "ontokiln_reasoner.v4.delivery.bound"),
         }
         if not required <= boundaries:
             raise ValueError(f"Missing captured graph operations {sorted(required - boundaries)}")

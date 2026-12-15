@@ -119,6 +119,19 @@ def names (d : Data) := distinct (d.named.map Prod.fst)
 def graphBindings (d : Data) (slot : Slot) : Bag :=
   (names d).filterMap fun g => unify [] slot (.resource g)
 
+/-- Constants can be sent to a storage scan. A variable, including a
+repeated variable, still needs unification against the rest of the row. -/
+def accepts : Slot → Term → Bool
+  | .var _, _ => true
+  | .fixed wanted, actual => decide (wanted = actual)
+
+def acceptsTriple (pat : Pattern) (t : Triple) : Bool :=
+  accepts pat.s (.resource t.subject) && accepts pat.p (.resource (.iri t.predicate)) &&
+  accepts pat.o t.object
+
+def acceptsNamed (pat : Pattern) (g : Slot) (row : Resource × Triple) : Bool :=
+  accepts g (.resource row.1) && acceptsTriple pat row.2
+
 theorem compatible_iff (l r : Row) :
     compatible l r ↔ ∀ a ∈ l, ∀ b ∈ r, a.1 = b.1 → a.2 = b.2 := by
   simp [compatible, List.all_eq_true]
@@ -184,7 +197,7 @@ theorem distinct_perm {α : Type} [DecidableEq α] {xs ys : List α} (h : xs.Per
   (List.perm_ext_iff_of_nodup (distinct_nodup _) (distinct_nodup _)).mpr
     (fun x => by simp only [mem_distinct, h.mem_iff])
 
-private theorem join_perm {xs ys left right : Bag} (h : xs.Perm ys) (k : left.Perm right) :
+theorem join_perm {xs ys left right : Bag} (h : xs.Perm ys) (k : left.Perm right) :
     (join xs left).Perm (join ys right) := by
   unfold join
   apply List.Perm.trans (h.flatMap_right _)
@@ -218,5 +231,44 @@ theorem answers_perm {d e : Data} (plain : d.graph.Perm e.graph) (named : d.name
 theorem bindings_perm {d e : Data} (named : d.named.Perm e.named) (slot : Slot) :
     (graphBindings d slot).Perm (graphBindings e slot) :=
   (distinct_perm (named.map Prod.fst)).filterMap _
+
+private theorem unify_accepts {row out : Row} {slot : Slot} {t : Term}
+    (ok : unify row slot t = some out) : accepts slot t := by
+  cases slot with
+  | var => rfl
+  | fixed u =>
+    by_cases same : u = t
+    · simp [accepts, same]
+    · simp [unify, same] at ok
+
+private theorem triple_accepts {p : Pattern} {t : Triple} {row out : Row}
+    (ok : matchTriple p row t = some out) : acceptsTriple p t := by
+  obtain ⟨_, a, rest⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨_, b, c⟩ := Option.bind_eq_some_iff.mp rest
+  simp [acceptsTriple, unify_accepts a, unify_accepts b, unify_accepts c]
+
+private theorem filter_keeps {α β : Type} (xs : List α) (keep : α → Bool) (f : α → Option β)
+    (ok : ∀ x y, f x = some y → keep x) :
+    (xs.filter keep).filterMap f = xs.filterMap f := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    cases h : f x with
+    | none => cases h' : keep x <;> simp [h, h', ih]
+    | some y => simp [ok x y h, h, ih]
+
+theorem default_filter (p : Pattern) (ts : List Triple) :
+    (ts.filter (acceptsTriple p)).filterMap (matchTriple p []) = ts.filterMap (matchTriple p []) :=
+  filter_keeps ts _ _ (fun _ _ h => triple_accepts h)
+
+def matchNamed (p : Pattern) (g : Slot) (x : Resource × Triple) : Option Row := do
+  matchTriple p (← unify [] g (.resource x.1)) x.2
+
+theorem named_filter (p : Pattern) (g : Slot) (ts : List (Resource × Triple)) :
+    (ts.filter (acceptsNamed p g)).filterMap (matchNamed p g) = ts.filterMap (matchNamed p g) := by
+  apply filter_keeps
+  intro x y ok
+  obtain ⟨_, a, b⟩ := Option.bind_eq_some_iff.mp ok
+  simp [acceptsNamed, unify_accepts a, triple_accepts b]
 
 end RDF.Algebra

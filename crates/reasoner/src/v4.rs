@@ -383,6 +383,119 @@ mod tests {
         assert_eq!(result["boolean"], true);
     }
 
+    // Inspect rows before the SPARQL evaluator can discard extra results.
+    // Each column has two stored choices, a wildcard and a foreign value.
+    #[test]
+    fn dataset_bound_rows_match_direct_filtering() {
+        let words =
+            ["a", "b", "o", "p", "q", "s", "t", "x", "foreign"].map(|x| format!("<urn:{x}>"));
+        let facts = [
+            ([DEFAULT_GRAPH, 5, 3, 2], true),
+            ([DEFAULT_GRAPH, 6, 4, 7], false),
+            ([0, 5, 3, 2], true),
+            ([1, 5, 3, 2], false),
+            ([0, 6, 3, 2], false),
+            ([1, 5, 4, 2], true),
+            ([1, 5, 3, 7], true),
+        ];
+        let pack = PackV4::from_statements(
+            words[..8].to_vec(),
+            facts
+                .map(|(quad, asserted)| Statement {
+                    quad,
+                    asserted,
+                    sources: vec![],
+                })
+                .into(),
+            Metadata::new("datalog-v1", true),
+        )
+        .unwrap();
+        let engine = EngineV4::new(pack);
+        let empty = HashSet::new();
+        let id = |term| match term {
+            Encoded::Stored(id) => id,
+            Encoded::External(_) => panic!("foreign term in Pack output"),
+        };
+        let choices = |a, b| [None, Some(a), Some(b), Some(8)];
+        for (view, names) in [
+            (View::Asserted, &engine.named_asserted),
+            (View::Inferred, &engine.named_inferred),
+            (View::Closure, &engine.named_closure),
+        ] {
+            let dataset = Dataset {
+                pack: &engine.pack,
+                view,
+                names,
+                overlay: &empty,
+            };
+            let terms = words
+                .each_ref()
+                .map(|s| dataset.internalize_term(s.parse().unwrap()).unwrap());
+            let term = |i: u32| &terms[i as usize];
+            // None means all named graphs. Compare a real graph, another
+            // graph, a stored non-graph, and a missing name separately.
+            for graph in [
+                Some(DEFAULT_GRAPH),
+                None,
+                Some(0),
+                Some(1),
+                Some(5),
+                Some(8),
+            ] {
+                let scope = graph.map(|g| (g != DEFAULT_GRAPH).then(|| term(g)));
+                for s in choices(5, 6) {
+                    for p in choices(3, 4) {
+                        for o in choices(2, 7) {
+                            let mut expected = BTreeSet::new();
+                            for ([g, a, b, c], asserted) in facts {
+                                let visible = match view {
+                                    View::Asserted => asserted,
+                                    View::Inferred => !asserted,
+                                    View::Closure => true,
+                                };
+                                if !visible
+                                    || s.is_some_and(|v| v != a)
+                                    || p.is_some_and(|v| v != b)
+                                    || o.is_some_and(|v| v != c)
+                                {
+                                    continue;
+                                }
+                                if graph == Some(DEFAULT_GRAPH) {
+                                    expected.insert([DEFAULT_GRAPH, a, b, c]);
+                                } else if g != DEFAULT_GRAPH && graph.is_none_or(|x| x == g) {
+                                    expected.insert([g, a, b, c]);
+                                }
+                            }
+                            let mut actual: Vec<_> = dataset
+                                .internal_quads_for_pattern(
+                                    s.map(term),
+                                    p.map(term),
+                                    o.map(term),
+                                    scope,
+                                )
+                                .map(|row| {
+                                    let row = row.unwrap();
+                                    [
+                                        row.graph_name.map(id).unwrap_or(DEFAULT_GRAPH),
+                                        id(row.subject),
+                                        id(row.predicate),
+                                        id(row.object),
+                                    ]
+                                })
+                                .collect();
+                            actual.sort_unstable();
+                            assert_eq!(
+                                actual,
+                                expected.into_iter().collect::<Vec<_>>(),
+                                "{view:?} {graph:?} {s:?} {p:?} {o:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn v4_select_uses_deduplicated_union_and_named_graphs() {
         let engine = engine();
