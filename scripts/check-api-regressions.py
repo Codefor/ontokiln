@@ -45,6 +45,8 @@ EXPECTED = {
        for name in ("api-materialize-head", "api-materialize-body", "rule-constants-column")},
     **{name: ("v4_api_composition", "equal_keys_across_parallel_partitions_keep_flags_and_sources")
        for name in ("compact-key", "pack-assemble", "pack-borrow", "api-save-columns")},
+    **{f"api-{name}": ("v4_api_composition", "pack_ids_resolve_to_exact_words_and_document_names")
+       for name in ("load-spelling", "materialize-documents", "load-documents", "save-width", "load-term-id")},
     "api-load-provenance": NAMES,
     "api-dataset-names": NAMES,
     "api-load-validate": LOADER,

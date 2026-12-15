@@ -85,6 +85,8 @@ roots = [
   "tests.KernelVectors",
   "src.engine.Reference",
   "crates.pack.src.v4.RdfWire",
+  "crates.pack.src.v4.RdfIdentity",
+  "crates.pack.src.v4.IdentityCases",
   "crates.pack.src.v4.RdfImage",
   "src.shacl.RdfValidation",
   "src.shacl.RdfPath",

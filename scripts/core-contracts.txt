@@ -75,5 +75,6 @@ E1 api src/engine/RoutesProof src/engine.rs build_path save_path load_path query
 E1 pack crates/pack/src/v4/matching_kernel/ColumnsProof crates/pack/src/v4.rs assemble_exact borrow_exact
 E1 lifecycle src/engine/RdfDeliveryProof crates/pack/src/v4.rs restore_fields handoff ship
 E1 lifecycle src/engine/RdfKernelProof crates/compiler/src/v4_materialize.rs fresh_sources grouped_sources sorted_sources kernel pipeline collector_witness records_witness
+E1 lifecycle src/engine/RdfIdentityProof crates/pack/src/v4.rs named_sources text_fits read_terms reassemble ship_named finish_named
 E1 lifecycle src/engine/ApiProof src/engine.rs build save_pack load_pack query query_with_derived save_load_answers query_bound bound_operations_witness rdf_save_load saved_columns
 S4 shacl src/engine/ValidateProof src/engine.rs validate

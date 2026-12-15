@@ -682,3 +682,76 @@ fn equal_keys_across_parallel_partitions_keep_flags_and_sources() {
         }
     }
 }
+
+#[test]
+fn pack_ids_resolve_to_exact_words_and_document_names() {
+    let dir = tempdir().unwrap();
+    let sources = [
+        ("乙", "<urn:g> { <urn:aA> <urn:p> <urn:甲> }"),
+        ("empty", "# no facts\n"),
+        ("甲", "<urn:甲> <urn:p> <urn:aA> ."),
+    ]
+    .map(|(doc, text)| {
+        let path = dir.path().join(format!("{doc}.trig"));
+        fs::write(&path, text).unwrap();
+        Source {
+            path,
+            format: "trig".into(),
+            document_id: doc.into(),
+            expected_sha256: format!("{:x}", Sha256::digest(text)),
+            base_iri: None,
+        }
+    });
+    // Neither changing aA to aa nor swapping 乙 and 甲 breaks sort order,
+    // ID bounds, or the number of rows. The rule adds two unused words.
+    let (built, _) = OntologyEngine::build(&sources, "datalog-v1", &[rule("u", "v")]).unwrap();
+    let path = dir.path().join("identity.pack");
+    built.save_pack(&path).unwrap();
+    let loaded = OntologyEngine::load_pack(&path).unwrap();
+    for engine in [&built, &loaded] {
+        let pack = engine.pack();
+        let words = [
+            "<urn:aA>",
+            "<urn:g>",
+            "<urn:p>",
+            "<urn:u>",
+            "<urn:v>",
+            "<urn:甲>",
+        ];
+        assert_eq!(pack.terms(), words);
+        for (index, word) in words.into_iter().enumerate() {
+            assert_eq!(pack.term(index as u32), Some(word));
+            assert_eq!(pack.term_id(word), Some(index as u32));
+        }
+        let docs = &pack.metadata().documents;
+        assert_eq!(
+            docs.iter()
+                .map(|d| d.document_id.as_str())
+                .collect::<Vec<_>>(),
+            ["乙", "empty", "甲"]
+        );
+        assert_eq!(pack.quad_count(), 2);
+        for row in 0..2 {
+            let [g, s, p, o] = pack.quad(row).unwrap();
+            let [doc] = pack.sources(row).unwrap() else {
+                panic!("expected one source")
+            };
+            let expected = match g {
+                1 => (0, 2, 5, "乙"),
+                ontokiln_pack::v4::DEFAULT_GRAPH => (5, 2, 0, "甲"),
+                _ => panic!("unexpected graph"),
+            };
+            assert_eq!(
+                (s, p, o, docs[*doc as usize].document_id.as_str()),
+                expected
+            );
+        }
+        for (subject, expected) in [("aA", true), ("aa", false)] {
+            let query = format!("ASK {{ GRAPH <urn:g> {{ <urn:{subject}> <urn:p> <urn:甲> }} }}");
+            assert_eq!(
+                boolean(engine.query(&query, View::Asserted).unwrap()),
+                expected
+            );
+        }
+    }
+}

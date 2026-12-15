@@ -407,6 +407,31 @@ cases = {
         "source.base_iri.clone(),\n        &source.expected_sha256,",
         "source.base_iri.clone(),\n        &source.document_id,",
     ),
+    "api-load-spelling": (
+        "crates/pack/src/v4.rs",
+        "terms.push(std::str::from_utf8(&strings[a..b])?.to_owned());",
+        "terms.push(std::str::from_utf8(&strings[a..b])?.to_lowercase());",
+    ),
+    "api-materialize-documents": (
+        "crates/pack/src/v4.rs",
+        "let asserted = bitmap::build(&flags);",
+        "let asserted = bitmap::build(&flags);\n        let mut metadata = metadata;\n        metadata.documents.reverse();",
+    ),
+    "api-load-documents": (
+        "crates/pack/src/v4.rs",
+        "let metadata: Metadata = serde_json::from_slice(encoded_metadata)?;",
+        "let mut metadata: Metadata = serde_json::from_slice(encoded_metadata)?;\n        metadata.documents.reverse();",
+    ),
+    "api-save-width": (
+        "crates/pack/src/v4.rs",
+        "term_offsets.push(strings.len() as u64);",
+        "term_offsets.push(term_offsets.last().unwrap() + term.chars().count() as u64);",
+    ),
+    "api-load-term-id": (
+        "crates/pack/src/v4.rs",
+        "self.terms.get(id as usize).map(String::as_str)",
+        "self.terms.get((id ^ 1) as usize).map(String::as_str)",
+    ),
     "api-load-provenance": (
         "crates/pack/src/v4.rs",
         "self.metadata.documents.len(),\n            &self.asserted,",

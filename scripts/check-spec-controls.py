@@ -17,6 +17,7 @@ RULES = "crates/compiler/src/v4_materialize/RdfRules"
 ALGEBRA = "crates/reasoner/src/v4/Algebra"
 PATH = "src/shacl/RdfPath"
 REFERENCE_IMPORTS = {
+    RDF + "Identity": [RDF, RDF + "Image", RDF + "Wire"],
     "crates/compiler/src/v4_materialize/Datalog": [RDF, RULES],
     ALGEBRA: [RDF],
     "src/query/Derived": [RDF, ALGEBRA],

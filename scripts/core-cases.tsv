@@ -71,3 +71,7 @@ C4	crates/compiler/src/v4_materialize/expansion	ExpansionCases	interleaved		"wor
 C4	crates/compiler/src/v4_materialize/constants	ConstantCases	all_positions		"some s ∈ rows.flatten"	"some s ∈ (rows.drop 1).flatten"
 C3	crates/pack/src/v4/transfer	TransferCases	whole_rows		"after.Perm before"	"(after.map key).Perm (before.map key)"
 E1	crates/pack/src/v4/transfer	TransferCases	columns		"(quads, bits, offsets, ids)"	"(quads, bits, offsets, ids.reverse)"
+E1	crates/pack/src/v4/RdfIdentity	IdentityCases	term_identity	theorem agrees_iff	"expected.terms == actual.terms"	"expected.terms.length == actual.terms.length"
+E1	crates/pack/src/v4/RdfIdentity	IdentityCases	document_order	theorem agrees_iff	"expected.documents == actual.documents"	"expected.documents.length == actual.documents.length"
+P8	crates/pack/src/v4/RdfIdentity	IdentityCases	word_bytes	theorem agrees_iff	"bytes.take width"	"bytes.take (width+1)"
+P8	crates/pack/src/v4/RdfIdentity	IdentityCases	strict_offsets	theorem agrees_iff	"base < next"	"base ≤ next"

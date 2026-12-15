@@ -65,6 +65,7 @@ import src.shacl.BudgetCases
 import src.shacl.ConstraintCases
 import src.shacl.ReportCases
 import src.query.DerivedCases
+import crates.pack.src.v4.IdentityCases
 import crates.pack.src.v4.WireCases
 import src.shacl.PathValueCases
 import src.shacl.ValidationCases
@@ -150,6 +151,8 @@ run_cmd do
       (`crates.reasoner.src.v4.AlgebraCases, [`crates.reasoner.src.v4.Algebra]),
       (`src.shacl.ValidationCases, [`src.shacl.RdfValidation]),
       (`src.shacl.PathValueCases, [`src.shacl.RdfPath]),
+      (`crates.pack.src.v4.RdfIdentity, [`crates.pack.src.v4.RdfWire]),
+      (`crates.pack.src.v4.IdentityCases, [`crates.pack.src.v4.RdfIdentity]),
       (`crates.pack.src.v4.WireCases, [`crates.pack.src.v4.RdfWire]),
       (`src.query.DerivedCases, [`src.query.Derived]),
       (`tests.KernelVectors, [`src.engine.Reference, `crates.compiler.src.v4_materialize.Profiles]),
@@ -208,6 +211,9 @@ run_cmd do
       ``RDF.PathValueCases.absent_focus, ``RDF.PathValueCases.composite,
       ``RDF.PathValueCases.inverse_order,
       ``RDF.WireCases.byte_boundary,
+      ``RDF.Identity.agrees_iff, ``RDF.Identity.replay_exact, ``RDF.Identity.wire_offsets,
+      ``RDF.Identity.unpack_exact, ``RDF.IdentityCases.term_identity, ``RDF.IdentityCases.document_order,
+      ``RDF.IdentityCases.word_bytes, ``RDF.IdentityCases.strict_offsets,
       ``RDF.DerivedCases.two_limits,
       ``RDF.Rules.ground_refinement] do
     unless (env.find? thm).any (·.isTheorem) do throwError "Missing reference theorem {thm}"

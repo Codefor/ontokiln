@@ -473,7 +473,62 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
             })
             .collect()
     }) && route!(p, "PackV4::from_statements", {
-        ..;
+        ensure!(
+            terms.len() < u32::MAX as usize && statements.len() < u32::MAX as usize,
+            "Pack v4 term/row ID space exhausted"
+        );
+        ensure!(!metadata.profile_id.is_empty(), "empty rule profile");
+        ensure!(
+            metadata.semantics == "rdf-dataset-union/v1",
+            "unsupported Pack v4 dataset semantics"
+        );
+        for pair in terms.windows(2) {
+            ensure!(pair[0] < pair[1], "Pack v4 terms must be sorted and unique");
+        }
+        let parsed = parse_dictionary(&terms)?;
+        let mut documents = HashSet::new();
+        for document in &metadata.documents {
+            ensure!(
+                !document.document_id.is_empty() && documents.insert(document.document_id.as_str()),
+                "missing or duplicate source document ID"
+            );
+        }
+        for statement in &statements {
+            let [g, s, p, o] = statement.quad;
+            for id in [s, p, o]
+                .into_iter()
+                .chain((g != DEFAULT_GRAPH).then_some(g))
+            {
+                ensure!(
+                    (id as usize) < parsed.len(),
+                    "Pack v4 term ID out of bounds"
+                );
+            }
+            ensure!(
+                resource(&parsed[s as usize]),
+                "RDF subject must be an IRI or blank node"
+            );
+            ensure!(
+                matches!(parsed[p as usize], oxrdf::Term::NamedNode(_)),
+                "RDF predicate must be an IRI"
+            );
+            if g != DEFAULT_GRAPH {
+                ensure!(
+                    resource(&parsed[g as usize]),
+                    "RDF graph must be an IRI or blank node"
+                );
+            }
+            ensure!(
+                statement.asserted || statement.sources.is_empty(),
+                "inferred facts cannot invent asserting documents"
+            );
+            for source in &statement.sources {
+                ensure!(
+                    (*source as usize) < metadata.documents.len(),
+                    "Pack v4 source document ID out of bounds"
+                );
+            }
+        }
         statements.par_sort_unstable_by_key(compile_rows::statement_key);
         let capacity = statements.len();
         let compile_rows::Columns {
@@ -490,9 +545,28 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
                 ids: Vec::new(),
             },
         );
-        ..;
+        ensure!(
+            metadata.fixpoint_reached || !flags.contains(&false),
+            "Pack v4 inferred facts require a completed rule fixpoint"
+        );
+        let count = quads.len();
+        if count < capacity / 2 {
+            quads.shrink_to_fit();
+            source_offsets.shrink_to_fit();
+        }
         let asserted = bitmap::build(&flags);
-        ..;
+        drop(flags);
+        let mut spo = sequence(count)?;
+        let mut pos = spo.clone();
+        let mut osp = spo.clone();
+        if quads
+            .first()
+            .is_some_and(|first| quads.iter().any(|quad| quad[0] != first[0]))
+        {
+            spo.par_sort_unstable_by_key(|&i| key(quads[i as usize], 0));
+        }
+        pos.par_sort_unstable_by_key(|&i| key(quads[i as usize], 1));
+        osp.par_sort_unstable_by_key(|&i| key(quads[i as usize], 2));
         let pack = Self::assemble(
             terms,
             FactColumns {
@@ -581,7 +655,17 @@ fn decode(p: &Bodies) -> bool {
             source_ids,
             metadata: encoded_metadata,
         } = body::decode(&mut input)?;
-        ..;
+        let string_bytes = strings.len();
+        ensure!(
+            term_offsets.first() == Some(&0) && term_offsets.last() == Some(&(string_bytes as u64)),
+            "invalid Pack v4 term offsets"
+        );
+        let mut terms = Vec::with_capacity(term_offsets.len() - 1);
+        for offsets in term_offsets.windows(2) {
+            let (a, b) = (usize::try_from(offsets[0])?, usize::try_from(offsets[1])?);
+            ensure!(a < b && b <= strings.len(), "invalid Pack v4 term boundary");
+            terms.push(std::str::from_utf8(&strings[a..b])?.to_owned());
+        }
         let asserted = bitmap.to_vec();
         let metadata: Metadata = serde_json::from_slice(encoded_metadata)?;
         ensure!(input.offset == body.len(), "Pack v4 trailing bytes");
@@ -641,7 +725,23 @@ fn load(e: &Bodies, a: &Bodies, p: &Bodies) -> bool {
         let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
         Self::from_bytes(&bytes)
     }) && route!(p, "PackV4::from_bytes", { Ok(Self::decode(bytes)?.0) })
+        && route!(p, "PackV4::from_bytes_with_metadata", {
+            let (pack, metadata) = Self::decode(bytes)?;
+            Ok((pack, serde_json::from_slice(metadata)?))
+        })
         && decode(p)
+        && route!(p, "PackV4::terms", { &self.terms })
+        && route!(p, "PackV4::metadata", { &self.metadata })
+        && route!(p, "PackV4::term", {
+            self.terms.get(id as usize).map(String::as_str)
+        })
+        && route!(p, "PackV4::term_id", {
+            self.terms
+                .binary_search_by(|value| value.as_str().cmp(term))
+                .ok()
+                .map(|index| index as u32)
+        })
+        && route!(p, "PackV4::quad", { self.quads.get(row).copied() })
         && route!(p, "PackV4::validate", { self.validate_with_terms(None) })
 }
 

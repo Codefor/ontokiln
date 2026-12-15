@@ -29,6 +29,7 @@ RDF 部分以 [W3C RDF 1.2 Concepts 候选推荐草案，2026-11-16](https://www
 | 请求级派生 | [Derived.lean](../src/query/Derived.lean) 定义逐行 CONSTRUCT、SELECT 三列、按序叠加以及原始行和唯一事实两种上限。`request_exact` 给出成功条件，`isolation` 证明具名图不受影响 | 输入已解析、参数已替换。构造模板的空白节点作用域须新鲜。仅比较最终结果或失败，未规定外部执行器产生中间结果的时间与空间 |
 | [SHACL 属性路径](https://www.w3.org/TR/shacl/#property-paths) | [RdfPath.lean](../src/shacl/RdfPath.lean) 独立定义谓词、逆向、顺序、备选及三种重复。`edges_exact` 对任意有限图把可执行结果接到二元关系和有限行走。`orient_values` 证明下推逆向操作保留全部值节点 | 只看可达节点集合，不用路径条数作为基数。固定焦点按 [SPARQL §18.5](https://www.w3.org/TR/sparql11-query/#defn_evalPP_ZeroOrOnePath) 的 term 起点解释。没有改动一般 SPARQL 查询的第三方实现 |
 | [SHACL Core 与 SPARQL](https://www.w3.org/TR/shacl/) | [RdfValidation.lean](../src/shacl/RdfValidation.lean) 从目标或外部指定焦点取得值集合。组合类别、词项种类、类型、语言、长度、比较、基数、枚举、闭合、逻辑、限定数量、ASK/SELECT 校验及去重报告。证明焦点覆盖、限定兄弟集合、基数区间、停用和失败传播 | 假设已解析且无递归的形状。词法合法性、正则、比较、扩展目标和报告访问器为显式输入。未证明第三方组件、全部错误消息和报告 JSON。S1–S4 另检查预算及部分执行步骤 |
+| Pack v4 编号约定 | [RdfIdentity.lean](../crates/pack/src/v4/RdfIdentity.lean) 分开给出写入表和读取表。按 UTF-8 字节边界读回每个词，核对两张有序表的全部位置 | [反例](../crates/pack/src/v4/IdentityCases.lean)覆盖同长度词项替换、文档交换、空文档和未使用词项。表一致性用于检验同一份制品，普通加载器无需另存原表 |
 | 逻辑交付与 Pack 字节 | [RdfImage.lean](../crates/pack/src/v4/RdfImage.lean) 从四元组构造词典和来源表并证明编号往返。[RdfWire.lean](../crates/pack/src/v4/RdfWire.lean) 独立生成正文、位图、三套索引及文件框架，证明小端字宽内往返和拆帧条件 | 词典排序、RDF 拼写、JSON 及摘要函数为边界输入。正文按满足 v4 字宽的有效输入生成。用实际文件逐字节对照有限样本。尚缺任意 Rust 文件解码到逻辑快照的组合证明 |
 | 构建至使用 | [Reference.lean](../src/engine/Reference.lean) 从文档中的四元组与变量规则构建快照。`delivered_quads`、`delivered_views`、`delivered_sources` 给出交付后的物理事实、默认图和文档来源。`delivered_answers` 保证同一请求和校验条件得到相同答案 | 假设成功构建，词项数小于保留编号，使用完整表和同一制品。证明对象是参考语义。P3 的实际生产桥接如下，P8、E1 另有各自前提。运行时无需 Lean 或重推理 |
 
@@ -67,7 +68,22 @@ RDF 部分以 [W3C RDF 1.2 Concepts 候选推荐草案，2026-11-16](https://www
 
 **单独使用 `checked_exact` 时，需要给出编码对应关系。** 同一活动域内不同 RDF 值必须有不同编号，默认图使用保留编号，类型标签与 RDF 过滤结果一致。输入行集合等于种子的编码。每条具名规则与程序中相应的规则双向对应，变量槽不冲突且在范围内，头、规则体和过滤逐项编码一致。事实集与桶存储满足接口合同，参考闭包大小能用 `usize` 表示。无需假设程序不会报错或 Rust 结果已闭合。[具体实例](../crates/compiler/src/v4_materialize/RdfWitnessProof.lean)用重复变量、类型过滤、两个 IRI 和列表存储同时满足这些条件，推出唯一新增行。
 
-### 第二层如何消除中间假设
+### 编号不变时，事实也可能改变
+
+假设图中有 `<urn:g> { <urn:aA> <urn:p> <urn:甲> }`，来源编号是 0。下表中的两种改动都可以保留行数、编号范围和词典排序。
+
+| 只改读取端 | 可观察的错误 | 哪一项会失败 |
+|---|---|---|
+| 把 `<urn:aA>` 读成 `<urn:aa>` | 原来的 ASK 变为假，大小写不同的 ASK 变为真 | 词项表逐项相等及两个查询的独立答案 |
+| 把文档表从 `[乙, empty, 甲]` 反转 | 来源编号仍是 0，名字从乙变成甲 | 文档表顺序及物理行对应的来源名 |
+
+第一层的 `Image.roundtrip` 证明在同一张表上编号可逆。`tablesFor` 从已有行构造一组足够的表，无法恢复无事实的输入文档或未触发规则引入的常量。`Identity.replay` 改用独立的读取表解释同一批编号。`agrees` 比较完整有序表，连未被行引用的位置也必须保留。`wire_offsets` 对齐独立正文写入器的小端偏移，`unpack_exact` 从连续字节重建非空词项，支持空词典。
+
+第二层的 [finish_named](../src/engine/RdfIdentityProof.lean) 使用成功物化的 `Finish`，对同一次压实得到的列应用 `ship_named`。生产者传入编译词典的规范拼写和输入文档顺序。读取端 `readPack` 只接收元数据解码器和解码后的十个字段，从偏移与字符串段还原实际词项，再调用提取的 Rust 构造器。`reassemble` 证明在原字节和元数据往返条件下得到原 Pack。`Named` 用这一份 Pack 的词项解释查询，并按同一批物理行逐个查回文档名。用 `Option` 保留失败查找，再与所有预期来源比较，允许每行内部重新排序。
+
+[原生测试](../tests/v4_api_composition.rs)在构建及重载后核对词典、文档、每行来源和两个 ASK。它还使用多字节字符、空文档和不触发的规则。实际 Rust 字符串循环由语法检查和原生反例覆盖。Lean 验证的是独立的 UTF-8 分段算法与提取的正文及装配函数的组合。单个 RDF 拼写的解析、元数据 JSON、底层字节操作和发布适配器仍有外部前提。
+
+## 第二层如何消除中间假设
 
 第二层的内核入口是 [Lifecycle.pipeline](../src/engine/RdfKernelProof.lean)。起点是规范化后的合法规则、覆盖初始事实的旧词典和对应的来源记录。终点是同一份制品交付前后的物理 Pack 及其查询观察。规则头可能在绑定后产生非法 RDF，这种情况下必须拒绝，交付结论只适用于成功分支。
 
@@ -77,7 +93,7 @@ RDF 部分以 [W3C RDF 1.2 Concepts 候选推荐草案，2026-11-16](https://www
 |---|---|---|
 | [常量扫描](../crates/compiler/src/v4_materialize/ConstantProof.lean)与[活动域](../crates/compiler/src/v4_materialize/RdfConstantsProof.lean) | 每个原子的四列都被检查。收集结果精确等于规则所需拼写减去旧词典。没有新增项时直接复用旧表，有新增项时合并、得到标签和实际映射，再重编码初始事实 | 规范拼写可往返，头和全部体原子以相同词元供给，二分查找、集合插入与有序枚举满足合同 |
 | [排序](../crates/pack/src/v4/SortProof.lean)与来源 | 提取的键为完整 GSPO。从输入位置上的有序排列推出四元组、断言位、全部来源共同移动，任意同键顺序均能接到压实证明 | Rayon 按给定键重排输入位置，迭代器逐项提供所得记录。未验证 Rayon 的并行算法。位置列表只存在于证明中 |
-| [装配](../crates/pack/src/v4/matching_kernel/ColumnsProof.lean)与[交付](../src/engine/RdfDeliveryProof.lean) | 从同一次压实得到四列和断言位图。用 Rust 构造器装配，借出列写入正文，再把同一次解码的结果送入构造器和发布检查。重建的 Pack 与原值相等，两端有相同的来源及视图 | P8 读写、容量和布局条件，E1 完成标记与原字节交付，词典与元数据还原。索引验收后才应用扫描定理 |
+| [装配](../crates/pack/src/v4/matching_kernel/ColumnsProof.lean)与[交付](../src/engine/RdfDeliveryProof.lean) | 从同一次压实得到四列和断言位图。用 Rust 构造器装配，借出列写入正文，再把同一次解码的结果送入构造器和发布检查。重建的 Pack 与原值相等，两端有相同的来源及视图 | P8 读写、容量和布局条件，E1 完成标记与原字节交付。基础证明沿用原来的两张表，[加强证明](#编号不变时事实也可能改变)从解码结果重建。索引验收后才应用扫描定理 |
 
 `Start` 串联词典的两条分支。`Kernel` 把实际编译和物化的成功或拒绝接到参考语义。`Finish` 使用同一批新增行及来源，`Ships` 和 `Handoff` 使用同一组物理列。`Observed` 逐一刻画三个视图下的默认图并集，并比较参考 BGP 投影、去重、路径和值节点基数。`collector_witness` 和 `records_witness` 分别为词典操作和整行排序给出可满足的构造。
 
