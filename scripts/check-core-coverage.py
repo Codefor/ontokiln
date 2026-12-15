@@ -217,6 +217,7 @@ def main():
         boundaries = set()
         observed, dependencies, premises = obligations.compiled_evidence(entries, boundaries)
         required = {
+            ("lifecycle", "rust", "FullPack", "ontokiln_pack.v4.PackV4.union_triples"),
             ("lifecycle", "rust", "FullPack", "ontokiln_pack.v4.matching.PackV4.matching"),
             ("lifecycle", "rust", "GraphProjectionRust", "ontokiln_reasoner.v4.delivery.project"),
         }

@@ -756,6 +756,25 @@ fn pack_ids_resolve_to_exact_words_and_document_names() {
     }
 }
 
+fn check_iri_column(
+    reader: &OntologyEngine,
+    view: View,
+    query: &str,
+    col: &str,
+    expected: &[&str],
+) {
+    let bytes = reader.query(query, view).unwrap();
+    let res: Value = serde_json::from_slice(&bytes).unwrap();
+    let mut actual = res["results"]["bindings"].as_array().unwrap().clone();
+    actual.sort_by_cached_key(Value::to_string);
+    let mut rows: Vec<_> = expected
+        .iter()
+        .map(|name| serde_json::json!({(col): {"type": "uri", "value": name}}))
+        .collect();
+    rows.sort_by_cached_key(Value::to_string);
+    assert_eq!(actual, rows, "{query} in {view:?}");
+}
+
 #[test]
 fn mixed_graph_answers_preserve_view_scope_and_multiplicity() {
     let dir = tempdir().unwrap();
@@ -791,15 +810,7 @@ fn mixed_graph_answers_preserve_view_scope_and_multiplicity() {
             (View::Closure, vec!["urn:a", "urn:b"], vec!["urn:a"]),
         ] {
             let check = |query: &str, col: &str, expected: &[&str]| {
-                let bytes = reader.query(query, view).unwrap();
-                let res: Value = serde_json::from_slice(&bytes).unwrap();
-                let mut actual = res["results"]["bindings"].as_array().unwrap().clone();
-                actual.sort_by_cached_key(Value::to_string);
-                let rows: Vec<_> = expected
-                    .iter()
-                    .map(|name| serde_json::json!({(col): {"type": "uri", "value": name}}))
-                    .collect();
-                assert_eq!(actual, rows, "{query} in {view:?}");
+                check_iri_column(reader, view, query, col, expected);
             };
             check("SELECT ?g WHERE { GRAPH ?g {} }", "g", &graphs);
             check(
@@ -839,6 +850,133 @@ fn mixed_graph_answers_preserve_view_scope_and_multiplicity() {
                     boolean(reader.query(&q, view).unwrap()),
                     graphs.contains(&name)
                 );
+            }
+        }
+    }
+}
+
+// Enumerate 2 graphs × 2 subjects × 2 predicates. The names are also
+// subjects, so reusing a variable can succeed as well as fail.
+#[test]
+fn all_two_graph_views_match_independent_joins() {
+    use std::collections::BTreeSet;
+
+    let dir = tempdir().unwrap();
+    let names = ["urn:a", "urn:b"];
+    let rules = [("p", "urn:a", "urn:b"), ("q", "urn:b", "urn:a")].map(|(p, from, to)| {
+        let mut r = rule(p, p);
+        r.body[0].insert(0, format!("<{from}>"));
+        r.head.insert(0, format!("<{to}>"));
+        r
+    });
+    for mask in 0u16..256 {
+        // Two fixed physical default rows also exercise SPO deduplication.
+        let mut rdf = String::from("<urn:a> <urn:p> <urn:o> . <urn:b> <urn:q> <urn:o> .\n");
+        let mut asserted = BTreeSet::new();
+        let mut bit = 1u16;
+        for g in names {
+            for s in names {
+                for p in ["p", "q"] {
+                    if mask & bit != 0 {
+                        asserted.insert((g, s, p));
+                        rdf.push_str(&format!("<{g}> {{ <{s}> <urn:{p}> <urn:o> . }}\n"));
+                    }
+                    bit <<= 1;
+                }
+            }
+        }
+        // Neither rule can produce a new premise for either rule.
+        let mut closed = asserted.clone();
+        for s in names {
+            if asserted.contains(&("urn:a", s, "p")) {
+                closed.insert(("urn:b", s, "p"));
+            }
+            if asserted.contains(&("urn:b", s, "q")) {
+                closed.insert(("urn:a", s, "q"));
+            }
+        }
+        let inferred = closed.difference(&asserted).copied().collect();
+        let path = dir.path().join("in.trig");
+        fs::write(&path, &rdf).unwrap();
+        let source = Source {
+            path,
+            document_id: "doc".into(),
+            format: "trig".into(),
+            expected_sha256: format!("{:x}", Sha256::digest(&rdf)),
+            base_iri: None,
+        };
+        let (built, _) = OntologyEngine::build(&[source], "datalog-v1", &rules).unwrap();
+        let file = dir.path().join(format!("{mask}.pack"));
+        built.save_pack(&file).unwrap();
+        let loaded = OntologyEngine::load_pack(&file).unwrap();
+        for (view, rows) in [
+            (View::Asserted, &asserted),
+            (View::Inferred, &inferred),
+            (View::Closure, &closed),
+        ] {
+            let mut catalog = BTreeSet::new();
+            let mut same_term = Vec::new();
+            let mut projected = Vec::new();
+            let mut same_graph = Vec::new();
+            let mut across = Vec::new();
+            let mut mixed = Vec::new();
+            let mut fixed = Vec::new();
+            for &(g, s, p) in rows {
+                catalog.insert(g);
+                if p != "p" {
+                    continue;
+                }
+                projected.push(s);
+                if g == s {
+                    same_term.push(s);
+                }
+                if g == "urn:b" {
+                    fixed.push(s);
+                }
+                if rows.contains(&(g, s, "q")) {
+                    same_graph.push(g);
+                }
+                // Separate graph variables multiply matches. A join
+                // through the default union only checks existence.
+                let mut default_q = s == "urn:b" && view != View::Inferred;
+                for h in names {
+                    if rows.contains(&(h, s, "q")) {
+                        across.push(s);
+                        default_q = true;
+                    }
+                }
+                if default_q {
+                    mixed.push(g);
+                }
+            }
+            let unique = projected.iter().copied().collect::<BTreeSet<_>>();
+            let cases = [
+                ("?x WHERE { GRAPH ?x {} }", catalog.into_iter().collect()),
+                ("?x WHERE { GRAPH ?x { ?x <urn:p> <urn:o> } }", same_term),
+                ("?x WHERE { GRAPH ?g { ?x <urn:p> <urn:o> } }", projected),
+                (
+                    "?x WHERE { GRAPH ?x { ?s <urn:p> ?o . ?s <urn:q> ?o } }",
+                    same_graph,
+                ),
+                (
+                    "?x WHERE { GRAPH ?g { ?x <urn:p> ?o } GRAPH ?h { ?x <urn:q> ?o } }",
+                    across,
+                ),
+                (
+                    "?x WHERE { ?s <urn:q> ?o . GRAPH ?x { ?s <urn:p> ?o } }",
+                    mixed,
+                ),
+                ("?x WHERE { GRAPH <urn:b> { ?x <urn:p> ?o } }", fixed),
+                (
+                    "DISTINCT ?x WHERE { GRAPH ?g { ?x <urn:p> ?o } }",
+                    unique.into_iter().collect(),
+                ),
+            ];
+            for (selection, expected) in cases {
+                let query = format!("SELECT {selection} # mask {mask}");
+                for reader in [&built, &loaded] {
+                    check_iri_column(reader, view, &query, "x", &expected);
+                }
             }
         }
     }
