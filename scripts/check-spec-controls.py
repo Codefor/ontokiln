@@ -20,6 +20,7 @@ REFERENCE_IMPORTS = {
     RDF + "Identity": [RDF, RDF + "Image", RDF + "Wire"],
     "crates/compiler/src/v4_materialize/Datalog": [RDF, RULES],
     ALGEBRA: [RDF],
+    "crates/reasoner/src/v4/Probes": [RDF, ALGEBRA],
     "src/query/Derived": [RDF, ALGEBRA],
     PATH: [RDF, RULES],
     "src/shacl/RdfValidation": [RDF, RULES, PATH, ALGEBRA],

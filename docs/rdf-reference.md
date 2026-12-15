@@ -200,7 +200,35 @@ RDF 部分以 [W3C RDF 1.2 Concepts 候选推荐草案，2026-11-16](https://www
 
 [交付证明](../src/engine/IndexedDeliveryProof.lean)的 `indexed_delivery` 沿用上述交付前提。由原制品重载的 Pack 与原值相等，原索引验收成立就能推出重载端验收成立。三个视图中，两端的答案都与同一个参考闭包算出的结果按重数相等。生产加载器仍执行自己的验收。
 
-这里由 Lean 组合提取的绑定、扫描和投影，初始解经过联接参与求值。尚未验证把运行中获得的变量值继续下推到后续扫描的计划、外部 SPARQL 求值器或请求 Overlay。[原生回归](../crates/reasoner/src/v4.rs)在求值前读取 `internal_quads_for_pattern`，用 7 条手写事实直接计算预期。三个视图、六种图范围和 SPO 各四种选择共 1,152 组，覆盖词典中存在但没有用作图名的常量及外部词项。
+### 动态联接与临时事实
+
+[SPARQL 1.1 §18](https://www.w3.org/TR/sparql11-query/#sparqlAlgebra)定义兼容解的联接。把左侧已绑定的值传给下一次索引扫描是一种执行策略。临时事实只加入本次请求的默认图、按 SPO 去重，这是内核的约定。
+
+假设具名图 a 中有 `s p o`。请求临时加入 `o next fresh`、`fresh target a`，以及重复的 `s p o`。其中 `fresh` 不在 Pack 词典里。
+
+```sparql
+SELECT ?g WHERE {
+  VALUES ?g { <urn:a> <urn:a> UNDEF }
+  GRAPH ?g { ?s <urn:p> ?o }
+  ?s <urn:p> ?o .
+  ?o <urn:next> ?fresh .
+  ?fresh <urn:target> ?g
+}
+```
+
+只有 a 这一个具名图时，应得到三行 a。前两行来自两条相同的输入解，第三行由未绑定的 `?g` 匹配图 a。Pack 和请求都含有的 `s p o` 在默认图里只计一次。最后一次扫描的主语 `fresh` 只能命中临时事实。去掉请求数据，或要求从具名图中查找这条临时事实，都得不到解。
+
+| 验证点 | 可检查的承诺 |
+|---|---|
+| [独立代数](../crates/reasoner/src/v4/Probes.lean) | `probe_exact` 和 `nested_exact` 证明对每条左侧解代入已知值、缩小扫描范围、按原模式做变量匹配，与全图扫描后联接相同。重复变量仍需相等。空解集和含一行空绑定的解集有不同结果 |
+| [Dataset 调度](../crates/reasoner/src/v4/DispatchProof.lean) | 断言和推导图目录按物理行建立，闭包取两者的并集。在目录如实枚举的前提下，实际 `names_for`、`plan` 和 `dispatch` 产生[扫描请求](../crates/reasoner/src/v4/ScanRequest.lean)。例如仅有一条图 a 的断言和一条图 b 的推导，三个目录分别为 {a}、{b} 和 {a,b}，物理默认图不登记 |
+| [请求筛选](../crates/reasoner/src/v4/RequestOverlayProof.lean) | 以当前请求的 RDF 三元组为输入，使用实际 Pack 编号及 Rust 回调。若绑定值不在词典中，默认图仍可读取临时事实，具名图为空。默认图重复事实只保留一份 |
+| [逐行执行](../crates/reasoner/src/v4/DynamicProof.lean) | `directory` 证明目录与物理行的图可见性一致。`evaluate_exact` 对任意一串混合基本图模式、初始解、临时事实、投影列和 DISTINCT 选择，与参考代数逐项核对解的重数 |
+| [交付](../src/engine/IndexedDeliveryProof.lean) | `dynamic_delivery` 沿用上文的交付和索引验收前提。重载前后分别使用各自的词典。两次请求的临时事实集合相等即可，列表的次序和重复次数可以不同 |
+
+两个 Rust 提取组通过相同的扫描请求定义衔接。记录调度和执行索引查询是分段证明。词典查找、集合成员关系、三列到外部迭代器的装配仍依赖适配约定。这里由 Lean 实现逐行联接，没有证明第三方 SPARQL 求值器会选择该计划，也没有证明任意临时事实生成程序满足其业务意图。
+
+[原生回归](../crates/reasoner/src/v4.rs)在求值前直接读取 `internal_quads_for_pattern`。用 7 条 Pack 事实及空、非空两组请求，穷举三个视图、六种图范围和 SPO 各四种选择，共 2,304 组。预期由原始事实直接筛选。[公开接口](../tests/v4_api_composition.rs)另在构建和重载后检查重复 VALUES、UNDEF、跨临时事实的联接、具名图隔离和下一次请求不残留数据。
 
 ### 两层复核结论
 

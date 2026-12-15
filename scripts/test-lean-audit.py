@@ -9,7 +9,7 @@ from core_obligations import check_specs, compare, inspect_group
 
 
 class InterfaceTests(unittest.TestCase):
-    def read(self, source, model=None, specs=None, module="src/Model", boundaries=None):
+    def read(self, source, model=None, specs=None, module="src/Model", boundaries=None, required=()):
         lean = Path(os.environ["PACK_LEAN_BIN"]).resolve() / "lean"
         with TemporaryDirectory() as tmp:
             def compile_module(module, body):
@@ -25,7 +25,7 @@ class InterfaceTests(unittest.TestCase):
             # Both the specification and its proof must compile before rejection.
             compile_module("Fixture", source)
             return inspect_group(lean, [tmp], {("Fixture", "checked")},
-                                 {} if specs is None else specs, boundaries)[0]
+                                 {} if specs is None else specs, boundaries, required)[0]
 
     def test_type_contract(self):
         original = self.read("theorem checked (p q : Prop) : p ∧ q → p := And.left")
@@ -82,6 +82,20 @@ class InterfaceTests(unittest.TestCase):
                          model.replace(" := 4", " := 5").replace("x", "y") + "\n-- note", rewritten)
         compare(ty, same)
         check_specs(original, rewritten)
+
+    def test_shared_specification_in_each_capture(self):
+        model = "def request (x : Nat) := x = 8"
+        proof = "theorem checked : request 8 := by rfl"
+        shared = {}
+        required = {("src/Model", "request")}
+        self.read(proof, model, shared, required=required)
+        # Merely importing the shared definition in the second capture
+        # leaves its obligation disconnected even though the union is intact.
+        with self.assertRaisesRegex(ValueError, "Missing shared specification"):
+            self.read("theorem checked : 0 ≤ 8 := by decide", model, shared, required=required)
+        with self.assertRaisesRegex(ValueError, "inconsistent Lean dependency"):
+            self.read("theorem checked : request 8 := by exact Or.inl rfl",
+                      model + " ∨ x = 0", shared, required=required)
 
     def test_module_boundaries(self):
         original, changed, edges = {}, {}, set()

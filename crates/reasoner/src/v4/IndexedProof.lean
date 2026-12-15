@@ -165,12 +165,12 @@ private theorem read_keys (tab : Tables) (pat : Pattern) :
 def reference (input : List RDF.Occurrence) (closed : List RDF.Quad) (v : matching_kernel.View) :=
   data (input.map Prod.snd) closed (RdfRows.view (decodeView v))
 
-theorem default_candidates (accepted : matching.PackV4.index_integrity p = .ok .Valid)
+theorem default_decoded (accepted : matching.PackV4.index_integrity p = .ok .Valid)
     (cover : Covers tab (snapshot input closed))
     (stored : Delivery.Stored tab input closed (Storage.ofPack p).model.physical)
     (v : matching_kernel.View) (pat : Pattern) :
-    runDefault p v tab pat ⦃ ts =>
-      ts.Perm ((reference input closed v).graph.filter (acceptsTriple pat)) ⦄ := by
+    readDefault p v (keys tab pat) ⦃ ts =>
+      (ts.map (RdfRows.decode (Delivery.dictionary tab))).Perm ((reference input closed v).graph.filter (acceptsTriple pat)) ⦄ := by
   let decode := RdfRows.decode (Delivery.dictionary tab)
   let expected := reference input closed v
   obtain ⟨all, ⟨unique,mem⟩, eq, _⟩ := Aeneas.Std.WP.spec_exists (Aeneas.Std.WP.spec_and
@@ -181,11 +181,8 @@ theorem default_candidates (accepted : matching.PackV4.index_integrity p = .ok .
     apply (List.perm_ext_iff_of_nodup (RDF.union_exact _ _ _).1 (RDF.distinct_nodup _)).mpr
     intro t
     simp
-  unfold runDefault
-  simp [read_keys]
-  apply Aeneas.Std.WP.spec_bind (default_keys accepted v (keys tab pat))
+  apply Aeneas.Std.WP.spec_mono (default_keys accepted v (keys tab pat))
   rintro ts ⟨nd, selected⟩
-  rw [Aeneas.Std.WP.spec_ok]
   apply List.Perm.trans _ (full.filter (acceptsTriple pat))
   rw [List.filter_map]
   apply List.Perm.map
@@ -198,6 +195,19 @@ theorem default_candidates (accepted : matching.PackV4.index_integrity p = .ok .
   intro used
   obtain ⟨r,hr,rfl⟩ := List.mem_map.mp used
   exact iff_of_eq (congrArg (· = true) (coordinates cover stored hr pat pat.s).1)
+
+theorem default_candidates (accepted : matching.PackV4.index_integrity p = .ok .Valid)
+    (cover : Covers tab (snapshot input closed))
+    (stored : Delivery.Stored tab input closed (Storage.ofPack p).model.physical)
+    (v : matching_kernel.View) (pat : Pattern) :
+    runDefault p v tab pat ⦃ ts =>
+      ts.Perm ((reference input closed v).graph.filter (acceptsTriple pat)) ⦄ := by
+  unfold runDefault
+  simp [read_keys]
+  apply Aeneas.Std.WP.spec_bind (default_decoded accepted cover stored v pat)
+  intro ts eq
+  rw [Aeneas.Std.WP.spec_ok]
+  exact eq
 
 theorem named_candidates (accepted : matching.PackV4.index_integrity p = .ok .Valid)
     (cover : Covers tab (snapshot input closed))

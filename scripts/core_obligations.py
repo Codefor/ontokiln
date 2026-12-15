@@ -66,7 +66,7 @@ def check_specs(expected, actual, *, allow_additions=False):
         raise ValueError(f"Changed Lean specification dependencies {sorted(changed)}")
 
 
-def inspect_group(lean, paths, obligations, specs, boundaries=None):
+def inspect_group(lean, paths, obligations, specs, boundaries=None, required=()):
     """Each capture has its own generated Rust namespace and import roots."""
     with TemporaryDirectory() as tmp:
         todo = Path(tmp, "obligations")
@@ -116,6 +116,10 @@ def inspect_group(lean, paths, obligations, specs, boundaries=None):
         if key in observed:
             raise ValueError(f"Duplicate Lean evidence {key}")
         observed[key] = (qualified, sha256(encoded.encode()).hexdigest())
+    # A dependency seen in a previous capture cannot stand in for this one.
+    missing = set(required) - local
+    if missing:
+        raise ValueError(f"Missing shared specification in this capture: {sorted(missing)}")
     if observed.keys() != obligations:
         raise ValueError(f"Incomplete Lean audit {observed.keys() ^ obligations}")
     if premises.keys() != obligations:
@@ -157,7 +161,14 @@ def compiled_evidence(entries, boundaries=None):
                 root = Path(tmp)
             paths = [root, os.environ["PACK_AENEAS_LIB"], deps]
             edges = set()
-            group, counts = inspect_group(lean / "lean", paths, obligations, specs, edges)
+            # Dataset produces the request and the lifecycle proof consumes it.
+            # Keep the shared definitions reachable on both sides. The digest
+            # check in inspect_group also requires the two definitions to agree.
+            required = ()
+            if capture in ("dataset", "lifecycle"):
+                required = [("crates/reasoner/src/v4/ScanRequest", f"DatasetRoute.{name}")
+                            for name in ("request", "admitted")]
+            group, counts = inspect_group(lean / "lean", paths, obligations, specs, edges, required)
             if boundaries is not None:
                 boundaries.update((capture, *edge) for edge in edges)
             result.update(group)

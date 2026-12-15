@@ -81,6 +81,8 @@ roots = [
   "src.shacl.PathValueCases",
   "src.shacl.ValidationCases",
   "crates.reasoner.src.v4.AlgebraCases",
+  "crates.reasoner.src.v4.Probes",
+  "crates.reasoner.src.v4.ProbeCases",
   "crates.compiler.src.v4_materialize.DatalogCases",
   "tests.KernelVectors",
   "src.engine.Reference",

@@ -764,7 +764,11 @@ fn check_iri_column(
     expected: &[&str],
 ) {
     let bytes = reader.query(query, view).unwrap();
-    let res: Value = serde_json::from_slice(&bytes).unwrap();
+    check_iri_reply(&bytes, view, query, col, expected);
+}
+
+fn check_iri_reply(bytes: &[u8], view: View, query: &str, col: &str, expected: &[&str]) {
+    let res: Value = serde_json::from_slice(bytes).unwrap();
     let mut actual = res["results"]["bindings"].as_array().unwrap().clone();
     actual.sort_by_cached_key(Value::to_string);
     let mut rows: Vec<_> = expected
@@ -812,6 +816,58 @@ fn mixed_graph_answers_preserve_view_scope_and_multiplicity() {
             let check = |query: &str, col: &str, expected: &[&str]| {
                 check_iri_column(reader, view, query, col, expected);
             };
+            // Duplicate inputs multiply solutions. UNDEF permits a bind,
+            // a missing graph or a conflicting object cannot contribute.
+            let mut repeated = graphs.clone();
+            if view != View::Inferred {
+                repeated.extend(["urn:a", "urn:a"]);
+            }
+            check(
+                "SELECT ?g WHERE {
+                   VALUES (?g ?s ?p ?o) { (<urn:a> <urn:s> <urn:p> <urn:o>)
+                                           (<urn:a> <urn:s> <urn:p> <urn:o>)
+                                           (UNDEF <urn:s> <urn:p> UNDEF)
+                                           (<urn:missing> UNDEF <urn:p> <urn:o>)
+                                           (UNDEF <urn:s> <urn:p> <urn:missing>) }
+                   GRAPH ?g { ?s ?p ?o }
+                 }",
+                "g",
+                &repeated,
+            );
+            // The middle variable is absent from the Pack. It must survive a
+            // second join, but never provide a row to a named graph.
+            let assets: [String; 2] = [
+                "CONSTRUCT { <urn:o> <urn:next> <urn:fresh> . <urn:s> <urn:p> <urn:o> } WHERE {}".into(),
+                "CONSTRUCT { <urn:fresh> <urn:target> <urn:a>, <urn:b> . <urn:o> <urn:next> <urn:fresh> } WHERE {}".into(),
+            ];
+            let reordered = [assets[1].clone(), assets[0].clone(), assets[1].clone()];
+            let chain = "SELECT ?g WHERE {
+                           VALUES ?g { <urn:a> <urn:a> UNDEF }
+                           GRAPH ?g { ?s <urn:p> ?o }
+                           ?s <urn:p> ?o . ?o <urn:next> ?fresh . ?fresh <urn:target> ?g }";
+            for queries in [assets.as_slice(), reordered.as_slice()] {
+                let with_extra = |query: &str, expected: &[&str]| {
+                    let bytes = reader
+                        .query_with_derived(
+                            query,
+                            view,
+                            &BTreeMap::new(),
+                            &BTreeMap::new(),
+                            &[],
+                            DerivedOptions {
+                                queries,
+                                max_derived_facts: 10,
+                                max_intermediate_rows: 10,
+                            },
+                        )
+                        .unwrap();
+                    check_iri_reply(&bytes, view, query, "g", expected);
+                };
+                with_extra(chain, &repeated);
+                with_extra(&chain.replace("SELECT", "SELECT DISTINCT"), &graphs);
+                with_extra("SELECT ?g WHERE { GRAPH ?g { ?o <urn:next> ?fresh } }", &[]);
+                check(chain, "g", &[]);
+            }
             check("SELECT ?g WHERE { GRAPH ?g {} }", "g", &graphs);
             check(
                 "SELECT ?g WHERE { ?s <urn:p> <urn:o> . GRAPH ?g { ?s <urn:p> <urn:o> } }",

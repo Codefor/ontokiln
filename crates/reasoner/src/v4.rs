@@ -387,8 +387,8 @@ mod tests {
     // Each column has two stored choices, a wildcard and a foreign value.
     #[test]
     fn dataset_bound_rows_match_direct_filtering() {
-        let words =
-            ["a", "b", "o", "p", "q", "s", "t", "x", "foreign"].map(|x| format!("<urn:{x}>"));
+        let words = ["a", "b", "o", "p", "q", "s", "t", "x", "foreign", "other"]
+            .map(|x| format!("<urn:{x}>"));
         let facts = [
             ([DEFAULT_GRAPH, 5, 3, 2], true),
             ([DEFAULT_GRAPH, 6, 4, 7], false),
@@ -411,84 +411,113 @@ mod tests {
         )
         .unwrap();
         let engine = EngineV4::new(pack);
-        let empty = HashSet::new();
+        // A foreign subject, overlap with Pack, repeated request rows, and
+        // two different external objects that must not compare equal.
+        let extras = [
+            [8, 3, 7],
+            [5, 3, 2],
+            [6, 8, 2],
+            [5, 3, 8],
+            [5, 3, 8],
+            [5, 3, 9],
+        ];
+        let terms = words.each_ref().map(|s| s.parse::<Term>().unwrap());
         let id = |term| match term {
-            Encoded::Stored(id) => id,
-            Encoded::External(_) => panic!("foreign term in Pack output"),
+            Encoded::Stored(id) if id < 8 => id,
+            Encoded::External(t) if t == terms[8] => 8,
+            Encoded::External(t) if t == terms[9] => 9,
+            _ => panic!("wrong term encoding"),
         };
-        let choices = |a, b| [None, Some(a), Some(b), Some(8)];
-        for (view, names) in [
-            (View::Asserted, &engine.named_asserted),
-            (View::Inferred, &engine.named_inferred),
-            (View::Closure, &engine.named_closure),
-        ] {
-            let dataset = Dataset {
-                pack: &engine.pack,
-                view,
-                names,
-                overlay: &empty,
-            };
-            let terms = words
-                .each_ref()
-                .map(|s| dataset.internalize_term(s.parse().unwrap()).unwrap());
-            let term = |i: u32| &terms[i as usize];
-            // None means all named graphs. Compare a real graph, another
-            // graph, a stored non-graph, and a missing name separately.
-            for graph in [
-                Some(DEFAULT_GRAPH),
-                None,
-                Some(0),
-                Some(1),
-                Some(5),
-                Some(8),
+        for extra in [&[][..], &extras[..]] {
+            let added: Vec<_> = extra
+                .iter()
+                .map(|row| row.map(|i| terms[i as usize].clone()))
+                .collect();
+            let overlay = overlay::build(&engine.pack, &added);
+            let choices = |a, b| [None, Some(a), Some(b), Some(8)];
+            for (view, names) in [
+                (View::Asserted, &engine.named_asserted),
+                (View::Inferred, &engine.named_inferred),
+                (View::Closure, &engine.named_closure),
             ] {
-                let scope = graph.map(|g| (g != DEFAULT_GRAPH).then(|| term(g)));
-                for s in choices(5, 6) {
-                    for p in choices(3, 4) {
-                        for o in choices(2, 7) {
-                            let mut expected = BTreeSet::new();
-                            for ([g, a, b, c], asserted) in facts {
-                                let visible = match view {
-                                    View::Asserted => asserted,
-                                    View::Inferred => !asserted,
-                                    View::Closure => true,
-                                };
-                                if !visible
-                                    || s.is_some_and(|v| v != a)
-                                    || p.is_some_and(|v| v != b)
-                                    || o.is_some_and(|v| v != c)
-                                {
-                                    continue;
+                let dataset = Dataset {
+                    pack: &engine.pack,
+                    view,
+                    names,
+                    overlay: &overlay,
+                };
+                let terms = terms
+                    .each_ref()
+                    .map(|t| dataset.internalize_term(t.clone()).unwrap());
+                let term = |i: u32| &terms[i as usize];
+                // None means all named graphs. Compare a real graph, another
+                // graph, a stored non-graph, and a missing name separately.
+                for graph in [
+                    Some(DEFAULT_GRAPH),
+                    None,
+                    Some(0),
+                    Some(1),
+                    Some(5),
+                    Some(8),
+                ] {
+                    let scope = graph.map(|g| (g != DEFAULT_GRAPH).then(|| term(g)));
+                    for s in choices(5, 6) {
+                        for p in choices(3, 4) {
+                            for o in choices(2, 7) {
+                                let mut expected = BTreeSet::new();
+                                for ([g, a, b, c], asserted) in facts {
+                                    let visible = match view {
+                                        View::Asserted => asserted,
+                                        View::Inferred => !asserted,
+                                        View::Closure => true,
+                                    };
+                                    if !visible
+                                        || s.is_some_and(|v| v != a)
+                                        || p.is_some_and(|v| v != b)
+                                        || o.is_some_and(|v| v != c)
+                                    {
+                                        continue;
+                                    }
+                                    if graph == Some(DEFAULT_GRAPH) {
+                                        expected.insert([DEFAULT_GRAPH, a, b, c]);
+                                    } else if g != DEFAULT_GRAPH && graph.is_none_or(|x| x == g) {
+                                        expected.insert([g, a, b, c]);
+                                    }
                                 }
                                 if graph == Some(DEFAULT_GRAPH) {
-                                    expected.insert([DEFAULT_GRAPH, a, b, c]);
-                                } else if g != DEFAULT_GRAPH && graph.is_none_or(|x| x == g) {
-                                    expected.insert([g, a, b, c]);
+                                    for &[a, b, c] in extra {
+                                        if s.is_none_or(|v| v == a)
+                                            && p.is_none_or(|v| v == b)
+                                            && o.is_none_or(|v| v == c)
+                                        {
+                                            expected.insert([DEFAULT_GRAPH, a, b, c]);
+                                        }
+                                    }
                                 }
+                                let mut actual: Vec<_> = dataset
+                                    .internal_quads_for_pattern(
+                                        s.map(term),
+                                        p.map(term),
+                                        o.map(term),
+                                        scope,
+                                    )
+                                    .map(|row| {
+                                        let row = row.unwrap();
+                                        [
+                                            row.graph_name.map(id).unwrap_or(DEFAULT_GRAPH),
+                                            id(row.subject),
+                                            id(row.predicate),
+                                            id(row.object),
+                                        ]
+                                    })
+                                    .collect();
+                                actual.sort_unstable();
+                                assert_eq!(
+                                    actual,
+                                    expected.into_iter().collect::<Vec<_>>(),
+                                    "{view:?} {graph:?} {s:?} {p:?} {o:?} {extra:?}"
+                                );
                             }
-                            let mut actual: Vec<_> = dataset
-                                .internal_quads_for_pattern(
-                                    s.map(term),
-                                    p.map(term),
-                                    o.map(term),
-                                    scope,
-                                )
-                                .map(|row| {
-                                    let row = row.unwrap();
-                                    [
-                                        row.graph_name.map(id).unwrap_or(DEFAULT_GRAPH),
-                                        id(row.subject),
-                                        id(row.predicate),
-                                        id(row.object),
-                                    ]
-                                })
-                                .collect();
-                            actual.sort_unstable();
-                            assert_eq!(
-                                actual,
-                                expected.into_iter().collect::<Vec<_>>(),
-                                "{view:?} {graph:?} {s:?} {p:?} {o:?}"
-                            );
                         }
                     }
                 }

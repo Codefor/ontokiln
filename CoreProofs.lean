@@ -70,6 +70,7 @@ import crates.pack.src.v4.WireCases
 import src.shacl.PathValueCases
 import src.shacl.ValidationCases
 import crates.reasoner.src.v4.AlgebraCases
+import crates.reasoner.src.v4.ProbeCases
 import crates.compiler.src.v4_materialize.DatalogCases
 import tests.KernelVectors
 import src.engine.Reference
@@ -148,6 +149,8 @@ run_cmd do
       (`crates.pack.src.v4.RdfImage, [`crates.pack.src.v4.Rdf]),
       (`crates.pack.src.v4.RdfWire, [`crates.pack.src.v4.RdfImage]),
       (`crates.compiler.src.v4_materialize.DatalogCases, [`crates.compiler.src.v4_materialize.Datalog]),
+      (`crates.reasoner.src.v4.Probes, [`crates.reasoner.src.v4.Algebra]),
+      (`crates.reasoner.src.v4.ProbeCases, [`crates.reasoner.src.v4.Probes]),
       (`crates.reasoner.src.v4.AlgebraCases, [`crates.reasoner.src.v4.Algebra]),
       (`src.shacl.ValidationCases, [`src.shacl.RdfValidation]),
       (`src.shacl.PathValueCases, [`src.shacl.RdfPath]),
@@ -213,6 +216,8 @@ run_cmd do
       ``RDF.AlgebraCases.mixed_graphs, ``RDF.AlgebraCases.graph_correlation,
       ``RDF.AlgebraCases.constant_columns, ``RDF.AlgebraCases.constant_graph,
       ``RDF.AlgebraCases.repeated_slot,
+      ``RDF.Algebra.probe_exact, ``RDF.Algebra.nested_exact, ``RDF.Algebra.overlay_exact,
+      ``RDF.ProbeCases.narrowed, ``RDF.ProbeCases.dependent_join, ``RDF.ProbeCases.overlay_scope,
       ``RDF.ValidationCases.child_identity, ``RDF.ValidationCases.sibling_failure,
       ``RDF.PathValueCases.absent_focus, ``RDF.PathValueCases.composite,
       ``RDF.PathValueCases.inverse_order,

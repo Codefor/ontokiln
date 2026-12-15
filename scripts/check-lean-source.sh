@@ -143,6 +143,8 @@ lean -DwarningAsError=true -o "$out/$proof.olean" "$proof.lean" || exit 41
 if [[ "$kind" == dataset ]]; then
   lean -DwarningAsError=true -o "$out/crates/reasoner/src/v4/OverlayProof.olean" crates/reasoner/src/v4/OverlayProof.lean || exit 41
   lean -DwarningAsError=true -o "$out/crates/reasoner/src/v4/DeliveryProof.olean" crates/reasoner/src/v4/DeliveryProof.lean || exit 41
+  lean -DwarningAsError=true -o "$out/crates/reasoner/src/v4/ScanRequest.olean" crates/reasoner/src/v4/ScanRequest.lean
+  lean -DwarningAsError=true -o "$out/crates/reasoner/src/v4/DispatchProof.olean" crates/reasoner/src/v4/DispatchProof.lean || exit 41
   mkdir -p "$out/crates/reasoner/src/parameters"
   model=crates/reasoner/src/parameters/policy
   lean -DwarningAsError=true -o "$out/$model.olean" "$model.lean"

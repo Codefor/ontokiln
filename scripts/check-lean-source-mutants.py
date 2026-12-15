@@ -452,6 +452,11 @@ cases = {
         ".matching(s, p, o, graph, view)",
         ".matching(s, p, o, graph.map(|_| DEFAULT_GRAPH), view)",
     ),
+    "api-dataset-overlay-keys": (
+        "crates/reasoner/src/v4.rs",
+        "let pattern = [subject.cloned(), predicate.cloned(), object.cloned()];",
+        "let pattern = [subject.cloned(), predicate.cloned(), None];",
+    ),
     "api-dataset-ignore-graph": (
         "crates/reasoner/src/v4.rs",
         ".matching(s, p, o, graph, view)",
@@ -842,6 +847,16 @@ cases = {
         "crates/reasoner/src/v4/overlay.rs",
         "Encoded::Stored(id) => dictionary.read(id),",
         "Encoded::Stored(_) => dictionary.read(0),",
+    ),
+    "overlay-external-identity": (
+        "crates/reasoner/src/v4/overlay.rs",
+        "T::same(value, found),",
+        "T::same(value, value),",
+    ),
+    "dataset-overlay-only": (
+        "crates/reasoner/src/v4/delivery.rs",
+        "Route::OverlayOnly => Scan::Added,",
+        "Route::OverlayOnly => Scan::Empty,",
     ),
     "overlay-match": (
         "crates/reasoner/src/v4/overlay.rs",
