@@ -2,6 +2,7 @@ import Lean
 import crates.pack.src.v4.matching
 import crates.compiler.src.v4_materialize
 import crates.pack.src.v4.dataset_union
+import crates.pack.src.v4.IterationCases
 import crates.pack.src.v4.Rdf
 import crates.pack.src.v4.RdfRows
 import crates.pack.src.v4.RdfDelivery
@@ -134,6 +135,8 @@ open Lean in
 run_cmd do
   let env ← getEnv
   for (name, allowed) in [
+      (`crates.pack.src.v4.Iteration, []),
+      (`crates.pack.src.v4.IterationCases, [`crates.pack.src.v4.Iteration]),
       (`crates.pack.src.v4.Rdf, []),
       (`crates.pack.src.v4.RdfCases, [`crates.pack.src.v4.Rdf]),
       (`crates.compiler.src.v4_materialize.RdfRules, [`crates.pack.src.v4.Rdf]),
@@ -217,6 +220,7 @@ run_cmd do
       ``RDF.AlgebraCases.constant_columns, ``RDF.AlgebraCases.constant_graph,
       ``RDF.AlgebraCases.repeated_slot,
       ``RDF.Algebra.probe_exact, ``RDF.Algebra.nested_exact, ``RDF.Algebra.overlay_exact,
+      ``Iteration.split, ``Iteration.resume, ``Iteration.Cases.complete, ``Iteration.Cases.paused,
       ``RDF.ProbeCases.narrowed, ``RDF.ProbeCases.dependent_join, ``RDF.ProbeCases.overlay_scope,
       ``RDF.ValidationCases.child_identity, ``RDF.ValidationCases.sibling_failure,
       ``RDF.PathValueCases.absent_focus, ``RDF.PathValueCases.composite,

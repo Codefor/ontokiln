@@ -270,66 +270,53 @@ impl<'a> QueryableDataset<'a> for Dataset<'a> {
     ) -> impl Iterator<Item = io::Result<InternalQuad<Encoded>>> + use<'a> {
         let scan = delivery::plan(self.names, subject, predicate, object, graph);
         let pattern = [subject.cloned(), predicate.cloned(), object.cloned()];
-        let overlay = self.overlay;
-        let overlay_rows = overlay
-            .iter()
-            .filter(move |row| overlay::matches(&pattern, row))
-            .map(|row| {
-                Ok(InternalQuad {
-                    subject: row[0].clone(),
-                    predicate: row[1].clone(),
-                    object: row[2].clone(),
-                    graph_name: None,
-                })
-            });
+        let mut rows = self.overlay.iter();
+        let overlay_rows =
+            std::iter::from_fn(move || delivery::next_added(&mut rows, &pattern)).cloned();
         delivery::dispatch(self, scan, self.view, overlay_rows)
     }
 }
 
 type Rows<'a> = Box<dyn Iterator<Item = io::Result<InternalQuad<Encoded>>> + 'a>;
 
-impl<'a, A: Iterator<Item = io::Result<InternalQuad<Encoded>>> + 'a> delivery::Streams<A, Rows<'a>>
-    for Dataset<'a>
-{
+fn default_quad([subject, predicate, object]: [Encoded; 3]) -> io::Result<InternalQuad<Encoded>> {
+    Ok(InternalQuad {
+        subject,
+        predicate,
+        object,
+        graph_name: None,
+    })
+}
+
+impl<'a, A: Iterator<Item = [Encoded; 3]> + 'a> delivery::Streams<A, Rows<'a>> for Dataset<'a> {
     fn empty() -> Rows<'a> {
         Box::new(std::iter::empty())
     }
 
     fn added(extra: A) -> Rows<'a> {
-        Box::new(extra)
+        Box::new(extra.map(default_quad))
     }
 
-    fn union(&self, [s, p, o]: [Option<u32>; 3], view: View, extra: A) -> Rows<'a> {
+    fn union(&self, [s, p, o]: [Option<u32>; 3], view: View, mut extra: A) -> Rows<'a> {
         let overlay = self.overlay;
-        let base = self
-            .pack
-            .union_triples(s, p, o, view)
-            .filter_map(move |row| overlay::base(overlay, row))
-            .map(|[subject, predicate, object]| {
-                Ok(InternalQuad {
-                    subject,
-                    predicate,
-                    object,
-                    graph_name: None,
-                })
-            });
-        Box::new(base.chain(extra))
+        let mut packed = Some(self.pack.union_triples(s, p, o, view));
+        Box::new(
+            std::iter::from_fn(move || delivery::next_union(&mut packed, overlay, &mut extra))
+                .map(default_quad),
+        )
     }
 
     fn named(&self, [s, p, o]: [Option<u32>; 3], graph: Option<u32>, view: View) -> Rows<'a> {
-        Box::new(
-            self.pack
-                .matching(s, p, o, graph, view)
-                .filter_map(|(_, q)| delivery::project(&q, DEFAULT_GRAPH))
-                .map(|([subject, predicate, object], graph)| {
-                    Ok(InternalQuad {
-                        subject,
-                        predicate,
-                        object,
-                        graph_name: Some(graph),
-                    })
-                }),
-        )
+        let mut rows = self.pack.matching(s, p, o, graph, view);
+        let named = std::iter::from_fn(move || delivery::next_named(&mut rows, DEFAULT_GRAPH));
+        Box::new(named.map(|([subject, predicate, object], graph)| {
+            Ok(InternalQuad {
+                subject,
+                predicate,
+                object,
+                graph_name: Some(graph),
+            })
+        }))
     }
 }
 
@@ -381,6 +368,51 @@ mod tests {
             .unwrap();
         let result: serde_json::Value = serde_json::from_slice(&response).unwrap();
         assert_eq!(result["boolean"], true);
+    }
+
+    #[test]
+    fn lazy_streams_stop_at_each_visible_row() {
+        use std::cell::Cell;
+
+        let named_reads = Cell::new(0);
+        let mut quads = [
+            (0, [DEFAULT_GRAPH, 1, 2, 3]),
+            (1, [7, 1, 2, 3]),
+            (2, [8, 1, 2, 3]),
+        ]
+        .into_iter()
+        .inspect(|_| named_reads.set(named_reads.get() + 1));
+        for (graph, count) in [(7, 2), (8, 3)] {
+            let (triple, name) = delivery::next_named::<Term>(&mut quads, DEFAULT_GRAPH).unwrap();
+            assert!(name == Encoded::Stored(graph));
+            assert!(triple == [1, 2, 3].map(Encoded::Stored));
+            assert_eq!(named_reads.get(), count);
+        }
+        assert!(delivery::next_named::<Term>(&mut quads, DEFAULT_GRAPH).is_none());
+
+        let raw = [[1, 2, 3], [1, 2, 4], [1, 2, 5]];
+        let added = raw.map(|t| t.map(Encoded::Stored));
+        let pattern = [None, None, Some(Encoded::Stored(4))];
+        let mut request = added.iter();
+        assert!(delivery::next_added(&mut request, &pattern) == Some(&added[1]));
+        assert_eq!(request.len(), 1);
+        assert!(delivery::next_added(&mut request, &pattern).is_none());
+
+        let overlay = HashSet::from([added[0].clone(), added[2].clone()]);
+        let mut calls = 0;
+        let mut packed = Some(std::iter::from_fn(|| {
+            calls += 1;
+            assert!(calls <= 4, "polled the Pack after exhaustion");
+            raw.get(calls - 1).copied()
+        }));
+        let mut extra = [added[2].clone(), added[0].clone()].into_iter();
+        let mut pull = || delivery::next_union(&mut packed, &overlay, &mut extra);
+        assert!(pull() == Some(added[1].clone()));
+        assert!(pull() == Some(added[2].clone()));
+        assert!(pull() == Some(added[0].clone()));
+        assert!(pull().is_none());
+        assert!(pull().is_none());
+        assert_eq!(calls, 4);
     }
 
     // Inspect rows before the SPARQL evaluator can discard extra results.

@@ -92,3 +92,7 @@ Q4	crates/reasoner/src/v4/Probes	ProbeCases	dependent_join	private theorem looku
 Q2	crates/reasoner/src/v4/Probes	ProbeCases	overlay_scope	private theorem lookup_mem	"decide (t ∉ extra)"	"true"
 Q2	crates/reasoner/src/v4/Probes	ProbeCases	overlay_scope	private theorem lookup_mem	"(distinct extra).filter"	"extra.filter"
 Q2	crates/reasoner/src/v4/Probes	ProbeCases	overlay_scope	private theorem lookup_mem	"(distinct extra).filter (acceptsTriple pat)"	"distinct extra"
+Q4	crates/pack/src/v4/Iteration	IterationCases	complete	theorem split	"∃ t, step s none t"	"True"
+Q4	crates/pack/src/v4/Iteration	IterationCases	complete	theorem split	"step s (some x) t ∧ Emits t xs"	"step s (some x) t"
+Q4	crates/pack/src/v4/Iteration	IterationCases	paused	theorem split	"[], t => t = s"	"[], _ => True"
+Q4	crates/pack/src/v4/Iteration	IterationCases	paused	theorem split	"step s (some x) u ∧ Pause u xs t"	"step s (some x) u"

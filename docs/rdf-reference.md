@@ -230,6 +230,27 @@ SELECT ?g WHERE {
 
 [原生回归](../crates/reasoner/src/v4.rs)在求值前直接读取 `internal_quads_for_pattern`。用 7 条 Pack 事实及空、非空两组请求，穷举三个视图、六种图范围和 SPO 各四种选择，共 2,304 组。预期由原始事实直接筛选。[公开接口](../tests/v4_api_composition.rs)另在构建和重载后检查重复 VALUES、UNDEF、跨临时事实的联接、具名图隔离和下一次请求不残留数据。
 
+### 在结果中间暂停读取
+
+这是内核向查询器供行的约定。调用一次 `next()` 可以跳过若干不符合条件的行，遇到第一条可见行就返回。下一次调用从余下的行继续。一次成功的完整读取必须在最后一行之后得到 `None`，读取失败不能充当正常结束。这项约定只涉及同一次迭代，不给没有 `ORDER BY` 的 SPARQL 结果规定顺序。
+
+设 Pack 的默认图扫描依次产生 A、B、C，临时集合包含 A、C，本次恰好以 C、A 的顺序枚举。三行都符合查询。Pack 与临时集合重叠时保留临时副本。
+
+| 调用 | 读取过程 | 返回 | 暂停后还应读到 |
+|---|---|---|---|
+| 第一次 | 跳过重合的 A，读到 B 后立即停下 | B | C、A |
+| 第二次 | 跳过重合的 C，Pack 读完，转向临时集合 | C | A |
+| 第三次 | 只读取临时集合 | A | 空 |
+| 第四次 | 临时集合读完 | `None` | 已结束 |
+
+如果在第一步提前取走临时集合的一行，第二次调用就会丢掉 C。如果在重合的 A 之后多推进一次 Pack，就会跳过 B。[原生测试](../crates/reasoner/src/v4.rs)另用一个在结束后再次被访问便报错的迭代器，检查切换后没有回头读取 Pack。
+
+[独立规格](../crates/pack/src/v4/Iteration.lean)用 `Emits` 描述完整的读取过程，用 `Pause` 描述读完前缀后的状态。`resume` 证明可从这个状态继续读完余下的行。手写[反例](../crates/pack/src/v4/IterationCases.lean)包含少读一行、重复、乱序、失败和未读取就推进。
+
+[生产循环](../crates/reasoner/src/v4/delivery.rs)由 Aeneas 提取。[通用证明](../crates/reasoner/src/v4/PullProof.lean)验证过滤、具名投影和从 Pack 切换到临时集合。[游标证明](../crates/reasoner/src/v4/CursorProof.lean)使用真实的 `Matches::next` 和 `UnionTriples::next`，以及由索引验收推出的扫描结果。具名图输出逐行核对图名和三列，默认图输出逐行核对编码后的三列。`traced` 进一步要求这些行恰好是按左侧绑定执行 `stepRow` 时参与变量匹配的行。[交付证明](../src/engine/IndexedDeliveryProof.lean)的 `cursor_delivery` 在同一构建和原制品重载两端同时给出这一保证和动态联接答案。
+
+临时集合须无遗漏、无重复地枚举本次请求的事实，顺序任意。`request_trace` 给出了每种有限枚举都能满足条件的实例。标准库的集合、借用、克隆以及 `from_fn` 和 `map` 按接口语义解释。组装 `InternalQuad` 的字段与调用位置由语法树检查和原生回归核对。完整的第三方查询计划、实际拉取次数和提前停止策略仍由求值器决定。
+
 ### 两层复核结论
 
 | 风险 | 核对方式 | 仍须信任或单独验证 |

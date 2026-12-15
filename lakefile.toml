@@ -9,6 +9,8 @@ roots = [
   "crates.pack.src.v4.matching",
   "crates.pack.src.v4.matching_bounds.OrderSpec",
   "crates.pack.src.v4.dataset_union",
+  "crates.pack.src.v4.Iteration",
+  "crates.pack.src.v4.IterationCases",
   "crates.pack.src.v4.Rdf",
   "crates.pack.src.v4.RdfRows",
   "crates.pack.src.v4.RdfDelivery",

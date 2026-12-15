@@ -1,5 +1,5 @@
 import src.engine.GraphDeliveryProof
-import crates.reasoner.src.v4.DynamicProof
+import crates.reasoner.src.v4.CursorProof
 
 /-! E1 / Q4. The original artifact preserves index acceptance. Use this
 fact to compare two executions against one independently computed closure.
@@ -195,5 +195,46 @@ theorem dynamic_delivery {v qs rs ps inferred} (finish : Finish v qs rs ps infer
       QueryShipment DynamicAnswers ps v.tags (qs.map (RdfRefinement.encode v.code))
         ⟨v.terms, docs⟩ input facts cols ⦄ := by
   exact with_queries DynamicAnswers dynamic_answers finish xs origin ops i c moves q f o ids count space
+
+/-- For both query tables, require a trace of the actual Dataset pulls
+for every row used by the dynamic execution, as well as its final answers.
+Only the original index check is a premise. -/
+def CursorAnswers : Observation := fun parse input facts original loaded =>
+  DynamicAnswers parse input facts original loaded ∧
+  (matching.PackV4.index_integrity original = .ok .Valid →
+    DatasetRoute.Cursor.Traced original (tables parse original) input facts ∧
+    DatasetRoute.Cursor.Traced loaded (tables parse loaded) input facts)
+
+theorem cursor_answers {parse tab input closed original loaded}
+    (cover : Covers tab (snapshot input closed))
+    (before : GraphObserved parse tab input closed original)
+    (after : GraphObserved parse tab input closed loaded)
+    (copy : loaded = original) :
+    CursorAnswers parse input closed original loaded := by
+  have answers := dynamic_answers cover before after copy
+  refine ⟨answers, fun accepted => ?_⟩
+  have left : Covers (tables parse original) (snapshot input closed) := by
+    rw [(agrees_iff _ _).mp before.1.1]
+    exact cover
+  have right : Covers (tables parse loaded) (snapshot input closed) := by
+    rw [(agrees_iff _ _).mp after.1.1]
+    exact cover
+  exact ⟨DatasetRoute.Cursor.traced accepted left before.2.1.1.1,
+    DatasetRoute.Cursor.traced (answers accepted).1 right after.2.1.1.1⟩
+
+theorem cursor_delivery {v qs rs ps inferred} (finish : Finish v qs rs ps inferred)
+    {docs input} (xs : List Statement)
+    (origin : Sources v docs input qs (xs.map CompileRows.Source.row))
+    {A : Type} {adapter : compile_rows.Input A} {items : A → List Statement}
+    (ops : CompileRows.Source.Operations adapter items)
+    (i : A) (c : compile_rows.Columns)
+    (moves : RowTransfer.Source.ByKey compile_rows.statement_key (records xs inferred) (items i))
+    (q : c.quads.val = []) (f : c.flags.val = []) (o : c.offsets.val = []) (ids : c.ids.val = [])
+    (count : (items i).length + 1 ≤ Usize.max)
+    (space : ((items i).flatMap (fun s => s.sources.val)).length ≤ Usize.max) :
+    compile_rows.compact adapter i c ⦃ cols => ∃ facts, RDF.Datalog.build qs rs = some facts ∧
+      QueryShipment CursorAnswers ps v.tags (qs.map (RdfRefinement.encode v.code))
+        ⟨v.terms, docs⟩ input facts cols ⦄ := by
+  exact with_queries CursorAnswers cursor_answers finish xs origin ops i c moves q f o ids count space
 
 end Lifecycle

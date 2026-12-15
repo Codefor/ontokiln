@@ -131,6 +131,20 @@ class CoverageTests(unittest.TestCase):
             with self.subTest(label=label), self.assertRaisesRegex(ValueError, label):
                 check(stale, entries, specs, cases, controls, methods)
 
+    def test_pull_control_requires_a_failed_goal_at_the_expected_theorem(self):
+        proof = Path("crates/reasoner/src/v4/PullProof.lean")
+        lines = proof.read_text().splitlines()
+        location = next(i for i, s in enumerate(lines, 1) if s.startswith("theorem named "))
+        error = f"{proof}:{location}:3: error: unsolved goals"
+        spec_matrix.check_pull_failure("named", error, proof)
+        for bad in (error.replace("unsolved goals", "unknown constant"),
+                    error.replace(str(proof), "Other.lean"),
+                    error + "\nerror(lean.unknownIdentifier): Unknown identifier"):
+            with self.assertRaisesRegex(ValueError, "failed proof"):
+                spec_matrix.check_pull_failure("named", bad, proof)
+        with self.assertRaisesRegex(ValueError, "failed proof"):
+            spec_matrix.check_pull_failure("base", error, proof)
+
     def test_duplicate_approval(self):
         row = "src/query/RequestProof Request.Source.run_correct " + "a" * 64
         with self.assertRaises(ValueError):

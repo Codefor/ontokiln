@@ -3,7 +3,7 @@
 # Exit 41 denotes a rejected proof after successful generation and elaboration.
 set -euo pipefail
 
-kind=${1:?Use compiler, blank-scope, frozen-input, dictionary, wire, dataset, manifest, query, or shacl}
+kind=${1:?Use compiler, blank-scope, frozen-input, dictionary, wire, dataset, pulls, manifest, query, or shacl}
 symbols=()
 case "$kind" in
   compiler)
@@ -53,6 +53,17 @@ case "$kind" in
     module=PackWireRust
     model=crates/pack/src/v4/wire_layout/Spec
     proof=crates/pack/src/v4/wire_layout/Proof
+    ;;
+  pulls)
+    # Capture the lazy iterator bodies without the overlapping Pack view enum.
+    pkg=ontokiln-reasoner
+    symbol=ontokiln_reasoner::v4::delivery::bound
+    for entry in project next_named next_added next_union; do
+      symbols+=(--start-from "ontokiln_reasoner::v4::delivery::$entry")
+    done
+    module=GraphProjectionRust
+    model=crates/pack/src/v4/Iteration
+    proof=crates/reasoner/src/v4/PullProof
     ;;
   dataset)
     pkg=ontokiln-reasoner
@@ -122,7 +133,7 @@ repo=$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
 : "${PACK_AENEAS_LIB:?Path to the pinned Aeneas Lean release lib/lean directory}"
 : "${PACK_LEAN_BIN:?Path to Lean 4.36.0 bin directory}"
 out=${CORE_PROOF_OUT:-"$repo/target/source-$kind"}
-mkdir -p "$out/$(dirname "$model")"
+mkdir -p "$out/$(dirname "$model")" "$out/$(dirname "$proof")"
 out=$(cd "$out" && pwd)
 export PATH="$PACK_LEAN_BIN:$PATH"
 

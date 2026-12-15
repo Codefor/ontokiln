@@ -13,8 +13,13 @@ LOADER = "v4_artifact_contract", "ordinary_loader_checks_semantics_and_completio
 VIEWS = "v4_api_composition", "public_views_match_reachability_before_and_after_reload"
 PATH_CASE = "v4_shacl", "compact_property_path_never_becomes_a_wildcard"
 ADAPTER = "ontokiln-reasoner", "v4::tests::dataset_bound_rows_match_direct_filtering"
+PULL = "ontokiln-reasoner", "v4::tests::lazy_streams_stop_at_each_visible_row"
 OVERLAY = {"overlay-skip", "overlay-match", "overlay-overlap", "overlay-external-identity", "dataset-overlay-only"}
 EXPECTED = {
+    **{name: PULL for name in ("pull-named-advance", "pull-added-filter", "pull-base-advance",
+                               "pull-prefetch", "pull-restart", "pull-drop-tail")},
+    "api-dataset-added": ADAPTER,
+    "api-dataset-default-output": ADAPTER,
     **{name: ADAPTER for name in sorted(OVERLAY | {"api-dataset-overlay-keys"})},
     **{name: ADAPTER for name in ("api-dataset-ignore-graph", "dataset-bound-foreign",
                                  "dataset-bound-stored", "dataset-graph", "dataset-dispatch", "dataset-project")},
@@ -63,7 +68,7 @@ EXPECTED = {
 
 def run(root, env, case, expected):
     suite, name = case
-    target = ["-p", suite, "--lib"] if case == ADAPTER else ["--test", suite]
+    target = ["-p", suite, "--lib"] if case in (ADAPTER, PULL) else ["--test", suite]
     result = subprocess.run(
         ["cargo", "test", "--locked", *target, "--", "--exact", name],
         cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -78,7 +83,7 @@ def main():
     os.chdir(Path(__file__).resolve().parents[1])
     controls = spec_matrix.validate_rust(Path(spec_matrix.RUST_CONTROLS).read_text())
     prefixes = (
-        "dataset-bound-", "rule-constants-", "compact-key", "pack-assemble", "pack-borrow",
+        "pull-", "dataset-bound-", "rule-constants-", "compact-key", "pack-assemble", "pack-borrow",
         "api-", "ids-expand-", "ids-interval-", "query-iri-", "query-comment-", "eval-solution-",
         "eval-scope", "union-", "constraint-sibling-",
     )

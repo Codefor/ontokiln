@@ -58,7 +58,11 @@ fn check(src: &Bodies, name: &str, pattern: Block) -> bool {
 // Changing [s, p, o] to [o, p, s] leaves the entire body unchanged.
 fn method(src: &Bodies, owner: &str, expected: syn::ImplItemFn) -> bool {
     let name = format!("{owner}::{}", expected.sig.ident);
-    let ok = matches!(src.get(&name).map(Vec::as_slice), Some([(sig, body)])
+    signature_and_body(src, &name, expected)
+}
+
+fn signature_and_body(src: &Bodies, name: &str, expected: syn::ImplItemFn) -> bool {
+    let ok = matches!(src.get(name).map(Vec::as_slice), Some([(sig, body)])
         if sig == &expected.sig && body == &expected.block);
     if !ok {
         eprintln!("Review Dataset signature and body at {name}");
@@ -886,6 +890,42 @@ fn dataset(e: &Bodies, r: &Bodies) -> bool {
         )
         && method(
             r,
+            "Term",
+            parse_quote! {
+                fn same(left: &Term, right: &Term) -> bool {
+                    left == right
+                }
+            },
+        )
+        && method(
+            r,
+            "HashSet",
+            parse_quote! {
+                fn empty() -> Self {
+                    Self::new()
+                }
+            },
+        )
+        && method(
+            r,
+            "HashSet",
+            parse_quote! {
+                fn add(&mut self, row: [Encoded; 3]) {
+                    self.insert(row);
+                }
+            },
+        )
+        && method(
+            r,
+            "HashSet",
+            parse_quote! {
+                fn contains_row(&self, row: &[Encoded; 3]) -> bool {
+                    self.contains(row)
+                }
+            },
+        )
+        && method(
+            r,
             "Dataset",
             parse_quote! {
                 fn internal_quads_for_pattern(
@@ -897,19 +937,24 @@ fn dataset(e: &Bodies, r: &Bodies) -> bool {
                 ) -> impl Iterator<Item = io::Result<InternalQuad<Encoded>>> + use<'a> {
                     let scan = delivery::plan(self.names, subject, predicate, object, graph);
                     let pattern = [subject.cloned(), predicate.cloned(), object.cloned()];
-                    let overlay = self.overlay;
-                    let overlay_rows = overlay
-                        .iter()
-                        .filter(move |row| overlay::matches(&pattern, row))
-                        .map(|row| {
-                            Ok(InternalQuad {
-                                subject: row[0].clone(),
-                                predicate: row[1].clone(),
-                                object: row[2].clone(),
-                                graph_name: None,
-                            })
-                        });
+                    let mut rows = self.overlay.iter();
+                    let overlay_rows =
+                        std::iter::from_fn(move || delivery::next_added(&mut rows, &pattern)).cloned();
                     delivery::dispatch(self, scan, self.view, overlay_rows)
+                }
+            },
+        )
+        && signature_and_body(
+            r,
+            "default_quad",
+            parse_quote! {
+                fn default_quad([subject, predicate, object]: [Encoded; 3]) -> io::Result<InternalQuad<Encoded>> {
+                    Ok(InternalQuad {
+                        subject,
+                        predicate,
+                        object,
+                        graph_name: None,
+                    })
                 }
             },
         )
@@ -917,21 +962,31 @@ fn dataset(e: &Bodies, r: &Bodies) -> bool {
             r,
             "Dataset",
             parse_quote! {
-                fn union(&self, [s, p, o]: [Option<u32>; 3], view: View, extra: A) -> Rows<'a> {
+                fn empty() -> Rows<'a> {
+                    Box::new(std::iter::empty())
+                }
+            },
+        )
+        && method(
+            r,
+            "Dataset",
+            parse_quote! {
+                fn added(extra: A) -> Rows<'a> {
+                    Box::new(extra.map(default_quad))
+                }
+            },
+        )
+        && method(
+            r,
+            "Dataset",
+            parse_quote! {
+                fn union(&self, [s, p, o]: [Option<u32>; 3], view: View, mut extra: A) -> Rows<'a> {
                     let overlay = self.overlay;
-                    let base = self
-                        .pack
-                        .union_triples(s, p, o, view)
-                        .filter_map(move |row| overlay::base(overlay, row))
-                        .map(|[subject, predicate, object]| {
-                            Ok(InternalQuad {
-                                subject,
-                                predicate,
-                                object,
-                                graph_name: None,
-                            })
-                        });
-                    Box::new(base.chain(extra))
+                    let mut packed = Some(self.pack.union_triples(s, p, o, view));
+                    Box::new(
+                        std::iter::from_fn(move || delivery::next_union(&mut packed, overlay, &mut extra))
+                            .map(default_quad),
+                    )
                 }
             },
         )
@@ -940,19 +995,16 @@ fn dataset(e: &Bodies, r: &Bodies) -> bool {
             "Dataset",
             parse_quote! {
                 fn named(&self, [s, p, o]: [Option<u32>; 3], graph: Option<u32>, view: View) -> Rows<'a> {
-                    Box::new(
-                        self.pack
-                            .matching(s, p, o, graph, view)
-                            .filter_map(|(_, q)| delivery::project(&q, DEFAULT_GRAPH))
-                            .map(|([subject, predicate, object], graph)| {
-                                Ok(InternalQuad {
-                                    subject,
-                                    predicate,
-                                    object,
-                                    graph_name: Some(graph),
-                                })
-                            }),
-                    )
+                    let mut rows = self.pack.matching(s, p, o, graph, view);
+                    let named = std::iter::from_fn(move || delivery::next_named(&mut rows, DEFAULT_GRAPH));
+                    Box::new(named.map(|([subject, predicate, object], graph)| {
+                        Ok(InternalQuad {
+                            subject,
+                            predicate,
+                            object,
+                            graph_name: Some(graph),
+                        })
+                    }))
                 }
             },
         )

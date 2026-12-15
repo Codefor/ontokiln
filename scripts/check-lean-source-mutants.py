@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import subprocess
 
+from spec_matrix import check_pull_failure
+
 cases = {
     "rule-admission-size": (
         "crates/compiler/src/v4_materialize/rule_admission.rs",
@@ -436,6 +438,46 @@ cases = {
         "crates/pack/src/v4.rs",
         "self.metadata.documents.len(),\n            &self.asserted,",
         "self.quads.len(),\n            &self.asserted,",
+    ),
+    "pull-named-advance": (
+        "crates/reasoner/src/v4/delivery.rs",
+        "return Some(named);\n                }",
+        "return Some(named);\n                } else { let _ = source.next(); }",
+    ),
+    "pull-added-filter": (
+        "crates/reasoner/src/v4/delivery.rs",
+        "if overlay::matches(pattern, row.borrow()) {",
+        "if !overlay::matches(pattern, row.borrow()) {",
+    ),
+    "pull-base-advance": (
+        "crates/reasoner/src/v4/delivery.rs",
+        "return Some(visible);\n                }",
+        "return Some(visible);\n                } else { let _ = source.next(); }",
+    ),
+    "pull-prefetch": (
+        "crates/reasoner/src/v4/delivery.rs",
+        "if let Some(visible) = next_base(source, overlay) {",
+        "let _ = extra.next(); if let Some(visible) = next_base(source, overlay) {",
+    ),
+    "pull-restart": (
+        "crates/reasoner/src/v4/delivery.rs",
+        "*packed = None;",
+        "let _ = packed;",
+    ),
+    "pull-drop-tail": (
+        "crates/reasoner/src/v4/delivery.rs",
+        "    extra.next()",
+        "    None",
+    ),
+    "api-dataset-added": (
+        "crates/reasoner/src/v4.rs",
+        "Box::new(extra.map(default_quad))",
+        "Box::new(extra.take(0).map(default_quad))",
+    ),
+    "api-dataset-default-output": (
+        "crates/reasoner/src/v4.rs",
+        "fn default_quad([subject, predicate, object]:",
+        "fn default_quad([object, predicate, subject]:",
     ),
     "api-dataset-named-view": (
         "crates/reasoner/src/v4.rs",
@@ -1080,6 +1122,7 @@ pack_cases = {
 }
 
 standalone = {
+    **{k: "pulls" for k in cases if k.startswith("pull-")},
     **{k: "compiler" for k in cases if k.startswith("ids-")},
     **{k: "wire" for k in cases if k.startswith(("compact-", "frame-", "body-"))},
     **{k: "manifest" for k in cases if k.startswith(("publication-", "isolation-"))},
@@ -1098,6 +1141,15 @@ parser.add_argument("--shard", type=int, nargs=2, metavar=("INDEX", "COUNT"), de
 index, count = parser.parse_args().shard
 if not 1 <= index <= count <= len(cases):
     parser.error("expected 1 <= INDEX <= COUNT <= number of cases")
+
+pull_targets = {
+    "pull-named-advance": "named",
+    "pull-added-filter": "added",
+    "pull-base-advance": "base",
+    "pull-prefetch": "append",
+    "pull-restart": "append",
+    "pull-drop-tail": "append",
+}
 
 rejected = []
 # Each runner edits an isolated checkout. With no arguments, run all cases.
@@ -1123,13 +1175,21 @@ for kind, (filename, before, after) in list(cases.items())[index - 1::count]:
     try:
         path.write_text(original.replace(before, after))
         digest = sha256(path.read_bytes()).hexdigest()
+        diagnostics = {}
+        if kind.startswith("pull-"):
+            diagnostics = dict(stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         result = subprocess.run(
             check,
             env={**os.environ, **extra, envvar: str(Path.cwd() / "target" / f"source-mutant-{kind}")},
-            check=False,
+            check=False, **diagnostics,
         )
+        if diagnostics:
+            print(result.stdout, end="")
         if result.returncode != 41:
             raise SystemExit(f"{kind}: expected proof rejection (41), got {result.returncode}")
+        if diagnostics:
+            check_pull_failure(pull_targets[kind], result.stdout,
+                               Path("crates/reasoner/src/v4/PullProof.lean"))
     finally:
         path.write_text(original)
     rejected.append([kind, digest])

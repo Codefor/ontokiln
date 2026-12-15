@@ -109,6 +109,19 @@ def validate_rust(source, previous=""):
     return entries
 
 
+def check_pull_failure(theorem, log, proof):
+    """A removed loop can also remove its Lean equation. That is no counterexample."""
+    lines = proof.read_text().splitlines()
+    start, = [i for i, line in enumerate(lines, 1) if line.startswith(f"theorem {theorem} ")]
+    stop = next((i for i, line in enumerate(lines, 1) if i > start and
+                 re.match(r"^(?:private )?(?:def|theorem|abbrev|end) ", line)), len(lines) + 1)
+    errors = re.findall(rf"^{re.escape(str(proof))}:(\d+):\d+: error: (.*)$", log, re.M)
+    if ("unknownIdentifier" in log or "Unknown identifier" in log or
+            not any(start <= int(i) < stop and msg.startswith(("unsolved goals", "Tactic `rfl` failed"))
+                    for i, msg in errors)):
+        raise ValueError(f"Expected a failed proof of {theorem} in {proof}")
+
+
 def check_receipts(entries, reports, count):
     """Each CI worker must have rejected exactly its assigned Rust files."""
     if set(reports) != {f"shard_{i}" for i in range(1, count + 1)}:

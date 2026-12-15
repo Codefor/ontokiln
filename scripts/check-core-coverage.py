@@ -220,6 +220,11 @@ def main():
             ("dataset", "rust", "DatasetRust", "ontokiln_reasoner.v4.delivery.names_for"),
             ("dataset", "rust", "DatasetRust", "ontokiln_reasoner.v4.delivery.plan"),
             ("dataset", "rust", "DatasetRust", "ontokiln_reasoner.v4.delivery.dispatch"),
+            *(("lifecycle", "rust", "GraphProjectionRust", f"ontokiln_reasoner.v4.delivery.{name}")
+              for name in ("next_named", "next_added", "next_base", "next_union")),
+            *(("lifecycle", "rust", "FullPack", f"ontokiln_pack.v4.matching_kernel.{ty}.next")
+              for ty in ("Matches.Insts.CoreIterTraitsIteratorIteratorPairUsizeArrayU324",
+                         "UnionTriples.Insts.CoreIterTraitsIteratorIteratorArrayU323")),
             ("lifecycle", "rust", "GraphProjectionRust", "ontokiln_reasoner.v4.overlay.matches"),
             ("lifecycle", "rust", "GraphProjectionRust", "ontokiln_reasoner.v4.overlay.base"),
             ("lifecycle", "rust", "FullPack", "ontokiln_pack.v4.PackV4.union_triples"),
