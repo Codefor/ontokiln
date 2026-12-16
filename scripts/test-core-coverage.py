@@ -137,6 +137,27 @@ class CoverageTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "fresh_answers.*charge_derived"):
                 obligations.inspect_deliveries(None, [], {}, group, set())
 
+    def test_construct_chain_must_reach_its_own_rust_loop(self):
+        group = obligations.approved(Path(obligations.LOCK).read_text())
+        derive = ("rust", "ManifestRust", "ontokiln.engine.isolation.derive")
+
+        def capture(lean, paths, roots, specs, edges, required):
+            key, = roots
+            edges.update({
+                ("rust", "DatasetRust", "ontokiln_reasoner.v4.overlay.build"),
+                ("rust", "FullPack", "ontokiln_pack.v4.matching.PackV4.matching"),
+                ("rust", "ManifestRust", "ontokiln.engine.charge_derived"),
+            })
+            if key[1] == "construct_answers":
+                self.assertIn(("src/query/ConstructChain", "RDF.Fresh.carry"), required)
+            else:
+                edges.add(derive)
+            return {key: group[key]}, {}
+
+        with patch.object(obligations, "inspect_group", capture):
+            with self.assertRaisesRegex(ValueError, "construct_answers.*isolation.derive"):
+                obligations.inspect_deliveries(None, [], {}, group, set())
+
     def test_published_totals_match_registries(self):
         specs = obligations.read_specs(Path(obligations.SPECS).read_text())
         cases = list(spec_matrix.parse(Path(spec_matrix.REGISTRY).read_text()))

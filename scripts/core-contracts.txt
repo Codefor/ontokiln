@@ -78,6 +78,7 @@ E1 manifest src/engine/PublicationProof src/engine/publication.rs publish_correc
 E1 lifecycle src/engine/LifecycleProof src/engine.rs trusted_build rdf_build
 E2 manifest src/engine/IsolationProof src/engine/isolation.rs fetch_sound fresh_validation derive_correct cache_witness
 E2 lifecycle src/engine/DerivedChainProof src/engine/isolation.rs derive_exact answer_exact chain_answers
+E2 lifecycle src/engine/ConstructChainProof src/engine/isolation.rs derive_exact answer_exact construct_answers
 S1 shacl src/shacl/BudgetProof src/shacl/budget.rs admission_exact
 S2 shacl src/shacl/TargetsProof src/shacl/targets.rs choose_correct discover_correct
 S3 shacl src/shacl/PathProof src/shacl/path.rs resolve_correct render_correct

@@ -384,6 +384,74 @@ fn construct_blank_identity_is_per_occurrence_and_per_query() {
 }
 
 #[test]
+fn fresh_links_keep_all_32_scopes_and_prior_bindings() {
+    let dir = tempdir().unwrap();
+    let (original, _) = OntologyEngine::build(&[input(dir.path())], "no-rules-v1", &[]).unwrap();
+    let path = dir.path().join("linked.pack");
+    original.save_pack(&path).unwrap();
+    let loaded = OntologyEngine::load_pack(&path).unwrap();
+    let mut queries = Vec::new();
+    let mut pattern = String::from("?n0 <urn:paid> ?o . ");
+    for i in 1..=32 {
+        let body = if i == 1 {
+            "?s <urn:paid> ?o . VALUES ?x { 1 1 }".to_owned()
+        } else {
+            format!("?s <urn:stage{}> ?o", i - 1)
+        };
+        // Repeat a template statement to separate the two budget totals.
+        queries.push(format!(
+            "CONSTRUCT {{ ?s <urn:hop> _:k . _:k <urn:stage{i}> ?o . _:k <urn:stage{i}> ?o }}
+             WHERE {{ {body} }}"
+        ));
+        pattern.push_str(&format!(
+            "?n{} <urn:hop> ?n{i} . ?n{i} <urn:stage{i}> ?o . ",
+            i - 1
+        ));
+    }
+    let query = format!("SELECT * WHERE {{ {pattern} }}");
+    for engine in [&original, &loaded] {
+        let run = |rows, facts| {
+            engine.query_with_derived(
+                &query,
+                View::Closure,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &[],
+                DerivedOptions {
+                    queries: &queries,
+                    max_intermediate_rows: rows,
+                    max_derived_facts: facts,
+                },
+            )
+        };
+        let reply: Value = serde_json::from_slice(&run(192, 128).unwrap()).unwrap();
+        let bindings = reply["results"]["bindings"].as_array().unwrap();
+        assert_eq!(bindings.len(), 2);
+        let mut nodes = std::collections::HashSet::new();
+        for row in bindings {
+            assert_eq!(row["n0"]["value"], "urn:invoice");
+            assert_eq!(row["o"]["value"], "urn:bank");
+            for i in 1..=32 {
+                let node = &row[format!("n{i}")];
+                assert_eq!(node["type"], "bnode");
+                assert!(nodes.insert(node["value"].as_str().unwrap()));
+            }
+        }
+        for (rows, facts, limit) in [(191, 128, "intermediate row"), (192, 127, "fact")] {
+            assert_eq!(
+                run(rows, facts).unwrap_err().to_string(),
+                format!("BUDGET_EXHAUSTED|derived query {limit} limit")
+            );
+        }
+        assert!(!boolean(
+            engine
+                .query("ASK { ?s <urn:hop> ?o }", View::Closure)
+                .unwrap()
+        ));
+    }
+}
+
+#[test]
 fn incomplete_inputs_do_not_publish_an_engine() {
     let dir = tempdir().unwrap();
     let source = input(dir.path());

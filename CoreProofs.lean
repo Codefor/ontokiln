@@ -68,6 +68,8 @@ import src.shacl.ReportCases
 import src.query.DerivedCases
 import src.query.ConstructCases
 import src.query.ConstructReadCases
+import src.query.ConstructScopeCases
+import src.query.ConstructChainCases
 import crates.pack.src.v4.IdentityCases
 import crates.pack.src.v4.WireCases
 import src.shacl.PathValueCases
@@ -152,6 +154,10 @@ run_cmd do
       (`src.query.ConstructCases, [`src.query.Construct]),
       (`src.query.ConstructRead, [`src.query.Construct]),
       (`src.query.ConstructReadCases, [`src.query.ConstructRead]),
+      (`src.query.ConstructScope, [`src.query.ConstructRead]),
+      (`src.query.ConstructScopeCases, [`src.query.ConstructScope]),
+      (`src.query.ConstructChain, [`src.query.ConstructScope]),
+      (`src.query.ConstructChainCases, [`src.query.ConstructChain]),
       (`src.shacl.RdfPath, [`crates.compiler.src.v4_materialize.RdfRules]),
       (`src.shacl.RdfValidation, [`src.shacl.RdfPath, `crates.reasoner.src.v4.Algebra]),
       (`src.engine.Reference, [`crates.compiler.src.v4_materialize.Datalog, `crates.pack.src.v4.RdfImage, `src.query.Derived, `src.shacl.RdfValidation]),
@@ -205,6 +211,13 @@ run_cmd do
       ``RDF.Fresh.keep_prior, ``RDF.Fresh.indices, ``RDF.Fresh.construct_perm,
       ``RDF.Fresh.distinct_map, ``RDF.Fresh.keep_named, ``RDF.Fresh.observe,
       ``RDF.FreshReadCases.follow_link,
+      ``RDF.Fresh.keep_term, ``RDF.Fresh.statement_map, ``RDF.Fresh.resolve_other,
+      ``RDF.Fresh.available, ``RDF.Fresh.current, ``RDF.Fresh.later,
+      ``RDF.Fresh.injective, ``RDF.Fresh.counts, ``RDF.Fresh.read_aligned,
+      ``RDF.Fresh.advance, ``RDF.Fresh.chain, ``RDF.Fresh.as_steps,
+      ``RDF.ScopeCases.two_generations, ``RDF.ScopeCases.reserves_scopes,
+      ``RDF.ScopeCases.no_reuse, ``RDF.ScopeCases.no_named_collision,
+      ``RDF.ScopeCases.no_bound_collision, ``RDF.ChainCases.keep_history,
       ``RDF.FreshCases.rename_scope, ``RDF.DerivedCases.fresh_nodes,
       ``RDF.Paths.reachable_exact, ``RDF.Paths.compose_exact,
       ``RDF.Paths.values_exact, ``RDF.Paths.star_exact,

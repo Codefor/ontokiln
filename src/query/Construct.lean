@@ -121,7 +121,7 @@ private theorem keep_resource {s r} (h : outside s r) (f : Nat → Nat) : resour
   | iri => rfl
   | blank => simp [outside] at h; simp [resource,h]
 
-private theorem keep_term {s t} (h : external s t) (f : Nat → Nat) : term s f t = t := by
+theorem keep_term {s t} (h : external s t) (f : Nat → Nat) : term s f t = t := by
   induction t with
   | literal => rfl
   | resource r => exact congrArg Term.resource (keep_resource h f)
@@ -200,7 +200,7 @@ private theorem resolve_map {scope ps xs} (ok : Available scope ps xs) {row}
       some (.resource (.blank scope (name (f i) k)))
     simp [resource, relabel, split_name]
 
-private theorem statement_map (scope : String) (f : Nat → Nat) (s p o : Option Term) :
+theorem statement_map (scope : String) (f : Nat → Nat) (s p o : Option Term) :
     (statement s p o).map (triple scope f) =
       statement (s.map (term scope f)) (p.map (term scope f)) (o.map (term scope f)) := by
   rcases s with _ | ⟨_ | _ | _⟩ <;> rcases p with _ | ⟨(_ | _) | _ | _⟩ <;> cases o <;> rfl

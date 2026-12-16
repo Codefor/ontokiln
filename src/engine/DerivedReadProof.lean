@@ -76,7 +76,7 @@ def Reads (p : PackV4) (tab : Tables) (input : List Occurrence) (closed : List Q
     read p tab v visible q ⦃ result =>
       Option.Rel List.Perm result (asset q (snapshotData input closed v prior)) ⦄
 
-private theorem split_reads {a b : Result Bag} {xs : Bag}
+theorem split_reads {a b : Result Bag} {xs : Bag}
     (ok : (do let x ← a
               let y ← b
               .ok (x,y)) ⦃ pair => pair.1.Perm xs ∧ pair.2.Perm xs ∧ pair.1.Perm pair.2 ⦄) :

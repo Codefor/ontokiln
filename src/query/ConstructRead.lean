@@ -29,6 +29,16 @@ private theorem lookup (s f) (r : Row) (x : String) :
     obtain ⟨k,t⟩ := a
     cases h : x == k <;> simp [row, binding, List.lookup, h] at ih ⊢ <;> exact ih
 
+/-- Earlier renamings follow bound variables through later templates.
+New labels in the current scope are left alone. -/
+theorem resolve_other {scope : String} (apart : scope ≠ s) {part : Derived.Part}
+    (fixed : independent s part) (f : Nat → Nat) (r : Row) (i : Nat) :
+    (Derived.resolve scope i r part).map (term s f) = Derived.resolve scope i (row s f r) part := by
+  cases part with
+  | fixed t => exact congrArg some (keep_term fixed f)
+  | var k => exact (lookup s f r k).symm
+  | fresh k => simp [Derived.resolve, term, resource, apart]
+
 private theorem unify_map (inj : Function.Injective (term s f)) (r : Row) (a : Slot) (t : Term) :
     unify (row s f r) (slot s f a) (term s f t) = (unify r a t).map (row s f) := by
   cases a with

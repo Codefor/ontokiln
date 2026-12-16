@@ -189,23 +189,22 @@ def check_pulls(lean, deps, obligations, result, specs, joint):
 def inspect_deliveries(lean, paths, specs, group, boundaries):
     # Other lifecycle theorems use the same Rust functions. Audit each root
     # independently so a disconnected callback cannot borrow their edges.
-    shared = {
-        ("crates/reasoner/src/v4/DynamicProof", "DatasetRoute.Dynamic.evaluate"),
-        ("src/engine/BudgetDeliveryProof", "Lifecycle.Supplies"),
-    }
+    evaluate = ("crates/reasoner/src/v4/DynamicProof", "DatasetRoute.Dynamic.evaluate")
+    supplies = ("src/engine/BudgetDeliveryProof", "Lifecycle.Supplies")
     build = ("rust", "DatasetRust", "ontokiln_reasoner.v4.overlay.build")
     charge = ("rust", "ManifestRust", "ontokiln.engine.charge_derived")
     batch = ("src/engine/ChargeProof", "DerivedBudget.batch")
     matching = ("rust", "FullPack", "ontokiln_pack.v4.matching.PackV4.matching")
+    derive = ("rust", "ManifestRust", "ontokiln.engine.isolation.derive")
     roots = {
         ("src/engine/DerivedChainProof", "chain_answers"): ({
-            batch,
+            supplies, batch,
             ("src/engine/DerivedChainProof", "DerivedChain.pass"),
             ("src/engine/DerivedReadProof", "DerivedRead.read"),
             ("src/query/Derived", "RDF.Derived.request"),
-        }, {build, charge, ("rust", "ManifestRust", "ontokiln.engine.isolation.derive")}),
+        }, {build, charge, derive}),
         ("src/engine/TemplateProof", "fresh_answers"): ({
-            batch,
+            supplies, batch,
             ("src/engine/TemplateProof", "TemplateDelivery.process"),
             ("src/engine/TemplateProof", "TemplateDelivery.Renamed"),
             ("src/query/Construct", "RDF.Fresh.triple"),
@@ -213,16 +212,28 @@ def inspect_deliveries(lean, paths, specs, group, boundaries):
             ("src/query/Derived", "RDF.Derived.construct"),
         }, {build, charge, matching}),
         ("src/engine/TemplateProof", "observe_answers"): ({
+            supplies,
             ("src/engine/ChargeProof", "DerivedBudget.BatchResult"),
             ("src/engine/TemplateProof", "TemplateDelivery.Delivered"),
             ("src/query/ConstructRead", "RDF.Fresh.row"),
             ("src/query/ConstructRead", "RDF.Fresh.pattern"),
             ("src/query/Construct", "RDF.Fresh.facts"),
         }, {build, matching}),
+        ("src/engine/ConstructChainProof", "construct_answers"): ({
+            batch,
+            ("src/engine/ConstructChainProof", "ConstructChain.pass"),
+            ("src/engine/ConstructChainProof", "ConstructChain.Observed"),
+            ("src/query/ConstructChain", "RDF.Fresh.carry"),
+            ("src/query/ConstructScope", "RDF.Fresh.Scoped"),
+            ("src/query/ConstructScope", "RDF.Fresh.stage"),
+            ("src/query/Construct", "RDF.Fresh.facts"),
+            ("src/query/Derived", "RDF.Derived.construct"),
+            ("src/query/Derived", "RDF.Derived.request"),
+        }, {build, charge, matching, derive}),
     }
     for key, (required, extra) in roots.items():
         edges = set()
-        alone, _ = inspect_group(lean, paths, {key}, specs, edges, shared | required)
+        alone, _ = inspect_group(lean, paths, {key}, specs, edges, required | {evaluate})
         compare({key: group[key]}, alone)
         missing = extra - edges
         if missing:

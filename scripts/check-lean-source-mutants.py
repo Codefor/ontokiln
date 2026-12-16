@@ -777,6 +777,11 @@ cases = {
         "self(query, visible)",
         "self(query, &[])",
     ),
+    "api-derived-late-prefix": (
+        "src/engine/isolation.rs",
+        "self(query, visible)",
+        "self(query, &visible[..visible.len().min(16)])",
+    ),
     "api-derived-extend": (
         "src/engine/isolation.rs",
         "overlay.extend(rows);",
