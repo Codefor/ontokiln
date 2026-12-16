@@ -105,3 +105,8 @@ Q2	src/query/Derived	DerivedCases	charge_limits	theorem request_exact	"visited +
 Q2	src/query/Derived	DerivedCases	charge_limits	theorem request_exact	"(distinct (x :: prior)).length > cap.facts"	"(x :: prior).length > cap.facts"
 Q2	src/query/Derived	DerivedCases	charge_limits	theorem request_exact	"decide (x ∉ prior)"	"true"
 Q2	src/query/Derived	DerivedCases	across_assets	theorem request_exact	"assets.length > 32"	"assets.length >= 32"
+Q2	src/query/Derived	DerivedCases	dependent_chain	theorem request_exact	"data seed closed v prior"	"data seed closed v []"
+Q2	src/query/Derived	DerivedCases	dependent_chain	theorem request_exact	"(prior ++ rows)"	"rows"
+Q2	src/query/Derived	DerivedCases	dependent_chain	theorem request_exact	"q.columns q.unique"	"q.columns false"
+Q2	src/query/Derived	DerivedCases	dependent_chain	theorem request_exact	"part s, part p, part o"	"part o, part p, part s"
+Q2	src/query/Derived	DerivedCases	dependent_chain	theorem request_exact	"xs.mapM fun row => statement"	"return xs.filterMap fun row => statement"

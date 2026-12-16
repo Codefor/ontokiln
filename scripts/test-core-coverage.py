@@ -156,6 +156,18 @@ class CoverageTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "failed proof"):
                 spec_matrix.check_charge_failure(bad, proof)
 
+    def test_chain_control_must_reach_the_loop(self):
+        proof = Path("src/engine/IsolationProof.lean")
+        lines = proof.read_text().splitlines()
+        pos = next(i for i, line in enumerate(lines, 1) if line.startswith("private theorem derive_loop "))
+        for msg in ("unsolved goals", "Step failed"):
+            error = f"{proof}:{pos}:3: error: {msg}"
+            spec_matrix.check_chain_failure(error, proof)
+            for bad in (error.replace(msg, "Application type mismatch"),
+                        error.replace(f":{pos}:", ":1:"), error + "\nUnknown identifier"):
+                with self.assertRaisesRegex(ValueError, "failed proof"):
+                    spec_matrix.check_chain_failure(bad, proof)
+
     def test_duplicate_approval(self):
         row = "src/query/RequestProof Request.Source.run_correct " + "a" * 64
         with self.assertRaises(ValueError):

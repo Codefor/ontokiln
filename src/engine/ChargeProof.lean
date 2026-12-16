@@ -262,4 +262,74 @@ theorem stop (api : DerivedFacts S Triple) (r f : U64) (rows rest : List Triple)
       | _ => rfl
     | _ => simp [h] at failed
 
+/-- Keep the set and row count across queries, but buffer only this query's
+new facts. Unlike consume, the next query needs the returned state. -/
+def batch (api : DerivedFacts S Triple) (r f : U64) :
+    List Triple → S → U64 → List Triple → Result (Option (S × U64 × List Triple))
+  | [], s, n, out => .ok (some (s,n,out))
+  | x :: xs, s, n, out => do
+    let (decision, next) ← charge_derived api s x n r f
+    match decision with
+    | .Accept i emit => batch api r f xs next i (if emit then out ++ [x] else out)
+    | _ => .ok none
+
+structure Prefix (view : S → List Triple) (r f : U64) (prior : List Triple)
+    (s : S) (n : U64) (visible : List Triple) : Prop where
+  fits : Fits r f prior
+  count : n.val = prior.length
+  seen : Enumeration prior (view s)
+  emitted : Enumeration prior visible
+
+def BatchResult (view : S → List Triple) (r f : U64) (allRows visible : List Triple) :
+    Option (S × U64 × List Triple) → Prop
+  | none => ¬ Fits r f allRows
+  | some (s,n,more) => Prefix view r f allRows s n (visible ++ more)
+
+private theorem batch_aux (law : SetLaw api view) (r f : U64)
+    (xs prior visible : List Triple) (s : S) (n : U64) (out : List Triple)
+    (h : Prefix view r f prior s n (visible ++ out)) :
+    batch api r f xs s n out ⦃ result =>
+      BatchResult view r f (xs.reverse ++ prior) visible result ⦄ := by
+  induction xs generalizing prior s n out with
+  | nil => simpa [batch, BatchResult] using h
+  | cons x xs ih =>
+    rw [batch, List.reverse_cons, List.append_assoc, List.singleton_append]
+    apply Aeneas.Std.WP.spec_bind (charge_exact law r f n prior x s h.seen h.fits.2)
+    rintro ⟨d,t⟩ ⟨dec, state⟩
+    rw [h.count] at dec
+    cases d with
+    | Accept i flag =>
+      obtain ⟨valid,inc,emit⟩ := accepted dec
+      rw [emit]
+      apply ih
+      refine ⟨valid,inc,state,?_⟩
+      have e := push x h.emitted
+      by_cases mem : x ∈ prior <;> simpa [mem, List.append_assoc] using e
+    | Overflow | Rows | Facts =>
+      change Result.ok none ⦃ result => BatchResult view r f (xs.reverse ++ x :: prior) visible result ⦄
+      rw [Aeneas.Std.WP.spec_ok]
+      intro fits
+      rw [charge_of_fits (suffix_fits fits)] at dec
+      contradiction
+
+/-- Per-query reordering preserves row counts and set membership. The
+visible slice is exactly the earlier overlay followed by this batch. -/
+theorem batch_exact (law : SetLaw api view) {r f n : U64} {s : S}
+    {prior visible xs rows : List Triple} (h : Prefix view r f prior s n visible)
+    (same : xs.Perm rows) :
+    batch api r f xs s n [] ⦃ result =>
+      BatchResult view r f (prior ++ rows) visible result ⦄ := by
+  have p : (xs.reverse ++ prior).Perm (prior ++ rows) :=
+    List.perm_append_comm.trans (((List.reverse_perm xs).trans same).append_left _)
+  have fit : Fits r f (xs.reverse ++ prior) ↔ Fits r f (prior ++ rows) := by
+    simp only [Fits, p.length_eq, (distinct_perm p).length_eq]
+  have transfer (ys) (e : Enumeration (xs.reverse ++ prior) ys) : Enumeration (prior ++ rows) ys :=
+    (enumeration_iff _ _).mpr (((enumeration_iff _ _).mp e).trans (distinct_perm p))
+  apply Aeneas.Std.WP.spec_mono (batch_aux law r f xs prior visible s n [] (by simpa using h))
+  rintro (_ | ⟨t,i,more⟩) result
+  · exact mt fit.mpr result
+  · obtain ⟨ok,count,seen,output⟩ := result
+    exact ⟨fit.mp ok, count.trans p.length_eq, transfer _ seen, transfer _ output⟩
+
+
 end DerivedBudget

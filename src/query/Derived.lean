@@ -34,6 +34,28 @@ def fromSelect (columns : List String) (xs : Bag) : Option (List Triple) := do
 
 abbrev Asset := Data → Option (List Triple)
 
+/-- A parsed BGP with an initial bag and projection. A missing template means
+SELECT s/p/o. A present template can use constants and projected variables,
+but cannot allocate new blank nodes whose identities depend on row order. -/
+structure Query where
+  patterns : List Pattern
+  initial : Bag
+  columns : List String
+  unique : Bool
+  template : Option (List (Slot × Slot × Slot))
+
+def part : Slot → Part
+  | .var n => .var n
+  | .fixed t => .fixed t
+
+def output (q : Query) (rows : Bag) : Option (List Triple) :=
+  match q.template with
+  | none => fromSelect q.columns rows
+  | some ts => some (construct "" (ts.map fun (s,p,o) => ⟨part s, part p, part o⟩) rows)
+
+def asset (q : Query) : Asset := fun d =>
+  output q (select (bgp d q.patterns q.initial) q.columns q.unique)
+
 structure Limits where
   rows : Nat
   facts : Nat

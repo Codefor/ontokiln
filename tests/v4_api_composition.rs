@@ -245,6 +245,75 @@ fn derived_limits_span_assets_and_stop_at_the_first_error() {
 }
 
 #[test]
+fn derived_chain_reads_all_prior_facts_and_discards_failures() {
+    let dir = tempdir().unwrap();
+    let (original, _) = OntologyEngine::build(&[input(dir.path())], "no-rules-v1", &[]).unwrap();
+    let file = dir.path().join("dependent.pack");
+    original.save_pack(&file).unwrap();
+    let loaded = OntologyEngine::load_pack(&file).unwrap();
+    let start = "SELECT ?o ?s ?p WHERE { VALUES (?p ?o ?s) {
+        (<urn:p> <urn:o> <urn:s>) (<urn:p> <urn:o> <urn:s>) } }";
+    let follow = "CONSTRUCT { ?x <urn:next> <urn:end> . ?missing <urn:bad> ?x }
+                  WHERE { <urn:s> <urn:p> ?x }";
+    let read = "SELECT ?s ?p ?o WHERE { VALUES ?p { <urn:link> } ?s <urn:next> ?o }";
+    let invalid = "SELECT ?s ?p ?o WHERE { VALUES (?s ?p ?o) {
+        (<urn:s> <urn:p> <urn:o>) (UNDEF <urn:p> <urn:o>) } }";
+    let query = "SELECT ?x WHERE { VALUES ?n { 1 2 } <urn:s> <urn:p> ?x .
+                 ?x <urn:next> <urn:end> . ?x <urn:link> <urn:end> }";
+    for engine in [&original, &loaded] {
+        for view in [View::Asserted, View::Inferred, View::Closure] {
+            let run = |chain: &[&str], rows, facts| {
+                let queries: Vec<String> = chain.iter().map(|q| q.to_string()).collect();
+                engine.query_with_derived(
+                    query,
+                    view,
+                    &BTreeMap::new(),
+                    &BTreeMap::new(),
+                    &[],
+                    DerivedOptions {
+                        queries: &queries,
+                        max_derived_facts: facts,
+                        max_intermediate_rows: rows,
+                    },
+                )
+            };
+            let path = [start, follow, follow, read];
+            check_iri_reply(
+                &run(&path, 5, 3).unwrap(),
+                view,
+                query,
+                "x",
+                &["urn:o", "urn:o"],
+            );
+            check_iri_reply(
+                &run(&[follow, start, read], 2, 1).unwrap(),
+                view,
+                query,
+                "x",
+                &[],
+            );
+            for (rows, facts, reason) in [(4, 3, "intermediate row"), (5, 2, "fact")] {
+                assert_eq!(
+                    run(&path, rows, facts).unwrap_err().to_string(),
+                    format!("BUDGET_EXHAUSTED|derived query {reason} limit")
+                );
+            }
+            // Invalid output must not expose even a complete earlier path.
+            let late = [start, follow, follow, read, invalid];
+            assert_eq!(
+                run(&late, 7, 3).unwrap_err().to_string(),
+                "INVALID_QUERY|derived query returned an unbound RDF term"
+            );
+            assert_eq!(
+                run(&late, 4, 3).unwrap_err().to_string(),
+                "BUDGET_EXHAUSTED|derived query intermediate row limit"
+            );
+            check_iri_reply(&engine.query(query, view).unwrap(), view, query, "x", &[]);
+        }
+    }
+}
+
+#[test]
 fn incomplete_inputs_do_not_publish_an_engine() {
     let dir = tempdir().unwrap();
     let source = input(dir.path());

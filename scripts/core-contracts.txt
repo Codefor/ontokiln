@@ -60,7 +60,7 @@ Q1 dataset crates/reasoner/src/v4/DatasetRouteProof crates/reasoner/src/v4/datas
 Q2 dataset crates/reasoner/src/v4/OverlayProof crates/reasoner/src/v4/overlay.rs merge_correct
 Q2 lifecycle crates/reasoner/src/v4/RequestOverlayProof crates/reasoner/src/v4/overlay.rs recover agrees matches_exact added_exact actual_coordinates base_exact read_triple retained combined_exact
 Q2 lifecycle crates/reasoner/src/v4/InputProof crates/reasoner/src/v4/overlay.rs encoded term_law set_law build enumeration visit_witness
-Q2 manifest src/engine/ChargeProof src/engine.rs list_law charge_exact stream_exact request_result stop
+Q2 manifest src/engine/ChargeProof src/engine.rs list_law charge_exact stream_exact request_result stop batch_exact
 Q3 query src/query/RequestProof src/query/request.rs accepted_correct local_correct project_correct run_correct derived_columns_correct comment_end_correct iri_end_correct
 Q3 dataset crates/reasoner/src/parameters/PolicyProof crates/reasoner/src/parameters/policy.rs table_correct fill_correct
 Q3 traversal crates/reasoner/src/parameters/TraversalProof crates/reasoner/src/parameters.rs edges_correct visit_correct
@@ -70,11 +70,13 @@ Q4 lifecycle crates/reasoner/src/v4/DynamicProof crates/reasoner/src/v4/delivery
 Q4 lifecycle crates/reasoner/src/v4/PullProof crates/reasoner/src/v4/delivery.rs named added base append
 Q4 lifecycle crates/reasoner/src/v4/CursorProof crates/reasoner/src/v4/delivery.rs named_trace named_rows request_trace plain_trace plain_rows traced plain_using
 Q4 lifecycle crates/reasoner/src/v4/RoutedProof crates/reasoner/src/v4/delivery.rs registered directories route step connected
+Q4 lifecycle src/engine/DerivedReadProof crates/reasoner/src/v4/delivery.rs output_perm read_both
 Q4 dataset crates/reasoner/src/v4/DispatchProof crates/reasoner/src/v4/delivery.rs dispatch_exact at_view replay
 Q4 dataset crates/reasoner/src/v4/DeliveryProof crates/reasoner/src/v4/delivery.rs deliver_correct
 E1 manifest src/engine/PublicationProof src/engine/publication.rs publish_correct built_correct missing_entailment original_or_collision adapter_witness
 E1 lifecycle src/engine/LifecycleProof src/engine.rs trusted_build rdf_build
 E2 manifest src/engine/IsolationProof src/engine/isolation.rs fetch_sound fresh_validation derive_correct cache_witness
+E2 lifecycle src/engine/DerivedChainProof src/engine/isolation.rs derive_exact answer_exact chain_answers
 S1 shacl src/shacl/BudgetProof src/shacl/budget.rs admission_exact
 S2 shacl src/shacl/TargetsProof src/shacl/targets.rs choose_correct discover_correct
 S3 shacl src/shacl/PathProof src/shacl/path.rs resolve_correct render_correct

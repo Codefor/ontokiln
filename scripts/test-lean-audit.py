@@ -10,7 +10,7 @@ from core_obligations import PROJECT, SCAN, check_specs, compare, compare_datase
 
 class InterfaceTests(unittest.TestCase):
     def read(self, source, model=None, specs=None, module="src/Model", boundaries=None, required=(),
-             dataset=None, projected=None):
+             dataset=None, projected=None, names=("checked",)):
         lean = Path(os.environ["PACK_LEAN_BIN"]).resolve() / "lean"
         with TemporaryDirectory() as tmp:
             def compile_module(module, body):
@@ -25,7 +25,7 @@ class InterfaceTests(unittest.TestCase):
                 source = "import " + module.replace("/", ".") + "\n" + source
             # Both the specification and its proof must compile before rejection.
             compile_module("Fixture", source)
-            return inspect_group(lean, [tmp], {("Fixture", "checked")},
+            return inspect_group(lean, [tmp], {("Fixture", name) for name in names},
                                  {} if specs is None else specs, boundaries, required, dataset, projected)[0]
 
     def test_pull_proof_reuse(self):
@@ -130,6 +130,21 @@ class InterfaceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "inconsistent Lean dependency"):
             self.read("theorem checked : request 8 := by exact Or.inl rfl",
                       model + " ∨ x = 0", shared, required=required)
+
+    def test_capture_can_mask_a_disconnected_callback(self):
+        model = "def charge (n : Nat) := n + 1"
+        source = ("theorem decision : charge 2 = 3 := rfl\n"
+                  "def callback (n : Nat) := n + 1\n"
+                  "theorem checked : callback 2 = 3 := rfl")
+        edge = ("rust", "ManifestRust", "charge")
+        shared = {}
+        group, single, connected = set(), set(), set()
+        self.read(source, model, shared, "ManifestRust", group, names=("decision", "checked"))
+        self.read(source, model, shared, "ManifestRust", single)
+        self.read(source.replace("n + 1", "charge n"), model, {}, "ManifestRust", connected)
+        self.assertIn(edge, group)
+        self.assertNotIn(edge, single)
+        self.assertIn(edge, connected)
 
     def test_module_boundaries(self):
         original, changed, edges = {}, {}, set()

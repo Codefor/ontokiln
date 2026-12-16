@@ -6,6 +6,35 @@ private def t : Triple := ⟨.iri "s", "p", .resource (.iri "o")⟩
 private def asset : Asset := fun _ => some [t,t]
 private def u : Triple := ⟨.iri "s", "p", .resource (.iri "other")⟩
 
+private def iri (s : String) : Term := .resource (.iri s)
+
+private def start : Query :=
+  let r := [("p", iri "p"), ("o", iri "o"), ("s", iri "s")]
+  ⟨[], [r,r], ["o","s","p"], false, none⟩
+
+private def follow : Query :=
+  ⟨[⟨none, .fixed (iri "s"), .fixed (iri "p"), .var "x"⟩], [[]], ["x"], false,
+   some [(.var "x", .fixed (iri "next"), .fixed (iri "end")),
+         (.var "missing", .fixed (iri "bad"), .var "x")]⟩
+
+private def readBack : Query :=
+  ⟨[⟨none, .var "s", .fixed (iri "next"), .var "o"⟩], [[("p", iri "link")]],
+    ["s","p","o"], false, none⟩
+
+private def path : List Asset := [start, follow, follow, readBack].map Derived.asset
+
+theorem dependent_chain :
+    steps [] [] .closure [] path = some
+      [t,t,⟨.iri "o","next",iri "end"⟩,⟨.iri "o","next",iri "end"⟩,⟨.iri "o","link",iri "end"⟩] ∧
+    (request [] [] .closure path ⟨5,3⟩).isSome = true ∧
+    (request [] [] .closure path ⟨4,3⟩).isSome = false ∧
+    (request [] [] .closure path ⟨5,2⟩).isSome = false ∧
+    steps [] [] .closure [] ([follow,start,readBack].map Derived.asset) = some [t,t] ∧
+    steps [] [] .closure [] [Derived.asset {start with unique := true}] = some [t] ∧
+    steps [] [] .closure [] [Derived.asset {start with initial := start.initial ++ [[]]}] = none ∧
+    steps [] [] .closure [] [Derived.asset {start with columns := ["s","o"], initial := []}] = none := by
+  decide
+
 theorem charge_limits :
     charge ⟨1,1⟩ 0 [] t = .accept 1 true ∧
     charge ⟨2,1⟩ 1 [t] t = .accept 2 false ∧

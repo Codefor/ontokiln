@@ -41,7 +41,7 @@ for module in crates/reasoner/src/v4/{dataset_route,ScanRequest,DeliveryProof,Ov
     crates/pack/src/v4/{RdfWire,RdfIdentity,RdfColumns,RdfCompactProof} \
     crates/compiler/src/v4/{RdfRemapProof,RdfDictionaryProof,RdfSourceProof,RdfGroupedProof} \
     crates/compiler/src/v4_materialize/{RdfExpansionProof,RdfConstantsProof} \
-    src/engine/{LifecycleProof,ApiProof,RdfDeliveryProof,RdfKernelProof,RdfIdentityProof,GraphDeliveryProof,IndexedDeliveryProof,BudgetDeliveryProof}; do
+    src/engine/{LifecycleProof,ApiProof,RdfDeliveryProof,RdfKernelProof,RdfIdentityProof,GraphDeliveryProof,IndexedDeliveryProof,BudgetDeliveryProof,DerivedReadProof,DerivedChainProof}; do
   lean -DwarningAsError=true -o "$out/$module.olean" "$module.lean"
   cp "$out/$module.olean" "target/source-lifecycle/$module.olean"
 done

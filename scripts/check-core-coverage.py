@@ -115,7 +115,7 @@ def fresh(output, module, owners, root=ROOT):
             continue
         seen.add(name)
         if name == "src/engine/RoutesProof":
-            inputs = ["src/engine.rs", "src/query.rs", "src/artifact.rs", "src/shacl.rs",
+            inputs = ["src/engine.rs", "src/engine/isolation.rs", "src/query.rs", "src/artifact.rs", "src/shacl.rs",
                       "crates/compiler/src/v4.rs", "crates/compiler/src/v4_materialize.rs",
                       "crates/pack/src/v4.rs", "crates/reasoner/src/v4.rs",
                       "scripts/ast-edges/Cargo.toml", "scripts/ast-edges/Cargo.lock",

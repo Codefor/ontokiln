@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 
-from spec_matrix import check_charge_failure, check_pull_failure
+from spec_matrix import check_chain_failure, check_charge_failure, check_pull_failure
 
 cases = {
     "rule-admission-size": (
@@ -760,6 +760,16 @@ cases = {
         "derived_queries.len() <= 32",
         "derived_queries.len() < 32",
     ),
+    "api-derived-visible": (
+        "src/engine/isolation.rs",
+        "self(query, visible)",
+        "self(query, &[])",
+    ),
+    "api-derived-extend": (
+        "src/engine/isolation.rs",
+        "overlay.extend(rows);",
+        "*overlay = rows;",
+    ),
     "charge-increment": (
         "src/engine.rs",
         "visited.checked_add(1)",
@@ -1090,6 +1100,16 @@ cases = {
         "pass.run(&queries[i], &overlay)",
         "pass.run(&queries[i], &[])",
     ),
+    "isolation-query-replace": (
+        "src/engine/isolation.rs",
+        "Ok(rows) => F::extend(&mut overlay, rows),",
+        "Ok(rows) => overlay = rows,",
+    ),
+    "isolation-query-partial": (
+        "src/engine/isolation.rs",
+        "Err(error) => return Err(error),",
+        "Err(error) => return if i == 0 { Err(error) } else { Ok(overlay) },",
+    ),
     "isolation-visit-count": (
         "src/engine/isolation.rs",
         "A::empty(), 0)",
@@ -1251,7 +1271,8 @@ for kind, (filename, before, after) in list(cases.items())[index - 1::count]:
         path.write_text(original.replace(before, after))
         digest = sha256(path.read_bytes()).hexdigest()
         diagnostics = {}
-        if kind.startswith(("pull-", "charge-")):
+        chain_control = kind in ("isolation-query-replace", "isolation-query-partial")
+        if chain_control or kind.startswith(("pull-", "charge-")):
             diagnostics = dict(stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         result = subprocess.run(
             check,
@@ -1262,7 +1283,9 @@ for kind, (filename, before, after) in list(cases.items())[index - 1::count]:
             print(result.stdout, end="")
         if result.returncode != 41:
             raise SystemExit(f"{kind}: expected proof rejection (41), got {result.returncode}")
-        if kind.startswith("charge-"):
+        if chain_control:
+            check_chain_failure(result.stdout, Path("src/engine/IsolationProof.lean"))
+        elif kind.startswith("charge-"):
             check_charge_failure(result.stdout, Path("src/engine/ChargeProof.lean"))
         elif kind.startswith("pull-"):
             check_pull_failure(pull_targets[kind], result.stdout,

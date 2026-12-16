@@ -118,9 +118,16 @@ def check_charge_failure(log, proof):
     check_failed_goal("charge_exact", log, proof, ("unsolved goals", "omega could not prove the goal"))
 
 
+def check_chain_failure(log, proof):
+    # A mutation that removes every Err branch can erase the Result type
+    # during extraction. That is not a failed proof about the loop.
+    check_failed_goal("derive_loop", log, proof, ("unsolved goals", "Step failed"))
+
+
 def check_failed_goal(theorem, log, proof, messages):
     lines = proof.read_text().splitlines()
-    start, = [i for i, line in enumerate(lines, 1) if line.startswith(f"theorem {theorem} ")]
+    start, = [i for i, line in enumerate(lines, 1)
+              if line.removeprefix("private ").startswith(f"theorem {theorem} ")]
     stop = next((i for i, line in enumerate(lines, 1) if i > start and
                  re.match(r"^(?:private )?(?:def|theorem|abbrev|end) ", line)), len(lines) + 1)
     errors = re.findall(rf"^{re.escape(str(proof))}:(\d+):\d+: error: (.*)$", log, re.M)

@@ -186,6 +186,31 @@ def check_pulls(lean, deps, obligations, result, specs, joint):
     specs.update(local)
 
 
+def inspect_chain(lean, paths, specs, required_type):
+    # The other lifecycle theorems also use these Rust functions. Inspect
+    # just this theorem so a disconnected callback cannot borrow their edges.
+    key = "src/engine/DerivedChainProof", "chain_answers"
+    required = {
+        ("src/engine/DerivedChainProof", "DerivedChain.pass"),
+        ("src/engine/DerivedReadProof", "DerivedRead.read"),
+        ("src/engine/ChargeProof", "DerivedBudget.batch"),
+        ("crates/reasoner/src/v4/DynamicProof", "DatasetRoute.Dynamic.evaluate"),
+        ("src/engine/BudgetDeliveryProof", "Lifecycle.Supplies"),
+        ("src/query/Derived", "RDF.Derived.request"),
+    }
+    edges = set()
+    alone, _ = inspect_group(lean, paths, {key}, specs, edges, required)
+    compare({key: required_type}, alone)
+    missing = {
+        ("rust", "ManifestRust", "ontokiln.engine.isolation.derive"),
+        ("rust", "ManifestRust", "ontokiln.engine.charge_derived"),
+        ("rust", "DatasetRust", "ontokiln_reasoner.v4.overlay.build"),
+    } - edges
+    if missing:
+        raise ValueError(f"Disconnected derived query chain: {sorted(missing)}")
+    return {edge for edge in edges if edge[0] == "rust"}
+
+
 def compiled_evidence(entries, boundaries=None):
     lean = Path(os.environ["PACK_LEAN_BIN"]).resolve()
     project = os.getenv("PACK_AENEAS_PROJECT") or Path(os.environ["PACK_AENEAS_DIR"], "backends/lean")
@@ -232,6 +257,10 @@ def compiled_evidence(entries, boundaries=None):
                                           datasets.get(capture))
             if boundaries is not None:
                 boundaries.update((capture, *edge) for edge in edges)
+                if capture == "lifecycle":
+                    key = "src/engine/DerivedChainProof", "chain_answers"
+                    chain = inspect_chain(lean / "lean", paths, specs, group[key])
+                    boundaries.update(("chain_answers", *edge) for edge in chain)
             result.update(group)
             premises.update(counts)
     compare_dataset(datasets["dataset"], datasets["lifecycle"])

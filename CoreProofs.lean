@@ -231,7 +231,7 @@ run_cmd do
       ``RDF.Identity.unpack_exact, ``RDF.IdentityCases.term_identity, ``RDF.IdentityCases.document_order,
       ``RDF.IdentityCases.word_bytes, ``RDF.IdentityCases.strict_offsets,
       ``RDF.DerivedCases.two_limits, ``RDF.DerivedCases.charge_limits,
-      ``RDF.DerivedCases.across_assets,
+      ``RDF.DerivedCases.across_assets, ``RDF.DerivedCases.dependent_chain,
       ``RDF.Rules.ground_refinement] do
     unless (env.find? thm).any (·.isTheorem) do throwError "Missing reference theorem {thm}"
     for ax in ← collectAxioms thm do

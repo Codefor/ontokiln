@@ -1098,6 +1098,29 @@ fn query(e: &Bodies, q: &Bodies, r: &Bodies) -> bool {
     })
 }
 
+// The extracted derive loop calls a trait. Its closure adapter must forward
+// the actual accumulated slice, then append each successful batch in full.
+fn derived_pass() -> bool {
+    let pass = read("src/engine/isolation.rs");
+    method(
+        &pass,
+        "F",
+        parse_quote! {
+            fn run(&mut self, query: &T, visible: &[R]) -> Result<Vec<R>, E> {
+                self(query, visible)
+            }
+        },
+    ) && method(
+        &pass,
+        "F",
+        parse_quote! {
+            fn extend(overlay: &mut Vec<R>, rows: Vec<R>) {
+                overlay.extend(rows);
+            }
+        },
+    )
+}
+
 fn derived(e: &Bodies, q: &Bodies) -> bool {
     // The source proof handles the decision branches. Keep the two bounds
     // and all concrete set operations tied to this request's actual fields.
@@ -1451,7 +1474,7 @@ pub fn extract() {
     let load = load(&e, &a, &p);
     let dataset = dataset(&e, &r);
     let query = query(&e, &q, &r);
-    let derived = derived(&e, &q);
+    let derived = derived_pass() && derived(&e, &q);
     let validate = validate(&e, &s);
     println!("import src.engine.routes\nnamespace Api\ndef extracted : Routes := {{
         prepare := {prepare}, materialize := {materialize}, save := {save}, load := {load},
