@@ -217,6 +217,8 @@ def main():
         boundaries = set()
         observed, dependencies, premises = obligations.compiled_evidence(entries, boundaries)
         required = {
+            *((group, "rust", "ManifestRust", "ontokiln.engine.charge_derived")
+              for group in ("manifest", "lifecycle")),
             ("dataset", "rust", "DatasetRust", "ontokiln_reasoner.v4.delivery.names_for"),
             ("dataset", "rust", "DatasetRust", "ontokiln_reasoner.v4.delivery.plan"),
             ("dataset", "rust", "DatasetRust", "ontokiln_reasoner.v4.delivery.dispatch"),

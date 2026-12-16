@@ -59,6 +59,7 @@ OntoKiln 先用独立规格说明结果应是什么，再验证查询与物化�
 | [临时事实与默认图](../crates/reasoner/src/v4/RequestOverlayProof.lean) | 从 Pack 实际列号调用 `overlay::base`，从本请求编码调用 `overlay::matches`，逐词回读，证明合并去重后的候选行与参考图相等。词典外的值仍能参与下一次联接 | 以已经生成的 RDF 三元组为输入，词典按首次出现编号。相等与集合成员关系用数学定义，迭代顺序不影响解的重数。资产生成和预算另验 |
 | [实际分派](../crates/reasoner/src/v4/RoutedProof.lean) · [构建与重载](../src/engine/IndexedDeliveryProof.lean) | `routed_delivery` 从请求三元组构建临时集合，由同一个集合提供成员判断与行枚举。逐个绑定的扫描请求匹配真实分派，按实际枚举次序执行的基本图模式答案与参考结果按重数一致 | 成功物化、可信原字节交付及原索引验收。依赖词典、目录及集合适配合同。请求三元组的生成、外部 SPARQL 优化与执行另验 |
 | [逐次读取](../crates/reasoner/src/v4/PullProof.lean) · [游标与变量匹配](../crates/reasoner/src/v4/CursorProof.lean) | 从两种 Pack 游标的实际下一步出发，证明 Dataset 逐行跳过默认图或重复事实、筛选临时行、切换来源。每个输出前缀均可从对应状态继续读到完整后缀。构建与重载两端的动态扫描都满足该条件 | 词典与索引前提同上。请求集合枚举完整且无重复，借用和克隆保值，外部行装配按标准库语义。逐行保证针对一次实际枚举，未规定查询结果排序 |
+| [派生预算](../src/engine/ChargeProof.lean) · [交付后查询](../src/engine/BudgetDeliveryProof.lean) | `charge_exact` 验证提取的 Rust 计费决定、错误类别和集合更新。`stream_exact` 证明逐行决定与全部行数、唯一事实数的最终比较一致。`budgeted_answers` 连接到构建和重载后的查询 | 计费从空集合与零开始。要求集合适配器满足读写约定，成功求值的行与参考资产产生的行按重数相同，输出容量足够。访问器遍历由 Lean 驱动 |
 | [请求隔离](../src/engine/IsolationProof.lean) · [任意请求次序](../src/engine/isolation.lean) | 从有效缓存出发，任意锁内请求序列与独立编译逐项相符，拒绝复用上一配置。每次校验新建请求状态，派生事实由本次有序调用累积 | 假设标准互斥、不可变共享、配置和 Shape 唯一决定编译结果、容器容量可表示，单次求值遵守接口。线程与外层字段接线另有并发回归 |
 | [Engine 发布](../src/engine/PublicationProof.lean) · [反例](../src/engine/publication.lean) | 成功的候选且标记完成时才初始化，拒绝失败及未完成候选，构建统计原样传递 | 依赖读取完成位、初始化和错误构造。语义闭合的推论另要求可信生产者。见[加载边界](core-v4.md#加载的信任边界) |
 | [构建、保存和加载](../src/engine/LifecycleProof.lean) | 从生产物化成功结果证明合并后的事实集保持最小闭包，读回原构建正文并发布后十个字段和闭包保持一致 | [E1 前提](core-coverage.md#最后三项的成立条件)包含排序、原字节交付与字段适配器，不验证外来 Pack 的生成历史 |
@@ -125,6 +126,14 @@ CI 保留 `scripts/check-lean-source.sh pulls` 的独立提取。投影、索引
 [调用记录](../crates/reasoner/src/v4/DispatchProof.lean)的 `at_view` 先用空参数记录四种扫描请求。`replay` 进一步证明对任意接收对象、临时行迭代器和回调，直接执行分派与用同一请求调用相应回调的返回值一致，包含失败的情况。[组合定理](../crates/reasoner/src/v4/RoutedProof.lean)把 `overlay::internalize`、`names_for`、`plan` 和 `dispatch` 与 Pack 游标放进同一个 Lean 环境，证明每条左侧解使用的参数和行。图目录须完整枚举相应集合。若输入的图编号与断言位来自所有物理行的一个排列，`registered` 从实际登记函数推出目录成员条件。
 
 [临时集合](../crates/reasoner/src/v4/InputProof.lean)从长度可由机器字表示的 RDF 三元组列表构建。`term_law`、`set_law`、`visit_witness` 和 `directories` 分别为词典、集合、枚举和图目录提供实例。具体实现仍须满足相应的读取、相等、插入及枚举约定。详见[从派生查询到实际扫描](rdf-reference.md#从派生查询到实际扫描)和[读取中途暂停](rdf-reference.md#在结果中间暂停读取)。
+
+### 派生查询的两个计数器
+
+[逐行函数](../src/engine.rs)由 Aeneas 随 `ManifestRust` 提取。CI 要求单独的计费证明和与 Pack 组合后的命题都可追溯到 `charge_derived`。函数先检查行数能否加一，再比较行数上限。集合有空位时以插入结果判断是否输出新事实。额度已满时只检查成员，重复行仍可通过，新事实直接拒绝。`list_law` 给出列表实现作为集合接口的见证。具体 HashSet 的相等性、容量、克隆及插入结果仍需满足这些条件。
+
+`stop` 不依赖后续行或集合定律。任意前缀已经触发拒绝时，给它追加任意行仍返回拒绝。`request_result` 的前提更强，需要至多 32 条资产且参考资产求值成功，才能比较完整的潜在行流与最终基数。遍历顺序不改变成功条件。不同顺序下首先耗尽的是哪种预算可能不同。
+
+[原生测试](../tests/v4_api_composition.rs)给同一个请求连续提供两条相同事实和一条新事实，末尾再放一条非法查询。测试检查先出现的错误、空请求、32 和 33 条资产、前后两次查询隔离，以及保存和重载后的行为。语法检查核对计数器回写、两项上限传参、错误转发和集合适配器。外部执行器会产生什么行、何时调用访问器、收到错误后是否停止，仍靠适配约定与测试。
 
 ## 前提能否成立
 

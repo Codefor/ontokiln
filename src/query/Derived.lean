@@ -38,6 +38,21 @@ structure Limits where
   rows : Nat
   facts : Nat
 
+/-- Engine policy for one more result. Count the whole candidate set,
+independently of how the implementation represents or updates it. -/
+inductive Charge where
+  | overflow
+  | rows
+  | facts
+  | accept (count : Nat) (emit : Bool)
+  deriving DecidableEq
+
+def charge (cap : Limits) (visited : Nat) (prior : List Triple) (x : Triple) : Charge :=
+  if visited + 1 ≥ 2^64 then .overflow
+  else if visited + 1 > cap.rows then .rows
+  else if (distinct (x :: prior)).length > cap.facts then .facts
+  else .accept (visited + 1) (decide (x ∉ prior))
+
 def steps (seed closed : List Quad) (v : View) : List Triple → List Asset → Option (List Triple)
   | prior, [] => some prior
   | prior, f :: rest => do

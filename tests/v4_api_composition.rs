@@ -187,6 +187,64 @@ fn derived_columns_are_named_and_each_visit_counts_across_reload() {
 }
 
 #[test]
+fn derived_limits_span_assets_and_stop_at_the_first_error() {
+    let dir = tempdir().unwrap();
+    let (original, _) = OntologyEngine::build(&[input(dir.path())], "no-rules-v1", &[]).unwrap();
+    let path = dir.path().join("limits.pack");
+    original.save_pack(&path).unwrap();
+    let loaded = OntologyEngine::load_pack(&path).unwrap();
+    let select = |value: &str| {
+        format!(
+            "SELECT ?s ?p ?o WHERE {{ VALUES (?s ?p ?o) {{ (<urn:s> <urn:p> <urn:{value}>) }} }}"
+        )
+    };
+    let query = "ASK { <urn:s> <urn:p> <urn:a> }";
+    for engine in [&original, &loaded] {
+        let run = |assets: &[String], rows, facts| {
+            engine.query_with_derived(
+                query,
+                View::Closure,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &[],
+                DerivedOptions {
+                    queries: assets,
+                    max_derived_facts: facts,
+                    max_intermediate_rows: rows,
+                },
+            )
+        };
+        assert!(!boolean(run(&[], 0, 0).unwrap()));
+        let repeated = vec![select("a"); 33];
+        assert!(boolean(run(&repeated[..32], 32, 1).unwrap()));
+        assert!(
+            run(&repeated, 33, 1)
+                .unwrap_err()
+                .to_string()
+                .contains("at most 32")
+        );
+        let prefix = [select("a"), select("a"), select("b")];
+        assert!(boolean(run(&prefix, 3, 2).unwrap()));
+        // An invalid later asset must never mask the first rejected row.
+        let chain = [select("a"), select("a"), select("b"), "not a query".into()];
+        for (rows, facts, reason) in [
+            (0, 0, "intermediate row"),
+            (1, 1, "intermediate row"),
+            (2, 1, "intermediate row"),
+            (3, 1, "fact"),
+            (3, 0, "fact"),
+        ] {
+            let err = run(&chain, rows, facts).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!("BUDGET_EXHAUSTED|derived query {reason} limit")
+            );
+        }
+        assert!(!boolean(engine.query(query, View::Closure).unwrap()));
+    }
+}
+
+#[test]
 fn incomplete_inputs_do_not_publish_an_engine() {
     let dir = tempdir().unwrap();
     let source = input(dir.path());

@@ -84,6 +84,7 @@ case "$kind" in
     symbol=ontokiln::artifact::binding::observe
     symbols+=(--start-from ontokiln::artifact::binding::bind)
     symbols+=(--start-from ontokiln::engine::publication::built)
+    symbols+=(--start-from ontokiln::engine::charge_derived)
     for entry in fetch derive validation; do
       symbols+=(--start-from "ontokiln::engine::isolation::$entry")
     done
@@ -183,6 +184,11 @@ if [[ "$kind" == manifest ]]; then
   lean -DwarningAsError=true -o "$out/src/engine/PublicationProof.olean" src/engine/PublicationProof.lean || exit 41
   lean -DwarningAsError=true -o "$out/src/engine/isolation.olean" src/engine/isolation.lean
   lean -DwarningAsError=true -o "$out/src/engine/IsolationProof.olean" src/engine/IsolationProof.lean || exit 41
+  for model in crates/pack/src/v4/Rdf crates/reasoner/src/v4/{Algebra,Probes} src/query/Derived; do
+    mkdir -p "$out/$(dirname "$model")"
+    lean -DwarningAsError=true -o "$out/$model.olean" "$model.lean"
+  done
+  lean -DwarningAsError=true -o "$out/src/engine/ChargeProof.olean" src/engine/ChargeProof.lean || exit 41
 fi
 if [[ "$kind" == compiler ]]; then
   model=crates/compiler/src/v4/source_ids

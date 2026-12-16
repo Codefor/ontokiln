@@ -60,6 +60,7 @@ Q1 dataset crates/reasoner/src/v4/DatasetRouteProof crates/reasoner/src/v4/datas
 Q2 dataset crates/reasoner/src/v4/OverlayProof crates/reasoner/src/v4/overlay.rs merge_correct
 Q2 lifecycle crates/reasoner/src/v4/RequestOverlayProof crates/reasoner/src/v4/overlay.rs recover agrees matches_exact added_exact actual_coordinates base_exact read_triple retained combined_exact
 Q2 lifecycle crates/reasoner/src/v4/InputProof crates/reasoner/src/v4/overlay.rs encoded term_law set_law build enumeration visit_witness
+Q2 manifest src/engine/ChargeProof src/engine.rs list_law charge_exact stream_exact request_result stop
 Q3 query src/query/RequestProof src/query/request.rs accepted_correct local_correct project_correct run_correct derived_columns_correct comment_end_correct iri_end_correct
 Q3 dataset crates/reasoner/src/parameters/PolicyProof crates/reasoner/src/parameters/policy.rs table_correct fill_correct
 Q3 traversal crates/reasoner/src/parameters/TraversalProof crates/reasoner/src/parameters.rs edges_correct visit_correct
@@ -87,5 +88,6 @@ E1 lifecycle src/engine/RdfKernelProof crates/compiler/src/v4_materialize.rs fre
 E1 lifecycle src/engine/RdfIdentityProof crates/pack/src/v4.rs named_sources text_fits read_terms reassemble ship_named finish_named
 E1 lifecycle src/engine/GraphDeliveryProof crates/pack/src/v4.rs graph_queries handoff_map graph_delivery handoff_map_eq
 E1 lifecycle src/engine/IndexedDeliveryProof crates/pack/src/v4.rs paired_answers indexed_delivery dynamic_answers dynamic_delivery cursor_answers cursor_delivery routed_answers routed_delivery
+E1 lifecycle src/engine/BudgetDeliveryProof src/engine.rs supply budgeted_answers
 E1 lifecycle src/engine/ApiProof src/engine.rs build save_pack load_pack query query_with_derived save_load_answers query_bound bound_operations_witness rdf_save_load saved_columns
 S4 shacl src/engine/ValidateProof src/engine.rs validate

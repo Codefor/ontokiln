@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 
-from spec_matrix import check_pull_failure
+from spec_matrix import check_charge_failure, check_pull_failure
 
 cases = {
     "rule-admission-size": (
@@ -740,6 +740,46 @@ cases = {
         "visited <= max_intermediate_rows,",
         "visited < max_intermediate_rows,",
     ),
+    "api-derived-carry": (
+        "src/engine.rs",
+        "visited = count;",
+        "visited = count - 1;",
+    ),
+    "api-derived-full-set": (
+        "src/engine.rs",
+        "self.contains(fact)",
+        "!self.contains(fact)",
+    ),
+    "api-derived-error": (
+        "src/engine.rs",
+        "BUDGET_EXHAUSTED|derived query fact limit",
+        "BUDGET_EXHAUSTED|derived query intermediate row limit",
+    ),
+    "api-derived-count": (
+        "src/engine.rs",
+        "derived_queries.len() <= 32",
+        "derived_queries.len() < 32",
+    ),
+    "charge-increment": (
+        "src/engine.rs",
+        "visited.checked_add(1)",
+        "visited.checked_add(0)",
+    ),
+    "charge-fact-limit": (
+        "src/engine.rs",
+        "seen.size() < max_derived_facts",
+        "seen.size() <= max_derived_facts",
+    ),
+    "charge-duplicate": (
+        "src/engine.rs",
+        "if seen.known(fact)",
+        "if !seen.known(fact)",
+    ),
+    "charge-priority": (
+        "src/engine.rs",
+        "(false, _) => DerivedCharge::Rows",
+        "(false, _) => DerivedCharge::Facts",
+    ),
     "api-validate-focus": (
         "src/shacl.rs",
         "targets::choose(&graph, shape, focus.as_ref())?",
@@ -1160,7 +1200,7 @@ standalone = {
     **{k: "pulls" for k in cases if k.startswith("pull-")},
     **{k: "compiler" for k in cases if k.startswith("ids-")},
     **{k: "wire" for k in cases if k.startswith(("compact-", "frame-", "body-"))},
-    **{k: "manifest" for k in cases if k.startswith(("publication-", "isolation-"))},
+    **{k: "manifest" for k in cases if k.startswith(("publication-", "isolation-", "charge-"))},
     **{k: "shacl" for k in cases if k.startswith(("report-", "targets-", "path-", "constraint-", "eval-"))},
     **{k: "dataset" for k in cases if k.startswith(("overlay-", "dataset-", "policy-"))},
     **{k: "query" for k in cases if k.startswith("query-")},
@@ -1211,7 +1251,7 @@ for kind, (filename, before, after) in list(cases.items())[index - 1::count]:
         path.write_text(original.replace(before, after))
         digest = sha256(path.read_bytes()).hexdigest()
         diagnostics = {}
-        if kind.startswith("pull-"):
+        if kind.startswith(("pull-", "charge-")):
             diagnostics = dict(stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         result = subprocess.run(
             check,
@@ -1222,7 +1262,9 @@ for kind, (filename, before, after) in list(cases.items())[index - 1::count]:
             print(result.stdout, end="")
         if result.returncode != 41:
             raise SystemExit(f"{kind}: expected proof rejection (41), got {result.returncode}")
-        if diagnostics:
+        if kind.startswith("charge-"):
+            check_charge_failure(result.stdout, Path("src/engine/ChargeProof.lean"))
+        elif kind.startswith("pull-"):
             check_pull_failure(pull_targets[kind], result.stdout,
                                Path("crates/reasoner/src/v4/PullProof.lean"))
     finally:

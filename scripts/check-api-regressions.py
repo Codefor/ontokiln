@@ -17,6 +17,10 @@ PULL = "ontokiln-reasoner", "v4::tests::lazy_streams_stop_at_each_visible_row"
 OVERLAY = {"overlay-skip", "overlay-match", "overlay-overlap", "overlay-external-identity",
            "overlay-build-object", "dataset-overlay-only"}
 EXPECTED = {
+    **{name: ("v4_api_composition", "derived_limits_span_assets_and_stop_at_the_first_error")
+       for name in ("api-derived-carry", "api-derived-full-set", "api-derived-error",
+                    "api-derived-count", "charge-increment", "charge-fact-limit",
+                    "charge-duplicate", "charge-priority")},
     **{f"api-dataset-{name}": ("v4_api_composition", "derived_columns_are_named_and_each_visit_counts_across_reload")
        for name in ("select-columns", "select-direction", "select-failure",
                     "construct-direction", "construct-failure")},
@@ -89,7 +93,7 @@ def main():
     controls = spec_matrix.validate_rust(Path(spec_matrix.RUST_CONTROLS).read_text())
     prefixes = (
         "pull-", "dataset-bound-", "rule-constants-", "compact-key", "pack-assemble", "pack-borrow",
-        "api-", "ids-expand-", "ids-interval-", "query-iri-", "query-comment-", "eval-solution-",
+        "api-", "charge-", "ids-expand-", "ids-interval-", "query-iri-", "query-comment-", "eval-solution-",
         "eval-scope", "union-", "constraint-sibling-",
     )
     entries = {k for k in controls if k.startswith(prefixes) or k in OVERLAY or k in

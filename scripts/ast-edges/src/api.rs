@@ -1099,7 +1099,34 @@ fn query(e: &Bodies, q: &Bodies, r: &Bodies) -> bool {
 }
 
 fn derived(e: &Bodies, q: &Bodies) -> bool {
-    route!(e, "OntologyEngine::query_with_derived", {
+    // The source proof handles the decision branches. Keep the two bounds
+    // and all concrete set operations tied to this request's actual fields.
+    inputs(
+        e,
+        "charge_derived",
+        &[parse_quote!((
+            visited <= max_intermediate_rows,
+            seen.size() < max_derived_facts,
+        ))],
+    ) && method(
+        e,
+        "HashSet",
+        parse_quote! {
+            fn size(&self) -> u64 { self.len() as u64 }
+        },
+    ) && method(
+        e,
+        "HashSet",
+        parse_quote! {
+            fn known(&self, fact: &[Term; 3]) -> bool { self.contains(fact) }
+        },
+    ) && method(
+        e,
+        "HashSet",
+        parse_quote! {
+            fn remember(&mut self, fact: &[Term; 3]) -> bool { self.insert(fact.clone()) }
+        },
+    ) && route!(e, "OntologyEngine::query_with_derived", {
         let derived_queries = options.queries;
         let max_derived_facts = options.max_derived_facts;
         let max_intermediate_rows = options.max_intermediate_rows;
@@ -1136,21 +1163,28 @@ fn derived(e: &Bodies, q: &Bodies) -> bool {
                 let mut next = Vec::new();
                 self.reasoner
                     .visit_bound_overlay(&prepared, view, &bindings, overlay, |fact| {
-                        visited = visited.checked_add(1).ok_or_else(|| {
-                            anyhow::anyhow!(
+                        match charge_derived(
+                            &mut unique,
+                            &fact,
+                            visited,
+                            max_intermediate_rows,
+                            max_derived_facts,
+                        ) {
+                            DerivedCharge::Overflow => anyhow::bail!(
                                 "BUDGET_EXHAUSTED|derived intermediate counter overflow"
-                            )
-                        })?;
-                        ensure!(
-                            visited <= max_intermediate_rows,
-                            "BUDGET_EXHAUSTED|derived query intermediate row limit"
-                        );
-                        if unique.insert(fact.clone()) {
-                            ensure!(
-                                unique.len() as u64 <= max_derived_facts,
-                                "BUDGET_EXHAUSTED|derived query fact limit"
-                            );
-                            next.push(fact);
+                            ),
+                            DerivedCharge::Rows => anyhow::bail!(
+                                "BUDGET_EXHAUSTED|derived query intermediate row limit"
+                            ),
+                            DerivedCharge::Facts => {
+                                anyhow::bail!("BUDGET_EXHAUSTED|derived query fact limit")
+                            }
+                            DerivedCharge::Accept(count, emit) => {
+                                visited = count;
+                                if emit {
+                                    next.push(fact);
+                                }
+                            }
                         }
                         Ok(())
                     })?;

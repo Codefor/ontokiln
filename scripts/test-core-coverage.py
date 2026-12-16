@@ -145,6 +145,17 @@ class CoverageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "failed proof"):
             spec_matrix.check_pull_failure("base", error, proof)
 
+    def test_charge_control_must_reach_the_production_decision(self):
+        proof = Path("src/engine/ChargeProof.lean")
+        lines = proof.read_text().splitlines()
+        pos = next(i for i, line in enumerate(lines, 1) if line.startswith("theorem charge_exact "))
+        error = f"{proof}:{pos}:3: error: omega could not prove the goal:"
+        spec_matrix.check_charge_failure(error, proof)
+        for bad in (error.replace(f":{pos}:", ":1:"), error.replace("omega", "parser"),
+                    error + "\nerror(lean.unknownIdentifier): Unknown identifier"):
+            with self.assertRaisesRegex(ValueError, "failed proof"):
+                spec_matrix.check_charge_failure(bad, proof)
+
     def test_duplicate_approval(self):
         row = "src/query/RequestProof Request.Source.run_correct " + "a" * 64
         with self.assertRaises(ValueError):

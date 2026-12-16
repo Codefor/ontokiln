@@ -100,3 +100,8 @@ Q2	crates/reasoner/src/v4/Probes	ProbeCases	enumeration	theorem enumeration_iff	
 Q2	crates/reasoner/src/v4/Probes	ProbeCases	enumeration	theorem enumeration_iff	"order.Nodup ∧ supplied ⊆ order ∧ order ⊆ supplied"	"order.Nodup ∧ order ⊆ supplied"
 Q2	crates/reasoner/src/v4/Probes	ProbeCases	enumeration	theorem enumeration_iff	"order.Nodup ∧ supplied ⊆ order ∧ order ⊆ supplied"	"order.Nodup ∧ supplied ⊆ order"
 Q2	crates/reasoner/src/v4/Probes	ProbeCases	enumeration	theorem enumeration_iff	"order.Nodup ∧ supplied ⊆ order ∧ order ⊆ supplied"	"order = distinct supplied"
+Q2	src/query/Derived	DerivedCases	charge_limits	theorem request_exact	"visited + 1 ≥ 2^64"	"visited + 1 > 2^64"
+Q2	src/query/Derived	DerivedCases	charge_limits	theorem request_exact	"visited + 1 > cap.rows"	"visited + 1 ≥ cap.rows"
+Q2	src/query/Derived	DerivedCases	charge_limits	theorem request_exact	"(distinct (x :: prior)).length > cap.facts"	"(x :: prior).length > cap.facts"
+Q2	src/query/Derived	DerivedCases	charge_limits	theorem request_exact	"decide (x ∉ prior)"	"true"
+Q2	src/query/Derived	DerivedCases	across_assets	theorem request_exact	"assets.length > 32"	"assets.length >= 32"
