@@ -133,3 +133,8 @@ E2	src/query/Mixed	MixedCases	reject_capture		"∀ q ∈ qs, CleanPlan"	"∀ q �
 S4	src/shacl/RdfValidation	ResultCases	term_pairs	theorem failure_aborts	"ns.mapM (job.visit g)"	"(ns.take 1).mapM (job.visit g)"
 S4	src/shacl/RdfValidation	ResultCases	term_pairs	theorem failure_aborts	"value := r.lookup \"value\""	"value := base.value"
 S4	src/shacl/RdfValidation	ResultCases	term_pairs	theorem failure_aborts	"selected.mapM fun job"	"(selected.take 1).mapM fun job"
+S1	src/shacl/budget	BudgetCases	reuse	theorem balanced	"| some r => (.ok r, s)"	"| some r => (.error errors.work, s)"
+S1	src/shacl/budget	BudgetCases	reuse	theorem balanced	"save (leave t k) k r"	"leave t k"
+S1	src/shacl/budget	BudgetCases	unwind	theorem balanced	"(.error errors.cycle, s)"	"(.error errors.depth, s)"
+S1	src/shacl/budget	BudgetCases	unwind	theorem balanced	"(.error e, leave t k)"	"(.error e, t)"
+S1	src/shacl/budget	BudgetCases	unwind	theorem balanced	"spent := s.spent + 1"	"spent := s.spent"

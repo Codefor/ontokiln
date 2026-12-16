@@ -171,6 +171,21 @@ class CoverageTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "direct_exact.*evaluation.solutions"):
                 obligations.inspect_batch(None, [], {}, group, set())
 
+    def test_cached_report_needs_its_own_visit_and_solutions(self):
+        group = obligations.approved(Path(obligations.LOCK).read_text())
+        for missing in ("budget.evaluate", "report.aggregate", "evaluation.solutions"):
+            def capture(lean, paths, roots, specs, edges, required):
+                key, = roots
+                self.assertIn(("src/shacl/budget", "ShaclBudget.Memo.leave"), required)
+                for op in ("budget.evaluate", "report.aggregate", "evaluation.solutions"):
+                    if key[1] != "cached_direct_exact" or op != missing:
+                        edges.add(("rust", "ShaclRust", "ontokiln.shacl." + op))
+                return {key: group[key]}, {}
+
+            with self.subTest(missing=missing), patch.object(obligations, "inspect_group", capture):
+                with self.assertRaisesRegex(ValueError, "cached_direct_exact.*" + missing):
+                    obligations.inspect_visits(None, [], {}, group, set())
+
     def test_mixed_chain_requires_both_kinds_and_its_own_budget(self):
         group = obligations.approved(Path(obligations.LOCK).read_text())
 

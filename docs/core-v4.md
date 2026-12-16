@@ -73,7 +73,7 @@ Turtle/TriG 未指定 `base_iri` 时，先按文档自身的绝对 IRI 或 `@bas
 
 派生查询逐条消费 RDF 结果，在消费时执行 `max_intermediate_rows` 和 `max_derived_facts`，不先完整序列化结果；超限拒绝整次请求，不返回部分 Overlay。这些限制约束输出行/事实，不能代替查询内部排序、聚合或连接的执行预算。
 
-SHACL 的隐式类目标与显式 `targetClass` 使用相同的子类实例语义。常驻 Engine 直接复用 Pack 索引，缓存单个 Shapes 配置的不可变 Schema；配置变化会替换缓存。focus、访问状态、结果缓存与 native runner 保持请求隔离。
+SHACL 的隐式类目标与显式 `targetClass` 使用相同的子类实例语义。常驻 Engine 直接复用 Pack 索引，缓存单个 Shapes 配置的不可变 Schema；配置变化会替换缓存。focus、访问状态、结果缓存与 native runner 保持请求隔离。组合 SHACL 按形状和焦点复用本次请求内已完成的结果。命中不增加深度或工作量，重新进入同一活动键会使校验失败。详见[共享子形状示例](rdf-reference.md#同一子形状被访问两次)。
 
 `ontokiln_compiler::v4::prepare_sources(&[Source])` verifies hashes and retains parsed RDF with document-local blank nodes. `PreparedSources::project(&SourceSelection, max_items)` returns a bounded, structured metadata selection without parsing again or building Pack indexes. Predicates, exact RDF object filters, membership predicates and related predicates are supplied by the caller; the core has no business vocabulary. Metadata is a per-document SPO union; named graphs remain in the retained dataset. Directional language literals retain their RDF 1.2 text direction as `direction: "ltr"` or `direction: "rtl"`; the field is omitted for other literals. Quoted RDF-star triples in selected data are explicitly rejected; this limit does not affect the existing build path.
 

@@ -275,6 +275,39 @@ def inspect_batch(lean, paths, specs, group, boundaries):
     boundaries.update((key[1], *edge) for edge in edges if edge[0] == "rust")
 
 
+def inspect_visits(lean, paths, specs, group, boundaries):
+    # Only declarations reachable from the particular root count. The
+    # generated budget and report kernels are separate Rust boundaries.
+    model = {("src/shacl/budget", "ShaclBudget.Memo." + name)
+             for name in ("run", "enter", "leave", "finish", "save")}
+    session = ("src/shacl/VisitProof", "ShaclBudget.Memo.Session")
+    driver = ("src/shacl/VisitReportProof", "ShaclBudget.Memo.adapter")
+    requirements = [
+        (("src/shacl/VisitProof", "evaluate_exact"), model | {session},
+         ("budget.evaluate",)),
+        (("src/shacl/VisitReportProof", "report_exact"),
+         model | {driver, session, ("src/shacl/budget", "ShaclBudget.Memo.Framed"),
+                  ("src/shacl/report", "ShaclReport.expected")},
+         ("budget.evaluate", "report.aggregate")),
+        (("src/shacl/CachedDirectProof", "cached_direct_exact"), model | {
+            driver, ("src/shacl/CachedDirectProof", "CachedDirect.handler"),
+            ("src/shacl/BatchProof", "Batch.Correct"),
+            ("src/shacl/RdfBatch", "RDF.Validation.Prepared"),
+            ("src/shacl/RdfValidation", "RDF.Validation.direct"),
+            ("src/shacl/RdfValidation", "RDF.Validation.report"),
+            ("src/shacl/RdfValidation", "RDF.Validation.render"),
+        }, ("budget.evaluate", "evaluation.solutions", "report.aggregate")),
+    ]
+    for key, required, calls in requirements:
+        edges = set()
+        alone, _ = inspect_group(lean, paths, {key}, specs, edges, required)
+        compare({key: group[key]}, alone)
+        needed = {("rust", "ShaclRust", "ontokiln.shacl." + op) for op in calls}
+        if needed - edges:
+            raise ValueError(f"Disconnected {key[1]}: {sorted(needed - edges)}")
+        boundaries.update((key[1], *edge) for edge in edges if edge[0] == "rust")
+
+
 def compiled_evidence(entries, boundaries=None):
     lean = Path(os.environ["PACK_LEAN_BIN"]).resolve()
     project = os.getenv("PACK_AENEAS_PROJECT") or Path(os.environ["PACK_AENEAS_DIR"], "backends/lean")
@@ -325,6 +358,7 @@ def compiled_evidence(entries, boundaries=None):
                     inspect_deliveries(lean / "lean", paths, specs, group, boundaries)
                 if capture == "shacl":
                     inspect_batch(lean / "lean", paths, specs, group, boundaries)
+                    inspect_visits(lean / "lean", paths, specs, group, boundaries)
             result.update(group)
             premises.update(counts)
     compare_dataset(datasets["dataset"], datasets["lifecycle"])

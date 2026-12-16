@@ -346,6 +346,23 @@ WHERE { ?s <urn:p> ?o . VALUES ?n { 1 1 } }
 
 以 p 的三个宾语为焦点，让直接 SELECT 对每个焦点返回两行相同违规。另一次只对 a 做属性校验，让自定义 ASK 拒绝 p 的所有值。[两项检查](../tests/v4_shacl.rs)共用输入。原实现的焦点和自定义取值都只留显示文字，两个报告各得到一条。修复后各有三条，重复的 SELECT 结果仍合并。新增字段只补充 RDF 身份，原显示值保持不变。[独立样例](../src/shacl/BatchCases.lean)也检查重复焦点、目标失败及后续访问失败。[交叉样例](../src/shacl/ResultCases.lean)要求两个焦点乘两个值保留四条。
 
+### 同一子形状被访问两次
+
+按内核约定，深度限制同时活跃的未完成求值。[公开接口用例](../tests/v4_shacl.rs)给定深度上限 2，先访问 A，再访问 B。
+
+```turtle
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+<urn:R> a sh:NodeShape; sh:targetNode <urn:a>, <urn:b>; sh:node <urn:A>, <urn:B> .
+<urn:A> a sh:NodeShape; sh:hasValue <urn:a> .
+<urn:B> a sh:NodeShape; sh:node <urn:A> .
+```
+
+- R 在 a 上先求出 A 的结果。B 再请求 A 时命中，最大深度是 2。换到 b 必须重新求值，最终只报告 b 的违规。
+- 新请求删除 R 直接指向 A 的边。此时 R、B、A 都需进入求值，第三层超限，整份校验失败。
+- 若 B 改为引用正在求值的 R，应报告递归错误，即使深度恰好耗尽也不能改报超深。校验失败后发起独立请求，结果不受影响。
+
+[独立模型与生产证明](core-verification.md#请求内缓存与递归访问)分别说明访问协议和直接 SELECT 约束的适用范围。这里的嵌套形状通过原生回归核验。
+
 ### 在结果中间暂停读取
 
 这是内核向查询器供行的约定。调用一次 `next()` 可以跳过若干不符合条件的行，遇到第一条可见行就返回。下一次调用从余下的行继续。一次成功的完整读取必须在最后一行之后得到 `None`，读取失败不能充当正常结束。这项约定只涉及同一次迭代，不给没有 `ORDER BY` 的 SPARQL 结果规定顺序。

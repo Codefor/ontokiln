@@ -710,41 +710,58 @@ struct Composed<'a, 'data, 'shapes> {
     schemas: BTreeMap<String, (Arc<SchemaIR>, Option<NativeEngine>)>,
     schema_cache: Option<&'a SchemaCache>,
     schema_configuration: String,
-    cache: BTreeMap<(String, String), Vec<Value>>,
-    active: BTreeSet<(String, String)>,
+    cache: BTreeMap<VisitKey, Vec<Value>>,
+    active: BTreeSet<VisitKey>,
     visits: usize,
     max_depth: usize,
     work_budget: usize,
 }
+type VisitKey = (String, String);
+
+impl budget::Session<VisitKey, Vec<Value>, anyhow::Error> for Composed<'_, '_, '_> {
+    fn cached(&self, key: &VisitKey) -> Option<Vec<Value>> {
+        self.cache.get(key).cloned()
+    }
+
+    fn enter(&mut self, key: &VisitKey) -> Option<usize> {
+        self.active.insert(key.clone()).then_some(self.active.len())
+    }
+
+    fn charge(&mut self, next: usize) {
+        self.visits = next;
+    }
+
+    fn inner(&mut self, key: &VisitKey) -> Result<Vec<Value>> {
+        self.evaluate_inner(&key.0, &key.1)
+    }
+
+    fn leave(&mut self, key: &VisitKey) {
+        self.active.remove(key);
+    }
+
+    fn save(&mut self, key: VisitKey, result: &Vec<Value>) {
+        self.cache.insert(key, result.clone());
+    }
+
+    fn reject(reason: budget::Stop) -> anyhow::Error {
+        match reason {
+            budget::Stop::Cycle => {
+                anyhow::anyhow!("recursive SHACL shape evaluation is unsupported")
+            }
+            budget::Stop::Depth => {
+                ShaclBudgetExceeded("SHACL validation depth budget exceeded").into()
+            }
+            budget::Stop::Work => ShaclBudgetExceeded("SHACL evaluation budget exceeded").into(),
+        }
+    }
+}
+
 impl Composed<'_, '_, '_> {
     fn evaluate(&mut self, shape: &str, focus: &str) -> Result<Vec<Value>> {
         let key = (shape.to_owned(), focus.to_owned());
-        if let Some(result) = self.cache.get(&key) {
-            return Ok(result.clone());
-        }
-        ensure!(
-            self.active.insert(key.clone()),
-            "recursive SHACL shape evaluation is unsupported"
-        );
-        match budget::admit(
-            self.active.len(),
-            self.max_depth,
-            self.visits,
-            self.work_budget,
-        ) {
-            budget::Admission::DepthExceeded => {
-                return Err(ShaclBudgetExceeded("SHACL validation depth budget exceeded").into());
-            }
-            budget::Admission::WorkExceeded => {
-                return Err(ShaclBudgetExceeded("SHACL evaluation budget exceeded").into());
-            }
-            budget::Admission::Visit(next) => self.visits = next,
-        }
-        let result = self.evaluate_inner(shape, focus)?;
-        self.active.remove(&key);
-        self.cache.insert(key, result.clone());
-        Ok(result)
+        budget::evaluate(self, key, self.max_depth, self.visits, self.work_budget)
     }
+
     fn evaluate_inner(&mut self, shape: &str, focus: &str) -> Result<Vec<Value>> {
         if self
             .shapes

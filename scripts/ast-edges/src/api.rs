@@ -65,7 +65,7 @@ fn signature_and_body(src: &Bodies, name: &str, expected: syn::ImplItemFn) -> bo
     let ok = matches!(src.get(name).map(Vec::as_slice), Some([(sig, body)])
         if sig == &expected.sig && body == &expected.block);
     if !ok {
-        eprintln!("Review Dataset signature and body at {name}");
+        eprintln!("Review method signature and body at {name}");
     }
     ok
 }
@@ -1248,6 +1248,93 @@ fn derived(e: &Bodies, q: &Bodies) -> bool {
     })
 }
 
+// The extracted budget loop takes an abstract session. Check that the
+// concrete request uses the same key and counters for every callback.
+fn request_visits(s: &Bodies) -> bool {
+    method(
+        s,
+        "Composed",
+        parse_quote! {
+            fn cached(&self, key: &VisitKey) -> Option<Vec<Value>> {
+                self.cache.get(key).cloned()
+            }
+        },
+    ) && method(
+        s,
+        "Composed",
+        parse_quote! {
+            fn enter(&mut self, key: &VisitKey) -> Option<usize> {
+                self.active.insert(key.clone()).then_some(self.active.len())
+            }
+        },
+    ) && method(
+        s,
+        "Composed",
+        parse_quote! {
+            fn charge(&mut self, next: usize) {
+                self.visits = next;
+            }
+        },
+    ) && method(
+        s,
+        "Composed",
+        parse_quote! {
+            fn inner(&mut self, key: &VisitKey) -> Result<Vec<Value>> {
+                self.evaluate_inner(&key.0, &key.1)
+            }
+        },
+    ) && method(
+        s,
+        "Composed",
+        parse_quote! {
+            fn leave(&mut self, key: &VisitKey) {
+                self.active.remove(key);
+            }
+        },
+    ) && method(
+        s,
+        "Composed",
+        parse_quote! {
+            fn save(&mut self, key: VisitKey, result: &Vec<Value>) {
+                self.cache.insert(key, result.clone());
+            }
+        },
+    ) && method(
+        s,
+        "Composed",
+        parse_quote! {
+            fn reject(reason: budget::Stop) -> anyhow::Error {
+                match reason {
+                    budget::Stop::Cycle => {
+                        anyhow::anyhow!("recursive SHACL shape evaluation is unsupported")
+                    }
+                    budget::Stop::Depth => {
+                        ShaclBudgetExceeded("SHACL validation depth budget exceeded").into()
+                    }
+                    budget::Stop::Work => ShaclBudgetExceeded("SHACL evaluation budget exceeded").into(),
+                }
+            }
+        },
+    ) && method(
+        s,
+        "Composed",
+        parse_quote! {
+            fn evaluate(&mut self, shape: &str, focus: &str) -> Result<Vec<Value>> {
+                let key = (shape.to_owned(), focus.to_owned());
+                budget::evaluate(self, key, self.max_depth, self.visits, self.work_budget)
+            }
+        },
+    ) && method(
+        s,
+        "Composed",
+        parse_quote! {
+            fn visit(&mut self, shape: &String, node: &String) -> Result<Vec<Value>> {
+                self.evaluate(shape, node)
+            }
+        },
+    )
+}
+
 fn validate(e: &Bodies, s: &Bodies) -> bool {
     route!(e, "OntologyEngine::validate", {
         let data = self.data_graph();
@@ -1466,6 +1553,23 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
         ..;
     }) && route!(s, "validate_composed", {
         ..;
+        let (schemas, cache, active, visits) = isolation::validation();
+        let context = Composed {
+            data,
+            queries,
+            shapes,
+            reachable,
+            native: None,
+            native_cache: caches.map(|c| c.native),
+            schema_cache: caches.map(|c| c.schemas),
+            schema_configuration,
+            schemas,
+            cache,
+            active,
+            visits,
+            max_depth: limits.max_depth,
+            work_budget: limits.work_budget,
+        };
         let result = report::aggregate(foci, context)?;
         ..;
     })
@@ -1493,7 +1597,7 @@ pub fn extract() {
     let dataset = dataset(&e, &r);
     let query = query(&e, &q, &r);
     let derived = derived_pass() && derived(&e, &q);
-    let validate = validate(&e, &s);
+    let validate = validate(&e, &s) && request_visits(&s);
     println!("import src.engine.routes\nnamespace Api\ndef extracted : Routes := {{
         prepare := {prepare}, materialize := {materialize}, save := {save}, load := {load},
         query := {query}, dataset := {dataset}, derived := {derived}, validate := {validate} }}\nend Api");

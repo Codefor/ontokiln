@@ -773,3 +773,56 @@ fn composed_reports_keep_focus_and_custom_value_identity() {
         }
     }
 }
+
+#[test]
+fn visits_reuse_completed_pairs_only_within_one_validation() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        "<urn:a> <urn:p> <urn:b> .",
+        "turtle",
+        "no-rules-v1",
+    );
+    let pack = root.path().join("visits.pack");
+    engine.save_pack(&pack).unwrap();
+    let loaded = OntologyEngine::load_pack(&pack).unwrap();
+    // The sorted children visit A before B. B reuses A at the same focus,
+    // so only two uncached frames are needed. Only b fails the leaf.
+    let shared = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:R> a sh:NodeShape; sh:targetNode <urn:a>, <urn:b>; sh:node <urn:A>, <urn:B> .
+        <urn:A> a sh:NodeShape; sh:hasValue <urn:a> .
+        <urn:B> a sh:NodeShape; sh:node <urn:A> .
+    "#;
+    let cycle = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:R> a sh:NodeShape; sh:targetNode <urn:a>; sh:node <urn:B> .
+        <urn:B> a sh:NodeShape; sh:node <urn:R> .
+    "#;
+    // A cold A at depth three must fail even after a successful request.
+    let cold = shared.replace("sh:node <urn:A>, <urn:B>", "sh:node <urn:B>");
+    for e in [&engine, &loaded] {
+        let run = |ttl: &str, limit| {
+            let shapes = source(root.path(), "visit.ttl", "turtle", ttl);
+            e.validate_shape_sources(&[shapes], None, None, limit)
+        };
+        for _ in 0..2 {
+            let result = run(shared, 2).unwrap();
+            assert_eq!(result["report"]["target_count"], 2);
+            assert_eq!(result["violations"], 1, "{result}");
+            assert_eq!(result["report"]["violations"][0]["focus_term"], "<urn:b>");
+            for (ttl, limit) in [(shared, 1), (cold.as_str(), 2)] {
+                let error = run(ttl, limit).unwrap_err().to_string();
+                assert!(
+                    error.contains("validation depth budget exceeded"),
+                    "{error}"
+                );
+            }
+            let error = run(cycle, 2).unwrap_err().to_string();
+            assert!(
+                error.contains("recursive SHACL shape evaluation"),
+                "{error}"
+            );
+        }
+    }
+}

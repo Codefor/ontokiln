@@ -63,7 +63,7 @@ OntoKiln 先用独立规格说明结果应是什么，再验证查询与物化�
 | [请求隔离](../src/engine/IsolationProof.lean) · [任意请求次序](../src/engine/isolation.lean) | 从有效缓存出发，任意锁内请求序列与独立编译逐项相符，拒绝复用上一配置。每次校验新建请求状态，派生事实由本次有序调用累积 | 假设标准互斥、不可变共享、配置和 Shape 唯一决定编译结果、容器容量可表示，单次求值遵守接口。线程与外层字段接线另有并发回归 |
 | [Engine 发布](../src/engine/PublicationProof.lean) · [反例](../src/engine/publication.lean) | 成功的候选且标记完成时才初始化，拒绝失败及未完成候选，构建统计原样传递 | 依赖读取完成位、初始化和错误构造。语义闭合的推论另要求可信生产者。见[加载边界](core-v4.md#加载的信任边界) |
 | [构建、保存和加载](../src/engine/LifecycleProof.lean) | 从生产物化成功结果证明合并后的事实集保持最小闭包，读回原构建正文并发布后十个字段和闭包保持一致 | [E1 前提](core-coverage.md#最后三项的成立条件)包含排序、原字节交付与字段适配器，不验证外来 Pack 的生成历史 |
-| [SHACL 预算](../src/shacl/BudgetProof.lean) | 未命中缓存的一次组合求值只在深度和工作量都未超预算时通过，并准确递增访问次数，不发生溢出 | 只验预算决策。活跃节点集合的维护、缓存、内层求值和报告另验 |
+| [SHACL 预算](../src/shacl/BudgetProof.lean) | 未命中缓存的一次组合求值只在深度和工作量都未超预算时通过，并准确递增访问次数，不发生溢出 | [请求内访问](../src/shacl/VisitProof.lean)另验命中、递归、失败清理和发布，依赖集合操作与内层调用语义 |
 | [查询准入与投影](../src/query/RequestProof.lean) | 对全部词元核对外部查询关键字和前缀例外，按请求种类和数据集判断准入，逐行隐藏绑定列，保留顺序和重复行，首个错误中止 | 依赖词法拆分、关键字判断、Spargebra 分类和单行 JSON 列过滤，未证明词法检查覆盖全部 SPARQL 文法 |
 | [参数访问器](../crates/reasoner/src/parameters/TraversalProof.lean) · [请求执行](../src/query/RequestProof.lean) | 核对 bind_tables 和 VALUES 模板进入访问器的调用，按具体 AST 字段顺序访问参数，保留左右操作数、可选分支和全部列表元素。请求传递解析后的初始绑定，按内部查询执行，恢复公开列。派生 SELECT 按原始投影判断 s、p、o 是否齐全。任一步错误阻断返回 | 字段投影由受限的 syn 提取器生成。依赖解析、词项转换、单步调用和 JSON 适配器 |
 | [参数和 VALUES](../crates/reasoner/src/parameters/PolicyProof.lean) | IRI 位置及主语拒绝字面量，语言和类型不能并用。检查已使用参数计数、变量列与表的唯一性、每行宽度。外部表仅能写空槽，不再作为模板访问，不改变已用参数集合 | 依赖声明集计数、表名匹配、词项转换和模板访问器。原生测试覆盖同名 IRI 分别作为数据和模板、重复行及 UNDEF |
@@ -87,7 +87,7 @@ OntoKiln 先用独立规格说明结果应是什么，再验证查询与物化�
 | [Pack](../crates/pack/src/v4.rs) | 数值与切片原语、字典字符串边界、UTF-8、JSON 和文件操作适配器接线。位图与来源表的数值校验、Manifest 绑定另验 |
 | [查询适配](../crates/reasoner/src/v4.rs) | 词法拆分及歧义词元的解析与前缀展开、AST 单个槽位转换、初始绑定词项解析、投影变量增补、CONSTRUCT 模板与已绑定空白节点的区分、结果序列化与外部求值契约。Q2、Q4 的词典、集合及流接口依赖由原生测试核对 |
 | [引擎](../src/engine.rs) | 排序和 Statement 转接、字段装配、外部生产者可信性、共享图初始化、配置键生成和请求回调装配 |
-| [校验](../src/shacl.rs) · [数据图](../src/rdf_graph.rs) | 候选 Shape 与索引的接线、图索引和子类遍历、RDF 列表解码、预算调用与请求级状态、报告 JSON 装配，以及 SHACL 外部求值契约。Pack 提供的默认图投影已单独证明 |
+| [校验](../src/shacl.rs) · [数据图](../src/rdf_graph.rs) | 候选 Shape 与索引的接线、图索引和子类遍历、RDF 列表解码、实际集合与访问状态的表示、报告 JSON 装配，以及 SHACL 外部求值契约。Pack 提供的默认图投影已单独证明 |
 
 ## 物化规则覆盖的假设
 
@@ -214,6 +214,18 @@ CI 分别从 `fresh_answers`、`observe_answers` 出发追踪编译命题的依�
 [生产证明](../src/shacl/BatchProof.lean)的 `aggregate_exact` 允许访问更新状态、返回重复结果或出错。每次访问只要求错误一致或返回相同的违规集合。若最终数据检查失败，报告也必须被拒绝。成功时，覆盖列表、形状数、目标对数、去重后的违规集合及数量、合规判断都与 RDF 模型一致。
 
 `direct_exact` 用已给定的 SELECT 绑定调用提取的 Rust `evaluation::solutions`，把它的输出交给提取的 `report::aggregate`，免除单独假定直接约束的一次访问正确。适用范围为每次访问一个直接约束，末尾数据检查成功。仍依赖分组与目标、向量操作、可表示的长度、外部查询求值及 RDF 与 JSON 编解码。原生递归、缓存和模板展开没有在此被整体证明。CI 对该定理单独查验两段生产调用，另用语法检查和[公开 API 测试](../tests/v4_shacl.rs)防止报告丢失词项身份。
+
+### 请求内缓存与递归访问
+
+[独立规格](../src/shacl/budget.lean)以形状和焦点为键。命中已完成结果不计费，重复进入活动键报递归错误。未命中先验深度再验工作量，准入后先计费再执行内层。失败时保留成功的子调用，撤销自己的活动标记，禁止发布失败键。[手写用例](../src/shacl/BudgetCases.lean)覆盖预算边界、嵌套失败和再次访问。
+
+[访问证明](../src/shacl/VisitProof.lean)的 `evaluate_exact` 对照提取的 `budget::evaluate`，同时比较返回值和缓存、活动键、深度与工作量。要求访问次数准确、下一层深度可表示，按接口解释集合操作和内层调用。`session_witness` 给出这些操作的共同实现。若内层能恢复栈、保护已有缓存和调用者的活动键、保持工作量单调且不超限，`evaluate_restores` 证明外层也满足这些条件。模型的 `compose` 和 `run_framed` 支持顺序组合和逐层嵌套。
+
+[报告组合](../src/shacl/VisitReportProof.lean)的 `report_exact` 从空请求出发，把状态逐次交给后续形状和焦点，最后保留延迟数据检查。由保持性证明保证每次顶层访问归来时栈为空。仍要求调度长度和每个成功前缀的报告长度可表示。
+
+[直接约束](../src/shacl/CachedDirectProof.lean)进一步实例化访问体，连接提取的 `evaluation::solutions`、`budget::evaluate` 与 `report::aggregate`。每次访问一个直接约束，每个键的 SELECT 绑定已给定且稳定。深度为正、工作额度至少为调度长度时，`transparent` 证明命中缓存仍保留逐行结果的顺序和重数，或传播同一次失败。末尾数据检查成功时，`cached_direct_exact` 还将最终结果接回独立 RDF 报告。保留目标分组、向量操作与容量前提，允许不同键产生相同违规。
+
+CI 分别查验各段定理的规格和 Rust 依赖。具体的键、回调签名和方法体由语法检查核对，[公开接口回归](../tests/v4_shacl.rs)覆盖共享子形状和循环引用。真实有序集合的实现、任意递归形状的内部求值、外部查询和报告编码仍是验证边界。共享的不可变 Schema 缓存与请求内的结果缓存分开处理。
 
 ## 规格与反例
 

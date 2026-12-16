@@ -9,6 +9,36 @@ import subprocess
 from spec_matrix import check_chain_failure, check_charge_failure, check_pull_failure
 
 cases = {
+    "api-validate-visit-key": (
+        "src/shacl.rs",
+        "(shape.to_owned(), focus.to_owned())",
+        "(shape.to_owned(), shape.to_owned())",
+    ),
+    "api-validate-visit-depth": (
+        "src/shacl.rs",
+        "key, self.max_depth, self.visits, self.work_budget",
+        "key, self.work_budget, self.visits, self.max_depth",
+    ),
+    "constraint-visit-save": (
+        "src/shacl/budget.rs",
+        "ctx.save(key, rows);",
+        "let _ = (key, rows);",
+    ),
+    "constraint-visit-cycle": (
+        "src/shacl/budget.rs",
+        "return Err(C::reject(Stop::Cycle));",
+        "return Err(C::reject(Stop::Work));",
+    ),
+    "constraint-visit-unwind": (
+        "src/shacl/budget.rs",
+        "ctx.leave(&key);",
+        "if result.is_ok() { ctx.leave(&key); }",
+    ),
+    "constraint-visit-charge": (
+        "src/shacl/budget.rs",
+        "ctx.charge(next);",
+        "ctx.charge(visits);",
+    ),
     "api-validate-focus-term": (
         "src/shacl.rs",
         '"focus_term": focus,',

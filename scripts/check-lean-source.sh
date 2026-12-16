@@ -108,6 +108,7 @@ case "$kind" in
   shacl)
     pkg=ontokiln
     symbol=ontokiln::shacl::budget::admit
+    symbols+=(--start-from ontokiln::shacl::budget::evaluate)
     symbols+=(--start-from ontokiln::shacl::report::aggregate)
     symbols+=(--start-from ontokiln::shacl::targets::discover)
     symbols+=(--start-from ontokiln::shacl::targets::choose)
@@ -163,6 +164,7 @@ if [[ "$kind" == dataset ]]; then
   lean -DwarningAsError=true -o "$out/crates/reasoner/src/parameters/PolicyProof.olean" crates/reasoner/src/parameters/PolicyProof.lean || exit 41
 fi
 if [[ "$kind" == shacl ]]; then
+  lean -DwarningAsError=true -o "$out/src/shacl/VisitProof.olean" src/shacl/VisitProof.lean || exit 41
   lean -DwarningAsError=true -o "$out/src/shacl/report.olean" src/shacl/report.lean
   lean -DwarningAsError=true -o "$out/src/shacl/ReportProof.olean" src/shacl/ReportProof.lean || exit 41
   lean -DwarningAsError=true -o "$out/src/shacl/targets.olean" src/shacl/targets.lean
@@ -179,6 +181,8 @@ if [[ "$kind" == shacl ]]; then
   lean -DwarningAsError=true -o "$out/src/shacl/EvaluationProof.olean" src/shacl/EvaluationProof.lean || exit 41
   lean -DwarningAsError=true -o "$out/src/shacl/RdfBatch.olean" src/shacl/RdfBatch.lean
   lean -DwarningAsError=true -o "$out/src/shacl/BatchProof.olean" src/shacl/BatchProof.lean || exit 41
+  lean -DwarningAsError=true -o "$out/src/shacl/VisitReportProof.olean" src/shacl/VisitReportProof.lean || exit 41
+  lean -DwarningAsError=true -o "$out/src/shacl/CachedDirectProof.olean" src/shacl/CachedDirectProof.lean || exit 41
 fi
 if [[ "$kind" == manifest ]]; then
   mkdir -p "$out/src/engine"
