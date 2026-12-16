@@ -314,6 +314,76 @@ fn derived_chain_reads_all_prior_facts_and_discards_failures() {
 }
 
 #[test]
+fn construct_blank_identity_is_per_occurrence_and_per_query() {
+    let dir = tempdir().unwrap();
+    let mut src = input(dir.path());
+    let rdf = "_:source <urn:p> <urn:o> .";
+    fs::write(&src.path, rdf).unwrap();
+    src.expected_sha256 = format!("{:x}", Sha256::digest(rdf));
+    let (built, _) = OntologyEngine::build(&[src], "no-rules-v1", &[]).unwrap();
+    let file = dir.path().join("template.pack");
+    built.save_pack(&file).unwrap();
+    let loaded = OntologyEngine::load_pack(&file).unwrap();
+    let make = "CONSTRUCT { ?s <urn:via> _:k . _:k <urn:next> _:y . _:y <urn:to> ?o }
+                WHERE { ?s <urn:p> ?o . VALUES ?n { 1 1 } }";
+    let queries = [
+        make.to_owned(),
+        make.to_owned(),
+        "CONSTRUCT { ?k <urn:copy> ?o } WHERE { ?k <urn:next> ?y . ?y <urn:to> ?o }".into(),
+    ];
+    let query = "SELECT ?s ?k ?y WHERE {
+        ?s <urn:p> <urn:o> . ?s <urn:via> ?k .
+        ?k <urn:next> ?y . ?y <urn:to> <urn:o> . ?k <urn:copy> <urn:o> }";
+    for engine in [&built, &loaded] {
+        for view in [View::Asserted, View::Closure, View::Inferred] {
+            let run = |rows, facts| {
+                engine.query_with_derived(
+                    query,
+                    view,
+                    &BTreeMap::new(),
+                    &BTreeMap::new(),
+                    &[],
+                    DerivedOptions {
+                        queries: &queries,
+                        max_derived_facts: facts,
+                        max_intermediate_rows: rows,
+                    },
+                )
+            };
+            if view == View::Inferred {
+                let empty: Value = serde_json::from_slice(&run(0, 0).unwrap()).unwrap();
+                assert_eq!(empty["results"]["bindings"], serde_json::json!([]));
+                continue;
+            }
+            // Two identical solutions per invocation, three statements each,
+            // plus one copy per link. Blank labels need only agree within a reply.
+            let result: Value = serde_json::from_slice(&run(16, 16).unwrap()).unwrap();
+            let rows = result["results"]["bindings"].as_array().unwrap();
+            assert_eq!(rows.len(), 4);
+            let mut nodes = std::collections::HashSet::new();
+            nodes.insert(rows[0]["s"]["value"].as_str().unwrap());
+            for row in rows {
+                assert_eq!(row["s"], rows[0]["s"]);
+                assert_eq!(row["s"]["type"], "bnode");
+                for column in ["k", "y"] {
+                    assert_eq!(row[column]["type"], "bnode");
+                    assert!(nodes.insert(row[column]["value"].as_str().unwrap()));
+                }
+            }
+            for (rows, facts, reason) in [(15, 16, "intermediate row"), (16, 15, "fact")] {
+                assert_eq!(
+                    run(rows, facts).unwrap_err().to_string(),
+                    format!("BUDGET_EXHAUSTED|derived query {reason} limit")
+                );
+            }
+            assert!(!boolean(
+                engine.query("ASK { ?s <urn:via> ?k }", view).unwrap()
+            ));
+        }
+    }
+}
+
+#[test]
 fn incomplete_inputs_do_not_publish_an_engine() {
     let dir = tempdir().unwrap();
     let source = input(dir.path());

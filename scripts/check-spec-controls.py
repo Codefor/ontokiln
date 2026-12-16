@@ -22,6 +22,8 @@ REFERENCE_IMPORTS = {
     ALGEBRA: [RDF],
     "crates/reasoner/src/v4/Probes": [RDF, ALGEBRA],
     "src/query/Derived": [RDF, ALGEBRA],
+    "src/query/Construct": [RDF, ALGEBRA, "src/query/Derived"],
+    "src/query/ConstructRead": [RDF, ALGEBRA, "src/query/Derived", "src/query/Construct"],
     PATH: [RDF, RULES],
     "src/shacl/RdfValidation": [RDF, RULES, PATH, ALGEBRA],
     "crates/pack/src/v4/RdfWire": [RDF, RDF + "Image"],

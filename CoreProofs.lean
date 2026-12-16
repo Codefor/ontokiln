@@ -66,6 +66,8 @@ import src.shacl.BudgetCases
 import src.shacl.ConstraintCases
 import src.shacl.ReportCases
 import src.query.DerivedCases
+import src.query.ConstructCases
+import src.query.ConstructReadCases
 import crates.pack.src.v4.IdentityCases
 import crates.pack.src.v4.WireCases
 import src.shacl.PathValueCases
@@ -146,6 +148,10 @@ run_cmd do
       (`crates.compiler.src.v4_materialize.Profiles, [`crates.compiler.src.v4_materialize.Datalog]),
       (`crates.reasoner.src.v4.Algebra, [`crates.pack.src.v4.Rdf]),
       (`src.query.Derived, [`crates.reasoner.src.v4.Algebra]),
+      (`src.query.Construct, [`src.query.Derived]),
+      (`src.query.ConstructCases, [`src.query.Construct]),
+      (`src.query.ConstructRead, [`src.query.Construct]),
+      (`src.query.ConstructReadCases, [`src.query.ConstructRead]),
       (`src.shacl.RdfPath, [`crates.compiler.src.v4_materialize.RdfRules]),
       (`src.shacl.RdfValidation, [`src.shacl.RdfPath, `crates.reasoner.src.v4.Algebra]),
       (`src.engine.Reference, [`crates.compiler.src.v4_materialize.Datalog, `crates.pack.src.v4.RdfImage, `src.query.Derived, `src.shacl.RdfValidation]),
@@ -195,6 +201,11 @@ run_cmd do
       ``RDF.Algebra.named_exact, ``RDF.Algebra.names_exact, ``RDF.Algebra.answers_perm,
       ``RDF.Algebra.bindings_perm, ``RDF.Algebra.default_filter, ``RDF.Algebra.named_filter,
       ``RDF.Derived.request_exact, ``RDF.Derived.isolation,
+      ``RDF.Fresh.split_name, ``RDF.Fresh.identity, ``RDF.Fresh.inverse,
+      ``RDF.Fresh.keep_prior, ``RDF.Fresh.indices, ``RDF.Fresh.construct_perm,
+      ``RDF.Fresh.distinct_map, ``RDF.Fresh.keep_named, ``RDF.Fresh.observe,
+      ``RDF.FreshReadCases.follow_link,
+      ``RDF.FreshCases.rename_scope, ``RDF.DerivedCases.fresh_nodes,
       ``RDF.Paths.reachable_exact, ``RDF.Paths.compose_exact,
       ``RDF.Paths.values_exact, ``RDF.Paths.star_exact,
       ``RDF.Paths.zero_step, ``RDF.Paths.orient_exact,

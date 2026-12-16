@@ -61,6 +61,7 @@ Q2 dataset crates/reasoner/src/v4/OverlayProof crates/reasoner/src/v4/overlay.rs
 Q2 lifecycle crates/reasoner/src/v4/RequestOverlayProof crates/reasoner/src/v4/overlay.rs recover agrees matches_exact added_exact actual_coordinates base_exact read_triple retained combined_exact
 Q2 lifecycle crates/reasoner/src/v4/InputProof crates/reasoner/src/v4/overlay.rs encoded term_law set_law build enumeration visit_witness
 Q2 manifest src/engine/ChargeProof src/engine.rs list_law charge_exact stream_exact request_result stop batch_exact
+Q2 lifecycle src/engine/TemplateProof src/engine.rs process_exact fresh_answers observe_answers
 Q3 query src/query/RequestProof src/query/request.rs accepted_correct local_correct project_correct run_correct derived_columns_correct comment_end_correct iri_end_correct
 Q3 dataset crates/reasoner/src/parameters/PolicyProof crates/reasoner/src/parameters/policy.rs table_correct fill_correct
 Q3 traversal crates/reasoner/src/parameters/TraversalProof crates/reasoner/src/parameters.rs edges_correct visit_correct

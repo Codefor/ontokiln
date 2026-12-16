@@ -17,6 +17,8 @@ PULL = "ontokiln-reasoner", "v4::tests::lazy_streams_stop_at_each_visible_row"
 OVERLAY = {"overlay-skip", "overlay-match", "overlay-overlap", "overlay-external-identity",
            "overlay-build-object", "dataset-overlay-only"}
 EXPECTED = {
+    **{name: ("v4_api_composition", "construct_blank_identity_is_per_occurrence_and_per_query")
+       for name in ("api-dataset-blank-collapse", "api-dataset-blank-split")},
     **{name: ("v4_api_composition", "derived_chain_reads_all_prior_facts_and_discards_failures")
        for name in ("api-derived-visible", "api-derived-extend", "isolation-query-order",
                     "isolation-query-visibility", "isolation-query-replace", "isolation-query-partial")},

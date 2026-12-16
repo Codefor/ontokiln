@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import runpy
 import unittest
+from unittest.mock import patch
 
 import core_obligations as obligations
 import engine_api
@@ -117,6 +118,24 @@ class CoverageTests(unittest.TestCase):
         for bad in (row + "\n" + row, row[:-1], row + "g"):
             with self.assertRaises(ValueError):
                 obligations.read_specs(bad)
+
+    def test_template_cannot_borrow_the_chain_charge_edge(self):
+        group = obligations.approved(Path(obligations.LOCK).read_text())
+        charge = ("rust", "ManifestRust", "ontokiln.engine.charge_derived")
+
+        def capture(lean, paths, roots, specs, edges, required):
+            key, = roots
+            edges.add(("rust", "DatasetRust", "ontokiln_reasoner.v4.overlay.build"))
+            if key[1] == "chain_answers":
+                edges.add(("rust", "ManifestRust", "ontokiln.engine.isolation.derive"))
+                edges.add(charge)
+            else:
+                edges.add(("rust", "FullPack", "ontokiln_pack.v4.matching.PackV4.matching"))
+            return {key: group[key]}, {}
+
+        with patch.object(obligations, "inspect_group", capture):
+            with self.assertRaisesRegex(ValueError, "fresh_answers.*charge_derived"):
+                obligations.inspect_deliveries(None, [], {}, group, set())
 
     def test_published_totals_match_registries(self):
         specs = obligations.read_specs(Path(obligations.SPECS).read_text())

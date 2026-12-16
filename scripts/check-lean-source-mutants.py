@@ -494,6 +494,18 @@ cases = {
         "visit([row.subject.into(), row.predicate.into(), row.object])?;",
         "let _ = visit([row.subject.into(), row.predicate.into(), row.object]);",
     ),
+    "api-dataset-blank-collapse": (
+        "crates/reasoner/src/v4.rs",
+        "visit([row.subject.into(), row.predicate.into(), row.object])?;",
+        'let obj = match row.object { Term::BlankNode(_) => "_:single".parse::<Term>().unwrap(), t => t }; '
+        'visit([row.subject.into(), row.predicate.into(), obj])?;',
+    ),
+    "api-dataset-blank-split": (
+        "crates/reasoner/src/v4.rs",
+        "visit([row.subject.into(), row.predicate.into(), row.object])?;",
+        "let obj = match row.object { Term::BlankNode(_) => Term::BlankNode(oxrdf::BlankNode::default()), t => t }; "
+        "visit([row.subject.into(), row.predicate.into(), obj])?;",
+    ),
     "api-dataset-copy": (
         "crates/reasoner/src/v4.rs",
         "fn copy(term: &Term) -> Term {\n        term.clone()",

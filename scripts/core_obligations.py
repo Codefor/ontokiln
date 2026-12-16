@@ -186,29 +186,48 @@ def check_pulls(lean, deps, obligations, result, specs, joint):
     specs.update(local)
 
 
-def inspect_chain(lean, paths, specs, required_type):
-    # The other lifecycle theorems also use these Rust functions. Inspect
-    # just this theorem so a disconnected callback cannot borrow their edges.
-    key = "src/engine/DerivedChainProof", "chain_answers"
-    required = {
-        ("src/engine/DerivedChainProof", "DerivedChain.pass"),
-        ("src/engine/DerivedReadProof", "DerivedRead.read"),
-        ("src/engine/ChargeProof", "DerivedBudget.batch"),
+def inspect_deliveries(lean, paths, specs, group, boundaries):
+    # Other lifecycle theorems use the same Rust functions. Audit each root
+    # independently so a disconnected callback cannot borrow their edges.
+    shared = {
         ("crates/reasoner/src/v4/DynamicProof", "DatasetRoute.Dynamic.evaluate"),
         ("src/engine/BudgetDeliveryProof", "Lifecycle.Supplies"),
-        ("src/query/Derived", "RDF.Derived.request"),
     }
-    edges = set()
-    alone, _ = inspect_group(lean, paths, {key}, specs, edges, required)
-    compare({key: required_type}, alone)
-    missing = {
-        ("rust", "ManifestRust", "ontokiln.engine.isolation.derive"),
-        ("rust", "ManifestRust", "ontokiln.engine.charge_derived"),
-        ("rust", "DatasetRust", "ontokiln_reasoner.v4.overlay.build"),
-    } - edges
-    if missing:
-        raise ValueError(f"Disconnected derived query chain: {sorted(missing)}")
-    return {edge for edge in edges if edge[0] == "rust"}
+    build = ("rust", "DatasetRust", "ontokiln_reasoner.v4.overlay.build")
+    charge = ("rust", "ManifestRust", "ontokiln.engine.charge_derived")
+    batch = ("src/engine/ChargeProof", "DerivedBudget.batch")
+    matching = ("rust", "FullPack", "ontokiln_pack.v4.matching.PackV4.matching")
+    roots = {
+        ("src/engine/DerivedChainProof", "chain_answers"): ({
+            batch,
+            ("src/engine/DerivedChainProof", "DerivedChain.pass"),
+            ("src/engine/DerivedReadProof", "DerivedRead.read"),
+            ("src/query/Derived", "RDF.Derived.request"),
+        }, {build, charge, ("rust", "ManifestRust", "ontokiln.engine.isolation.derive")}),
+        ("src/engine/TemplateProof", "fresh_answers"): ({
+            batch,
+            ("src/engine/TemplateProof", "TemplateDelivery.process"),
+            ("src/engine/TemplateProof", "TemplateDelivery.Renamed"),
+            ("src/query/Construct", "RDF.Fresh.triple"),
+            ("src/query/Construct", "RDF.Fresh.facts"),
+            ("src/query/Derived", "RDF.Derived.construct"),
+        }, {build, charge, matching}),
+        ("src/engine/TemplateProof", "observe_answers"): ({
+            ("src/engine/ChargeProof", "DerivedBudget.BatchResult"),
+            ("src/engine/TemplateProof", "TemplateDelivery.Delivered"),
+            ("src/query/ConstructRead", "RDF.Fresh.row"),
+            ("src/query/ConstructRead", "RDF.Fresh.pattern"),
+            ("src/query/Construct", "RDF.Fresh.facts"),
+        }, {build, matching}),
+    }
+    for key, (required, extra) in roots.items():
+        edges = set()
+        alone, _ = inspect_group(lean, paths, {key}, specs, edges, shared | required)
+        compare({key: group[key]}, alone)
+        missing = extra - edges
+        if missing:
+            raise ValueError(f"Disconnected {key[1]}: {sorted(missing)}")
+        boundaries.update((key[1], *edge) for edge in edges if edge[0] == "rust")
 
 
 def compiled_evidence(entries, boundaries=None):
@@ -258,9 +277,7 @@ def compiled_evidence(entries, boundaries=None):
             if boundaries is not None:
                 boundaries.update((capture, *edge) for edge in edges)
                 if capture == "lifecycle":
-                    key = "src/engine/DerivedChainProof", "chain_answers"
-                    chain = inspect_chain(lean / "lean", paths, specs, group[key])
-                    boundaries.update(("chain_answers", *edge) for edge in chain)
+                    inspect_deliveries(lean / "lean", paths, specs, group, boundaries)
             result.update(group)
             premises.update(counts)
     compare_dataset(datasets["dataset"], datasets["lifecycle"])

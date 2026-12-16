@@ -35,6 +35,24 @@ theorem dependent_chain :
     steps [] [] .closure [] [Derived.asset {start with columns := ["s","o"], initial := []}] = none := by
   decide
 
+private def links : List Template :=
+  [⟨.var "s", .fixed (iri "via"), .fresh "k"⟩,
+   ⟨.fresh "k", .fixed (iri "next"), .fresh "y"⟩,
+   ⟨.fresh "y", .fixed (iri "to"), .var "o"⟩]
+
+private def bound : Algebra.Row := [("s", .resource (.blank "input" "0:k")), ("o", iri "o")]
+
+private def link (scope x y : String) : List Triple :=
+  [⟨.blank "input" "0:k", "via", .resource (.blank scope x)⟩,
+   ⟨.blank scope x, "next", .resource (.blank scope y)⟩,
+   ⟨.blank scope y, "to", iri "o"⟩]
+
+theorem fresh_nodes :
+    construct "A" links [bound,bound] = link "A" "0:k" "0:y" ++ link "A" "1:k" "1:y" ∧
+    construct "B" links [bound] = link "B" "0:k" "0:y" ∧
+    (distinct (construct "A" links [bound,bound] ++
+      construct "B" links [bound,bound])).length = 12 := by decide
+
 theorem charge_limits :
     charge ⟨1,1⟩ 0 [] t = .accept 1 true ∧
     charge ⟨2,1⟩ 1 [t] t = .accept 2 false ∧
