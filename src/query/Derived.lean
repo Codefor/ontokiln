@@ -115,4 +115,30 @@ theorem isolation (seed closed : List Quad) (v : View) (assets : List Asset)
   obtain ⟨_, r, _, _, _, rfl⟩ := (request_exact _ _ _ _ _ _).mp ok
   exact ⟨rfl, by simp [data]; grind⟩
 
+/-- A failing row rejects the bag independently of its enumeration. -/
+theorem map_perm {α β : Type} (f : α → Option β) {xs ys : List α} (p : xs.Perm ys) :
+    Option.Rel List.Perm (xs.mapM f) (ys.mapM f) := by
+  induction p with
+  | nil => exact .some .nil
+  | @cons x xs ys _ ih =>
+    rw [List.mapM_cons,List.mapM_cons]
+    cases f x with
+    | none => exact .none
+    | some y =>
+      generalize List.mapM f xs = a at ih ⊢
+      generalize List.mapM f ys = b at ih ⊢
+      cases ih with
+      | none => exact .none
+      | some h => exact .some (.cons y h)
+  | swap x y xs =>
+    simp only [List.mapM_cons]
+    cases f x <;> cases f y <;> cases xs.mapM f <;> first | exact .none | exact .some (.swap _ _ _)
+  | @trans xs ys zs _ _ left right =>
+    generalize List.mapM f xs = a at left ⊢
+    generalize List.mapM f ys = b at left right
+    generalize List.mapM f zs = c at right ⊢
+    cases left with
+    | none => cases right; exact .none
+    | some h => cases right with | some k => exact .some (h.trans k)
+
 end RDF.Derived

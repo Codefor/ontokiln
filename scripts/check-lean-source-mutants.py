@@ -9,6 +9,21 @@ import subprocess
 from spec_matrix import check_chain_failure, check_charge_failure, check_pull_failure
 
 cases = {
+    "api-validate-focus-term": (
+        "src/shacl.rs",
+        '"focus_term": focus,',
+        '"focus_term": value(focus),',
+    ),
+    "api-validate-value-term": (
+        "src/shacl.rs",
+        'report["value_term"] = json!(node);',
+        'report["value_term"] = json!(value(node));',
+    ),
+    "api-dataset-select-blank": (
+        "crates/reasoner/src/v4.rs",
+        "visit([s, p, o])?;",
+        "if !matches!(s, Term::BlankNode(_)) { visit([s, p, o])?; }",
+    ),
     "rule-admission-size": (
         "crates/compiler/src/v4_materialize/rule_admission.rs",
         "!rule_contract::body_size(rule.body_len())",

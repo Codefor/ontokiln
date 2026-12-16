@@ -29,6 +29,9 @@ private theorem lookup (s f) (r : Row) (x : String) :
     obtain ⟨k,t⟩ := a
     cases h : x == k <;> simp [row, binding, List.lookup, h] at ih ⊢ <;> exact ih
 
+theorem lookup_row (s f) (r : Row) (x : String) :
+    (row s f r).lookup x = (r.lookup x).map (term s f) := lookup s f r x
+
 /-- Earlier renamings follow bound variables through later templates.
 New labels in the current scope are left alone. -/
 theorem resolve_other {scope : String} (apart : scope ≠ s) {part : Derived.Part}

@@ -41,6 +41,8 @@ let loaded = OntologyEngine::load_pack(std::path::Path::new("/data/ontology.pack
 - SHACL 支持内核已实现的 Core、Property Path 与本地 SHACL-SPARQL/自定义目标；不承诺 SHACL JS、任意 OWL 推理或外部 I/O。
 - 直接 `sh:sparql` 约束绑定 `$this`、`$currentShape`。报告新增 `source_constraint` 标识约束。投影的 IRI `?path` 优先于属性路径，字面量 `?message` 优先于约束及 Shape 的消息。`?value` 同时产生易读的 `value` 和保留 RDF 拼写的 `value_term`。完全相同的报告仍去重，因此不同违规可能比旧版本多。直接约束或自定义校验器返回布尔真 `?failure` 时整次校验失败。校验数据集未提供 Shapes 命名图，约束引用 `$shapesGraph` 时返回错误。
 
+组合校验的违规报告保留原有的 `focus_node`，并用 `focus_term` 保存带类型的 RDF 拼写。自定义校验器的 `value` 也配有 `value_term`。例如 IRI `<urn:x>`、字符串 `"urn:x"` 和法语字面量 `"urn:x"@fr` 可显示为同一个文本，但必须保留三条违规。完整结果相同时仍去重。原生校验库单独生成的报告格式不变。
+
 ## Pack/Manifest 合同
 
 [PackV4 合同](pack-v4-contract.md)固定二进制布局与 metadata；

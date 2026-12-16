@@ -720,3 +720,56 @@ fn qualified_sibling_failure_survives_an_earlier_match() {
         }
     }
 }
+
+#[test]
+fn composed_reports_keep_focus_and_custom_value_identity() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        r#"<urn:a> <urn:p> <urn:x>, "urn:x", "urn:x"@fr ."#,
+        "turtle",
+        "no-rules-v1",
+    );
+    let pack = root.path().join("results.pack");
+    engine.save_pack(&pack).unwrap();
+    let loaded = OntologyEngine::load_pack(&pack).unwrap();
+    let term_set = ["<urn:x>", r#""urn:x""#, r#""urn:x"@fr"#]
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>();
+    let focus = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:S> a sh:NodeShape; sh:targetObjectsOf <urn:p>;
+          sh:sparql [ sh:select "SELECT $this WHERE { VALUES ?dup { 1 1 } }" ] .
+    "#;
+    let value = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/> .
+        ex:S a sh:PropertyShape; sh:targetNode <urn:a>; sh:path <urn:p>; ex:deny true .
+        ex:Check a sh:ConstraintComponent; sh:parameter [ sh:path ex:deny ];
+          sh:validator [ sh:ask "ASK { FILTER (!$deny) }" ] .
+    "#;
+    for e in [&engine, &loaded] {
+        let by_focus = validate(root.path(), e, focus);
+        let by_value = validate(root.path(), e, value);
+        assert_eq!(by_focus["report"]["target_count"], 3);
+        assert_eq!(
+            (&by_focus["violations"], &by_value["violations"]),
+            (&serde_json::json!(3), &serde_json::json!(3)),
+            "{by_focus} {by_value}"
+        );
+        for (report, display, term) in [
+            (&by_focus, "focus_node", "focus_term"),
+            (&by_value, "value", "value_term"),
+        ] {
+            let rows = report["report"]["violations"].as_array().unwrap();
+            assert_eq!(rows.len(), 3);
+            assert!(rows.iter().all(|r| r[display] == "urn:x"));
+            assert_eq!(
+                rows.iter()
+                    .map(|r| r[term].as_str().unwrap())
+                    .collect::<std::collections::BTreeSet<_>>(),
+                term_set
+            );
+        }
+    }
+}

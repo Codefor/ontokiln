@@ -137,7 +137,7 @@ private theorem facts_free (hd : cleanData s d) (hq : CleanPlan s q) (apart : q.
   have fixed := hq.constants p mp
   exact ⟨keep_free apart (ok.2 r mr) fixed.1 i ha, keep_free apart (ok.2 r mr) fixed.2.2 i hc⟩
 
-private theorem overlay_clean (hd : cleanData s base) (hp : priorFree s prior) :
+theorem overlay_clean (hd : cleanData s base) (hp : priorFree s prior) :
     cleanData s (overlay base prior) := by
   refine ⟨?_,hd.2⟩
   intro t m

@@ -177,6 +177,8 @@ if [[ "$kind" == shacl ]]; then
   done
   lean -DwarningAsError=true -o "$out/src/shacl/ConstraintsProof.olean" src/shacl/ConstraintsProof.lean || exit 41
   lean -DwarningAsError=true -o "$out/src/shacl/EvaluationProof.olean" src/shacl/EvaluationProof.lean || exit 41
+  lean -DwarningAsError=true -o "$out/src/shacl/RdfBatch.olean" src/shacl/RdfBatch.lean
+  lean -DwarningAsError=true -o "$out/src/shacl/BatchProof.olean" src/shacl/BatchProof.lean || exit 41
 fi
 if [[ "$kind" == manifest ]]; then
   mkdir -p "$out/src/engine"

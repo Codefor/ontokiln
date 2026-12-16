@@ -158,6 +158,63 @@ class CoverageTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "construct_answers.*isolation.derive"):
                 obligations.inspect_deliveries(None, [], {}, group, set())
 
+    def test_shacl_batch_cannot_borrow_solutions_from_another_proof(self):
+        group = obligations.approved(Path(obligations.LOCK).read_text())
+
+        def capture(lean, paths, roots, specs, edges, required):
+            key, = roots
+            self.assertIn(("src/shacl/RdfValidation", "RDF.Validation.report"), required)
+            edges.add(("rust", "ShaclRust", "ontokiln.shacl.report.aggregate"))
+            return {key: group[key]}, {}
+
+        with patch.object(obligations, "inspect_group", capture):
+            with self.assertRaisesRegex(ValueError, "direct_exact.*evaluation.solutions"):
+                obligations.inspect_batch(None, [], {}, group, set())
+
+    def test_mixed_chain_requires_both_kinds_and_its_own_budget(self):
+        group = obligations.approved(Path(obligations.LOCK).read_text())
+
+        def capture(lean, paths, roots, specs, edges, required):
+            key, = roots
+            edges.update({
+                ("rust", "DatasetRust", "ontokiln_reasoner.v4.overlay.build"),
+                ("rust", "FullPack", "ontokiln_pack.v4.matching.PackV4.matching"),
+                ("rust", "ManifestRust", "ontokiln.engine.isolation.derive"),
+            })
+            if key[1] == "mixed_answers":
+                for op in ("fromSelect", "construct"):
+                    self.assertIn(("src/query/Derived", "RDF.Derived." + op), required)
+            else:
+                edges.add(("rust", "ManifestRust", "ontokiln.engine.charge_derived"))
+            return {key: group[key]}, {}
+
+        with patch.object(obligations, "inspect_group", capture):
+            with self.assertRaisesRegex(ValueError, "mixed_answers.*charge_derived"):
+                obligations.inspect_deliveries(None, [], {}, group, set())
+
+    def test_reference_controls_share_only_clean_imports(self):
+        from tempfile import TemporaryDirectory
+        controls = runpy.run_path("scripts/check-spec-controls.py")
+        prepare = controls["prepare_imports"]
+        imports = controls["REFERENCE_IMPORTS"]
+        cases = list(spec_matrix.parse(Path(spec_matrix.REGISTRY).read_text()))
+        seen = set()
+
+        def compile_once(args, **kwargs):
+            output = args[2]
+            self.assertNotIn(output, seen)
+            seen.add(output)
+            output.touch()
+
+        with TemporaryDirectory() as tmp, patch("subprocess.run", compile_once):
+            prepare("lean", Path(tmp), cases)
+            expected = {Path(tmp, module + ".olean")
+                        for case in cases for module in imports.get(case.model, ())}
+            self.assertEqual(seen, expected)
+            with patch.dict(imports, {cases[0].model: [cases[0].model]}):
+                with self.assertRaisesRegex(ValueError, "own model"):
+                    prepare("lean", Path(tmp), cases[:1])
+
     def test_published_totals_match_registries(self):
         specs = obligations.read_specs(Path(obligations.SPECS).read_text())
         cases = list(spec_matrix.parse(Path(spec_matrix.REGISTRY).read_text()))

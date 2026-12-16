@@ -695,6 +695,7 @@ impl<F: Fn(&str) -> Value> evaluation::Queries<BTreeMap<String, String>, Value, 
         let mut report = self.direct_report();
         report["source_constraint_component"] = json!(value(component));
         report["value"] = json!(value(node));
+        report["value_term"] = json!(node);
         report
     }
 }
@@ -925,7 +926,19 @@ impl Composed<'_, '_, '_> {
             .next()
             .map(|s| value(s))
             .unwrap_or_else(|| "SHACL nested constraint violation".into());
-        let violation = |component: &str| json!({"focus_node":value(focus),"path":path,"message":message,"source_shape":value(shape),"source_constraint_component":format!("{SH}{component}"),"shape_ref":value(shape)});
+        // Equal display strings can denote distinct RDF terms. Keep the
+        // original spelling through the final JSON sort and deduplication.
+        let violation = |component: &str| {
+            json!({
+                "focus_node": value(focus),
+                "focus_term": focus,
+                "path": path,
+                "message": message,
+                "source_shape": value(shape),
+                "source_constraint_component": format!("{SH}{component}"),
+                "shape_ref": value(shape)
+            })
+        };
         for required in self.shapes.objects(shape, &iri(&format!("{SH}hasValue"))) {
             if !values.contains(&required) {
                 violations.push(violation("HasValueConstraintComponent"));

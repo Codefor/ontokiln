@@ -1388,6 +1388,12 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                 Ok(!any)
             }
         }
+    }) && route!(s, "Validators::report", {
+        let mut report = self.direct_report();
+        report["source_constraint_component"] = json!(value(component));
+        report["value"] = json!(value(node));
+        report["value_term"] = json!(node);
+        report
     }) && route!(s, "Composed::evaluate_inner", {
         ..;
         if values.is_empty()
@@ -1401,6 +1407,18 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             );
             values.insert(focus.to_owned());
         }
+        ..;
+        let violation = |component: &str| {
+            json!({
+                "focus_node": value(focus),
+                "focus_term": focus,
+                "path": path,
+                "message": message,
+                "source_shape": value(shape),
+                "source_constraint_component": format!("{SH}{component}"),
+                "shape_ref": value(shape)
+            })
+        };
         ..;
         for child in self
             .shapes

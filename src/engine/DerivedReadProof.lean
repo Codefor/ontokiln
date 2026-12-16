@@ -10,25 +10,6 @@ open DatasetRoute DatasetRoute.Extra
 
 namespace DerivedRead
 
-private theorem filtered {α β : Type} (f : α → Option β) (xs : List α) (ys : List β)
-    (ok : xs.mapM f = some ys) : xs.filterMap f = ys := by
-  induction (List.mapM_eq_some_iff_forall₂.mp ok) with
-  | nil => rfl
-  | cons h rest ih => simp [h, ih (List.mapM_eq_some_iff_forall₂.mpr rest)]
-
-private theorem map_perm {α β : Type} (f : α → Option β) {xs ys : List α} (p : xs.Perm ys) :
-    Option.Rel List.Perm (xs.mapM f) (ys.mapM f) := by
-  have fail : xs.mapM f = none ↔ ys.mapM f = none := by
-    simp only [List.mapM_eq_none_iff, p.mem_iff]
-  cases a : xs.mapM f with
-  | none => rw [fail.mp a]; exact .none
-  | some x =>
-    cases b : ys.mapM f with
-    | none => rw [a] at fail; exact absurd (fail.mpr b) (by simp)
-    | some y =>
-      rw [← filtered f xs x a, ← filtered f ys y b]
-      exact .some (p.filterMap f)
-
 private def term (row : Row) : Slot → Option Term
   | .fixed t => some t
   | .var x => row.lookup x

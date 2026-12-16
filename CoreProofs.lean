@@ -70,10 +70,14 @@ import src.query.ConstructCases
 import src.query.ConstructReadCases
 import src.query.ConstructScopeCases
 import src.query.ConstructChainCases
+import src.query.MixedChain
+import src.query.MixedCases
 import crates.pack.src.v4.IdentityCases
 import crates.pack.src.v4.WireCases
 import src.shacl.PathValueCases
 import src.shacl.ValidationCases
+import src.shacl.BatchCases
+import src.shacl.ResultCases
 import crates.reasoner.src.v4.AlgebraCases
 import crates.reasoner.src.v4.ProbeCases
 import crates.compiler.src.v4_materialize.DatalogCases
@@ -158,6 +162,9 @@ run_cmd do
       (`src.query.ConstructScopeCases, [`src.query.ConstructScope]),
       (`src.query.ConstructChain, [`src.query.ConstructScope]),
       (`src.query.ConstructChainCases, [`src.query.ConstructChain]),
+      (`src.query.Mixed, [`src.query.ConstructScope]),
+      (`src.query.MixedChain, [`src.query.Mixed, `src.query.ConstructChain]),
+      (`src.query.MixedCases, [`src.query.Mixed]),
       (`src.shacl.RdfPath, [`crates.compiler.src.v4_materialize.RdfRules]),
       (`src.shacl.RdfValidation, [`src.shacl.RdfPath, `crates.reasoner.src.v4.Algebra]),
       (`src.engine.Reference, [`crates.compiler.src.v4_materialize.Datalog, `crates.pack.src.v4.RdfImage, `src.query.Derived, `src.shacl.RdfValidation]),
@@ -168,6 +175,9 @@ run_cmd do
       (`crates.reasoner.src.v4.ProbeCases, [`crates.reasoner.src.v4.Probes]),
       (`crates.reasoner.src.v4.AlgebraCases, [`crates.reasoner.src.v4.Algebra]),
       (`src.shacl.ValidationCases, [`src.shacl.RdfValidation]),
+      (`src.shacl.ResultCases, [`src.shacl.RdfValidation]),
+      (`src.shacl.RdfBatch, [`src.shacl.RdfValidation]),
+      (`src.shacl.BatchCases, [`src.shacl.RdfBatch]),
       (`src.shacl.PathValueCases, [`src.shacl.RdfPath]),
       (`crates.pack.src.v4.RdfIdentity, [`crates.pack.src.v4.RdfWire]),
       (`crates.pack.src.v4.IdentityCases, [`crates.pack.src.v4.RdfIdentity]),
@@ -215,6 +225,9 @@ run_cmd do
       ``RDF.Fresh.available, ``RDF.Fresh.current, ``RDF.Fresh.later,
       ``RDF.Fresh.injective, ``RDF.Fresh.counts, ``RDF.Fresh.read_aligned,
       ``RDF.Fresh.advance, ``RDF.Fresh.chain, ``RDF.Fresh.as_steps,
+      ``RDF.Derived.map_perm, ``RDF.Mixed.select_exact, ``RDF.Mixed.advance,
+      ``RDF.Mixed.chain, ``RDF.Mixed.as_steps, ``RDF.MixedCases.admissible,
+      ``RDF.MixedCases.linked, ``RDF.MixedCases.reject_bad_row, ``RDF.MixedCases.reject_capture,
       ``RDF.ScopeCases.two_generations, ``RDF.ScopeCases.reserves_scopes,
       ``RDF.ScopeCases.no_reuse, ``RDF.ScopeCases.no_named_collision,
       ``RDF.ScopeCases.no_bound_collision, ``RDF.ChainCases.keep_history,
@@ -247,7 +260,10 @@ run_cmd do
       ``Iteration.split, ``Iteration.resume, ``Iteration.Cases.complete, ``Iteration.Cases.paused,
       ``RDF.ProbeCases.narrowed, ``RDF.ProbeCases.dependent_join, ``RDF.ProbeCases.overlay_scope,
       ``RDF.Algebra.enumeration_iff, ``RDF.ProbeCases.enumeration,
-      ``RDF.ValidationCases.child_identity, ``RDF.ValidationCases.sibling_failure,
+      ``RDF.ResultCases.term_pairs, ``RDF.ValidationCases.child_identity, ``RDF.ValidationCases.sibling_failure,
+      ``RDF.Validation.identity, ``RDF.Validation.qualified_failure, ``RDF.Validation.shape_failure,
+      ``RDF.Validation.report_failure, ``RDF.Validation.report_trace,
+      ``RDF.BatchCases.separate, ``RDF.BatchCases.late_error, ``RDF.BatchCases.scheduled,
       ``RDF.PathValueCases.absent_focus, ``RDF.PathValueCases.composite,
       ``RDF.PathValueCases.inverse_order,
       ``RDF.WireCases.byte_boundary,

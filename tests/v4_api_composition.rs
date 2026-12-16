@@ -452,6 +452,107 @@ fn fresh_links_keep_all_32_scopes_and_prior_bindings() {
 }
 
 #[test]
+fn mixed_select_keeps_blank_links_and_rejects_bad_rows_atomically() {
+    let dir = tempdir().unwrap();
+    let (original, _) = OntologyEngine::build(&[input(dir.path())], "no-rules-v1", &[]).unwrap();
+    let path = dir.path().join("mixed.pack");
+    original.save_pack(&path).unwrap();
+    let loaded = OntologyEngine::load_pack(&path).unwrap();
+    let mut queries = Vec::new();
+    let mut pattern = String::new();
+    for i in 1..=16 {
+        let body = if i == 1 {
+            "VALUES (?s ?o) { (<urn:left> <urn:red>) (<urn:right> <urn:blue>) }".to_owned()
+        } else {
+            format!("?s <urn:copy{}> ?o", i - 1)
+        };
+        queries.push(format!(
+            "CONSTRUCT {{ ?s <urn:hop> _:k . _:k <urn:tag{i}> ?o . ?missing <urn:bad> ?o }}
+             WHERE {{ {body} }} ORDER BY ASC(?o)"
+        ));
+        queries.push(format!(
+            "SELECT ?o ?s ?p WHERE {{ ?s <urn:tag{i}> ?o .
+              VALUES ?p {{ <urn:copy{i}> <urn:copy{i}> }} }} ORDER BY DESC(?o)"
+        ));
+        pattern.push_str(&format!(
+            "?n{} <urn:hop> ?n{i} . ?n{i} <urn:tag{i}> ?o . ?n{i} <urn:copy{i}> ?o . ",
+            i - 1
+        ));
+    }
+    let query = format!("SELECT * WHERE {{ {pattern} }}");
+    for engine in [&original, &loaded] {
+        for view in [View::Asserted, View::Inferred, View::Closure] {
+            let run = |queries: &[String], rows, facts| {
+                engine.query_with_derived(
+                    &query,
+                    view,
+                    &BTreeMap::new(),
+                    &BTreeMap::new(),
+                    &[],
+                    DerivedOptions {
+                        queries,
+                        max_intermediate_rows: rows,
+                        max_derived_facts: facts,
+                    },
+                )
+            };
+            let reply: Value = serde_json::from_slice(&run(&queries, 128, 96).unwrap()).unwrap();
+            let bindings = reply["results"]["bindings"].as_array().unwrap();
+            assert_eq!(bindings.len(), 2);
+            let mut nodes = std::collections::HashSet::new();
+            let mut endpoints = Vec::new();
+            for row in bindings {
+                endpoints.push((
+                    row["n0"]["value"].as_str().unwrap(),
+                    row["o"]["value"].as_str().unwrap(),
+                ));
+                for i in 1..=16 {
+                    let node = &row[format!("n{i}")];
+                    assert_eq!(node["type"], "bnode");
+                    assert!(nodes.insert(node["value"].as_str().unwrap()));
+                }
+            }
+            endpoints.sort_unstable();
+            assert_eq!(
+                endpoints,
+                [("urn:left", "urn:red"), ("urn:right", "urn:blue")]
+            );
+            for (rows, facts, limit) in [(127, 96, "intermediate row"), (128, 95, "fact")] {
+                assert_eq!(
+                    run(&queries, rows, facts).unwrap_err().to_string(),
+                    format!("BUDGET_EXHAUSTED|derived query {limit} limit")
+                );
+            }
+            let mut bad = queries.clone();
+            for (body, reason) in [
+                (
+                    "?s <urn:tag16> ?o . VALUES ?p { <urn:copy16> UNDEF }",
+                    "an unbound RDF term",
+                ),
+                (
+                    "?p <urn:tag16> ?o . VALUES ?s { <urn:valid> }",
+                    "an invalid RDF subject or predicate",
+                ),
+            ] {
+                bad[31] = format!("SELECT ?s ?p ?o WHERE {{ {body} }}");
+                assert_eq!(
+                    run(&bad, 128, 96).unwrap_err().to_string(),
+                    format!("INVALID_QUERY|derived query returned {reason}")
+                );
+            }
+            bad.push(queries[0].clone());
+            assert_eq!(
+                run(&bad, 128, 96).unwrap_err().to_string(),
+                "INVALID_REQUEST|at most 32 derived queries are allowed"
+            );
+            assert!(!boolean(
+                engine.query("ASK { ?s <urn:hop> ?o }", view).unwrap()
+            ));
+        }
+    }
+}
+
+#[test]
 fn incomplete_inputs_do_not_publish_an_engine() {
     let dir = tempdir().unwrap();
     let source = input(dir.path());

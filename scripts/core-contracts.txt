@@ -79,12 +79,14 @@ E1 lifecycle src/engine/LifecycleProof src/engine.rs trusted_build rdf_build
 E2 manifest src/engine/IsolationProof src/engine/isolation.rs fetch_sound fresh_validation derive_correct cache_witness
 E2 lifecycle src/engine/DerivedChainProof src/engine/isolation.rs derive_exact answer_exact chain_answers
 E2 lifecycle src/engine/ConstructChainProof src/engine/isolation.rs derive_exact answer_exact construct_answers
+E2 lifecycle src/engine/MixedChainProof src/engine/isolation.rs derive_exact answer_exact mixed_answers
 S1 shacl src/shacl/BudgetProof src/shacl/budget.rs admission_exact
 S2 shacl src/shacl/TargetsProof src/shacl/targets.rs choose_correct discover_correct
 S3 shacl src/shacl/PathProof src/shacl/path.rs resolve_correct render_correct
 S3 shacl src/shacl/ConstraintsProof src/shacl/constraints.rs tally_correct declaration_correct violation_correct logical_correct bound_correct qualifies_correct
 S3 shacl src/shacl/EvaluationProof src/shacl/evaluation.rs native_correct direct_correct scope_correct check_correct product_correct solution_witness solutions_correct
 S4 shacl src/shacl/ReportProof src/shacl/report.rs aggregate_correct
+S4 shacl src/shacl/BatchProof src/shacl/report.rs aggregate_exact direct_exact
 E1 api src/engine/RoutesProof src/engine.rs build_path save_path load_path query_path derived_path validation_path
 E1 pack crates/pack/src/v4/matching_kernel/ColumnsProof crates/pack/src/v4.rs assemble_exact borrow_exact
 E1 lifecycle src/engine/RdfDeliveryProof crates/pack/src/v4.rs restore_fields handoff ship

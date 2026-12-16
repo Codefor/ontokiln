@@ -230,6 +230,18 @@ def inspect_deliveries(lean, paths, specs, group, boundaries):
             ("src/query/Derived", "RDF.Derived.construct"),
             ("src/query/Derived", "RDF.Derived.request"),
         }, {build, charge, matching, derive}),
+        ("src/engine/MixedChainProof", "mixed_answers"): ({
+            batch,
+            ("src/engine/MixedChainProof", "MixedChain.pass"),
+            ("src/engine/ConstructChainProof", "ConstructChain.Observed"),
+            ("src/query/ConstructChain", "RDF.Fresh.carry"),
+            ("src/query/Mixed", "RDF.Mixed.Safe"),
+            ("src/query/Mixed", "RDF.Mixed.emit"),
+            ("src/query/Mixed", "RDF.Mixed.reference"),
+            ("src/query/Derived", "RDF.Derived.fromSelect"),
+            ("src/query/Derived", "RDF.Derived.construct"),
+            ("src/query/Derived", "RDF.Derived.request"),
+        }, {build, charge, matching, derive}),
     }
     for key, (required, extra) in roots.items():
         edges = set()
@@ -239,6 +251,28 @@ def inspect_deliveries(lean, paths, specs, group, boundaries):
         if missing:
             raise ValueError(f"Disconnected {key[1]}: {sorted(missing)}")
         boundaries.update((key[1], *edge) for edge in edges if edge[0] == "rust")
+
+
+def inspect_batch(lean, paths, specs, group, boundaries):
+    # Several S3/S4 obligations refer to one loop or the other. Require
+    # the direct constraint theorem itself to reach both generated functions.
+    key = "src/shacl/BatchProof", "direct_exact"
+    required = {
+        ("src/shacl/BatchProof", "Batch.driver"),
+        ("src/shacl/BatchProof", "Batch.Correct"),
+        ("src/shacl/RdfBatch", "RDF.Validation.Prepared"),
+        ("src/shacl/RdfValidation", "RDF.Validation.direct"),
+        ("src/shacl/RdfValidation", "RDF.Validation.report"),
+        ("src/shacl/RdfValidation", "RDF.Validation.render"),
+    }
+    edges = set()
+    alone, _ = inspect_group(lean, paths, {key}, specs, edges, required)
+    compare({key: group[key]}, alone)
+    needed = {("rust", "ShaclRust", f"ontokiln.shacl.{op}")
+              for op in ("evaluation.solutions", "report.aggregate")}
+    if needed - edges:
+        raise ValueError(f"Disconnected {key[1]}: {sorted(needed - edges)}")
+    boundaries.update((key[1], *edge) for edge in edges if edge[0] == "rust")
 
 
 def compiled_evidence(entries, boundaries=None):
@@ -289,6 +323,8 @@ def compiled_evidence(entries, boundaries=None):
                 boundaries.update((capture, *edge) for edge in edges)
                 if capture == "lifecycle":
                     inspect_deliveries(lean / "lean", paths, specs, group, boundaries)
+                if capture == "shacl":
+                    inspect_batch(lean / "lean", paths, specs, group, boundaries)
             result.update(group)
             premises.update(counts)
     compare_dataset(datasets["dataset"], datasets["lifecycle"])

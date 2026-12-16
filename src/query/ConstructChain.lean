@@ -51,7 +51,7 @@ private theorem keep_slot {a : Slot} (ok : cleanSlot s a) (f : Nat → Nat) : sl
   | var => rfl
   | fixed => exact congrArg Slot.fixed (keep_term ok f)
 
-private theorem same_plan (hq : CleanPlan s q) (f : Nat → Nat) :
+theorem same_plan (hq : CleanPlan s q) (f : Nat → Nat) :
     q.patterns.map (pattern s f) = q.patterns ∧ q.initial.map (row s f) = q.initial := by
   constructor
   · refine (List.map_congr_left (g := id) ?_).trans (List.map_id _)

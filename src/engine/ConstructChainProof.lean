@@ -25,7 +25,7 @@ def Reads (p : PackV4) (tab : Tables) (v : matching_kernel.View) (base : Data) :
     Dynamic.evaluate p tab v visible q.patterns q.initial q.columns q.unique ⦃ result =>
       result.Perm (Fresh.solutions q (Fresh.overlay base prior)) ⦄
 
-private theorem both {parse original loaded}
+theorem both {parse original loaded}
     (delivered : RoutedAnswers parse input closed original loaded)
     (accepted : matching.PackV4.index_integrity original = .ok .Valid)
     (v : matching_kernel.View) :
@@ -73,7 +73,7 @@ def Complete (base : Data) (r f : U64) (scopes : List String) (expected : List T
       ms.map Fresh.Move.scope = scopes ∧ Fresh.Aligned base [] ms actual expected ∧
       Enumeration actual out.val
 
-private theorem fit {qs ms actual prior} (a : Fresh.Aligned base qs ms actual prior) :
+theorem fit {qs ms actual prior} (a : Fresh.Aligned base qs ms actual prior) :
     Fits r f actual ↔ Fits r f prior := by
   obtain ⟨x,y⟩ := Fresh.counts a
   simp only [Fits,x,y]
@@ -188,7 +188,7 @@ def Observed (p : PackV4) (tab : Tables) (v : matching_kernel.View) (supplied : 
               (select (bgp d (ps.map (Fresh.carry Fresh.pattern ms))
                 (initial.map (Fresh.carry Fresh.row ms))) cols unique) ⦄ ⦄
 
-private theorem observe {ms actual prior supplied}
+theorem observe {ms actual prior supplied}
     (connected : Routed.Connected p tab input closed)
     (a : Fresh.Aligned (source input closed v) [] ms actual prior)
     (e : Enumeration actual supplied) :

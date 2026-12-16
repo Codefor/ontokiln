@@ -182,17 +182,18 @@ def failed (r : Algebra.Row) := match r.lookup "failure" with
     lex == "true" || lex == "1"
   | _ => false
 
+def render (base : Violation) (r : Algebra.Row) : Violation :=
+  { base with
+    value := r.lookup "value"
+    path := match r.lookup "path" with
+      | some (.resource (.iri p)) => some (.pred p)
+      | _ => base.path
+    message := match r.lookup "message" with
+      | some (.literal (.typed lex _)) | some (.literal (.language lex ..)) => lex
+      | _ => base.message }
+
 def direct (base : Violation) (rows : Algebra.Bag) : Option (List Violation) :=
-  if rows.any failed then none else
-    some <| distinct (rows.map fun r =>
-      { base with
-        value := r.lookup "value"
-        path := match r.lookup "path" with
-          | some (.resource (.iri p)) => some (.pred p)
-          | _ => base.path
-        message := match r.lookup "message" with
-          | some (.literal (.typed lex _)) | some (.literal (.language lex ..)) => lex
-          | _ => base.message })
+  if rows.any failed then none else some (distinct (rows.map (render base)))
 
 inductive Answer where
   | ask (ok : Bool)
