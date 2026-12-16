@@ -14,8 +14,13 @@ VIEWS = "v4_api_composition", "public_views_match_reachability_before_and_after_
 PATH_CASE = "v4_shacl", "compact_property_path_never_becomes_a_wildcard"
 ADAPTER = "ontokiln-reasoner", "v4::tests::dataset_bound_rows_match_direct_filtering"
 PULL = "ontokiln-reasoner", "v4::tests::lazy_streams_stop_at_each_visible_row"
-OVERLAY = {"overlay-skip", "overlay-match", "overlay-overlap", "overlay-external-identity", "dataset-overlay-only"}
+OVERLAY = {"overlay-skip", "overlay-match", "overlay-overlap", "overlay-external-identity",
+           "overlay-build-object", "dataset-overlay-only"}
 EXPECTED = {
+    **{f"api-dataset-{name}": ("v4_api_composition", "derived_columns_are_named_and_each_visit_counts_across_reload")
+       for name in ("select-columns", "select-direction", "select-failure",
+                    "construct-direction", "construct-failure")},
+    "api-dataset-copy": ADAPTER,
     **{name: PULL for name in ("pull-named-advance", "pull-added-filter", "pull-base-advance",
                                "pull-prefetch", "pull-restart", "pull-drop-tail")},
     "api-dataset-added": ADAPTER,

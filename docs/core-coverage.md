@@ -29,10 +29,10 @@
 | P8 | 字节格式编解码、文件摘要和原子保存 | [源码](../crates/pack/src/v4/BodyProof.lean) · [文件头与发布](../crates/pack/src/v4/FrameProof.lean) · [读区间](../crates/pack/src/v4/wire_layout/Proof.lean)，按小端布局证明合法正文的十个字段往返、长度门槛拒绝、摘要范围和无覆盖发布顺序。依赖数值块读写、切片、SHA-256、文件系统单步语义和足够的容量，字典 UTF-8、metadata JSON 与系统崩溃恢复不在定理内 |
 | P9 | Manifest 字段与同一 Pack 字节的绑定 | [源码](../src/artifact/BindingProof.lean)，生成描述观察同一字节切片，载入返回 Pack 当且仅当长度、摘要及同一切片解析出的元数据一致且解码成功。依赖 SHA-256、Pack 解码和字段相等的适配器；不验证 JSON Schema 或证明编译器身份真实性 |
 | Q1 | Dataset 图作用域和来源路径的路由决策 | [源码](../crates/reasoner/src/v4/DatasetRouteProof.lean) |
-| Q2 | 词项转换、请求 Overlay 合并与去重 | [源码](../crates/reasoner/src/v4/OverlayProof.lean)，已知词项查 ID 并回读，未知词项保留原值。请求集合由当前输入构建，按 SPO 约束匹配，默认图重合行只保留一份。[按行回读](../crates/reasoner/src/v4/RequestOverlayProof.lean)把实际 Pack 坐标和词典外的请求词项带入筛选，比较合并后的 RDF 三元组。依赖规范词典读写、相等、集合及迭代语义 |
+| Q2 | 词项转换、请求 Overlay 合并与去重 | [源码](../crates/reasoner/src/v4/OverlayProof.lean)，已知词项查 ID 并回读，未知词项保留原值。请求集合由当前输入构建，按 SPO 约束匹配，默认图重合行只保留一份。[按行回读](../crates/reasoner/src/v4/RequestOverlayProof.lean)把实际 Pack 坐标和词典外的请求词项带入筛选，比较合并后的 RDF 三元组。[集合构建](../crates/reasoner/src/v4/InputProof.lean)从三列 RDF 词项调用 Rust 构建器，证明枚举结果恰为去重后的输入事实，允许任意顺序。依赖规范词典读写、相等、集合及迭代语义 |
 | Q3 | SPARQL 请求准入、参数绑定与结果契约 | [源码](../src/query/RequestProof.lean) · [参数与表格](../crates/reasoner/src/parameters/PolicyProof.lean) · [AST 遍历](../crates/reasoner/src/parameters/TraversalProof.lean)。检查 IRI 候选终点、注释行尾、词元、查询类型和数据集准入、变量位置、表格校验与替换、访问器入口和逐分支参数访问顺序。派生 SELECT 的原始投影须包含 s、p、o。验证绑定项传递给内部查询，只有带绑定的 SELECT 扩展投影，返回结果按原列逐行过滤，错误中止 |
-| Q4 | Dataset 构造及向外部 SPARQL 求值器提供正确的行 | [源码](../crates/reasoner/src/v4/DeliveryProof.lean)，按视图登记、选择和查询图名，区分未绑定、已存储和外部词项，转交正确的 SPO、视图和图约束。具名行排除物理默认图并保留图 ID。[混合查询](../crates/reasoner/src/v4/GraphProof.lean)核对无绑定的两个行流。[带常量的扫描](../crates/reasoner/src/v4/IndexedProof.lean)在变量匹配前逐项核对候选行和重数。[调度](../crates/reasoner/src/v4/DispatchProof.lean)记录视图、图名和三列约束，[动态联接](../crates/reasoner/src/v4/DynamicProof.lean)按每条左侧解执行相应扫描。[惰性读取](../crates/reasoner/src/v4/CursorProof.lean)逐行连接 Pack 和 Dataset 的生产游标，核对任意暂停点的剩余结果 |
-| E1 | 可信构建和原字节交付下，构建及加载后只发布完整闭包的 Engine | [源码](../src/engine/LifecycleProof.lean) · [发布检查](../src/engine/PublicationProof.lean)。从 M7 的最小闭包经 C3 合并、P8 正文编解码及 Engine 发布推出原始和加载的十个字段一致，加载后事实集仍为最小闭包。[saved_columns](../src/engine/ApiProof.lean) 将构建时的四元组、位图和来源两列原样交给加载端。[内核组合](../src/engine/RdfKernelProof.lean)把规则常量、排序、物化和[装配与重载](../src/engine/RdfDeliveryProof.lean)连到同一次解码和发布。[词典与来源名](../src/engine/RdfIdentityProof.lean)从解码后的字段重建 Pack，按物理行核对来源名。[索引查询](../src/engine/IndexedDeliveryProof.lean)由原 Pack 的索引验收推出重载端验收，两端的基本图模式答案各自与同一参考解按重数相等。`dynamic_delivery` 允许两端请求事实的次序和重复次数不同，要求事实集合相等。`cursor_delivery` 还给出每条左侧解对应的游标读取过程。上游失败或标记未完成均拒绝。外部替换文件的[反例](../src/engine/publication.lean)仍成立 |
+| Q4 | Dataset 构造及向外部 SPARQL 求值器提供正确的行 | [源码](../crates/reasoner/src/v4/DeliveryProof.lean)，按视图登记、选择和查询图名，区分未绑定、已存储和外部词项，转交正确的 SPO、视图和图约束。具名行排除物理默认图并保留图 ID。[混合查询](../crates/reasoner/src/v4/GraphProof.lean)核对无绑定的两个行流。[带常量的扫描](../crates/reasoner/src/v4/IndexedProof.lean)在变量匹配前逐项核对候选行和重数。[调度](../crates/reasoner/src/v4/DispatchProof.lean)记录视图、图名和三列约束，[动态联接](../crates/reasoner/src/v4/DynamicProof.lean)按每条左侧解执行相应扫描。[惰性读取](../crates/reasoner/src/v4/CursorProof.lean)逐行连接 Pack 和 Dataset 的生产游标，核对任意暂停点的剩余结果。[实际分派](../crates/reasoner/src/v4/RoutedProof.lean)对每条左侧解把视图、图限制、三列约束、接收对象和临时行迭代器交给正确的分支 |
+| E1 | 可信构建和原字节交付下，构建及加载后只发布完整闭包的 Engine | [源码](../src/engine/LifecycleProof.lean) · [发布检查](../src/engine/PublicationProof.lean)。从 M7 的最小闭包经 C3 合并、P8 正文编解码及 Engine 发布推出原始和加载的十个字段一致，加载后事实集仍为最小闭包。[saved_columns](../src/engine/ApiProof.lean) 将构建时的四元组、位图和来源两列原样交给加载端。[内核组合](../src/engine/RdfKernelProof.lean)把规则常量、排序、物化和[装配与重载](../src/engine/RdfDeliveryProof.lean)连到同一次解码和发布。[词典与来源名](../src/engine/RdfIdentityProof.lean)从解码后的字段重建 Pack，按物理行核对来源名。[索引查询](../src/engine/IndexedDeliveryProof.lean)由原 Pack 的索引验收推出重载端验收，两端的基本图模式答案各自与同一参考解按重数相等。`dynamic_delivery` 允许两端请求事实的次序和重复次数不同，要求事实集合相等。`cursor_delivery` 还给出每条左侧解对应的游标读取过程。`routed_delivery` 还连接了临时集合的构建、实际分派和读取。上游失败或标记未完成均拒绝。外部替换文件的[反例](../src/engine/publication.lean)仍成立 |
 | E2 | 并发缓存正确性和跨请求状态隔离 | [源码](../src/engine/IsolationProof.lean)，配置变化时整表清空，缓存命中等价于本次编译，错误不写入，任意串行化的请求次序保持这一条件。每次校验使用空的运行器表、结果表、活跃集合和零计数。派生查询从空 Overlay 开始，按序只看到之前完成的结果，失败不返回部分 Overlay。依赖锁、配置指纹和单次求值的约定 |
 | S1 | 组合 SHACL 的深度与访问次数预算决策 | [源码](../src/shacl/BudgetProof.lean) |
 | S2 | SHACL target/focus 和数据视图的选择 | [源码](../src/shacl/TargetsProof.lean)，自动候选集合为两类显式 Shape 及五种目标声明的主语的并集。逐个已选 Shape 检查可用性，显式 focus 覆盖自动目标，否则取指定节点、指定和隐式类的实例、谓词两端及自定义目标的并集。Pack 数据统一选择 Closure，任何目标错误都中止。依赖图查询、子类遍历、集合操作及 S3 单个自定义目标的求值 |
@@ -64,14 +64,14 @@ E2 的并发结论以标准 Mutex 的互斥性和 OnceLock 的一次初始化语
 | 指标 | 数量 | 登记范围与限制 |
 |---|---:|---|
 | 行为合同 | 30 | 每项的必需定理全部通过才计入。未登记需求和完整调用路径仍须单独评审 |
-| 证明模块 | 88 | 同一合同可能涉及多个模块 |
+| 证明模块 | 90 | 同一合同可能涉及多个模块 |
 | Engine 公开方法 | 13 | 默认构建的固有公开方法，每项绑定合同和入口检查组 |
-| 必需定理 | 253 | 逐条检查编译后的命题和公理依赖 |
+| 必需定理 | 268 | 逐条检查编译后的命题和公理依赖 |
 | 其中入口语法检查 | 6 | 属于必需定理，检查调用位置 |
-| 规格依赖声明 | 1643 | 从命题追溯的本地声明去重计数，含辅助定义、构造器等。只检查已审阅的表达式有没有变 |
-| 错误规格 | 97 | 每项合同都有独立断言。未构造的语义错误仍可能遗漏 |
-| Rust 变体 | 218 | 在隔离的检出目录中更改生产代码，要求对应检查拒绝 |
-| 其中 API 接线变体 | 53 | 同一组变体还在原生测试中复验，计数一次 |
+| 规格依赖声明 | 1682 | 从命题追溯的本地声明去重计数，含辅助定义、构造器等。只检查已审阅的表达式有没有变 |
+| 错误规格 | 101 | 每项合同都有独立断言。未构造的语义错误仍可能遗漏 |
+| Rust 变体 | 225 | 在隔离的检出目录中更改生产代码，要求对应检查拒绝 |
+| 其中 API 接线变体 | 59 | 同一组变体还在原生测试中复验，计数一次 |
 
 CI 从登记清单计算上表的每个数字，再核对编译证据和反例结果。这几项没有共同的分母。比如 C2 的 `label_correct` 约束标签编码，`scoped_at_both_entries` 约束两条解析路径的宾语遍历。二者都通过，也仍依赖文档映射确实对同一节点返回同一标签。跨文档原生回归继续检查实际解析结果。
 
@@ -87,7 +87,7 @@ CI 从登记清单计算上表的每个数字，再核对编译证据和反例�
 
 [逐项检查](../scripts/engine_api.py)从提取器内存中的语法树依次移除每个方法，要求登记组的布尔值变为假，且对应 Lean 证明失败。解析错误或提取失败不能算通过。这些移除检查与 Rust 源码变体分开计数。
 
-[入口检查](../scripts/ast-edges/src/api.rs)按模块、实现类型和方法名定位唯一的语法树，核对每个登记入口的调用方式。下层适配器只核对列出的调用点，`..;` 明确允许跳过一段语句，匹配表达式的输入检查不覆盖分支内部。两个查询执行入口共享参数转交检查，序列化及逐行消费回调各自保留为边界。提取器生成的布尔值由 [RoutesProof](../src/engine/RoutesProof.lean) 逐条检查。六个语法断言计入登记义务，不能把它们当成六个完整 MIR 证明。
+[入口检查](../scripts/ast-edges/src/api.rs)按模块、实现类型和方法名定位唯一的语法树，核对每个登记入口的调用方式。下层适配器只核对列出的调用点，`..;` 明确允许跳过一段语句，匹配表达式的输入检查不覆盖分支内部。普通查询检查参数转交，跳过序列化回调。派生查询检查 `visit_bound_overlay` 的签名和整个函数体，包括 SELECT 按列名取值、CONSTRUCT 的三列顺序及两处写入错误的传播。提取器生成的布尔值由 [RoutesProof](../src/engine/RoutesProof.lean) 逐条检查。六个语法断言计入登记义务，不能把它们当成六个完整 MIR 证明。
 
 | API | 组合结论 | 依赖和未覆盖部分 |
 |---|---|---|
@@ -101,7 +101,7 @@ CI 从登记清单计算上表的每个数字，再核对编译证据和反例�
 | `query` | 经过本地性检查后，只允许无显式数据集的 SELECT 或 ASK，按调用方视图返回求值结果 | 解析器、词元分类、外部 SPARQL 求值与 JSON 序列化 |
 | `query_bound` | 视图、参数、RDF 绑定及 VALUES 原样传递，初始临时事实为空。在适配器满足约定时，执行结果与请求计划相同 | 调用位置由语法树核对，执行定理依赖解析、绑定和外部求值适配器 |
 | `derived_query` | 检查本地准入、解析和视图转交 | 单个派生查询的求值及结果编码 |
-| `query_with_derived` | 由空列表开始按次序传递临时事实，失败直接传播，成功才把最终列表交给绑定请求 | 单次查询回调、集合去重、限额计数、内存容量与外部求值 |
+| `query_with_derived` | 由空列表开始按次序传递临时事实，失败直接传播，成功才把最终列表交给绑定请求。另用[乱序投影与预算用例](rdf-reference.md#从派生查询到实际扫描)核对构建及重载两端 | 单次查询回调、集合去重、限额计数、内存容量与外部求值 |
 | `validate_shape_sources` | 检查图的初始化及向校验器转交外部图、选择集、焦点和深度 | 入口检查跳过中间文件读取与 RDF 解析循环 |
 | `validate` | 使用闭包视图。枚举忠实且容量足够时，逐 Shape 连接目标选择与报告，保留顺序、数量和错误，合规等价于没有原始违规行 | 选中集合、图索引、可用焦点的枚举、缓存及原生约束求值 |
 
@@ -111,9 +111,9 @@ CI 从登记清单计算上表的每个数字，再核对编译证据和反例�
 
 另用独立的广度优先遍历计算谓词复制规则的可达集合。样例包含逆序规则、两条到达同一结论的路径、环和不可达分量。构建后及重载后，对三种视图分别检查绑定 ASK 和独立 CONSTRUCT。仅查询推导事实时，已关闭应可见，原始已付款应不可见。只检查前一项会漏掉误用全部事实视图的情况。此对照只覆盖该规则子集。
 
-Dataset 检查覆盖图目录登记和选取、词项读写、图名枚举及存在性、模式分派、默认图与具名图迭代器。流方法与默认图行构造函数检查签名与完整函数体，包括空结果、只取临时事实、外部词项相等及集合的初始化、插入和成员判断。即使只把形参解构从 `[s,p,o]` 调成 `[o,p,s]` 也会失败。六项原生反例分别修改视图、具名输入列、指定图编号、输出列、断言位、默认图输入列。最终答案可能掩盖扫描范围过宽，因此单独核对传入 `matching` 的图限制。
+Dataset 检查覆盖图目录登记和选取、词项读写、图名枚举及存在性、模式分派、默认图与具名图迭代器。流方法与默认图行构造函数检查签名与完整函数体，包括空结果、只取临时事实、外部词项的相等和复制及集合的初始化、插入和成员判断。即使只把形参解构从 `[s,p,o]` 调成 `[o,p,s]` 也会失败。六项原生反例分别修改视图、具名输入列、指定图编号、输出列、断言位、默认图输入列。最终答案可能掩盖扫描范围过宽，因此单独核对传入 `matching` 的图限制。
 
-Linux 合同任务还用 `python3 scripts/check-api-regressions.py` 在临时副本重放 83 个变体。63 个通过公开接口检查，14 个直接检查 Dataset 的供行，6 个用逐次拉取测试检查游标推进、切换及耗尽行为，防止上层求值器过滤多读的行后掩盖错误。改动前后原测试均须通过，每次改动必须编译成功，并使[指定的 Rust 测试](../scripts/check-api-regressions.py)明确失败。编译错误、没有执行测试和其他测试报错均不算通过。两条检查共用同一批变体，只计一次。六项游标变体还要求指定定理内出现无法证明的目标。若错误改动使提取器不再生成循环方程，单凭标识符缺失不能通过检查。
+Linux 合同任务还用 `python3 scripts/check-api-regressions.py` 在临时副本重放 90 个变体。68 个通过公开接口检查，16 个直接检查 Dataset 的供行，6 个用逐次拉取测试检查游标推进、切换及耗尽行为，防止上层求值器过滤多读的行后掩盖错误。改动前后原测试均须通过，每次改动必须编译成功，并使[指定的 Rust 测试](../scripts/check-api-regressions.py)明确失败。编译错误、没有执行测试和其他测试报错均不算通过。两条检查共用同一批变体，只计一次。六项游标变体还要求指定定理内出现无法证明的目标。若错误改动使提取器不再生成循环方程，单凭标识符缺失不能通过检查。
 
 ## 自动核对
 
@@ -123,7 +123,7 @@ Linux 合同任务还用 `python3 scripts/check-api-regressions.py` 在临时副
 
 [规格依赖清单](../scripts/core-specs.lock)另从命题中的常量开始递归核对本地声明。按定义模块和完整名称记录类型及定义内容，覆盖私有辅助函数、结构体的构造器字段和 `opaque` 的值。跨提取组的相同声明必须一致。定理的证明步骤和无关定义不参与此项检查。本地声明按实际定义模块识别，覆盖 `src`、`crates` 之外的辅助定义。提取模块按完整模块名匹配，库模块按已登记的根名匹配。其他模块默认追踪。初始规格有无遗漏仍需独立预期和人工评审。即使两种定义数学上等价，表达式结构改变也可能触发检查。
 
-`core-boundaries.tsv` 按提取组、类别、模块、声明列出命题及其本地定义遇到的首个 Rust 翻译或库依赖。每组去重，遇到边界即停止，不分析证明步骤或第三方库内部。CI 要求 `dataset` 组引用视图选择、扫描计划和分派，`lifecycle` 组引用默认图并集、四元组匹配、词项绑定、具名投影、两项 Overlay 回调、两种 Pack 游标的 `next` 和 Dataset 的四个读取函数。两组命题都必须引用[相同的请求与目录定义](../crates/reasoner/src/v4/ScanRequest.lean)，逐组检查可达性，再核对定义指纹。翻译由生产任务重新提取，库版本由工具链固定。这张表帮助定位仍需复核的依赖，条目数量不计入覆盖率。
+`core-boundaries.tsv` 按提取组、类别、模块、声明列出命题及其本地定义遇到的首个 Rust 翻译或库依赖。每组去重，遇到边界即停止，不分析证明步骤或第三方库内部。CI 要求 `dataset` 组引用视图选择、扫描计划和分派，`lifecycle` 组也须引用这三个函数，以及目录登记、词项编码、临时集合构建、默认图并集、四元组匹配、词项绑定、具名投影、两项 Overlay 回调、两种 Pack 游标的 `next` 和 Dataset 的四个读取函数。两组命题都必须引用[相同的请求与目录定义](../crates/reasoner/src/v4/ScanRequest.lean)，逐组检查可达性，再核对定义指纹。另比较两次编译的 `DatasetRust` 中 `ontokiln_reasoner` 命名空间下所有非定理声明的名称和声明指纹，任一侧缺失或不同均拒绝。此项单独检查，不计入规格依赖。翻译由生产任务重新提取，库版本由工具链固定。这张表帮助定位仍需复核的依赖，条目数量不计入覆盖率。
 
 以 C4 为例，词典 `[7, 8]` 中的下标 `1` 对应 `8`。给有效下标额外放行 `0` 后，正确实现返回的 `8` 仍满足放宽的关系，旧定理的类型也不变。现在依赖检查会指出 `TermRemap.At` 发生了变化。[独立断言](../crates/compiler/src/v4/RemapCases.lean)要求任意两个合法结果相等，生产定理 `remap_quad_exact` 还直接把四列输出分别与查表结果对齐。
 

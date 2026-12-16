@@ -222,6 +222,7 @@ run_cmd do
       ``RDF.Algebra.probe_exact, ``RDF.Algebra.nested_exact, ``RDF.Algebra.overlay_exact,
       ``Iteration.split, ``Iteration.resume, ``Iteration.Cases.complete, ``Iteration.Cases.paused,
       ``RDF.ProbeCases.narrowed, ``RDF.ProbeCases.dependent_join, ``RDF.ProbeCases.overlay_scope,
+      ``RDF.Algebra.enumeration_iff, ``RDF.ProbeCases.enumeration,
       ``RDF.ValidationCases.child_identity, ``RDF.ValidationCases.sibling_failure,
       ``RDF.PathValueCases.absent_focus, ``RDF.PathValueCases.composite,
       ``RDF.PathValueCases.inverse_order,

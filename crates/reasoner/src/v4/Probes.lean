@@ -28,6 +28,22 @@ def probe (d : Data) (left : Row) (pat : Pattern) : Bag :=
 def nested (d : Data) (ps : List Pattern) (initial : Bag) : Bag :=
   ps.foldl (fun acc pat => acc.flatMap fun row => probe d row pat) initial
 
+/-- A request can repeat a fact. Its set iterator must visit every supplied
+fact once, may choose any order, and must not invent a fact. -/
+def Enumeration (supplied order : List Triple) : Prop :=
+  order.Nodup ∧ supplied ⊆ order ∧ order ⊆ supplied
+
+theorem enumeration_iff (supplied order : List Triple) :
+    Enumeration supplied order ↔ order.Perm (distinct supplied) := by
+  constructor
+  · rintro ⟨nd, allRows, onlyRows⟩
+    exact (List.perm_ext_iff_of_nodup nd (distinct_nodup _)).mpr
+      (fun x => Iff.trans ⟨fun h => onlyRows h, fun h => allRows h⟩ (mem_distinct x supplied).symm)
+  · intro h
+    exact ⟨h.nodup_iff.mpr (distinct_nodup _),
+      fun {_} m => h.symm.subset ((mem_distinct _ _).mpr m),
+      fun {_} m => (mem_distinct _ _).mp (h.subset m)⟩
+
 private theorem lookup_mem {x : String} {t : Term} {row : Row} (h : row.lookup x = some t) :
     (x,t) ∈ row := by
   obtain ⟨l, r, eq, _⟩ := List.lookup_eq_some_iff.mp h

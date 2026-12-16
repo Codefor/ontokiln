@@ -226,9 +226,40 @@ SELECT ?g WHERE {
 | [逐行执行](../crates/reasoner/src/v4/DynamicProof.lean) | `directory` 证明目录与物理行的图可见性一致。`evaluate_exact` 对任意一串混合基本图模式、初始解、临时事实、投影列和 DISTINCT 选择，与参考代数逐项核对解的重数 |
 | [交付](../src/engine/IndexedDeliveryProof.lean) | `dynamic_delivery` 沿用上文的交付和索引验收前提。重载前后分别使用各自的词典。两次请求的临时事实集合相等即可，列表的次序和重复次数可以不同 |
 
-两个 Rust 提取组通过相同的扫描请求定义衔接。记录调度和执行索引查询是分段证明。词典查找、集合成员关系、三列到外部迭代器的装配仍依赖适配约定。这里由 Lean 实现逐行联接，没有证明第三方 SPARQL 求值器会选择该计划，也没有证明任意临时事实生成程序满足其业务意图。
+独立的调度证明和 Pack 组合证明使用同一个扫描请求定义。组合证明直接使用 Dataset 和 Pack 的翻译。词典查找、集合成员关系、三列到外部迭代器的装配仍依赖适配约定。这里由 Lean 实现逐行联接，没有证明第三方 SPARQL 求值器会选择该计划，也没有证明任意临时事实生成程序满足其业务意图。
 
 [原生回归](../crates/reasoner/src/v4.rs)在求值前直接读取 `internal_quads_for_pattern`。用 7 条 Pack 事实及空、非空两组请求，穷举三个视图、六种图范围和 SPO 各四种选择，共 2,304 组。预期由原始事实直接筛选。[公开接口](../tests/v4_api_composition.rs)另在构建和重载后检查重复 VALUES、UNDEF、跨临时事实的联接、具名图隔离和下一次请求不残留数据。
+
+### 从派生查询到实际扫描
+
+下面是内核请求级临时事实的约定。[公开接口用例](../tests/v4_api_composition.rs)在构建后和重载后分别执行。Pack 中已有 `<urn:invoice> <urn:paid> <urn:bank>`。第一条派生 SELECT 故意让 VALUES 列、投影列和三元组列的次序各不相同。
+
+```sparql
+SELECT ?o ?s ?p WHERE {
+  VALUES (?p ?o ?s) {
+    (<urn:stage> <urn:fresh> <urn:invoice>)
+    (<urn:stage> <urn:fresh> <urn:invoice>)
+  }
+}
+```
+
+按变量名取出的两行都表示 `invoice stage fresh`，消耗两行中间结果预算，只增加一条事实。下一条查询把它与已有的付款事实联接。
+
+```sparql
+CONSTRUCT { ?v <urn:destination> ?bank }
+WHERE { ?s <urn:stage> ?v . ?s <urn:paid> ?bank }
+```
+
+最终查询 `SELECT ?v WHERE { <urn:invoice> <urn:stage> ?v . ?v <urn:destination> <urn:bank> }` 恰好得到一次 `urn:fresh`。两条派生查询总共需要三行中间结果和两条唯一事实。将任一限额减一应返回预算错误。只运行第一条且限一行也应失败。之后普通查询得到空集。
+
+| 位置 | 检查的行为 |
+|---|---|
+| [独立规格](../crates/reasoner/src/v4/Probes.lean) | `Enumeration` 要求输入与枚举的成员相同，枚举不重复。允许任意次序。用例覆盖两种顺序，并拒绝遗漏、捏造及重复 |
+| [构建](../crates/reasoner/src/v4/InputProof.lean) | `build` 从三列词项调用 Rust 集合构建函数。若集合迭代器恰好访问每个成员一次，`enumeration` 给出对应的 RDF 顺序 |
+| [分派与读取](../crates/reasoner/src/v4/RoutedProof.lean) | `route` 把每条左侧解特化后的模式传入词项编码、视图选择、计划及分派。`step` 使用同一请求确定游标输出，仍按原模式匹配变量。遇到词典外的绑定值时，默认图只读临时行，具名图不返回临时行 |
+| [交付](../src/engine/IndexedDeliveryProof.lean) | `routed_delivery` 保留 `cursor_delivery` 的结论。在可信构建、原制品交付与原索引验收等前提下，两端均从请求三元组重新构建集合，以各自的枚举顺序计算，比较解的重数 |
+
+证明从合法的 RDF 三元组列表开始。外部执行器如何求出 SELECT 或 CONSTRUCT 的行、生成临时事实和执行预算检查，仍由[调用位置检查](../scripts/ast-edges/src/api.rs)和原生回归覆盖。原生测试还核对两种结果回调都传播写入错误。
 
 ### 在结果中间暂停读取
 

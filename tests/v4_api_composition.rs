@@ -139,6 +139,54 @@ fn custom_chain_views_overlay_and_validation_survive_delivery() {
 }
 
 #[test]
+fn derived_columns_are_named_and_each_visit_counts_across_reload() {
+    let dir = tempdir().unwrap();
+    let (original, _) = OntologyEngine::build(&[input(dir.path())], "no-rules-v1", &[]).unwrap();
+    let path = dir.path().join("projection.pack");
+    original.save_pack(&path).unwrap();
+    let loaded = OntologyEngine::load_pack(&path).unwrap();
+    let assets = [
+        "SELECT ?o ?s ?p WHERE { VALUES (?p ?o ?s) {
+            (<urn:stage> <urn:fresh> <urn:invoice>)
+            (<urn:stage> <urn:fresh> <urn:invoice>)
+        } }"
+        .into(),
+        "CONSTRUCT { ?v <urn:destination> ?bank }
+         WHERE { ?s <urn:stage> ?v . ?s <urn:paid> ?bank }"
+            .into(),
+    ];
+    let query = "SELECT ?v WHERE {
+        <urn:invoice> <urn:stage> ?v . ?v <urn:destination> <urn:bank>
+    }";
+    for engine in [&original, &loaded] {
+        let run = |count, rows, facts| {
+            engine.query_with_derived(
+                query,
+                View::Asserted,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &[],
+                DerivedOptions {
+                    queries: &assets[..count],
+                    max_derived_facts: facts,
+                    max_intermediate_rows: rows,
+                },
+            )
+        };
+        let expected = serde_json::json!([{"v":{"type":"uri","value":"urn:fresh"}}]);
+        let result: Value = serde_json::from_slice(&run(2, 3, 2).unwrap()).unwrap();
+        assert_eq!(result["results"]["bindings"], expected);
+        // Two SELECT visits yield one unique fact. CONSTRUCT adds one of each.
+        for failed in [run(1, 1, 1), run(2, 2, 2), run(2, 3, 1)] {
+            assert!(failed.unwrap_err().to_string().contains("BUDGET_EXHAUSTED"));
+        }
+        let none: Value =
+            serde_json::from_slice(&engine.query(query, View::Asserted).unwrap()).unwrap();
+        assert_eq!(none["results"]["bindings"], serde_json::json!([]));
+    }
+}
+
+#[test]
 fn incomplete_inputs_do_not_publish_an_engine() {
     let dir = tempdir().unwrap();
     let source = input(dir.path());

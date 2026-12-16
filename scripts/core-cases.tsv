@@ -96,3 +96,7 @@ Q4	crates/pack/src/v4/Iteration	IterationCases	complete	theorem split	"∃ t, st
 Q4	crates/pack/src/v4/Iteration	IterationCases	complete	theorem split	"step s (some x) t ∧ Emits t xs"	"step s (some x) t"
 Q4	crates/pack/src/v4/Iteration	IterationCases	paused	theorem split	"[], t => t = s"	"[], _ => True"
 Q4	crates/pack/src/v4/Iteration	IterationCases	paused	theorem split	"step s (some x) u ∧ Pause u xs t"	"step s (some x) u"
+Q2	crates/reasoner/src/v4/Probes	ProbeCases	enumeration	theorem enumeration_iff	"order.Nodup ∧ supplied ⊆ order ∧ order ⊆ supplied"	"supplied ⊆ order ∧ order ⊆ supplied"
+Q2	crates/reasoner/src/v4/Probes	ProbeCases	enumeration	theorem enumeration_iff	"order.Nodup ∧ supplied ⊆ order ∧ order ⊆ supplied"	"order.Nodup ∧ order ⊆ supplied"
+Q2	crates/reasoner/src/v4/Probes	ProbeCases	enumeration	theorem enumeration_iff	"order.Nodup ∧ supplied ⊆ order ∧ order ⊆ supplied"	"order.Nodup ∧ supplied ⊆ order"
+Q2	crates/reasoner/src/v4/Probes	ProbeCases	enumeration	theorem enumeration_iff	"order.Nodup ∧ supplied ⊆ order ∧ order ⊆ supplied"	"order = distinct supplied"

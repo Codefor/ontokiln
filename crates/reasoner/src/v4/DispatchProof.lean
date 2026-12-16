@@ -55,4 +55,34 @@ theorem at_view {T : Type} (a b c : Slice U32) (xs : List (U32 × Bool)) (d : U3
   rw [← eq]
   exact dispatch_exact ns v s p o g
 
+def toView : Option Bool → View
+  | some true => .Asserted
+  | some false => .Inferred
+  | none => .Closure
+
+variable {D A R : Type}
+
+/-- Interpret the four possible requests with an arbitrary stream implementation.
+The receiver and the overlay iterator are the actual arguments of the call. -/
+def invoke (streams : delivery.Streams D A R) (receiver : D) (extra : A) : Request → Result R
+  | .empty => streams.empty
+  | .added => streams.added extra
+  | .union s p o v => streams.union receiver (.make _ [s,p,o]) (toView v) extra
+  | .named s p o g v => streams.named receiver (.make _ [s,p,o]) g (toView v)
+
+private theorem repack (k : Keys) :
+    (Array.make 3#usize [record.column k 0, record.column k 1, record.column k 2]) = k := by
+  apply Aeneas.Std.Array.ext
+  have size : k.val.length = 3 := by simp
+  obtain ⟨s,p,o,h⟩ := List.length_eq_three.mp size
+  simp [record.column, h]
+
+theorem replay (streams : delivery.Streams D A R) (receiver : D) (extra : A)
+    (scan : delivery.Scan) (v : View) :
+    delivery.dispatch streams receiver scan v extra =
+      (do let call ← delivery.dispatch record () scan v ()
+          invoke streams receiver extra call) := by
+  have back : toView (origin v) = v := by cases v <;> rfl
+  cases scan <;> simp [delivery.dispatch, record, invoke, back, repack]
+
 end DatasetRoute.Delivery

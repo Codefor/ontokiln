@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run after pack, compiler, rule, wire, manifest, query and SHACL in the same checkout.
+# Run after pack, compiler, rule, wire, manifest, query, dataset and SHACL in one checkout.
 set -euo pipefail
 cd "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 export PATH="$PACK_LEAN_BIN:$PATH"
@@ -20,11 +20,24 @@ done
 (cd "$shacl" && cp --parents src/shacl/report.olean* "$out")
 mkdir -p target/source-lifecycle/{src/engine,crates/pack/src/v4,crates/compiler/src/v4,crates/compiler/src/v4_materialize,crates/reasoner/src/v4}
 export LEAN_PATH="$out:$PACK_AENEAS_LIB:$lake_paths"
-# Capture the same view-free iterator code used by the isolated Rust controls.
-CORE_PROOF_OUT="$out" scripts/check-lean-source.sh pulls
-cp "$out"/GraphProjectionRust.{llbc,lean,olean*} target/source-lifecycle/
-cp "$out"/crates/reasoner/src/v4/PullProof.olean target/source-lifecycle/crates/reasoner/src/v4/
-for module in crates/reasoner/src/v4/{dataset_route,ScanRequest,Probes,GraphProof,IndexedProof,RequestOverlayProof,DynamicProof,CursorProof} \
+# Keep the independently extracted pull loops and their original approvals.
+# Audit the same six proof files in both environments.
+pulls="$PWD/target/source-pulls"
+mkdir -p "$pulls"
+(cd target/pack-source-lean && find . -name '*.olean*' -exec cp --parents -t "$pulls" {} +)
+CORE_PROOF_OUT="$pulls" scripts/check-lean-source.sh pulls
+for ext in lean llbc; do
+  cp "$pulls/DatasetRust.$ext" "target/source-lifecycle/GraphProjectionRust.$ext"
+done
+for module in crates/reasoner/src/v4/{dataset_route,ScanRequest,Probes,GraphProof,IndexedProof,RequestOverlayProof,DynamicProof,CursorProof}; do
+  LEAN_PATH="$pulls:$PACK_AENEAS_LIB:$lake_paths" lean -DwarningAsError=true -o "$pulls/$module.olean" "$module.lean"
+done
+# Both translations derive an anonymous instDiscriminantViewIsize. Load FullPack
+# first so Lean assigns distinct names. Compile the exact standalone Dataset
+# translation again, with its original Init and Aeneas imports plus FullPack.
+lean --setup=scripts/dataset-imports.json -o "$out/DatasetRust.olean" target/source-dataset/DatasetRust.lean
+cp "$out"/DatasetRust.olean* target/source-lifecycle/
+for module in crates/reasoner/src/v4/{dataset_route,ScanRequest,DeliveryProof,OverlayProof,DispatchProof,Probes,GraphProof,IndexedProof,RequestOverlayProof,InputProof,DynamicProof,PullProof,CursorProof,RoutedProof} \
     crates/pack/src/v4/{RdfWire,RdfIdentity,RdfColumns,RdfCompactProof} \
     crates/compiler/src/v4/{RdfRemapProof,RdfDictionaryProof,RdfSourceProof,RdfGroupedProof} \
     crates/compiler/src/v4_materialize/{RdfExpansionProof,RdfConstantsProof} \

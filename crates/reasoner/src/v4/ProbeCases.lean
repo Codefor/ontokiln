@@ -38,4 +38,11 @@ theorem overlay_scope :
     (probe d [("z",iri "foreign")] k).length = 1 ∧
     (probe d [] {pat with graph := none}).length = 2 := by decide
 
+theorem enumeration :
+    Enumeration [] [] ∧ Enumeration [t,foreign,t] [t,foreign] ∧
+    Enumeration [t,foreign,t] [foreign,t] ∧ ¬ Enumeration [t,foreign,t] [t] ∧
+    ¬ Enumeration [t] [t,foreign] ∧ ¬ Enumeration [t,t] [t,t] := by
+  unfold Enumeration
+  decide
+
 end RDF.ProbeCases

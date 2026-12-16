@@ -5,11 +5,12 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
-from core_obligations import check_specs, compare, inspect_group
+from core_obligations import PROJECT, SCAN, check_specs, compare, compare_dataset, compare_pulls, inspect_group
 
 
 class InterfaceTests(unittest.TestCase):
-    def read(self, source, model=None, specs=None, module="src/Model", boundaries=None, required=()):
+    def read(self, source, model=None, specs=None, module="src/Model", boundaries=None, required=(),
+             dataset=None, projected=None):
         lean = Path(os.environ["PACK_LEAN_BIN"]).resolve() / "lean"
         with TemporaryDirectory() as tmp:
             def compile_module(module, body):
@@ -25,7 +26,40 @@ class InterfaceTests(unittest.TestCase):
             # Both the specification and its proof must compile before rejection.
             compile_module("Fixture", source)
             return inspect_group(lean, [tmp], {("Fixture", "checked")},
-                                 {} if specs is None else specs, boundaries, required)[0]
+                                 {} if specs is None else specs, boundaries, required, dataset, projected)[0]
+
+    def test_pull_proof_reuse(self):
+        def capture(name, value=3, bound=4, alternate=False):
+            dataset, specs, projected = {}, {}, {}
+            model = f"theorem {name} : {value} < {bound} := by decide"
+            proof = (f"def index : Fin {bound} := ⟨{value}, {name}⟩\n"
+                     f"theorem checked : index.val = {value} := rfl")
+            types = self.read(proof, model, specs, "DatasetRust", dataset=dataset,
+                              projected=projected if alternate else None)
+            return types, specs, dataset, projected
+
+        independent = capture(PROJECT, alternate=True)
+        joint = capture(SCAN)[:3]
+        self.assertNotEqual(independent[1], joint[1])
+        compare_pulls(*independent, *joint)
+        with self.assertRaisesRegex(ValueError, "bound proofs"):
+            compare_pulls(*independent, *capture(SCAN, bound=5)[:3])
+        with self.assertRaisesRegex(ValueError, "pull dependency"):
+            compare_pulls(*independent, joint[0], {}, joint[2])
+        with self.assertRaisesRegex(ValueError, "pull proposition"):
+            compare_pulls(*independent, {}, *joint[1:])
+
+    def test_dataset_body_drift(self):
+        proof = "theorem checked : ontokiln_reasoner.next 0 = 0 := rfl"
+        original, changed = {}, {}
+        for expr, rows in [("_x", original), ("0", changed)]:
+            self.read(proof, f"def ontokiln_reasoner.next (_x : Nat) := {expr}",
+                      module="DatasetRust", dataset=rows)
+        compare_dataset(original, original.copy())
+        with self.assertRaisesRegex(ValueError, "ontokiln_reasoner.next"):
+            compare_dataset(original, changed)
+        with self.assertRaisesRegex(ValueError, "Missing Dataset"):
+            compare_dataset({}, {})
 
     def test_type_contract(self):
         original = self.read("theorem checked (p q : Prop) : p ∧ q → p := And.left")

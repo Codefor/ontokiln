@@ -149,19 +149,36 @@ def PlainTrace (p : PackV4) (tab : Tables) (read : Reader A CodedRow) (a : A)
         (some m,a) (ys.map (triple tab))
   | _ => False
 
+/-- The set supplying the Pack membership test is the result of the builder.
+Its representation need not be a list or have the iterator's order. -/
+def BuiltTrace (ops : overlay.Rows S RDF.Term) (bag : S) (p : PackV4) (tab : Tables) (read : Reader A CodedRow) (a : A)
+    (pat : Pattern) (req : Request) (ys : List RDF.Triple) : Prop :=
+  match req with
+  | .added => Complete (selected read tab pat).next a (ys.map (triple tab))
+  | .union s pred o v =>
+    ∃ m, PackV4.union_triples p s pred o (fromMode v) = .ok m ∧
+      Complete (Pull.unionStep ops erased (selected read tab pat) bag)
+        (some m,a) (ys.map (triple tab))
+  | _ => False
+
 private theorem base_rows (cover : Covers tab (snapshot input closed))
     (stored : Delivery.Stored tab input closed (Storage.ofPack p).model.physical)
     (v : matching_kernel.View) (extra : List RDF.Triple) (ts : List DatasetUnion.Triple)
+    (ops : overlay.Rows S RDF.Term) (bag : S)
+    (lookup : ∀ x, ops.contains_row bag x = rows.contains_row (extra.map (triple tab)) x)
     (m : matching_kernel.UnionTriples)
     (source : Reads erased.next m (ts.map packed))
     (mem : ∀ t ∈ ts, t ∈ (visibleRows p v).map DatasetUnion.spo) :
-    Reads (fun i => delivery.next_base rows erased i (extra.map (triple tab))) m
+    Reads (fun i => delivery.next_base ops erased i bag) m
       (((ts.map (RdfRows.decode (Delivery.dictionary tab))).filter
         (fun t => decide (t ∉ extra))).map (triple tab)) := by
   let keepRow (t : DatasetUnion.Triple) :=
     if RdfRows.decode (Delivery.dictionary tab) t ∈ extra then none else some (storedTriple t)
-  have pulls := Pull.base rows erased (extra.map (triple tab)) m ts packed keepRow source
-    (fun x h => base_exact cover stored extra (mem x h))
+  have pulls := Pull.base ops erased bag m ts packed keepRow source (by
+    intro x hx
+    have h := base_exact cover stored extra (mem x hx)
+    unfold overlay.base at h ⊢
+    simpa only [lookup] using h)
   have eq : ts.filterMap keepRow =
       (((ts.map (RdfRows.decode (Delivery.dictionary tab))).filter
         (fun t => decide (t ∉ extra))).map (triple tab)) := by
@@ -177,13 +194,15 @@ private theorem base_rows (cover : Covers tab (snapshot input closed))
   rw [← eq]
   exact pulls
 
-theorem plain_trace (accepted : matching.PackV4.index_integrity p = .ok .Valid)
+theorem plain_using (accepted : matching.PackV4.index_integrity p = .ok .Valid)
     (cover : Covers tab (snapshot input closed))
     (stored : Delivery.Stored tab input closed (Storage.ofPack p).model.physical)
     (read : Reader A CodedRow) (a : A) (extra : List RDF.Triple) (pat : Pattern)
+    (ops : overlay.Rows S RDF.Term) (bag : S)
+    (lookup : ∀ x, ops.contains_row bag x = rows.contains_row (extra.map (triple tab)) x)
     (enum : Reads read.next a ((RDF.distinct extra).map (triple tab)))
     (req : Request) (ys : List RDF.Triple) (h : Dynamic.plain p tab extra pat req = .ok ys) :
-    PlainTrace p tab read a extra pat req ys := by
+    BuiltTrace ops bag p tab read a pat req ys := by
   have right : Reads (selected read tab pat).next a
       (((RDF.distinct extra).filter (acceptsTriple pat)).map (triple tab)) :=
     Pull.added equal read (pattern tab pat) a _ _ _ enum (fun x _ => matches_exact tab pat x)
@@ -200,13 +219,24 @@ theorem plain_trace (accepted : matching.PackV4.index_integrity p = .ok .Valid)
     have ok := Indexed.default_keys accepted (fromMode v) ⟨some s, some pred, some o⟩
     simp only [Indexed.readDefault, scan, Aeneas.Std.WP.spec_ok] at ok
     have mem := fun t ht => ((ok.2 t).mp ht).1
-    have left := base_rows cover stored _ extra ts m pulls mem
+    have left := base_rows cover stored _ extra ts ops bag lookup m pulls mem
     rw [combined, retained cover stored _ _ mem, added_exact] at seen
     simp at seen
     subst ys
     refine ⟨m, start, complete ?_⟩
     rw [List.map_append]
-    exact Pull.append rows erased (selected read tab pat) _ m a _ _ left right
+    exact Pull.append ops erased (selected read tab pat) bag m a _ _ left right
+
+theorem plain_trace (accepted : matching.PackV4.index_integrity p = .ok .Valid)
+    (cover : Covers tab (snapshot input closed))
+    (stored : Delivery.Stored tab input closed (Storage.ofPack p).model.physical)
+    (read : Reader A CodedRow) (a : A) (extra : List RDF.Triple) (pat : Pattern)
+    (enum : Reads read.next a ((RDF.distinct extra).map (triple tab)))
+    (req : Request) (ys : List RDF.Triple) (h : Dynamic.plain p tab extra pat req = .ok ys) :
+    PlainTrace p tab read a extra pat req ys := by
+  have result := plain_using accepted cover stored read a extra pat rows
+    (extra.map (triple tab)) (fun _ => rfl) enum req ys h
+  cases req <;> exact result
 
 /-- A real set iterator may enumerate its members in any order. The
 same request is used for membership and enumeration, independently of

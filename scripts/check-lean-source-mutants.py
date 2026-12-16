@@ -469,6 +469,41 @@ cases = {
         "    extra.next()",
         "    None",
     ),
+    "api-dataset-select-columns": (
+        "crates/reasoner/src/v4.rs",
+        'let [s, p, o] = ["s", "p", "o"].map',
+        'let [s, p, o] = ["s", "o", "p"].map',
+    ),
+    "api-dataset-select-direction": (
+        "crates/reasoner/src/v4.rs",
+        "visit([s, p, o])?;",
+        "visit([o, p, s])?;",
+    ),
+    "api-dataset-select-failure": (
+        "crates/reasoner/src/v4.rs",
+        "visit([s, p, o])?;",
+        "let _ = visit([s, p, o]);",
+    ),
+    "api-dataset-construct-direction": (
+        "crates/reasoner/src/v4.rs",
+        "visit([row.subject.into(), row.predicate.into(), row.object])?;",
+        "visit([row.object, row.predicate.into(), row.subject.into()])?;",
+    ),
+    "api-dataset-construct-failure": (
+        "crates/reasoner/src/v4.rs",
+        "visit([row.subject.into(), row.predicate.into(), row.object])?;",
+        "let _ = visit([row.subject.into(), row.predicate.into(), row.object]);",
+    ),
+    "api-dataset-copy": (
+        "crates/reasoner/src/v4.rs",
+        "fn copy(term: &Term) -> Term {\n        term.clone()",
+        'fn copy(_: &Term) -> Term {\n        "<urn:other>".parse().unwrap()',
+    ),
+    "overlay-build-object": (
+        "crates/reasoner/src/v4/overlay.rs",
+        "internalize(dictionary, at(row, 2)),",
+        "internalize(dictionary, at(row, 0)),",
+    ),
     "api-dataset-added": (
         "crates/reasoner/src/v4.rs",
         "Box::new(extra.map(default_quad))",

@@ -57,6 +57,7 @@ OntoKiln 先用独立规格说明结果应是什么，再验证查询与物化�
 | [带常量的扫描](../crates/reasoner/src/v4/IndexedProof.lean) · [重载前后](../src/engine/IndexedDeliveryProof.lean) | 提取的 Rust 绑定函数区分通配符、已存词项与外部词项。按图和 SPO 常量读取的候选行与独立筛选一致。只需原 Pack 通过索引验收，原制品重载后继承该结论 | 沿用上述交付前提。词典查找按首次出现建模。Lean 组合器只下推模式常量，初始绑定经联接处理。图目录、实际迭代器接线和外部求值另验，无请求 Overlay |
 | [视图和调度](../crates/reasoner/src/v4/DispatchProof.lean) · [动态联接](../crates/reasoner/src/v4/DynamicProof.lean) | 记录 Rust 分派出的扫描请求，以同一请求定义执行 Pack 扫描。动态绑定可限制图和三列。图名未列出时证明没有匹配。原制品重载后仍与独立 BGP、投影和 DISTINCT 按重数相等 | 两个提取组以相同的物理行及编号为输入。依赖目录枚举、集合和参数传递。Lean 负责遍历左侧解，外部优化器的选择及执行顺序另验 |
 | [临时事实与默认图](../crates/reasoner/src/v4/RequestOverlayProof.lean) | 从 Pack 实际列号调用 `overlay::base`，从本请求编码调用 `overlay::matches`，逐词回读，证明合并去重后的候选行与参考图相等。词典外的值仍能参与下一次联接 | 以已经生成的 RDF 三元组为输入，词典按首次出现编号。相等与集合成员关系用数学定义，迭代顺序不影响解的重数。资产生成和预算另验 |
+| [实际分派](../crates/reasoner/src/v4/RoutedProof.lean) · [构建与重载](../src/engine/IndexedDeliveryProof.lean) | `routed_delivery` 从请求三元组构建临时集合，由同一个集合提供成员判断与行枚举。逐个绑定的扫描请求匹配真实分派，按实际枚举次序执行的基本图模式答案与参考结果按重数一致 | 成功物化、可信原字节交付及原索引验收。依赖词典、目录及集合适配合同。请求三元组的生成、外部 SPARQL 优化与执行另验 |
 | [逐次读取](../crates/reasoner/src/v4/PullProof.lean) · [游标与变量匹配](../crates/reasoner/src/v4/CursorProof.lean) | 从两种 Pack 游标的实际下一步出发，证明 Dataset 逐行跳过默认图或重复事实、筛选临时行、切换来源。每个输出前缀均可从对应状态继续读到完整后缀。构建与重载两端的动态扫描都满足该条件 | 词典与索引前提同上。请求集合枚举完整且无重复，借用和克隆保值，外部行装配按标准库语义。逐行保证针对一次实际枚举，未规定查询结果排序 |
 | [请求隔离](../src/engine/IsolationProof.lean) · [任意请求次序](../src/engine/isolation.lean) | 从有效缓存出发，任意锁内请求序列与独立编译逐项相符，拒绝复用上一配置。每次校验新建请求状态，派生事实由本次有序调用累积 | 假设标准互斥、不可变共享、配置和 Shape 唯一决定编译结果、容器容量可表示，单次求值遵守接口。线程与外层字段接线另有并发回归 |
 | [Engine 发布](../src/engine/PublicationProof.lean) · [反例](../src/engine/publication.lean) | 成功的候选且标记完成时才初始化，拒绝失败及未完成候选，构建统计原样传递 | 依赖读取完成位、初始化和错误构造。语义闭合的推论另要求可信生产者。见[加载边界](core-v4.md#加载的信任边界) |
@@ -117,9 +118,13 @@ OntoKiln 先用独立规格说明结果应是什么，再验证查询与物化�
 
 [Engine 公开方法的证据与前提](core-coverage.md#engine-公开方法如何连接)把 Rust 语法调用检查、Aeneas 源码定理、外部回调约定和原生往返测试分开列出。CI 先编译各模块的正向提取，然后由 `scripts/check-lean-lifecycle.sh` 检查入口和组合定理。普通应用的构建和加载均无需 Lean。
 
-同一组中导入整个 Dataset 和 Pack 翻译会重复定义视图。组合任务用 `scripts/check-lean-source.sh pulls` 提取 `delivery::bound`、`delivery::project`、读取循环及其调用的 `overlay::base` 和 `overlay::matches`，用 `repack` 证明传入的是扫描得到的四个字，不修改生成的翻译。CI 保留投影翻译、提取中间文件及[依赖清单](core-coverage.md#自动核对)。把投影的宾语列替换成主语列时，`emit_exact` 无法成立。将外部词项视为通配符后重新提取，`bind_slot` 的外部词项分支失败。
+两份翻译中的视图类型各有自己的命名空间。分别编译后一起导入时，Lean 为它们派生的同名实例 `instDiscriminantViewIsize` 会冲突。组合任务通过 [Lean 模块设置](../scripts/dataset-imports.json) 在编译 Dataset 时先导入 FullPack，由 Lean 为实例分配不同名称。两次编译读取同一份未经修改的 `DatasetRust.lean`。CI 比较两边 `ontokiln_reasoner` 命名空间内非定理声明的类型和定义，检查方式与[规格依赖](core-coverage.md#自动核对)相同。同时核对编译器生成的辅助证明的命题。
 
-[扫描请求](../crates/reasoner/src/v4/ScanRequest.lean)用断言状态区分三个视图。`at_view` 在 Dataset 一侧用记录调用的 Streams 适配器执行视图选择、计划与分派。`directory` 在 Pack 一侧把相同的图目录判定还原为当前视图的物理行条件。CI 逐组检查 `request` 和 `admitted` 出现在编译后的命题依赖中。若一侧仅导入定义而绕过调用，或两侧用同名不同义的定义，审计都会失败。详见[动态联接示例](rdf-reference.md#动态联接与临时事实)和[读取中途暂停](rdf-reference.md#在结果中间暂停读取)。
+CI 保留 `scripts/check-lean-source.sh pulls` 的独立提取。投影、索引、临时集合、逐行联接、迭代和游标这六个模块在两个环境中分别编译。两次编译首次用到 `3#usize` 的位置不同，Lean 会复用第一次生成的上界证明。独立编译的 `project._proof_2` 和组合编译的 `Scan._proof_1` 必须都是定理且命题相同。审计从独立编译的表达式预测组合结果，仅允许这一处闭合证明引用换名，逐项比较定理名称、命题和依赖声明。原有两份清单仍按独立编译的原始指纹核对。
+
+[调用记录](../crates/reasoner/src/v4/DispatchProof.lean)的 `at_view` 先用空参数记录四种扫描请求。`replay` 进一步证明对任意接收对象、临时行迭代器和回调，直接执行分派与用同一请求调用相应回调的返回值一致，包含失败的情况。[组合定理](../crates/reasoner/src/v4/RoutedProof.lean)把 `overlay::internalize`、`names_for`、`plan` 和 `dispatch` 与 Pack 游标放进同一个 Lean 环境，证明每条左侧解使用的参数和行。图目录须完整枚举相应集合。若输入的图编号与断言位来自所有物理行的一个排列，`registered` 从实际登记函数推出目录成员条件。
+
+[临时集合](../crates/reasoner/src/v4/InputProof.lean)从长度可由机器字表示的 RDF 三元组列表构建。`term_law`、`set_law`、`visit_witness` 和 `directories` 分别为词典、集合、枚举和图目录提供实例。具体实现仍须满足相应的读取、相等、插入及枚举约定。详见[从派生查询到实际扫描](rdf-reference.md#从派生查询到实际扫描)和[读取中途暂停](rdf-reference.md#在结果中间暂停读取)。
 
 ## 前提能否成立
 

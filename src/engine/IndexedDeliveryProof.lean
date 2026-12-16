@@ -1,3 +1,4 @@
+import crates.reasoner.src.v4.RoutedProof
 import src.engine.GraphDeliveryProof
 import crates.reasoner.src.v4.CursorProof
 
@@ -236,5 +237,45 @@ theorem cursor_delivery {v qs rs ps inferred} (finish : Finish v qs rs ps inferr
       QueryShipment CursorAnswers ps v.tags (qs.map (RdfRefinement.encode v.code))
         ⟨v.terms, docs⟩ input facts cols ⦄ := by
   exact with_queries CursorAnswers cursor_answers finish xs origin ops i c moves q f o ids count space
+
+/-- Start with the supplied RDF terms on both sides of the same shipment.
+The two set iterators can enumerate the request in different orders. -/
+def RoutedAnswers : Observation := fun parse input facts original loaded =>
+  CursorAnswers parse input facts original loaded ∧
+  (matching.PackV4.index_integrity original = .ok .Valid →
+    DatasetRoute.Routed.Connected original (tables parse original) input facts ∧
+    DatasetRoute.Routed.Connected loaded (tables parse loaded) input facts)
+
+theorem routed_answers {parse tab input closed original loaded}
+    (cover : Covers tab (snapshot input closed))
+    (before : GraphObserved parse tab input closed original)
+    (after : GraphObserved parse tab input closed loaded)
+    (copy : loaded = original) :
+    RoutedAnswers parse input closed original loaded := by
+  have answers := cursor_answers cover before after copy
+  refine ⟨answers, fun accepted => ?_⟩
+  have left : Covers (tables parse original) (snapshot input closed) := by
+    rw [(agrees_iff _ _).mp before.1.1]
+    exact cover
+  have right : Covers (tables parse loaded) (snapshot input closed) := by
+    rw [(agrees_iff _ _).mp after.1.1]
+    exact cover
+  exact ⟨DatasetRoute.Routed.connected accepted left before.2.1.1.1,
+    DatasetRoute.Routed.connected (answers.1 accepted).1 right after.2.1.1.1⟩
+
+theorem routed_delivery {v qs rs ps inferred} (finish : Finish v qs rs ps inferred)
+    {docs input} (xs : List Statement)
+    (origin : Sources v docs input qs (xs.map CompileRows.Source.row))
+    {A : Type} {adapter : compile_rows.Input A} {items : A → List Statement}
+    (ops : CompileRows.Source.Operations adapter items)
+    (i : A) (c : compile_rows.Columns)
+    (moves : RowTransfer.Source.ByKey compile_rows.statement_key (records xs inferred) (items i))
+    (q : c.quads.val = []) (f : c.flags.val = []) (o : c.offsets.val = []) (ids : c.ids.val = [])
+    (count : (items i).length + 1 ≤ Usize.max)
+    (space : ((items i).flatMap (fun s => s.sources.val)).length ≤ Usize.max) :
+    compile_rows.compact adapter i c ⦃ cols => ∃ facts, RDF.Datalog.build qs rs = some facts ∧
+      QueryShipment RoutedAnswers ps v.tags (qs.map (RdfRefinement.encode v.code))
+        ⟨v.terms, docs⟩ input facts cols ⦄ := by
+  exact with_queries RoutedAnswers routed_answers finish xs origin ops i c moves q f o ids count space
 
 end Lifecycle

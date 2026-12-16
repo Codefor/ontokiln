@@ -66,8 +66,22 @@ def check_specs(expected, actual, *, allow_additions=False):
         raise ValueError(f"Changed Lean specification dependencies {sorted(changed)}")
 
 
-def inspect_group(lean, paths, obligations, specs, boundaries=None, required=()):
+PROJECT = "ontokiln_reasoner.v4.delivery.project._proof_2"
+SCAN = "ontokiln_reasoner.v4.delivery.Scan._proof_1"
+
+
+def inspect_group(lean, paths, obligations, specs, boundaries=None, required=(), dataset=None,
+                  projected=None):
     """Each capture has its own generated Rust namespace and import roots."""
+    def fingerprint(key, encoded):
+        if projected is not None:
+            # Predict the joint expression from the independent capture. Only
+            # the exact closed proof reference can move, never a type or value.
+            old = f'["const","`{PROJECT}","[]"]'
+            new = f'["const","`{SCAN}","[]"]'
+            projected[key] = sha256(encoded.replace(old, new).encode()).hexdigest()
+        return sha256(encoded.encode()).hexdigest()
+
     with TemporaryDirectory() as tmp:
         todo = Path(tmp, "obligations")
         todo.write_text("".join(f"{mod.replace('/', '.')} {n}\n" for mod, n in sorted(obligations)))
@@ -78,11 +92,20 @@ def inspect_group(lean, paths, obligations, specs, boundaries=None, required=())
         result = subprocess.run([lean, "-DwarningAsError=true", source], env=env,
                                 stdout=subprocess.PIPE, text=True, check=False)
     if result.returncode:
-        diagnostics = [line for line in result.stdout.splitlines() if not line.startswith(("OBLIGATION ", "SPEC ", "PREMISES ", "BOUNDARY "))]
+        diagnostics = [line for line in result.stdout.splitlines() if not line.startswith(("OBLIGATION ", "SPEC ", "PREMISES ", "BOUNDARY ", "DATASET "))]
         raise RuntimeError("Lean obligation audit failed\n" + "\n".join(diagnostics))
     observed, premises = {}, {}
     local = set()
     for line in result.stdout.splitlines():
+        if line.startswith("DATASET "):
+            if dataset is not None:
+                name, decl = json.loads(line[8:])
+                if name in dataset:
+                    raise ValueError(f"Duplicate Dataset declaration {name}")
+                if name in (PROJECT, SCAN) and decl[2] != "theorem":
+                    raise ValueError(f"Expected generated array bound theorem {name}")
+                dataset[name] = sha256(json.dumps(decl, separators=(",", ":")).encode()).hexdigest()
+            continue
         if line.startswith("BOUNDARY "):
             kind, module, name = json.loads(line[9:])
             # A capture may not supply a module under a reserved library prefix.
@@ -102,7 +125,7 @@ def inspect_group(lean, paths, obligations, specs, boundaries=None, required=())
             encoded = line[5:]
             module, name, _ = json.loads(encoded)
             decl = module.replace(".", "/"), name
-            digest = sha256(encoded.encode()).hexdigest()
+            digest = fingerprint(("spec", decl), encoded)
             # The lifecycle and standalone captures may share a dependency.
             # Never let a second, different definition overwrite the first.
             if decl in local or specs.setdefault(decl, digest) != digest:
@@ -115,7 +138,7 @@ def inspect_group(lean, paths, obligations, specs, boundaries=None, required=())
         key = module.replace(".", "/"), name
         if key in observed:
             raise ValueError(f"Duplicate Lean evidence {key}")
-        observed[key] = (qualified, sha256(encoded.encode()).hexdigest())
+        observed[key] = (qualified, fingerprint(("type", key), encoded))
     # A dependency seen in a previous capture cannot stand in for this one.
     missing = set(required) - local
     if missing:
@@ -127,6 +150,42 @@ def inspect_group(lean, paths, obligations, specs, boundaries=None, required=())
     return observed, premises
 
 
+def compare_dataset(standalone, joint):
+    if not standalone or not joint:
+        raise ValueError("Missing Dataset translation in standalone or lifecycle proof")
+    changed = sorted(name for name in standalone.keys() | joint.keys()
+                     if standalone.get(name) != joint.get(name))
+    if changed:
+        raise ValueError(f"Dataset translation differs across proof groups: {changed}")
+
+
+def compare_pulls(isolated, local, generated, projected, result, specs, joint):
+    if SCAN in generated or PROJECT not in generated or generated[PROJECT] != joint.get(SCAN):
+        raise ValueError("Inconsistent generated array bound proofs")
+    for key, (name, _) in isolated.items():
+        if result.get(key) != (name, projected["type", key]):
+            raise ValueError(f"Joint pull proposition differs for {key}")
+    for key in local:
+        if specs.get(key) != projected["spec", key]:
+            raise ValueError(f"Joint pull dependency differs for {key}")
+
+
+def check_pulls(lean, deps, obligations, result, specs, joint):
+    """Keep the original pull approvals and check their joint elaboration independently."""
+    modules = {f"crates/reasoner/src/v4/{name}Proof" for name in (
+        "Graph", "Indexed", "RequestOverlay", "Dynamic", "Pull", "Cursor")}
+    selected = {key for key in obligations if key[0] in modules}
+    if {m for m, _ in selected} != modules:
+        raise ValueError("Missing independent pull obligations")
+    paths = [folder("pulls"), os.environ["PACK_AENEAS_LIB"], deps]
+    local, generated, projected = {}, {}, {}
+    isolated, _ = inspect_group(lean, paths, selected, local, dataset=generated, projected=projected)
+    compare_pulls(isolated, local, generated, projected, result, specs, joint)
+    # The raw isolated fingerprints still go through both locks.
+    result.update(isolated)
+    specs.update(local)
+
+
 def compiled_evidence(entries, boundaries=None):
     lean = Path(os.environ["PACK_LEAN_BIN"]).resolve()
     project = os.getenv("PACK_AENEAS_PROJECT") or Path(os.environ["PACK_AENEAS_DIR"], "backends/lean")
@@ -136,6 +195,7 @@ def compiled_evidence(entries, boundaries=None):
     for module, name in keys(entries):
         groups[entries[module][1]].add((module, name))
     result, specs, premises = {}, {}, {}
+    datasets = {"dataset": {}, "lifecycle": {}}
     with TemporaryDirectory() as tmp:
         # Lean resolves a shared module prefix (e.g. crates) in one directory.
         # The lifecycle proof imports modules from earlier captures.
@@ -168,11 +228,14 @@ def compiled_evidence(entries, boundaries=None):
             if capture in ("dataset", "lifecycle"):
                 required = [("crates/reasoner/src/v4/ScanRequest", f"DatasetRoute.{name}")
                             for name in ("request", "admitted")]
-            group, counts = inspect_group(lean / "lean", paths, obligations, specs, edges, required)
+            group, counts = inspect_group(lean / "lean", paths, obligations, specs, edges, required,
+                                          datasets.get(capture))
             if boundaries is not None:
                 boundaries.update((capture, *edge) for edge in edges)
             result.update(group)
             premises.update(counts)
+    compare_dataset(datasets["dataset"], datasets["lifecycle"])
+    check_pulls(lean / "lean", deps, groups["lifecycle"], result, specs, datasets["lifecycle"])
     return result, specs, premises
 
 

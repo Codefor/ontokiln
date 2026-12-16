@@ -87,9 +87,10 @@ fn inputs(src: &Bodies, name: &str, expected: &[Expr]) -> bool {
     ok
 }
 
-// The result consumer differs between normal and derived queries. Both
-// must supply the very same four request arguments to the evaluator.
-fn dispatch(src: &Bodies, name: &str) -> bool {
+// The ordinary serializer is outside this route. The derived visitor below
+// transforms the next request, so its entire body is checked separately.
+fn query_dispatch(src: &Bodies) -> bool {
+    let name = "EngineV4::execute_bound_overlay";
     let Some([(_, body)]) = src.get(name).map(Vec::as_slice) else {
         return false;
     };
@@ -760,9 +761,54 @@ fn load(e: &Bodies, a: &Bodies, p: &Bodies) -> bool {
         && route!(p, "PackV4::validate", { self.validate_with_terms(None) })
 }
 
+fn derived_visitor(r: &Bodies) -> bool {
+    method(
+        r,
+        "EngineV4",
+        parse_quote! {
+            pub fn visit_bound_overlay(
+                &self,
+                query: &Query,
+                view: View,
+                bindings: &[(oxrdf::Variable, oxrdf::Term)],
+                added: &[[Term; 3]],
+                mut visit: impl FnMut([Term; 3]) -> Result<()>,
+            ) -> Result<()> {
+                self.with_bound_overlay(query, view, bindings, added, |results| {
+                    match results {
+                        QueryResults::Solutions(rows) => {
+                            for name in ["s", "p", "o"] {
+                                ensure!(rows.variables().iter().any(|v| v.as_str() == name),
+                                    "INVALID_QUERY|derived SELECT requires s, p and o columns");
+                            }
+                            for row in rows {
+                                let row = row?;
+                                let [s, p, o] = ["s", "p", "o"].map(|name| row.get(name).cloned()
+                                    .ok_or_else(|| anyhow::anyhow!("INVALID_QUERY|derived query returned an unbound RDF term")));
+                                let (s, p, o) = (s?, p?, o?);
+                                ensure!(matches!(s, Term::NamedNode(_) | Term::BlankNode(_)) && matches!(p, Term::NamedNode(_)),
+                                    "INVALID_QUERY|derived query returned an invalid RDF subject or predicate");
+                                visit([s, p, o])?;
+                            }
+                        }
+                        QueryResults::Graph(rows) => {
+                            for row in rows {
+                                let row = row?;
+                                visit([row.subject.into(), row.predicate.into(), row.object])?;
+                            }
+                        }
+                        QueryResults::Boolean(_) => anyhow::bail!("INVALID_QUERY|derived query requires SELECT or CONSTRUCT"),
+                    }
+                    Ok(())
+                })
+            }
+        },
+    )
+}
+
 fn dataset(e: &Bodies, r: &Bodies) -> bool {
-    dispatch(r, "EngineV4::execute_bound_overlay")
-        && dispatch(r, "EngineV4::visit_bound_overlay")
+    query_dispatch(r)
+        && derived_visitor(r)
         && route!(e, "OntologyEngine::initialize", {
             Self {
                 reasoner: EngineV4::new(pack),
@@ -849,6 +895,15 @@ fn dataset(e: &Bodies, r: &Bodies) -> bool {
                         .ok_or_else(|| io::Error::other("invalid Pack v4 term ID"))?
                         .parse::<Term>()
                         .map_err(io::Error::other)
+                }
+            },
+        )
+        && method(
+            r,
+            "PackV4",
+            parse_quote! {
+                fn copy(term: &Term) -> Term {
+                    term.clone()
                 }
             },
         )

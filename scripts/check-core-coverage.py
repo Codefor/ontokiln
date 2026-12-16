@@ -220,17 +220,20 @@ def main():
             ("dataset", "rust", "DatasetRust", "ontokiln_reasoner.v4.delivery.names_for"),
             ("dataset", "rust", "DatasetRust", "ontokiln_reasoner.v4.delivery.plan"),
             ("dataset", "rust", "DatasetRust", "ontokiln_reasoner.v4.delivery.dispatch"),
-            *(("lifecycle", "rust", "GraphProjectionRust", f"ontokiln_reasoner.v4.delivery.{name}")
-              for name in ("next_named", "next_added", "next_base", "next_union")),
+            *(("lifecycle", "rust", "DatasetRust", f"ontokiln_reasoner.v4.delivery.{name}")
+              for name in ("next_named", "next_added", "next_base", "next_union",
+                           "register", "names_for", "plan", "dispatch")),
             *(("lifecycle", "rust", "FullPack", f"ontokiln_pack.v4.matching_kernel.{ty}.next")
               for ty in ("Matches.Insts.CoreIterTraitsIteratorIteratorPairUsizeArrayU324",
                          "UnionTriples.Insts.CoreIterTraitsIteratorIteratorArrayU323")),
-            ("lifecycle", "rust", "GraphProjectionRust", "ontokiln_reasoner.v4.overlay.matches"),
-            ("lifecycle", "rust", "GraphProjectionRust", "ontokiln_reasoner.v4.overlay.base"),
+            ("lifecycle", "rust", "DatasetRust", "ontokiln_reasoner.v4.overlay.build"),
+            ("lifecycle", "rust", "DatasetRust", "ontokiln_reasoner.v4.overlay.internalize"),
+            ("lifecycle", "rust", "DatasetRust", "ontokiln_reasoner.v4.overlay.matches"),
+            ("lifecycle", "rust", "DatasetRust", "ontokiln_reasoner.v4.overlay.base"),
             ("lifecycle", "rust", "FullPack", "ontokiln_pack.v4.PackV4.union_triples"),
             ("lifecycle", "rust", "FullPack", "ontokiln_pack.v4.matching.PackV4.matching"),
-            ("lifecycle", "rust", "GraphProjectionRust", "ontokiln_reasoner.v4.delivery.project"),
-            ("lifecycle", "rust", "GraphProjectionRust", "ontokiln_reasoner.v4.delivery.bound"),
+            ("lifecycle", "rust", "DatasetRust", "ontokiln_reasoner.v4.delivery.project"),
+            ("lifecycle", "rust", "DatasetRust", "ontokiln_reasoner.v4.delivery.bound"),
         }
         if not required <= boundaries:
             raise ValueError(f"Missing captured graph operations {sorted(required - boundaries)}")

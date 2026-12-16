@@ -1,8 +1,7 @@
 import Lean
 
-/- The driver prepends imports from one production capture and passes a list
-of (module, short name) pairs. Different captures may define the same Rust
-symbols, so never load their environments together. -/
+/- The driver prepends the imports of a proof group and passes a list of
+(module, short name) pairs. Each group is audited in its own environment. -/
 open Lean
 
 namespace InspectObligations
@@ -45,7 +44,7 @@ private def contractDecl (ci : ConstantInfo) : Json :=
 -- Generated modules are exact names, not namespaces or suffix patterns.
 private def boundary (owner : Name) : Option String :=
   if owner ∈ [`ApiRust, `BlankScopeRust, `BlankWalkRust, `CompilerRust, `DatasetRust,
-      `DictionaryRust, `FrozenInputRust, `FullPack, `GraphProjectionRust, `ManifestRust,
+      `DictionaryRust, `FrozenInputRust, `FullPack, `ManifestRust,
       `PackWireRust, `QueryRust, `RuleRust, `ShaclRust, `VisitorRust] then some "rust"
   else if owner.getRoot ∈ [`Init, `Lean, `Std, `Aeneas, `Mathlib, `Batteries, `Qq,
       `Plausible, `Aesop] then some "library"
@@ -142,5 +141,19 @@ run_cmd do
     IO.println s!"OBLIGATION {owner} {short} {n} {Json.compress (encode ty)}"
 
   inspectSpecs env owners roots
+
+  -- The lifecycle build loads FullPack before elaborating DatasetRust.
+  -- Check that resolving names in this larger environment has not changed
+  -- any generated reasoner definitions, including the internal loop bodies.
+  if let some i := env.header.moduleNames.findIdx? (· == `DatasetRust) then
+    for n in env.header.moduleData[i]!.constNames do
+      if !(`ontokiln_reasoner).isPrefixOf n then continue
+      let some ci := env.find? n | throwError "missing Dataset declaration {n}"
+      if ci.isTheorem then
+        -- Include the types of generated proofs too. In particular, the first
+        -- proof of the bound on 3#usize moves from project to Scan.
+        if !n.toString.contains "._proof_" then continue
+      let row := Json.arr #[toJson n.toString, contractDecl ci]
+      IO.println s!"DATASET {row.compress}"
 
 end InspectObligations

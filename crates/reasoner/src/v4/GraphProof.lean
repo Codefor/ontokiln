@@ -1,4 +1,4 @@
-import GraphProjectionRust
+import DatasetRust
 import crates.pack.src.v4.matching_kernel.RdfQueryProof
 
 /-! Q4. Compose the Pack scan with the Rust named-row projection.

@@ -55,13 +55,13 @@ case "$kind" in
     proof=crates/pack/src/v4/wire_layout/Proof
     ;;
   pulls)
-    # Capture the lazy iterator bodies without the overlapping Pack view enum.
+    # Isolated negative tests need only the pull loops from DatasetRust.
     pkg=ontokiln-reasoner
     symbol=ontokiln_reasoner::v4::delivery::bound
     for entry in project next_named next_added next_union; do
       symbols+=(--start-from "ontokiln_reasoner::v4::delivery::$entry")
     done
-    module=GraphProjectionRust
+    module=DatasetRust
     model=crates/pack/src/v4/Iteration
     proof=crates/reasoner/src/v4/PullProof
     ;;
