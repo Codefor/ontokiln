@@ -32,16 +32,20 @@ class EngineReplay(unittest.TestCase):
             "profile": "transitive-iri-v1", "graph": graph, "predicate": predicate, "sources": rows,
         }))
 
-    def verify(self, expected="accepted"):
+    def verify(self, expected="accepted", *, limit=None):
         cmd = [sys.executable, HERE / "check.py", self.ctx, self.goal, self.proof]
+        if limit is not None:
+            cmd.extend(["--limit", str(limit)])
         if self.direct:
             cmd.append("--direct")
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
         self.assertEqual((result.stdout.strip(), result.returncode),
                          (expected, 0 if expected == "accepted" else 1), result.stderr)
 
-    def derive(self, goal, *flags, failure=None):
+    def derive(self, goal, *flags, limit=None, failure=None):
         self.goal.write_text(json.dumps(goal))
+        if limit is not None:
+            flags = (*flags, "--limit", str(limit))
         result = subprocess.run([self.binary, self.ctx, self.goal, *flags],
                                 capture_output=True, timeout=60)
         if failure:
@@ -51,7 +55,7 @@ class EngineReplay(unittest.TestCase):
             return
         self.assertEqual(result.returncode, 0, result.stderr)
         self.proof.write_bytes(result.stdout)
-        self.verify()
+        self.verify(limit=limit)
         cert = json.loads(result.stdout)
         self.assertEqual(cert["steps"][-1]["fact"], goal)
         return cert
@@ -61,7 +65,7 @@ class EngineReplay(unittest.TestCase):
         rows = [["D1", edge("c", "d")], ["D1", edge("a", "b")], ["D2", edge("b", "c")]]
         self.trusted(rows + [["other", edge("a", "d", G)]])
         goal = edge("a", "d")
-        cert = self.derive(goal, "--save-pack", self.pack, "--limit", "5")
+        cert = self.derive(goal, "--save-pack", self.pack, limit=5)
         steps = cert["steps"]
         self.assertEqual(len(steps), 5)
         self.assertCountEqual([[s["document"], s["fact"]] for s in steps if "document" in s], rows)
@@ -76,11 +80,21 @@ class EngineReplay(unittest.TestCase):
 
         saved = self.pack.read_bytes()
         reload = ("--load-pack", self.pack)
-        self.derive(goal, *reload, "--limit", "4", failure="exhausted")
-        self.derive(edge("b", "d"), *reload, "--limit", "3")
-        direct = self.derive(edge("a", "d", G), *reload, "--limit", "1")
+        self.derive(goal, *reload, limit=4, failure="exhausted")
+        self.derive(edge("b", "d"), *reload, limit=3)
+        direct = self.derive(edge("a", "d", G), *reload, limit=1)
         self.assertEqual(direct["steps"][0]["document"], "other")
         self.assertEqual(self.pack.read_bytes(), saved)
+
+    def test_long_chain_budget_boundaries(self):
+        self.trusted([["D", edge(str(i), str(i + 1))] for i in range(129)])
+        short = self.derive(edge("0", "32"), "--save-pack", self.pack)
+        self.assertEqual(len(short["steps"]), 63)
+        reload = ("--load-pack", self.pack)
+        self.derive(edge("0", "33"), *reload, failure="exhausted")
+        long = self.derive(edge("0", "128"), *reload, limit=256)
+        self.assertEqual(len(long["steps"]), 255)
+        self.derive(edge("0", "129"), *reload, limit=256, failure="exhausted")
 
     def test_publish_only_verified_bytes(self):
         self.trusted([["D1", edge("a", "b")], ["D2", edge("b", "c")]])
@@ -148,7 +162,7 @@ class EngineReplay(unittest.TestCase):
     def test_save_leaves_no_partial_pack_and_preserves_existing_files(self):
         leaf = edge("a", "b")
         self.trusted([["D1", leaf]])
-        self.derive(leaf, "--save-pack", self.pack, "--limit", "0", failure="exhausted")
+        self.derive(leaf, "--save-pack", self.pack, limit=0, failure="exhausted")
         self.assertFalse(self.pack.exists())
         original = b"existing destination"
         self.pack.write_bytes(original)

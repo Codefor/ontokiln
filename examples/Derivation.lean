@@ -34,35 +34,38 @@ including constants and graph positions, in premise order. -/
 def environment (r : Rule) (bs : List (String × Value)) : Env :=
   fun x => if x ∈ vars r then (bs.lookup x).join else none
 
-def matchesRule (ctx : Context) (id : String) (bs : List (String × Value))
+private def matchesRule (values : List Value) (id : String) (bs : List (String × Value))
     (body : List Quad) (q : Quad) (r : Rule) : Bool :=
   let ns := bs.map Prod.fst
   let σ := environment r bs
   r.id == id && decide ns.Nodup && ns.all (vars r).contains &&
-    (vars r).all ns.contains && (vars r).all (fun x => (domain (seed ctx) ctx.rules).contains (σ x)) &&
+    (vars r).all ns.contains && (vars r).all (fun x => values.contains (σ x)) &&
     decide (instantiate r σ = some ⟨body,some q⟩)
 
 def resolve (done : List Quad) : List Nat → Option (List Quad)
   | [] => some []
   | i :: is => do return (← done[i]?) :: (← resolve done is)
 
-def verify (ctx : Context) (done : List Quad) : Step → Bool
+private def verify (ctx : Context) (values : List Value) (done : List Quad) : Step → Bool
   | .leaf doc q => decide ((doc,q) ∈ ctx.sources)
   | .derive id refs bs q =>
     match resolve done refs with
     | none => false
-    | some body => ctx.rules.any (matchesRule ctx id bs body q)
+    | some body => ctx.rules.any (matchesRule values id bs body q)
 
 /-- Check unused steps too, and require the last fact to be the requested goal. -/
-def replay (ctx : Context) (target : Quad) (done : List Quad) : List Step → Bool
+private def replay (ctx : Context) (values : List Value) (target : Quad) (done : List Quad) : List Step → Bool
   | [] => decide (done.getLast? = some target)
-  | step :: rest => verify ctx done step && replay ctx target (done ++ [result step]) rest
+  | step :: rest => verify ctx values done step && replay ctx values target (done ++ [result step]) rest
 
+private abbrev valuesOf (ctx : Context) := domain (seed ctx) ctx.rules
+
+/-- Compute the active domain once per request, from the trusted input alone. -/
 def check (ctx : Context) (target : Quad) (cert : Certificate) (limit : Nat) : Verdict :=
   if cert.steps.length > limit then .exhausted
   else if !valid ctx.rules then .unsupported
   else if ctx.digest.isEmpty || ctx.digest != cert.digest then .invalid
-  else if replay ctx target [] cert.steps then .accepted else .invalid
+  else if replay ctx (valuesOf ctx) target [] cert.steps then .accepted else .invalid
 
 private theorem premises {done body : List Quad} {refs : List Nat}
     (ok : resolve done refs = some body) : body ⊆ done := by
@@ -81,7 +84,8 @@ private theorem premises {done body : List Quad} {refs : List Nat}
 
 private theorem step_sound (ctx : Context) (m : Relation)
     (model : Satisfies (seed ctx) ctx.rules m) (done : List Quad)
-    (known : ∀ q ∈ done, m q) (step : Step) (ok : verify ctx done step) : m (result step) := by
+    (known : ∀ q ∈ done, m q) (step : Step)
+    (ok : verify ctx (valuesOf ctx) done step) : m (result step) := by
   cases step with
   | leaf doc q =>
     exact model.1 q (List.mem_map.mpr ⟨(doc,q),of_decide_eq_true ok,rfl⟩)
@@ -101,7 +105,8 @@ private theorem step_sound (ctx : Context) (m : Relation)
 
 private theorem replay_sound (ctx : Context) (target : Quad) (m : Relation)
     (model : Satisfies (seed ctx) ctx.rules m) (done : List Quad)
-    (known : ∀ q ∈ done, m q) (steps : List Step) (ok : replay ctx target done steps) : m target := by
+    (known : ∀ q ∈ done, m q) (steps : List Step)
+    (ok : replay ctx (valuesOf ctx) target done steps) : m target := by
   induction steps generalizing done with
   | nil => exact known target (List.mem_of_getLast? (of_decide_eq_true ok))
   | cons step rest ih =>
@@ -185,7 +190,7 @@ private theorem positions {done body : List Quad} {refs : List Nat}
         · exact earlier k j atIndex
 
 private theorem verified_at (ctx : Context) (steps : List Step) (i : Nat) (step : Step)
-    (ok : verify ctx ((steps.take i).map result) step) : Justified ctx steps i step := by
+    (ok : verify ctx (valuesOf ctx) ((steps.take i).map result) step) : Justified ctx steps i step := by
   cases step with
   | leaf => rw [Justified]; exact of_decide_eq_true ok
   | derive id refs bs q =>
@@ -210,10 +215,10 @@ private theorem verified_at (ctx : Context) (steps : List Step) (i : Nat) (step 
 
 private theorem trace_aux (ctx : Context) (target : Quad) (done : List Quad)
     (known : ∀ q ∈ done, consequence (seed ctx) ctx.rules q) (steps : List Step)
-    (ok : replay ctx target done steps) :
+    (ok : replay ctx (valuesOf ctx) target done steps) :
     (done ++ steps.map result).getLast? = some target ∧
     ∀ (i : Nat) (step : Step), steps[i]? = some step →
-      verify ctx (done ++ (steps.take i).map result) step ∧
+      verify ctx (valuesOf ctx) (done ++ (steps.take i).map result) step ∧
       consequence (seed ctx) ctx.rules (result step) := by
   induction steps generalizing done with
   | nil => exact ⟨by simpa using (of_decide_eq_true ok : done.getLast? = some target),by simp⟩
