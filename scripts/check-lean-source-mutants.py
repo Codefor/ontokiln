@@ -832,6 +832,21 @@ cases = {
         "count += 1u64;",
         "count += 1u64; break;",
     ),
+    "api-validate-qualified-limit": (
+        "src/shacl.rs",
+        'constraints::outside(local == "qualifiedMinCount", count, bound)',
+        'constraints::outside(true, count, bound)',
+    ),
+    "api-validate-qualified-row": (
+        "src/shacl.rs",
+        '("qualifiedMaxCount", "QualifiedMaxCountConstraintComponent")',
+        '("qualifiedMaxCount", "QualifiedMinCountConstraintComponent")',
+    ),
+    "api-validate-qualified-parents": (
+        "src/shacl.rs",
+        'for parent in self.shapes.subjects(&iri(&format!("{SH}property")), shape) {',
+        'for parent in self.shapes.subjects(&iri(&format!("{SH}property")), shape).into_iter().take(1) {',
+    ),
     "api-validate-sibling-child": (
         "src/shacl.rs",
         "constraints::qualifies(passed, &siblings,",

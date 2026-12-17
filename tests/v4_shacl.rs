@@ -766,6 +766,119 @@ fn qualified_count_propagates_failure_after_a_valid_value() {
 }
 
 #[test]
+fn qualified_bounds_report_each_property_violation_once() {
+    let dir = tempdir().unwrap();
+    let engine = build(
+        dir.path(),
+        r#"<urn:one> <urn:p> <urn:x>, "skip" . <urn:two> <urn:p> <urn:x>, <urn:y> ."#,
+        "turtle",
+        "no-rules-v1",
+    );
+    let pack = dir.path().join("bounds.pack");
+    engine.save_pack(&pack).unwrap();
+    let loaded = OntologyEngine::load_pack(&pack).unwrap();
+    // Both roots forward the same property rows. The three distinct
+    // focus nodes have zero, one and two qualifying values respectively.
+    let shapes = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:A> a sh:NodeShape; sh:targetNode <urn:zero>, <urn:one>, <urn:two>; sh:property <urn:P> .
+        <urn:B> a sh:NodeShape; sh:targetNode <urn:zero>, <urn:one>, <urn:two>; sh:property <urn:P> .
+        <urn:P> sh:path <urn:p>; sh:message "wrong count"; sh:qualifiedValueShape <urn:Child>;
+            sh:qualifiedMinCount 1; sh:qualifiedMaxCount 1 .
+        <urn:Child> sh:nodeKind sh:IRI .
+    "#;
+    let inclusive = shapes
+        .replace("qualifiedMinCount 1", "qualifiedMinCount 0")
+        .replace("qualifiedMaxCount 1", "qualifiedMaxCount 2");
+    for e in [&engine, &loaded] {
+        let report = validate(dir.path(), e, shapes);
+        assert_eq!(report["checked_shapes"], 2);
+        assert_eq!(report["report"]["target_count"], 6);
+        assert_eq!(report["conforms"], false);
+        assert_eq!(report["violations"], 2);
+        let rows = report["report"]["violations"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        for (focus, bound) in [("zero", "Min"), ("two", "Max")] {
+            let expected = serde_json::json!({
+                "focus_node": format!("urn:{focus}"),
+                "focus_term": format!("<urn:{focus}>"),
+                "path": "<urn:p>",
+                "message": "wrong count",
+                "source_shape": "urn:P",
+                "source_constraint_component": format!("http://www.w3.org/ns/shacl#Qualified{bound}CountConstraintComponent"),
+                "shape_ref": "urn:P",
+            });
+            assert!(rows.contains(&expected), "{report}");
+        }
+        let pass = validate(dir.path(), e, &inclusive);
+        assert_eq!(pass["conforms"], true, "{pass}");
+        assert_eq!(pass["violations"], 0);
+    }
+}
+
+#[test]
+fn qualified_siblings_from_all_parents_can_abort_a_later_target() {
+    let dir = tempdir().unwrap();
+    let engine = build(
+        dir.path(),
+        "<urn:z> <urn:p> <urn:b> .",
+        "turtle",
+        "no-rules-v1",
+    );
+    let pack = dir.path().join("parents.pack");
+    engine.save_pack(&pack).unwrap();
+    let loaded = OntologyEngine::load_pack(&pack).unwrap();
+    // The first focus has no values and always violates the minimum.
+    // At z, either parent can supply a matching sibling on a different
+    // path. A later failure must invalidate the entire two-focus report.
+    let both: &[&str] = &["<urn:a>", "<urn:z>"];
+    for (first, second, failure, expected) in [
+        ("Child", "other", false, Some(&both[..1])),
+        ("First", "other", false, Some(both)),
+        ("Child", "b", false, Some(both)),
+        ("First", "b", false, Some(both)),
+        ("First", "b", true, None),
+    ] {
+        let ttl = format!(
+            r#"
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            <urn:P> a sh:PropertyShape; sh:targetNode <urn:a>, <urn:z>; sh:path <urn:p>;
+                sh:qualifiedValueShape <urn:Child>; sh:qualifiedMinCount 1; sh:qualifiedValueShapesDisjoint true .
+            <urn:Child> sh:nodeKind sh:IRI .
+            <urn:ParentA> sh:property <urn:P>, <urn:Q> .
+            <urn:Q> sh:path <urn:q>; sh:qualifiedValueShape <urn:{first}>; sh:qualifiedMinCount 0 .
+            <urn:First> sh:hasValue <urn:b> .
+            <urn:ParentZ> sh:property <urn:P>, <urn:R>, <urn:Repeat> .
+            <urn:R> sh:path <urn:r>; sh:qualifiedValueShape <urn:Last>; sh:qualifiedMinCount 0 .
+            <urn:Repeat> sh:path <urn:s>; sh:qualifiedValueShape <urn:Last>; sh:qualifiedMinCount 0 .
+            <urn:Last> sh:hasValue <urn:{second}>;
+                sh:sparql [ sh:select "SELECT $this (true AS ?failure) WHERE {{ FILTER({failure}) }}" ] .
+            <urn:Unrelated> sh:property <urn:Other> .
+            <urn:Other> sh:path <urn:p>; sh:qualifiedValueShape <urn:First>; sh:qualifiedMinCount 0 .
+        "#
+        );
+        let shapes = [source(dir.path(), "parents.ttl", "turtle", &ttl)];
+        for e in [&engine, &loaded] {
+            let result = e.validate_shape_sources(&shapes, None, None, 64);
+            match expected {
+                None => assert!(result.unwrap_err().to_string().contains("failure=true")),
+                Some(foci) => {
+                    let report = result.unwrap();
+                    assert_eq!(report["report"]["target_count"], 2);
+                    assert_eq!(report["violations"], foci.len(), "{report}");
+                    let rows = report["report"]["violations"].as_array().unwrap();
+                    let actual: Vec<_> = rows
+                        .iter()
+                        .map(|r| r["focus_term"].as_str().unwrap())
+                        .collect();
+                    assert_eq!(actual, foci);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn composed_reports_keep_focus_and_custom_value_identity() {
     let root = tempdir().unwrap();
     let engine = build(

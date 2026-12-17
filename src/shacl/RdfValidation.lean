@@ -141,10 +141,46 @@ def qualifies {α : Type} (passed : Bool) (other : List α) (test : α → Optio
   let results ← other.mapM test
   return passed && !(results.any id)
 
+/-- SHACL §4.7.3, on a parsed shapes graph. Follow every incoming
+sh:property, then sh:property/sh:qualifiedValueShape from each parent.
+The current child and the disjoint flag are already resolved. Only
+membership and uniqueness are specified, not the traversal order. -/
+def graphSiblings (g : Graph) (prop child : Term) (disjoint : Bool) : List Term :=
+  let property := Path.pred "http://www.w3.org/ns/shacl#property"
+  let qualifiedShape := Path.pred "http://www.w3.org/ns/shacl#qualifiedValueShape"
+  siblings child disjoint (values g prop (.seq (.inverse property) (.seq property qualifiedShape)))
+
 theorem siblings_exact (child other : Term) (disjoint : Bool) (allChildren : List Term) :
     other ∈ siblings child disjoint allChildren ↔
       disjoint ∧ other ∈ allChildren ∧ other ≠ child := by
   cases disjoint <;> simp [siblings]
+
+theorem graphSiblings_off (g : Graph) (prop child : Term) :
+    graphSiblings g prop child false = [] := rfl
+
+theorem graphSiblings_exact (g : Graph) (prop child : Term) (disjoint : Bool) :
+    (graphSiblings g prop child disjoint).Nodup ∧
+    ∀ other, other ∈ graphSiblings g prop child disjoint ↔
+      disjoint ∧ other ≠ child ∧ ∃ parent sibling,
+        ⟨parent,"http://www.w3.org/ns/shacl#property",prop⟩ ∈ g ∧
+        ⟨parent,"http://www.w3.org/ns/shacl#property",.resource sibling⟩ ∈ g ∧
+        ⟨sibling,"http://www.w3.org/ns/shacl#qualifiedValueShape",other⟩ ∈ g := by
+  constructor
+  · cases disjoint
+    · exact List.nodup_nil
+    · exact distinct_nodup _
+  intro other
+  have hv : nodes g ⊆ distinct (prop :: nodes g) := fun t ht => by simp [ht]
+  unfold graphSiblings
+  dsimp only
+  rw [siblings_exact, (values_exact _ _ _ _).2, edges_exact _ _ hv]
+  simp only [denotes, predicate]
+  constructor
+  · rintro ⟨on,⟨_,⟨p,rfl,hp⟩,_,⟨p',eq,hq⟩,q,rfl,hr⟩,ne⟩
+    cases eq
+    exact ⟨on,ne,p,q,hp,hq,hr⟩
+  · rintro ⟨on,ne,p,q,hp,hq,hr⟩
+    exact ⟨on,⟨_,⟨p,rfl,hp⟩,_,⟨p,rfl,hq⟩,q,rfl,hr⟩,ne⟩
 
 theorem qualifies_failure {α : Type} (passed : Bool) (other : List α) (test : α → Option Bool) :
     qualifies passed other test = none ↔ ∃ x ∈ other, test x = none := by
