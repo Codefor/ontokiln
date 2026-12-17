@@ -2,11 +2,12 @@ use sha2::{Digest, Sha256};
 use std::{fs, path::Path, process::Command};
 
 fn collect(root: &Path, paths: &mut Vec<std::path::PathBuf>) {
-    for entry in fs::read_dir(root).expect("kernel sources").flatten() {
-        let path = entry.path();
-        if path.is_dir() && !["target", ".git"].contains(&entry.file_name().to_str().unwrap_or(""))
-        {
-            println!("cargo:rerun-if-changed={}", path.display());
+    for entry in fs::read_dir(root).expect("kernel sources") {
+        let path = entry.expect("kernel source directory entry").path();
+        if path.metadata().expect("kernel source metadata").is_dir() {
+            if path.ends_with("target") || path.ends_with(".git") {
+                continue;
+            }
             collect(&path, paths);
         } else if path.extension().is_some_and(|e| e == "rs")
             || path.file_name().is_some_and(|n| n == "Cargo.toml")
@@ -24,9 +25,12 @@ fn main() {
         "rust-toolchain.toml".into(),
         "contracts/pack-artifact-manifest-v1.schema.json".into(),
     ];
-    collect(Path::new("src"), &mut paths);
-    collect(Path::new("crates"), &mut paths);
-    collect(Path::new("vendor/spareval"), &mut paths);
+    // Watch the roots too, so a newly added local package invalidates Cargo's
+    // cached build script even before any of its files have been enumerated.
+    for root in ["src", "crates", "vendor"] {
+        println!("cargo:rerun-if-changed={root}");
+        collect(Path::new(root), &mut paths);
+    }
     paths.sort();
     let mut hasher = Sha256::new();
     for path in paths {

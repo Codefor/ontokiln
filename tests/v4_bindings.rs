@@ -124,6 +124,43 @@ fn integer(value: &str) -> Value {
 }
 
 #[test]
+fn integer_arithmetic_beyond_i64_preserves_terms_and_unbound_rows() {
+    // Order by a small, hidden key so the expected bag does not depend on
+    // the evaluator's handling of large integers in ORDER BY.
+    let text = r#"SELECT ?a (?a + 1 AS ?next) (?a - 1 AS ?prev) WHERE {
+        VALUES (?k ?a) {
+            (1 9223372036854775807)
+            (2 9223372036854775808)
+            (2 9223372036854775808)
+            (3 -9223372036854775808)
+            (4 -9223372036854775809)
+            (5 "1")
+            (6 UNDEF)
+        }
+    } ORDER BY ?k"#;
+    let row = |a: &str, next: &str, prev: &str| json!({"a": integer(a), "next": integer(next), "prev": integer(prev)});
+    let large = row(
+        "9223372036854775808",
+        "9223372036854775809",
+        "9223372036854775807",
+    );
+    let result = query(&engine(), text, &[]);
+    assert_eq!(result["head"]["vars"], json!(["a", "next", "prev"]));
+    assert_eq!(
+        result["results"]["bindings"],
+        json!([
+            row("9223372036854775807", "9223372036854775808", "9223372036854775806"),
+            large, large,
+            row("-9223372036854775808", "-9223372036854775807", "-9223372036854775809"),
+            row("-9223372036854775809", "-9223372036854775808", "-9223372036854775810"),
+            {"a": {"type":"literal", "value":"1"}},
+            {}
+        ])
+    );
+    assert_eq!(result, reference(text, &[]));
+}
+
+#[test]
 fn filter_only_inputs_and_bound_preserve_public_columns_and_term_equality() {
     let engine = engine();
     let text = "SELECT ?s WHERE { ?s <urn:p> ?n FILTER(?n = ?input && BOUND(?input)) } ORDER BY ?s";
