@@ -202,6 +202,7 @@ run_cmd do
         throwError "Unexpected reference dependency {name} → {dep.module}"
   for thm in [
       ``RDF.Replay.accepted_entails, ``RDF.Replay.accepted_in_build, ``RDF.Replay.accepted_scope,
+      ``RDF.Replay.accepted_trace, ``RDF.ReplayCases.indexed_trace,
       ``RDF.ReplayCases.two_paths, ``RDF.ReplayCases.chained,
       ``RDF.ReplayCases.no_shortcuts, ``RDF.ReplayCases.identities,
       ``RDF.check_exact, ``RDF.language_identity,

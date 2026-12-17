@@ -54,4 +54,18 @@ theorem identities :
     direct ⟨none,⟨.blank "D1" "b","urn:p",.literal (tagged "c" "fr")⟩⟩ = .invalid := by
   decide
 
+/-- A self-loop can reuse the same asserted leaf in both body positions.
+Neither a self-reference to the derived step nor a repeated binding is
+legal, even though the claimed fact is present in the trusted input. -/
+theorem indexed_trace :
+    let q := fact "a" "a"
+    let trusted : Context := ⟨"loop",[("D1",q)],[trans]⟩
+    let bs := [("x",iri "a"),("y",iri "a"),("z",iri "a")]
+    let two (s : Step) := Replay.check trusted q ⟨"loop",[.leaf "D1" q,s]⟩ 2
+    two (.derive "T" [0,0] bs q) = .accepted ∧
+    two (.derive "T" [0,1] bs q) = .invalid ∧
+    two (.derive "T" [0] bs q) = .invalid ∧
+    two (.derive "T" [0,0] (("x",iri "a") :: bs) q) = .invalid ∧
+    two (.derive "unknown" [0,0] bs q) = .invalid := by decide
+
 end RDF.ReplayCases

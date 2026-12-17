@@ -148,4 +148,111 @@ theorem accepted_in_build (ctx : Context) (target : Quad) (cert : Certificate) (
     (ok : check ctx target cert limit = .accepted) : target ∈ facts :=
   ((build_exact _ _ _ built).2 target).mpr (accepted_entails ctx target cert limit ok)
 
+/-- An indexed trace obligation, independent of the replay loop. Each
+premise position k names the actual earlier step j in the submitted list.
+The same fact may be referenced more than once. -/
+def Justified (ctx : Context) (steps : List Step) (i : Nat) : Step → Prop
+  | .leaf doc q => (doc,q) ∈ ctx.sources
+  | .derive id refs bs q =>
+    ∃ r ∈ ctx.rules, r.id = id ∧ (bs.map Prod.fst).Nodup ∧
+      (∀ x, x ∈ bs.map Prod.fst ↔ x ∈ vars r) ∧
+      Assignment (domain (seed ctx) ctx.rules) (vars r) (environment r bs) ∧
+      ∃ body, instantiate r (environment r bs) = some ⟨body,some q⟩ ∧
+        body.length = refs.length ∧
+        ∀ k j : Nat, refs[k]? = some j → j < i ∧ body[k]? = steps[j]?.map result
+
+private theorem positions {done body : List Quad} {refs : List Nat}
+    (ok : resolve done refs = some body) :
+    body.length = refs.length ∧
+    ∀ k j : Nat, refs[k]? = some j → j < done.length ∧ body[k]? = done[j]? := by
+  induction refs generalizing body with
+  | nil => simp [resolve] at ok; subst body; simp
+  | cons i is ih =>
+    cases hi : done[i]? with
+    | none => simp [resolve,hi] at ok
+    | some q =>
+      cases h : resolve done is with
+      | none => simp [resolve,hi,h] at ok
+      | some tail =>
+        simp [resolve,hi,h] at ok
+        subst body
+        obtain ⟨len,earlier⟩ := ih h
+        refine ⟨by simp [len],?_⟩
+        rintro (_ | k) j atIndex
+        · simp at atIndex
+          subst j
+          exact ⟨(List.getElem?_eq_some_iff.mp hi).choose,hi.symm⟩
+        · exact earlier k j atIndex
+
+private theorem verified_at (ctx : Context) (steps : List Step) (i : Nat) (step : Step)
+    (ok : verify ctx ((steps.take i).map result) step) : Justified ctx steps i step := by
+  cases step with
+  | leaf => rw [Justified]; exact of_decide_eq_true ok
+  | derive id refs bs q =>
+    rw [verify] at ok
+    cases h : resolve ((steps.take i).map result) refs with
+    | none => rw [h] at ok; contradiction
+    | some body =>
+      rw [h] at ok
+      dsimp only at ok
+      obtain ⟨r,hr,test⟩ := List.any_eq_true.mp ok
+      simp only [matchesRule,Bool.and_eq_true,List.all_eq_true,List.contains_iff_mem,
+        beq_iff_eq,decide_eq_true_eq] at test
+      obtain ⟨⟨⟨⟨⟨rid,nd⟩,sub⟩,sup⟩,inside⟩,inst⟩ := test
+      obtain ⟨len,earlier⟩ := positions h
+      refine ⟨r,hr,rid,nd,fun x => ⟨sub x,sup x⟩,
+        ⟨inside,fun x hx => by simp [environment,hx]⟩,body,inst,len,?_⟩
+      intro k j index
+      obtain ⟨lt,eq⟩ := earlier k j index
+      rw [List.length_map,List.length_take] at lt
+      have before : j < i := by omega
+      exact ⟨before,by simpa only [List.getElem?_map,List.getElem?_take,ite_eq_left before] using eq⟩
+
+private theorem trace_aux (ctx : Context) (target : Quad) (done : List Quad)
+    (known : ∀ q ∈ done, consequence (seed ctx) ctx.rules q) (steps : List Step)
+    (ok : replay ctx target done steps) :
+    (done ++ steps.map result).getLast? = some target ∧
+    ∀ (i : Nat) (step : Step), steps[i]? = some step →
+      verify ctx (done ++ (steps.take i).map result) step ∧
+      consequence (seed ctx) ctx.rules (result step) := by
+  induction steps generalizing done with
+  | nil => exact ⟨by simpa using (of_decide_eq_true ok : done.getLast? = some target),by simp⟩
+  | cons s rest ih =>
+    obtain ⟨yes,later⟩ := Bool.and_eq_true _ _ |>.mp ok
+    have sound : consequence (seed ctx) ctx.rules (result s) :=
+      fun m model => step_sound ctx m model done (fun q h => known q h m model) s yes
+    have more : ∀ q ∈ done ++ [result s], consequence (seed ctx) ctx.rules q := by
+      intro q h
+      rcases List.mem_append.mp h with old | last
+      · exact known q old
+      · rwa [List.mem_singleton.mp last]
+    obtain ⟨goal,checked⟩ := ih _ more later
+    refine ⟨by simpa only [List.append_assoc,List.singleton_append,List.map_cons] using goal,?_⟩
+    rintro (_ | i) step index
+    · simp at index
+      subst step
+      exact ⟨by simpa using yes,sound⟩
+    · simpa only [List.append_assoc,List.singleton_append,List.take_succ_cons,List.map_cons]
+        using checked i step index
+
+/-- Every submitted step, including unused branches, has a valid local
+justification and follows from the trusted facts and rules. This typed
+contract assumes the inputs after byte decoding and digest computation. -/
+theorem accepted_trace (ctx : Context) (target : Quad) (cert : Certificate) (limit : Nat)
+    (ok : check ctx target cert limit = .accepted) :
+    cert.steps.getLast?.map result = some target ∧
+    ∀ (i : Nat) (step : Step), cert.steps[i]? = some step → Justified ctx cert.steps i step ∧
+      consequence (seed ctx) ctx.rules (result step) := by
+  unfold check at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  next h =>
+    obtain ⟨goal,checked⟩ := trace_aux ctx target [] (by simp) cert.steps h
+    refine ⟨by simpa using goal,?_⟩
+    intro i step index
+    obtain ⟨yes,sound⟩ := checked i step index
+    exact ⟨verified_at ctx cert.steps i step yes,sound⟩
+
 end RDF.Replay
