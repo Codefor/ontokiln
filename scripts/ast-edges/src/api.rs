@@ -1560,6 +1560,11 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             })
         };
         ..;
+        for child in self.shapes.objects(shape, &iri(&format!("{SH}property"))) {
+            for node in &values {
+                violations.extend(self.evaluate(&child, node)?);
+            }
+        }
         // Keep the parent focus and the actual value separate through report deduplication.
         let value_violation = |component: &str, node: &str| {
             let mut row = violation(component);
@@ -1640,7 +1645,11 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                 }
             }
         }
-        ..;
+        ensure!(
+            violations.len() <= self.work_budget,
+            ShaclBudgetExceeded("SHACL report budget exceeded")
+        );
+        Ok(violations)
     }) && route!(s, "validate_composed", {
         ..;
         let (schemas, cache, active, visits) = isolation::validation();

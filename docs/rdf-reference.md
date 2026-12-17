@@ -404,6 +404,28 @@ WHERE { ?s <urn:p> ?o . VALUES ?n { 1 1 } }
 
 [公开接口回归](../tests/v4_shacl.rs)在内嵌和外部 Shapes、构建和重载四种组合下检查全部 15 对组件与词项。[独立断言](../src/shacl/NestedCases.lean)另检查空值列表、全部合规和中途求值失败，失败时不能发布前面的违规行。
 
+### 先判断再取明细
+
+同一个 `Q` 在焦点 `x` 上先被 `A` 用于逻辑判断，再被 `B` 用于报告属性违规。
+
+```turtle
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+<urn:x> <urn:p> <urn:y> .
+<urn:A> a sh:NodeShape; sh:targetNode <urn:x>; sh:or (<urn:Q>) .
+<urn:B> a sh:NodeShape; sh:targetNode <urn:x>; sh:property <urn:Q> .
+<urn:Q> a sh:PropertyShape; sh:path <urn:p>; sh:node <urn:L> .
+<urn:L> sh:hasValue <urn:ok> .
+```
+
+`y` 不等于 `ok`，所以 `Q` 有一条违规。两个目标合计应有两条不同的报告行。
+
+| 来源形状 | 约束 | 焦点 | 路径 | 违规值 |
+|---|---|---|---|---|
+| A | Or | x | 无 | x |
+| Q | Node | x | p | y |
+
+[公开接口用例](../tests/v4_shacl.rs)在构建和重载后核对这两行。另一组输入同时启用属性、节点、否定和逻辑约束，深度 3 时得到三行，深度 2 时报错，再用深度 3 重试结果不变。后续调用遇到递归时，前面的违规不会作为成功报告返回。[独立用例](../src/shacl/ComposedCases.lean)将子形状简化为直接返回一行的叶子，另检查第二个目标刚好用尽工作量时仍能复用子报告。
+
 ### 在结果中间暂停读取
 
 这是内核向查询器供行的约定。调用一次 `next()` 可以跳过若干不符合条件的行，遇到第一条可见行就返回。下一次调用从余下的行继续。一次成功的完整读取必须在最后一行之后得到 `None`，读取失败不能充当正常结束。这项约定只涉及同一次迭代，不给没有 `ORDER BY` 的 SPARQL 结果规定顺序。

@@ -107,6 +107,8 @@ roots = [
   "src.shacl.RdfBatch",
   "src.shacl.RdfNested",
   "src.shacl.NestedCases",
+  "src.shacl.RdfComposed",
+  "src.shacl.ComposedCases",
   "src.shacl.BatchCases",
   "src.shacl.ResultCases",
   "src.shacl.RdfPath",

@@ -190,11 +190,15 @@ class CoverageTests(unittest.TestCase):
         group = obligations.approved(Path(obligations.LOCK).read_text())
         calls = [("scan_correct", "constraints.scan"), ("combine_semantics", "constraints.combine"),
                  ("nested_exact", "constraints.combine"), ("nested_exact", "budget.evaluate")]
-        calls.extend(("aggregate_values_exact", op) for op in
+        calls.extend(("root_exact", op) for op in ("budget.evaluate", "constraints.combine"))
+        calls.extend((root, op) for root in ("aggregate_values_exact", "batch_exact") for op in
                      ("budget.evaluate", "constraints.combine", "report.aggregate"))
         for root, missing in calls:
             def capture(lean, paths, roots, specs, edges, required):
                 key, = roots
+                if key[1] == "batch_exact":
+                    for name in ("layer", "one", "sequenceRows", "limit"):
+                        self.assertIn(("src/shacl/RdfComposed", "RDF.Validation.Composed." + name), required)
                 if key[1] == "aggregate_values_exact":
                     self.assertIn(("src/shacl/RdfNested", "RDF.Validation.Nested.valueRows"), required)
                 if key[1] == "nested_exact":

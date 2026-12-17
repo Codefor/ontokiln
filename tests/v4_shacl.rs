@@ -1060,3 +1060,97 @@ fn nested_property_failure_aborts_after_an_earlier_violation() {
     let retry = validate(root.path(), &e, &shapes.replace("urn:z", "urn:absent"));
     assert_eq!(retry["violations"], 2);
 }
+
+#[test]
+fn composed_parent_reuses_full_property_report_and_rejects_late_cycles() {
+    let dir = tempdir().unwrap();
+    let shapes = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:R> a sh:PropertyShape; sh:path <urn:edge>; sh:targetNode <urn:f>;
+          sh:property <urn:P>; sh:node <urn:N>; sh:or (<urn:N>); sh:not <urn:N> .
+        <urn:P> a sh:PropertyShape; sh:path <urn:p>; sh:node <urn:L> .
+        <urn:N> sh:property <urn:P> .
+        <urn:L> sh:hasValue <urn:ok> .
+    "#;
+    let graph = format!("<urn:f> <urn:edge> <urn:x> . <urn:x> <urn:p> <urn:y> .\n{shapes}");
+    let e = build(dir.path(), &graph, "turtle", "no-rules-v1");
+    let pack = dir.path().join("composed.pack");
+    e.save_pack(&pack).unwrap();
+    let loaded = OntologyEngine::load_pack(&pack).unwrap();
+    let sources = [source(dir.path(), "composed.ttl", "turtle", shapes)];
+    // R -> P -> L finishes before R -> N -> P. Without reuse the
+    // second path would need four levels. A fresh request must still pay for P.
+    for engine in [&e, &loaded] {
+        for embedded in [false, true] {
+            let run = |depth| {
+                if embedded {
+                    engine.validate(None, None, None, depth)
+                } else {
+                    engine.validate_shape_sources(&sources, None, None, depth)
+                }
+            };
+            let r = run(3).unwrap();
+            assert_eq!(r["violations"], 3, "{r}");
+            let rows = r["report"]["violations"].as_array().unwrap();
+            for (shape, focus, path, term, component) in [
+                ("urn:P", "<urn:x>", "<urn:p>", "<urn:y>", "Node"),
+                ("urn:R", "<urn:f>", "<urn:edge>", "<urn:x>", "Node"),
+                ("urn:R", "<urn:f>", "<urn:edge>", "<urn:x>", "Or"),
+            ] {
+                let cause = format!("http://www.w3.org/ns/shacl#{component}ConstraintComponent");
+                assert!(
+                    rows.iter().any(|row| row["source_shape"] == shape
+                        && row["focus_term"] == focus
+                        && row["path"] == path
+                        && row["value_term"] == term
+                        && row["source_constraint_component"] == cause),
+                    "{r}"
+                );
+            }
+            assert!(run(2).unwrap_err().to_string().contains("depth budget"));
+            assert_eq!(run(3).unwrap(), r);
+        }
+        // The first target asks only for conformance. The second must
+        // still recover Q's full child report, including its actual value.
+        let replay = r#"
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            <urn:A> a sh:NodeShape; sh:targetNode <urn:x>; sh:or (<urn:Q>) .
+            <urn:B> a sh:NodeShape; sh:targetNode <urn:x>; sh:property <urn:Q> .
+            <urn:Q> a sh:PropertyShape; sh:path <urn:p>; sh:node <urn:L> .
+            <urn:L> sh:hasValue <urn:ok> .
+        "#;
+        let report = engine
+            .validate_shape_sources(
+                &[source(dir.path(), "replay.ttl", "turtle", replay)],
+                None,
+                None,
+                3,
+            )
+            .unwrap();
+        assert_eq!(report["violations"], 2, "{report}");
+        let rows = report["report"]["violations"].as_array().unwrap();
+        assert!(
+            rows.iter()
+                .any(|row| row["source_shape"] == "urn:A" && row["value_term"] == "<urn:x>"),
+            "{report}"
+        );
+        assert!(
+            rows.iter().any(|row| row["source_shape"] == "urn:Q"
+                && row["focus_term"] == "<urn:x>"
+                && row["path"] == "<urn:p>"
+                && row["value_term"] == "<urn:y>"),
+            "{report}"
+        );
+
+        let cycle = format!("{shapes}\n<urn:N> sh:node <urn:N> .");
+        let err = engine
+            .validate_shape_sources(
+                &[source(dir.path(), "cycle.ttl", "turtle", &cycle)],
+                None,
+                None,
+                3,
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("recursive SHACL"), "{err}");
+    }
+}

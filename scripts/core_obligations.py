@@ -319,6 +319,20 @@ def inspect_nested(lean, paths, specs, group, boundaries):
             ("src/shacl/RdfBatch", "RDF.Validation.atNode"),
             ("src/shacl/report", "ShaclReport.expected"),
         }, ("budget.evaluate", "constraints.combine", "report.aggregate")),
+        (("src/shacl/ComposedProof", "root_exact"), {
+            ("src/shacl/RdfComposed", "RDF.Validation.Composed.layer"),
+            (model, "RDF.Validation.Nested.Valid"),
+            ("src/shacl/budget", "ShaclBudget.Memo.Restored"),
+        }, ("budget.evaluate", "constraints.combine")),
+        (("src/shacl/ComposedProof", "batch_exact"), {
+            ("src/shacl/RdfComposed", "RDF.Validation.Composed.layer"),
+            ("src/shacl/RdfComposed", "RDF.Validation.Composed.sequenceRows"),
+            ("src/shacl/RdfComposed", "RDF.Validation.Composed.one"),
+            ("src/shacl/RdfComposed", "RDF.Validation.Composed.limit"),
+            ("src/shacl/ComposedProof", "ComposedSource.handler"),
+            ("src/shacl/budget", "ShaclBudget.Memo.run"),
+            ("src/shacl/report", "ShaclReport.expected"),
+        }, ("budget.evaluate", "constraints.combine", "report.aggregate")),
         (("src/shacl/NestedProof", "nested_exact"), nested | {
             ("src/shacl/NestedProof", "NestedSource.handler"),
             ("src/shacl/NestedProof", "NestedSource.childCheck"),

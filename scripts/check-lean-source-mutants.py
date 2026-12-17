@@ -9,6 +9,21 @@ import subprocess
 from spec_matrix import check_chain_failure, check_charge_failure, check_pull_failure
 
 cases = {
+    "api-validate-composed-focus": (
+        "src/shacl.rs",
+        "violations.extend(self.evaluate(&child, node)?);",
+        "violations.extend(self.evaluate(&child, focus)?);",
+    ),
+    "api-validate-composed-forward": (
+        "src/shacl.rs",
+        "violations.extend(self.evaluate(&child, node)?);",
+        "let _ = self.evaluate(&child, node)?;",
+    ),
+    "api-validate-composed-cache": (
+        "src/shacl.rs",
+        "self.cache.insert(key, result.clone());",
+        "self.cache.insert(key, Vec::new());",
+    ),
     "api-validate-nested-term": (
         "src/shacl.rs",
         'row["value_term"] = json!(node);',

@@ -33,6 +33,8 @@ REFERENCE_IMPORTS = {
                                 "src/query/ConstructRead", "src/query/ConstructScope"],
     PATH: [RDF, RULES],
     "src/shacl/RdfNested": [RDF, RULES, PATH, ALGEBRA, "src/shacl/RdfValidation", "src/shacl/budget"],
+    "src/shacl/RdfComposed": [RDF, RULES, PATH, ALGEBRA, "src/shacl/RdfValidation",
+                              "src/shacl/budget", "src/shacl/RdfNested"],
     "src/shacl/RdfValidation": [RDF, RULES, PATH, ALGEBRA],
     "crates/pack/src/v4/RdfWire": [RDF, RDF + "Image"],
 }
