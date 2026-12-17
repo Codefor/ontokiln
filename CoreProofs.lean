@@ -267,6 +267,7 @@ run_cmd do
       ``RDF.ResultCases.term_pairs, ``RDF.ValidationCases.child_identity, ``RDF.ValidationCases.sibling_failure,
       ``RDF.Validation.identity, ``RDF.Validation.qualified_failure, ``RDF.Validation.shape_failure,
       ``RDF.Validation.report_failure, ``RDF.Validation.report_trace,
+      ``RDF.NestedCases.property_rows, ``RDF.NestedCases.property_error,
       ``RDF.NestedCases.named_child, ``RDF.NestedCases.repeated_child, ``RDF.NestedCases.later_failure,
       ``RDF.BatchCases.separate, ``RDF.BatchCases.late_error, ``RDF.BatchCases.scheduled,
       ``RDF.PathValueCases.absent_focus, ``RDF.PathValueCases.composite,

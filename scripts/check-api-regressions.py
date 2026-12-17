@@ -17,6 +17,8 @@ PULL = "ontokiln-reasoner", "v4::tests::lazy_streams_stop_at_each_visible_row"
 OVERLAY = {"overlay-skip", "overlay-match", "overlay-overlap", "overlay-external-identity",
            "overlay-build-object", "dataset-overlay-only"}
 EXPECTED = {
+    **{f"api-validate-nested-{name}": ("v4_shacl", "nested_property_reports_keep_each_failing_value")
+       for name in ("term", "node", "not", "group")},
     **{name: ("v4_shacl", "named_logical_members_keep_native_constraints_after_reload")
        for name in ("api-validate-logic-names", "api-validate-logic-values")},
     **{name: ("v4_shacl", "logical_lists_propagate_late_errors_and_keep_repeated_members")

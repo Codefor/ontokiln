@@ -1560,6 +1560,27 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             })
         };
         ..;
+        // Keep the parent focus and the actual value separate through report deduplication.
+        let value_violation = |component: &str, node: &str| {
+            let mut row = violation(component);
+            row["value"] = json!(value(node));
+            row["value_term"] = json!(node);
+            row
+        };
+        for child in self.shapes.objects(shape, &iri(&format!("{SH}node"))) {
+            for node in &values {
+                if !self.evaluate(&child, node)?.is_empty() {
+                    violations.push(value_violation("NodeConstraintComponent", node));
+                }
+            }
+        }
+        for child in self.shapes.objects(shape, &iri(&format!("{SH}not"))) {
+            for node in &values {
+                if self.evaluate(&child, node)?.is_empty() {
+                    violations.push(value_violation("NotConstraintComponent", node));
+                }
+            }
+        }
         for (local, component, kind) in [
             ("or", "OrConstraintComponent", Logical::Any),
             ("and", "AndConstraintComponent", Logical::All),
@@ -1571,7 +1592,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                     if !constraints::combine(kind, &children, &mut |child: &String| {
                         self.evaluate(child, node).map(|rows| rows.is_empty())
                     })? {
-                        violations.push(violation(component));
+                        violations.push(value_violation(component, node));
                     }
                 }
             }

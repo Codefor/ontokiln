@@ -182,6 +182,7 @@ if [[ "$kind" == shacl ]]; then
   lean -DwarningAsError=true -o "$out/src/shacl/NestedProof.olean" src/shacl/NestedProof.lean || exit 41
   lean -DwarningAsError=true -o "$out/src/shacl/EvaluationProof.olean" src/shacl/EvaluationProof.lean || exit 41
   lean -DwarningAsError=true -o "$out/src/shacl/RdfBatch.olean" src/shacl/RdfBatch.lean
+  lean -DwarningAsError=true -o "$out/src/shacl/ValueReportProof.olean" src/shacl/ValueReportProof.lean || exit 41
   lean -DwarningAsError=true -o "$out/src/shacl/BatchProof.olean" src/shacl/BatchProof.lean || exit 41
   lean -DwarningAsError=true -o "$out/src/shacl/VisitReportProof.olean" src/shacl/VisitReportProof.lean || exit 41
   lean -DwarningAsError=true -o "$out/src/shacl/CachedDirectProof.olean" src/shacl/CachedDirectProof.lean || exit 41

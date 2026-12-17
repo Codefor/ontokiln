@@ -144,3 +144,6 @@ S3	src/shacl/RdfNested	NestedCases	later_failure	-- Refinement	"(.error e,next) 
 S3	src/shacl/RdfNested	NestedCases	repeated_child	-- Refinement	"let more := collect call next ts"	"let more := collect call s ts"
 S3	src/shacl/RdfNested	NestedCases	later_failure	-- Refinement	"(child,key.2)) s names"	"(child,key.2)) s (names.take 1)"
 S3	src/shacl/RdfNested	NestedCases	named_child	-- Refinement	"(child,key.2)) s names"	"(key.2,child)) s names"
+S4	src/shacl/RdfNested	NestedCases	property_rows	-- Refinement	"value := some v"	"value := some focus"
+S4	src/shacl/RdfNested	NestedCases	property_rows	-- Refinement	"if ok then none"	"if !ok then none"
+S4	src/shacl/RdfNested	NestedCases	property_error	-- Refinement	"let result := collect call s vs"	"let result := collect call s (vs.take 1)"

@@ -312,6 +312,13 @@ def inspect_nested(lean, paths, specs, group, boundaries):
          {(model, "RDF.Validation.Nested.collect")}, ("constraints.scan",)),
         (("src/shacl/LogicalProof", "combine_semantics"),
          {("src/shacl/RdfValidation", "RDF.Validation.logical")}, ("constraints.combine",)),
+        (("src/shacl/ValueReportProof", "aggregate_values_exact"), {
+            (model, "RDF.Validation.Nested.valueRows"),
+            (model, "RDF.Validation.Nested.layer"),
+            ("src/shacl/ValueReportProof", "ValueReport.emit"),
+            ("src/shacl/RdfBatch", "RDF.Validation.atNode"),
+            ("src/shacl/report", "ShaclReport.expected"),
+        }, ("budget.evaluate", "constraints.combine", "report.aggregate")),
         (("src/shacl/NestedProof", "nested_exact"), nested | {
             ("src/shacl/NestedProof", "NestedSource.handler"),
             ("src/shacl/NestedProof", "NestedSource.childCheck"),

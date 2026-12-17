@@ -42,4 +42,24 @@ theorem later_failure :
   repeat' apply And.intro
   all_goals rfl
 
+private def text := Term.literal (plain "x")
+private def french := Term.literal (.language "x" "fr" none)
+private def base : Violation := ⟨root,root,leaf,some (.pred "p"),none,"m"⟩
+private def test (n : Nat) (v : Term) : Except Issue Bool × Nat :=
+  (if v = dead then .error .failed else .ok (v == leaf),n+1)
+
+theorem property_rows :
+    valueRows base root test 0 [focus,leaf,text,french] =
+      (.ok [{base with value := some focus},{base with value := some text},
+        {base with value := some french}],4) ∧
+    valueRows base focus test 0 [root] =
+      (.ok [{base with focus, value := some root}],1) ∧
+    valueRows base root test 0 [leaf] = (.ok [],1) ∧
+    valueRows base root test 0 [] = (.ok [],0) := by
+  repeat' apply And.intro
+  all_goals rfl
+
+theorem property_error :
+    valueRows base root test 0 [focus,dead,text] = (.error .failed,2) := by rfl
+
 end RDF.NestedCases

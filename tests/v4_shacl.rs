@@ -973,3 +973,90 @@ fn embedded_logical_shape_compiles_nested_iris_for_the_selected_root() {
         }
     }
 }
+
+#[test]
+fn nested_property_reports_keep_each_failing_value() {
+    let root = tempdir().unwrap();
+    let data = r#"<urn:a> <urn:p> <urn:x>, "urn:x", "urn:x"@fr, <urn:ok> ."#;
+    let shapes = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:S> a sh:PropertyShape; sh:targetNode <urn:a>; sh:path <urn:p>;
+          sh:node <urn:pass>; sh:not <urn:other>;
+          sh:or (<urn:pass>); sh:and (<urn:pass>); sh:xone (<urn:pass>) .
+        <urn:pass> sh:hasValue <urn:ok> .
+        <urn:other> sh:not <urn:pass> .
+    "#;
+    let engine = build(
+        root.path(),
+        &format!("{data}\n{shapes}"),
+        "turtle",
+        "no-rules-v1",
+    );
+    let pack = root.path().join("nested.pack");
+    engine.save_pack(&pack).unwrap();
+    let loaded = OntologyEngine::load_pack(&pack).unwrap();
+    let expected = ["Node", "Not", "Or", "And", "Xone"]
+        .into_iter()
+        .flat_map(|name| {
+            ["<urn:x>", r#""urn:x""#, r#""urn:x"@fr"#].map(move |term| {
+                (
+                    format!("http://www.w3.org/ns/shacl#{name}ConstraintComponent"),
+                    term,
+                )
+            })
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    for e in [&engine, &loaded] {
+        for result in [
+            validate(root.path(), e, shapes),
+            e.validate(None, None, None, 8).unwrap(),
+        ] {
+            let rows = result["report"]["violations"].as_array().unwrap();
+            assert_eq!(result["report"]["target_count"], 1);
+            assert_eq!(result["violations"], expected.len());
+            assert_eq!(rows.len(), expected.len());
+            let actual = rows
+                .iter()
+                .map(|row| {
+                    assert_eq!(row["focus_term"], "<urn:a>");
+                    assert_eq!(row["path"], "<urn:p>");
+                    assert_eq!(row["source_shape"], "urn:S");
+                    assert_eq!(row["value"], "urn:x");
+                    (
+                        row["source_constraint_component"]
+                            .as_str()
+                            .unwrap()
+                            .to_owned(),
+                        row["value_term"].as_str().unwrap(),
+                    )
+                })
+                .collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(actual, expected);
+        }
+    }
+}
+
+#[test]
+fn nested_property_failure_aborts_after_an_earlier_violation() {
+    let root = tempdir().unwrap();
+    let e = build(
+        root.path(),
+        "<urn:f> <urn:p> <urn:a>, <urn:z> .",
+        "turtle",
+        "no-rules-v1",
+    );
+    // The first value is nonconforming. The second causes an evaluation
+    // error even though the first member of sh:and already rejected it.
+    let shapes = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:S> a sh:PropertyShape; sh:targetNode <urn:f>; sh:path <urn:p>;
+          sh:and ( [sh:hasValue <urn:other>] [sh:sparql [
+            sh:select "SELECT $this (true AS ?failure) WHERE { FILTER ($this = <urn:z>) }"
+          ]] ) .
+    "#;
+    let src = source(root.path(), "late.ttl", "turtle", shapes);
+    let error = e.validate_shape_sources(&[src], None, None, 8).unwrap_err();
+    assert!(error.to_string().contains("failure=true"), "{error}");
+    let retry = validate(root.path(), &e, &shapes.replace("urn:z", "urn:absent"));
+    assert_eq!(retry["violations"], 2);
+}

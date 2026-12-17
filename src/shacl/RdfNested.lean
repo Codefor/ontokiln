@@ -78,6 +78,15 @@ def Valid {α : Type} : Except Issue α → Prop
   | .error .invalidState | .error .exhausted => False
   | _ => True
 
+/-- SHACL §4.6 and §4.7.1. The focus belongs to the parent shape.
+Each nonconforming value supplies its own RDF term. A failed check
+invalidates all earlier rows, while retaining the request state. -/
+def valueRows (base : Violation) (focus : Term) (call : S → Term → Except E Bool × S)
+    (s : S) (vs : List Term) : Except E (List Violation) × S :=
+  let result := collect call s vs
+  (result.1.map (fun bs => (vs.zip bs).filterMap fun (v,ok) =>
+    if ok then none else some { base with focus, value := some v }), result.2)
+
 -- Refinement
 /-- Bridge to the independent SHACL definition for any extensional
 children. The operational result can additionally account for resource errors. -/
@@ -219,5 +228,14 @@ theorem validate_safe (g : Graph) (lookup : Term → Clause) (depth work : Nat) 
   rw [ite_eq_left (by simp [empty])]
   exact run_framed errors depth work (layer_framed g lookup depth work depth) empty root
     (by simp [empty])
+
+theorem valueRows_bound {S E : Type} (base : Violation) (focus : Term)
+    (call : S → Term → Except E Bool × S) (s : S) (vs : List Term)
+    (rows : List Violation) (ok : (valueRows base focus call s vs).1 = .ok rows) :
+    rows.length ≤ vs.length := by
+  unfold valueRows at ok
+  cases h : (collect call s vs).1 <;> simp [h,Except.map] at ok
+  subst rows
+  exact Nat.le_trans (List.length_filterMap_le _ _) (by rw [List.length_zip]; exact Nat.min_le_left _ _)
 
 end RDF.Validation.Nested

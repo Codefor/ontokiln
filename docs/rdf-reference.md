@@ -386,6 +386,24 @@ WHERE { ?s <urn:p> ?o . VALUES ?n { 1 1 } }
 
 内核约定活动中的同一形状和焦点再次进入时报告递归错误。因此 `sh:or (<urn:Y> <urn:R>)` 仍须返回错误。见[手写断言](../src/shacl/NestedCases.lean)、[外部和内嵌 Shapes 回归](../tests/v4_shacl.rs)及[证明边界](core-verification.md#嵌套逻辑列表)。
 
+### 同一属性下的多个违规值
+
+按 [SHACL §4.6 和 §4.7.1](https://www.w3.org/TR/shacl/#core-components-logical)，逻辑约束和节点约束逐值报告违规。下面的焦点只有一个，属性有四个值。
+
+```turtle
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+<urn:a> <urn:p> <urn:x>, "urn:x", "urn:x"@fr, <urn:ok> .
+<urn:S> a sh:PropertyShape; sh:targetNode <urn:a>; sh:path <urn:p>;
+  sh:node <urn:pass>; sh:not <urn:other>;
+  sh:or (<urn:pass>); sh:and (<urn:pass>); sh:xone (<urn:pass>) .
+<urn:pass> sh:hasValue <urn:ok> .
+<urn:other> sh:not <urn:pass> .
+```
+
+只有 `<urn:ok>` 满足这五个约束。其余三个值都显示为 `urn:x`，但 RDF 身份不同。每个组件应各有三条违规，共 15 条。原先行中只有焦点、路径和组件等信息，去重后只剩 5 条。现在 `focus_term` 始终是 `<urn:a>`，每条违规的 `value_term` 标识相应的 IRI、字符串或语言字面量。完全相同的报告行仍按内核约定去重。
+
+[公开接口回归](../tests/v4_shacl.rs)在内嵌和外部 Shapes、构建和重载四种组合下检查全部 15 对组件与词项。[独立断言](../src/shacl/NestedCases.lean)另检查空值列表、全部合规和中途求值失败，失败时不能发布前面的违规行。
+
 ### 在结果中间暂停读取
 
 这是内核向查询器供行的约定。调用一次 `next()` 可以跳过若干不符合条件的行，遇到第一条可见行就返回。下一次调用从余下的行继续。一次成功的完整读取必须在最后一行之后得到 `None`，读取失败不能充当正常结束。这项约定只涉及同一次迭代，不给没有 `ORDER BY` 的 SPARQL 结果规定顺序。

@@ -30,7 +30,7 @@ private theorem asAnswer (p : core.result.Result Bool Issue × Request) :
   obtain ⟨r,s⟩ := p
   cases r <;> rfl
 
-private theorem call_exact {api : Machine} {body : Eval}
+theorem call_exact {api : Machine} {body : Eval}
     (law : Session api id errors body) (depth work : Usize) (space : depth.val < Usize.max)
     (focus : Term) (s : Request) (child : Term) :
     (childCheck api depth work focus).test s child ⦃ p =>

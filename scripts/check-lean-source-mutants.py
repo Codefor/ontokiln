@@ -9,6 +9,26 @@ import subprocess
 from spec_matrix import check_chain_failure, check_charge_failure, check_pull_failure
 
 cases = {
+    "api-validate-nested-term": (
+        "src/shacl.rs",
+        'row["value_term"] = json!(node);',
+        'row["value_term"] = json!(value(node));',
+    ),
+    "api-validate-nested-node": (
+        "src/shacl.rs",
+        'value_violation("NodeConstraintComponent", node)',
+        'violation("NodeConstraintComponent")',
+    ),
+    "api-validate-nested-not": (
+        "src/shacl.rs",
+        'value_violation("NotConstraintComponent", node)',
+        'value_violation("NotConstraintComponent", focus)',
+    ),
+    "api-validate-nested-group": (
+        "src/shacl.rs",
+        'value_violation(component, node)',
+        'violation(component)',
+    ),
     "api-validate-logic-names": (
         "src/shacl.rs",
         """if (member.starts_with('<') || member.starts_with("_:"))""",
