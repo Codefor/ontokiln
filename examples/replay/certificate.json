@@ -1,0 +1,13 @@
+{
+  "sha256": "800743f19b6d99afe3d9d631336c97eca3512eb16770d6da6485d4901d1686b2",
+  "steps": [
+    {"document": "D1", "fact": [null, "urn:A", "urn:depends", "urn:B"]},
+    {"document": "D2", "fact": [null, "urn:B", "urn:depends", "urn:C"]},
+    {
+      "rule": "transitive",
+      "refs": [0, 1],
+      "bindings": [["x", "urn:A"], ["y", "urn:B"], ["z", "urn:C"]],
+      "fact": [null, "urn:A", "urn:depends", "urn:C"]
+    }
+  ]
+}

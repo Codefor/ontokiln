@@ -26,6 +26,17 @@ jobs:
         run: python3 -B tests/benchmarks/test_v4_resident_baseline.py
       - name: Pack v4 library and integration regression
         run: cargo test --workspace --locked
+      - name: Check kernel identity against Cargo's local packages
+        run: python3 -B tests/check_build_identity.py
+      - name: Verify query regressions against pinned upstream sources
+        if: runner.os == 'Linux'
+        run: |
+          archives=$(mktemp -d)
+          for package in spareval-0.2.9 sparopt-0.3.9; do
+            curl --fail --silent --show-error --retry 3 --max-time 60 \
+              "https://static.crates.io/crates/${package%-*}/$package.crate" -o "$archives/$package.crate"
+          done
+          python3 -B tests/check_query_patches.py "$archives"
       - name: Million-fact memory capacity and Pack integrity (release)
         run: cargo test --release --test v4_scale --locked -- --ignored --nocapture
       - name: Frozen Full corpus oracles on Pack v4 (100K, release)

@@ -1451,3 +1451,57 @@ fn all_two_graph_views_match_independent_joins() {
         }
     }
 }
+
+#[test]
+fn inferred_integer_bindings_survive_manifest_delivery() {
+    // Separate subjects must yield two identical projected solutions. The only
+    // rule copies a literal into the inferred view, never the asserted view.
+    let dir = tempdir().unwrap();
+    let rdf =
+        "<urn:a> <urn:input> 9223372036854775808 .\n<urn:b> <urn:input> 9223372036854775808 .\n";
+    let path = dir.path().join("input.ttl");
+    fs::write(&path, rdf).unwrap();
+    let source = Source {
+        path,
+        document_id: "input".into(),
+        format: "turtle".into(),
+        expected_sha256: format!("{:x}", Sha256::digest(rdf)),
+        base_iri: None,
+    };
+    let (built, _) =
+        OntologyEngine::build(&[source], "datalog-v1", &[rule("input", "derived")]).unwrap();
+    let pack = dir.path().join("integers.pack");
+    built.save_pack(&pack).unwrap();
+    let compiler = ontokiln::identity::kernel();
+    let manifest =
+        serde_json::to_value(ontokiln::artifact::describe_pack(&pack, &compiler).unwrap()).unwrap();
+    let loaded = OntologyEngine::load_pack_with_manifest(&pack, &manifest).unwrap();
+
+    let query = "SELECT (?n + 1 AS ?next) WHERE { ?s <urn:derived> ?n FILTER(BOUND(?enabled)) }";
+    let enabled = BTreeMap::from([("enabled".into(), "<urn:on>".into())]);
+    let row = serde_json::json!({"next": {
+        "type": "literal", "datatype": "http://www.w3.org/2001/XMLSchema#integer",
+        "value": "9223372036854775809"
+    }});
+    for engine in [&built, &loaded] {
+        for (view, bindings, count) in [
+            (View::Asserted, &enabled, 0),
+            (View::Inferred, &enabled, 2),
+            (View::Closure, &BTreeMap::new(), 0),
+            (View::Closure, &enabled, 2),
+        ] {
+            let reply = engine
+                .query_bound(query, view, &BTreeMap::new(), bindings, &[])
+                .unwrap();
+            let answer: Value = serde_json::from_slice(&reply).unwrap();
+            assert_eq!(answer["head"]["vars"], serde_json::json!(["next"]));
+            assert_eq!(
+                answer["results"]["bindings"],
+                Value::Array(vec![row.clone(); count])
+            );
+        }
+    }
+    let mut wrong = manifest;
+    wrong["pack"]["sha256"] = Value::String("0".repeat(64));
+    assert!(OntologyEngine::load_pack_with_manifest(&pack, &wrong).is_err());
+}

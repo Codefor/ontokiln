@@ -1,4 +1,5 @@
 import Lean
+import examples.DerivationCases
 import crates.pack.src.v4.matching
 import crates.compiler.src.v4_materialize
 import crates.pack.src.v4.dataset_union
@@ -146,6 +147,8 @@ open Lean in
 run_cmd do
   let env ← getEnv
   for (name, allowed) in [
+      (`examples.Derivation, [`crates.compiler.src.v4_materialize.Datalog]),
+      (`examples.DerivationCases, [`examples.Derivation]),
       (`crates.pack.src.v4.Iteration, []),
       (`crates.pack.src.v4.IterationCases, [`crates.pack.src.v4.Iteration]),
       (`crates.pack.src.v4.Rdf, []),
@@ -198,6 +201,10 @@ run_cmd do
       unless dep.module == `Init || dep.module == `Std || allowed.contains dep.module do
         throwError "Unexpected reference dependency {name} → {dep.module}"
   for thm in [
+      ``RDF.Replay.accepted_entails, ``RDF.Replay.accepted_in_build, ``RDF.Replay.accepted_scope,
+      ``RDF.Replay.accepted_trace, ``RDF.ReplayCases.indexed_trace,
+      ``RDF.ReplayCases.two_paths, ``RDF.ReplayCases.chained,
+      ``RDF.ReplayCases.no_shortcuts, ``RDF.ReplayCases.identities,
       ``RDF.check_exact, ``RDF.language_identity,
       ``RDF.views_partition, ``RDF.closure_union,
       ``RDF.mem_distinct, ``RDF.distinct_nodup, ``RDF.quads_exact,

@@ -1,0 +1,9 @@
+{
+  "profile": "transitive-iri-v1",
+  "graph": null,
+  "predicate": "urn:depends",
+  "sources": [
+    ["D1", [null, "urn:A", "urn:depends", "urn:B"]],
+    ["D2", [null, "urn:B", "urn:depends", "urn:C"]]
+  ]
+}
