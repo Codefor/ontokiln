@@ -293,9 +293,25 @@ fn validate_data(
     // Only these lists contain shape references. In particular, named
     // values of sh:in are data, even when they have outgoing triples.
     let logical_lists = ["and", "or", "xone"].map(|p| iri(&format!("{SH}{p}")));
+    let disjoint = iri(&format!("{SH}qualifiedValueShapesDisjoint"));
+    let property_link = iri(&format!("{SH}property"));
+    let qualified = iri(&format!("{SH}qualifiedValueShape"));
     let mut scanned = BTreeSet::new();
     while let Some(node) = pending.pop() {
         for t in shapes.outgoing(&node) {
+            // A selected property may be reachable without its parent. Compile
+            // sibling value shapes, without scheduling their parents as roots.
+            if t[1] == disjoint && value(&t[2]) == "true" {
+                for parent in shapes.subjects(&property_link, &node) {
+                    for prop in shapes.object_terms(&parent, &property_link) {
+                        for child in shapes.object_terms(prop, &qualified) {
+                            if reachable.insert(child.to_owned()) {
+                                pending.push(child.to_owned());
+                            }
+                        }
+                    }
+                }
+            }
             // Discover every member of a valid list, including IRIs and
             // members behind named tails. Invalid lists are diagnosed only
             // when actually evaluated (e.g. skip deactivated constraints).

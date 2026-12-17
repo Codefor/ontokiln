@@ -1154,3 +1154,45 @@ fn composed_parent_reuses_full_property_report_and_rejects_late_cycles() {
         assert!(err.to_string().contains("recursive SHACL"), "{err}");
     }
 }
+
+#[test]
+fn selected_property_keeps_native_sibling_constraints() {
+    let dir = tempdir().unwrap();
+    let data = "<urn:s> <urn:p> <urn:a> .";
+    let engine = build(dir.path(), data, "turtle", "no-rules-v1");
+    let pack = dir.path().join("siblings.pack");
+    engine.save_pack(&pack).unwrap();
+    let loaded = OntologyEngine::load_pack(&pack).unwrap();
+    // The only value is an IRI. A sibling requiring a literal cannot exclude it.
+    for (kind, bound, pass) in [
+        ("Literal", "Min", true),
+        ("IRI", "Min", false),
+        ("Literal", "Max", false),
+        ("IRI", "Max", true),
+    ] {
+        let limit = usize::from(bound == "Min");
+        let ttl = format!(
+            r#"
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            <urn:R> a sh:NodeShape; sh:targetNode <urn:s>; sh:property <urn:P>, <urn:Q> .
+            <urn:P> sh:path <urn:p>; sh:targetNode <urn:s>; sh:qualifiedValueShape <urn:A>;
+                sh:qualifiedValueShapesDisjoint true; sh:qualified{bound}Count {limit} .
+            <urn:A> sh:hasValue <urn:a> .
+            <urn:Q> sh:path <urn:q>; sh:qualifiedValueShape <urn:B>; sh:qualifiedMinCount 0 .
+            <urn:B> sh:nodeKind sh:{kind} .
+        "#
+        );
+        let shapes = source(dir.path(), "siblings.ttl", "turtle", &ttl);
+        for e in [&engine, &loaded] {
+            for root in ["<urn:R>", "<urn:P>"] {
+                let picked = std::collections::BTreeSet::from([root.to_owned()]);
+                let input = std::slice::from_ref(&shapes);
+                let result = e.validate_shape_sources(input, Some(&picked), None, 8);
+                let r = result.unwrap();
+                assert_eq!(r["report"]["target_count"], 1);
+                assert_eq!(r["conforms"], pass, "{root} {bound} {kind}: {r}");
+                assert_eq!(r["violations"], usize::from(!pass));
+            }
+        }
+    }
+}

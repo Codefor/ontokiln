@@ -832,6 +832,11 @@ cases = {
         "constraints::qualifies(passed, &siblings,",
         "constraints::qualifies(!passed, &siblings,",
     ),
+    "api-validate-sibling-scope": (
+        "src/shacl.rs",
+        "shapes.subjects(&property_link, &node)",
+        "shapes.subjects(&qualified, &node)",
+    ),
     "api-validate-sibling": (
         "src/shacl.rs",
         "siblings.remove(&child);",
