@@ -826,3 +826,150 @@ fn visits_reuse_completed_pairs_only_within_one_validation() {
         }
     }
 }
+
+#[test]
+fn named_logical_members_keep_native_constraints_after_reload() {
+    let dir = tempdir().unwrap();
+    let engine = build(
+        dir.path(),
+        "<urn:f> <urn:p> <urn:y> .",
+        "turtle",
+        "no-rules-v1",
+    );
+    let pack = dir.path().join("logical.pack");
+    engine.save_pack(&pack).unwrap();
+    let loaded = OntologyEngine::load_pack(&pack).unwrap();
+    let picked = std::collections::BTreeSet::from(["<urn:R>".to_owned()]);
+    for e in [&engine, &loaded] {
+        for (link, expected) in [
+            ("sh:node <urn:L>", false),
+            ("sh:and ([ sh:nodeKind sh:Literal ])", false),
+            ("sh:and (<urn:L>)", false),
+            ("sh:or (<urn:L>)", false),
+            ("sh:xone (<urn:L>)", false),
+            ("sh:or (<urn:L> <urn:Y>)", true),
+            ("sh:and (<urn:Y> <urn:L>)", false),
+            ("sh:xone (<urn:L> <urn:Y>)", true),
+            ("sh:xone (<urn:Y> <urn:Y>)", false),
+            ("sh:or (<urn:Nested>)", false),
+            ("sh:and <urn:head>", false),
+            ("sh:or (<urn:C>)", false),
+            ("sh:in (<urn:f>)", true),
+        ] {
+            let ttl = format!(
+                r#"
+                @prefix sh: <http://www.w3.org/ns/shacl#> .
+                @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+                <urn:R> a sh:NodeShape; sh:targetNode <urn:f>; {link} .
+                <urn:L> sh:nodeKind sh:Literal .
+                <urn:Y> sh:nodeKind sh:IRI .
+                <urn:C> sh:class <urn:Missing> .
+                # An unrelated malformed declaration on a data value must not
+                # be compiled as a referenced shape through sh:in.
+                <urn:f> a sh:NodeShape; sh:datatype 3 .
+                <urn:Nested> sh:and (<urn:Y> <urn:L>) .
+                <urn:head> rdf:first <urn:Y>; rdf:rest <urn:tail> .
+                <urn:tail> rdf:first <urn:L>; rdf:rest rdf:nil .
+            "#
+            );
+            let shapes = source(dir.path(), "named.ttl", "turtle", &ttl);
+            let r = e
+                .validate_shape_sources(&[shapes], Some(&picked), None, 4)
+                .unwrap();
+            assert_eq!(r["conforms"], expected, "{link}: {r}");
+            assert_eq!(r["violations"], usize::from(!expected), "{link}: {r}");
+            assert_eq!(r["report"]["target_count"], 1);
+        }
+    }
+}
+
+#[test]
+fn logical_lists_propagate_late_errors_and_keep_repeated_members() {
+    let dir = tempdir().unwrap();
+    let e = build(
+        dir.path(),
+        "<urn:f> <urn:p> <urn:y> .",
+        "turtle",
+        "no-rules-v1",
+    );
+    let run = |constraint: &str, depth| {
+        let ttl = format!(
+            r#"
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+            <urn:R> a sh:NodeShape; sh:targetNode <urn:f>; {constraint} .
+            <urn:Y> sh:hasValue <urn:f> .
+            <urn:N> sh:hasValue <urn:other> .
+            <urn:F> sh:sparql [sh:select "SELECT $this (true AS ?failure) WHERE {{}}"] .
+            <urn:loop> rdf:first <urn:Y>; rdf:rest <urn:loop> .
+        "#
+        );
+        e.validate_shape_sources(
+            &[source(dir.path(), "logic.ttl", "turtle", &ttl)],
+            None,
+            None,
+            depth,
+        )
+    };
+    for (link, expected) in [
+        ("sh:or (<urn:N> <urn:Y>)", true),
+        ("sh:and (<urn:Y> <urn:N>)", false),
+        ("sh:xone (<urn:Y> <urn:Y>)", false),
+        ("sh:and ()", true),
+        ("sh:or ()", false),
+        ("sh:xone ()", false),
+    ] {
+        assert_eq!(run(link, 2).unwrap()["conforms"], expected, "{link}");
+    }
+    for (link, depth, reason) in [
+        ("sh:or (<urn:Y> <urn:F>)", 2, "failure=true"),
+        ("sh:and (<urn:N> <urn:F>)", 2, "failure=true"),
+        ("sh:xone (<urn:Y> <urn:Y> <urn:F>)", 2, "failure=true"),
+        ("sh:or (<urn:Y> <urn:R>)", 2, "recursive SHACL"),
+        ("sh:or (<urn:Y>)", 1, "depth budget"),
+        ("sh:and <urn:loop>", 2, "invalid or oversized SHACL list"),
+    ] {
+        let err = run(link, depth).unwrap_err().to_string();
+        assert!(err.contains(reason), "{link} {err}");
+    }
+    assert_eq!(
+        run("sh:deactivated true; sh:or <urn:loop>", 1).unwrap()["conforms"],
+        true
+    );
+}
+
+#[test]
+fn embedded_logical_shape_compiles_nested_iris_for_the_selected_root() {
+    let dir = tempdir().unwrap();
+    let e = build(
+        dir.path(),
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:f> <urn:p> <urn:y> .
+        <urn:R> a sh:NodeShape; sh:targetNode <urn:f>; sh:or (<urn:M>) .
+        <urn:M> sh:and (<urn:L>) .
+        <urn:L> sh:nodeKind sh:Literal .
+    "#,
+        "turtle",
+        "no-rules-v1",
+    );
+    let pack = dir.path().join("embedded.pack");
+    e.save_pack(&pack).unwrap();
+    let loaded = OntologyEngine::load_pack(&pack).unwrap();
+    let picked = std::collections::BTreeSet::from(["<urn:R>".to_owned()]);
+    for engine in [&e, &loaded] {
+        for selection in [Some(&picked), None, Some(&picked)] {
+            let r = engine.validate(None, selection, None, 3).unwrap();
+            assert_eq!(r["checked_shapes"], 1);
+            assert_eq!(r["report"]["target_count"], 1);
+            assert_eq!(r["conforms"], false);
+            assert_eq!(r["violations"], 1);
+            let row = &r["report"]["violations"][0];
+            assert_eq!(row["source_shape"], "urn:R");
+            assert_eq!(
+                row["source_constraint_component"],
+                "http://www.w3.org/ns/shacl#OrConstraintComponent"
+            );
+        }
+    }
+}

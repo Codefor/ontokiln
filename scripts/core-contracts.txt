@@ -84,7 +84,9 @@ S1 shacl src/shacl/BudgetProof src/shacl/budget.rs admission_exact
 S1 shacl src/shacl/VisitProof src/shacl/budget.rs evaluate_exact session_witness evaluate_restores
 S2 shacl src/shacl/TargetsProof src/shacl/targets.rs choose_correct discover_correct
 S3 shacl src/shacl/PathProof src/shacl/path.rs resolve_correct render_correct
-S3 shacl src/shacl/ConstraintsProof src/shacl/constraints.rs tally_correct declaration_correct violation_correct logical_correct bound_correct qualifies_correct
+S3 shacl src/shacl/ConstraintsProof src/shacl/constraints.rs tally_correct declaration_correct violation_correct logical_correct bound_correct qualifies_correct scan_correct
+S3 shacl src/shacl/LogicalProof src/shacl/constraints.rs combine_exact combine_semantics
+S3 shacl src/shacl/NestedProof src/shacl/constraints.rs handler_correct nested_exact
 S3 shacl src/shacl/EvaluationProof src/shacl/evaluation.rs native_correct direct_correct scope_correct check_correct product_correct solution_witness solutions_correct
 S4 shacl src/shacl/ReportProof src/shacl/report.rs aggregate_correct
 S4 shacl src/shacl/BatchProof src/shacl/report.rs aggregate_exact direct_exact

@@ -2,6 +2,7 @@ import Lean.Util.CollectAxioms
 import Lean.Elab.Command
 import ShaclRust
 import src.shacl.RdfValidation
+import src.shacl.RdfNested
 import src.shacl.constraints
 
 open Aeneas Aeneas.Std ontokiln.shacl
@@ -50,16 +51,19 @@ def count : core.result.Result Usize E → Except E Nat
   | .Ok n => .ok n.val
   | .Err e => .error e
 
+open RDF.Validation.Nested (collect)
+
 private theorem tally_loop
     (stepLaw : ∀ f t, api.test f t ⦃ p => (answer p.1, state p.2) = evaluate (state f) t ⦄)
     (xs : Slice T) (first : Bool) (f : F) (i acc : Usize) (bounded : acc.val ≤ i.val) :
-    constraints.tally_loop api xs first f i acc ⦃ r =>
-      count r = (tally evaluate first (state f) (xs.val.drop i.val)).map (acc.val + ·) ⦄ := by
-  rw [constraints.tally_loop.eq_def]
+    constraints.scan_loop api xs first f i acc ⦃ r =>
+      count r.1 = (tally evaluate first (state f) (xs.val.drop i.val)).map (acc.val + ·) ∧
+      (first = false → state r.2 = (collect evaluate (state f) (xs.val.drop i.val)).2) ⦄ := by
+  rw [constraints.scan_loop.eq_def]
   dsimp only
   split
   · have inside : i.val < xs.val.length := by scalar_tac
-    rw [List.drop_eq_getElem_cons inside, tally]
+    rw [List.drop_eq_getElem_cons inside, tally, collect]
     apply Aeneas.Std.WP.spec_bind (Slice.index_usize_spec xs i inside)
     intro t same
     rw [← same]
@@ -75,7 +79,8 @@ private theorem tally_loop
         step as ⟨j, advanced⟩
         apply Aeneas.Std.WP.spec_mono (tally_loop stepLaw xs first next j acc (by omega))
         intro r h
-        rw [h, advanced]
+        rw [advanced] at h
+        exact h
       | true =>
         simp [answer]
         step as ⟨more, increment⟩
@@ -86,22 +91,40 @@ private theorem tally_loop
           step as ⟨j, advanced⟩
           apply Aeneas.Std.WP.spec_mono (tally_loop stepLaw xs false next j more (by omega))
           intro r h
-          rw [h, advanced, increment]
+          rw [advanced, increment] at h
+          refine ⟨?_,h.2 rfl⟩
+          rw [h.1]
           cases tally evaluate false (state next) (xs.val.drop (i.val + 1)) <;>
             simp [Except.map]
           omega
   · have done : xs.val.length ≤ i.val := by scalar_tac
-    simp [List.drop_of_length_le done, tally, count, Except.map]
+    simp [List.drop_of_length_le done, tally, collect, count, Except.map]
 termination_by xs.val.length - i.val
 decreasing_by all_goals scalar_decr_tac
+
+theorem scan_correct
+    (stepLaw : ∀ f t, api.test f t ⦃ p => (answer p.1, state p.2) = evaluate (state f) t ⦄)
+    (xs : Slice T) (f : F) :
+    constraints.scan api xs false f ⦃ r =>
+      count r.1 = tally evaluate false (state f) xs.val ∧
+      state r.2 = (collect evaluate (state f) xs.val).2 ⦄ := by
+  apply Aeneas.Std.WP.spec_mono (tally_loop stepLaw xs false f 0#usize 0#usize le_rfl)
+  intro r h
+  simp only [show (0#usize).val = 0 from rfl, List.drop_zero] at h
+  refine ⟨?_,h.2 trivial⟩
+  rw [h.1]
+  cases tally evaluate false (state f) xs.val <;> simp [Except.map]
 
 theorem tally_correct
     (stepLaw : ∀ f t, api.test f t ⦃ p => (answer p.1, state p.2) = evaluate (state f) t ⦄)
     (xs : Slice T) (first : Bool) (f : F) :
     constraints.tally api xs first f ⦃ r => count r = tally evaluate first (state f) xs.val ⦄ := by
-  apply Aeneas.Std.WP.spec_mono (tally_loop stepLaw xs first f 0#usize 0#usize le_rfl)
-  intro r h
-  rw [h]
+  unfold constraints.tally
+  apply Aeneas.Std.WP.spec_bind (tally_loop stepLaw xs first f 0#usize 0#usize le_rfl)
+  rintro ⟨r,next⟩ h
+  change Aeneas.Std.Result.ok r ⦃ v => count v = tally evaluate first (state f) xs.val ⦄
+  rw [Aeneas.Std.WP.spec_ok]
+  rw [h.1]
   simp only [show (0#usize).val = 0 from rfl, List.drop_zero]
   cases tally evaluate first (state f) xs.val <;> simp [Except.map]
 

@@ -186,6 +186,25 @@ class CoverageTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "cached_direct_exact.*" + missing):
                     obligations.inspect_visits(None, [], {}, group, set())
 
+    def test_nested_logic_requires_its_own_scan_decision_and_visits(self):
+        group = obligations.approved(Path(obligations.LOCK).read_text())
+        calls = [("scan_correct", "constraints.scan"), ("combine_semantics", "constraints.combine"),
+                 ("nested_exact", "constraints.combine"), ("nested_exact", "budget.evaluate")]
+        for root, missing in calls:
+            def capture(lean, paths, roots, specs, edges, required):
+                key, = roots
+                if key[1] == "nested_exact":
+                    for name in ("collect", "invoke", "validate", "Valid"):
+                        self.assertIn(("src/shacl/RdfNested", "RDF.Validation.Nested." + name), required)
+                for _, op in calls:
+                    if key[1] != root or op != missing:
+                        edges.add(("rust", "ShaclRust", "ontokiln.shacl." + op))
+                return {key: group[key]}, {}
+
+            with self.subTest(root=root, missing=missing), patch.object(obligations, "inspect_group", capture):
+                with self.assertRaisesRegex(ValueError, root + ".*" + missing):
+                    obligations.inspect_nested(None, [], {}, group, set())
+
     def test_mixed_chain_requires_both_kinds_and_its_own_budget(self):
         group = obligations.approved(Path(obligations.LOCK).read_text())
 

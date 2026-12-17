@@ -105,6 +105,8 @@ roots = [
   "crates.pack.src.v4.RdfImage",
   "src.shacl.RdfValidation",
   "src.shacl.RdfBatch",
+  "src.shacl.RdfNested",
+  "src.shacl.NestedCases",
   "src.shacl.BatchCases",
   "src.shacl.ResultCases",
   "src.shacl.RdfPath",

@@ -77,6 +77,8 @@ import crates.pack.src.v4.WireCases
 import src.shacl.PathValueCases
 import src.shacl.ValidationCases
 import src.shacl.BatchCases
+import src.shacl.RdfNested
+import src.shacl.NestedCases
 import src.shacl.ResultCases
 import crates.reasoner.src.v4.AlgebraCases
 import crates.reasoner.src.v4.ProbeCases
@@ -178,6 +180,8 @@ run_cmd do
       (`src.shacl.ResultCases, [`src.shacl.RdfValidation]),
       (`src.shacl.RdfBatch, [`src.shacl.RdfValidation]),
       (`src.shacl.BatchCases, [`src.shacl.RdfBatch]),
+      (`src.shacl.RdfNested, [`src.shacl.RdfValidation, `src.shacl.budget]),
+      (`src.shacl.NestedCases, [`src.shacl.RdfNested]),
       (`src.shacl.PathValueCases, [`src.shacl.RdfPath]),
       (`crates.pack.src.v4.RdfIdentity, [`crates.pack.src.v4.RdfWire]),
       (`crates.pack.src.v4.IdentityCases, [`crates.pack.src.v4.RdfIdentity]),
@@ -263,6 +267,7 @@ run_cmd do
       ``RDF.ResultCases.term_pairs, ``RDF.ValidationCases.child_identity, ``RDF.ValidationCases.sibling_failure,
       ``RDF.Validation.identity, ``RDF.Validation.qualified_failure, ``RDF.Validation.shape_failure,
       ``RDF.Validation.report_failure, ``RDF.Validation.report_trace,
+      ``RDF.NestedCases.named_child, ``RDF.NestedCases.repeated_child, ``RDF.NestedCases.later_failure,
       ``RDF.BatchCases.separate, ``RDF.BatchCases.late_error, ``RDF.BatchCases.scheduled,
       ``RDF.PathValueCases.absent_focus, ``RDF.PathValueCases.composite,
       ``RDF.PathValueCases.inverse_order,

@@ -62,6 +62,11 @@ pub(super) fn tally<T, E, F: Check<T, E>>(
     first: bool,
     mut check: F,
 ) -> Result<usize, E> {
+    scan(children, first, &mut check)
+}
+
+// The caller keeps the updated context even when a child fails.
+fn scan<T, E, F: Check<T, E>>(children: &[T], first: bool, check: &mut F) -> Result<usize, E> {
     let mut i = 0;
     let mut passed = 0;
     while i < children.len() {
@@ -90,5 +95,18 @@ pub(super) fn qualifies<T, E, F: Check<T, E>>(
     match tally(siblings, false, check) {
         Err(error) => Err(error),
         Ok(shared) => Ok(passed && !failed(Logical::None, siblings.len(), shared)),
+    }
+}
+
+// Each list position contributes independently, including a cached hit.
+// An early true or false never masks a subsequent evaluation error.
+pub(super) fn combine<T, E, F: Check<T, E>>(
+    kind: Logical,
+    children: &[T],
+    check: &mut F,
+) -> Result<bool, E> {
+    match scan(children, false, check) {
+        Err(error) => Err(error),
+        Ok(passed) => Ok(!failed(kind, children.len(), passed)),
     }
 }

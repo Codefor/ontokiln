@@ -17,6 +17,10 @@ PULL = "ontokiln-reasoner", "v4::tests::lazy_streams_stop_at_each_visible_row"
 OVERLAY = {"overlay-skip", "overlay-match", "overlay-overlap", "overlay-external-identity",
            "overlay-build-object", "dataset-overlay-only"}
 EXPECTED = {
+    **{name: ("v4_shacl", "named_logical_members_keep_native_constraints_after_reload")
+       for name in ("api-validate-logic-names", "api-validate-logic-values")},
+    **{name: ("v4_shacl", "logical_lists_propagate_late_errors_and_keep_repeated_members")
+       for name in ("api-validate-logic-xone", "constraint-logic-early", "constraint-logic-invert")},
     **{name: ("v4_shacl", "visits_reuse_completed_pairs_only_within_one_validation")
        for name in ("api-validate-visit-key", "api-validate-visit-depth",
                     "constraint-visit-save", "constraint-visit-cycle")},
@@ -106,7 +110,7 @@ def main():
     prefixes = (
         "pull-", "dataset-bound-", "rule-constants-", "compact-key", "pack-assemble", "pack-borrow",
         "api-", "charge-", "isolation-query-", "ids-expand-", "ids-interval-", "query-iri-", "query-comment-", "eval-solution-",
-        "eval-scope", "union-", "constraint-sibling-", "constraint-visit-save", "constraint-visit-cycle",
+        "eval-scope", "union-", "constraint-logic-", "constraint-sibling-", "constraint-visit-save", "constraint-visit-cycle",
     )
     entries = {k for k in controls if k.startswith(prefixes) or k in OVERLAY or k in
                ("dataset-graph", "dataset-dispatch", "dataset-project")}

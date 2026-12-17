@@ -1417,6 +1417,59 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             });
         }
         ..;
+        let mut reachable = selected.clone();
+        let mut pending = selected.iter().cloned().collect::<Vec<_>>();
+        let links = [
+            "property",
+            "target",
+            "node",
+            "not",
+            "and",
+            "or",
+            "xone",
+            "qualifiedValueShape",
+            "path",
+            "inversePath",
+            "alternativePath",
+            "zeroOrMorePath",
+            "oneOrMorePath",
+            "zeroOrOnePath",
+            "in",
+            "languageIn",
+            "ignoredProperties",
+            "sparql",
+            "prefixes",
+            "declare",
+            "targetType",
+            "parameter",
+            "validator",
+        ];
+        let logical_lists = ["and", "or", "xone"].map(|p| iri(&format!("{SH}{p}")));
+        let mut scanned = BTreeSet::new();
+        while let Some(node) = pending.pop() {
+            for t in shapes.outgoing(&node) {
+                if logical_lists.contains(&t[1])
+                    && scanned.insert(t[2].clone())
+                    && let Ok(members) = rdf_list(&shapes, &t[2])
+                {
+                    for member in members {
+                        if (member.starts_with('<') || member.starts_with("_:"))
+                            && reachable.insert(member.clone())
+                        {
+                            pending.push(member);
+                        }
+                    }
+                }
+                if (t[2].starts_with("_:")
+                    || links.iter().any(|p| t[1] == iri(&format!("{SH}{p}"))))
+                    && (t[2].starts_with("_:") || t[2].starts_with('<'))
+                    && reachable.insert(t[2].clone())
+                {
+                    pending.push(t[2].clone());
+                }
+            }
+        }
+        ..;
         validate_composed(
             &data,
             &queries,
@@ -1507,6 +1560,22 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             })
         };
         ..;
+        for (local, component, kind) in [
+            ("or", "OrConstraintComponent", Logical::Any),
+            ("and", "AndConstraintComponent", Logical::All),
+            ("xone", "XoneConstraintComponent", Logical::ExactlyOne),
+        ] {
+            for head in self.shapes.objects(shape, &iri(&format!("{SH}{local}"))) {
+                let children = rdf_list(self.shapes, &head)?;
+                for node in &values {
+                    if !constraints::combine(kind, &children, &mut |child: &String| {
+                        self.evaluate(child, node).map(|rows| rows.is_empty())
+                    })? {
+                        violations.push(violation(component));
+                    }
+                }
+            }
+        }
         for child in self
             .shapes
             .objects(shape, &iri(&format!("{SH}qualifiedValueShape")))

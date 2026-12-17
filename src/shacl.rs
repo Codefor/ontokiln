@@ -290,8 +290,27 @@ fn validate_data(
         "parameter",
         "validator",
     ];
+    // Only these lists contain shape references. In particular, named
+    // values of sh:in are data, even when they have outgoing triples.
+    let logical_lists = ["and", "or", "xone"].map(|p| iri(&format!("{SH}{p}")));
+    let mut scanned = BTreeSet::new();
     while let Some(node) = pending.pop() {
         for t in shapes.outgoing(&node) {
+            // Discover every member of a valid list, including IRIs and
+            // members behind named tails. Invalid lists are diagnosed only
+            // when actually evaluated (e.g. skip deactivated constraints).
+            if logical_lists.contains(&t[1])
+                && scanned.insert(t[2].clone())
+                && let Ok(members) = rdf_list(&shapes, &t[2])
+            {
+                for member in members {
+                    if (member.starts_with('<') || member.starts_with("_:"))
+                        && reachable.insert(member.clone())
+                    {
+                        pending.push(member);
+                    }
+                }
+            }
             if (t[2].starts_with("_:") || links.iter().any(|p| t[1] == iri(&format!("{SH}{p}"))))
                 && (t[2].starts_with("_:") || t[2].starts_with('<'))
                 && reachable.insert(t[2].clone())
@@ -1063,10 +1082,9 @@ impl Composed<'_, '_, '_> {
             for head in self.shapes.objects(shape, &iri(&format!("{SH}{local}"))) {
                 let children = rdf_list(self.shapes, &head)?;
                 for node in &values {
-                    let passed = constraints::tally(&children, false, |child: &String| {
+                    if !constraints::combine(kind, &children, &mut |child: &String| {
                         self.evaluate(child, node).map(|rows| rows.is_empty())
-                    })?;
-                    if constraints::failed(kind, children.len(), passed) {
+                    })? {
                         violations.push(violation(component));
                     }
                 }

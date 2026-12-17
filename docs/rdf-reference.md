@@ -363,6 +363,29 @@ WHERE { ?s <urn:p> ?o . VALUES ?n { 1 1 } }
 
 [独立模型与生产证明](core-verification.md#请求内缓存与递归访问)分别说明访问协议和直接 SELECT 约束的适用范围。这里的嵌套形状通过原生回归核验。
 
+### 逻辑列表里的命名形状
+
+按 SHACL 的逻辑约束语义，列表中的每一项都引用一个形状。给定数据 `<urn:f> <urn:p> <urn:y> .`，使用以下独立的 Shapes 图，只选择 `<urn:R>`。
+
+```turtle
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+<urn:R> a sh:NodeShape; sh:targetNode <urn:f>; sh:and (<urn:L>) .
+<urn:L> sh:nodeKind sh:Literal .
+```
+
+焦点是 IRI，子形状要求字面量。根形状应有一条 `AndConstraintComponent` 违规。在 `4784c24` 上得到 `conforms=true`、零条违规。把子形状写成匿名节点，或者改为直接引用 `sh:node <urn:L>`，都能检出违规。旧的依赖收集只保留了列表头和匿名节点，漏掉了 `rdf:first` 指向的命名形状，原生约束编译时看不到它的声明。
+
+[修复](../src/shacl.rs)对 `sh:and`、`sh:or` 和 `sh:xone` 读取列表成员，沿命名尾节点继续查找。依赖集合可以去重，实际求值要保留列表中的每一次出现。给上例加一条 `<urn:Y> sh:nodeKind sh:IRI .` 后，把根约束替换为下表各项。
+
+| 约束 | 预期 | 原因 |
+|---|---|---|
+| `sh:or (<urn:L> <urn:Y>)` | 通过 | 第二项通过 |
+| `sh:xone (<urn:L> <urn:Y>)` | 通过 | 恰好一项通过 |
+| `sh:xone (<urn:Y> <urn:Y>)` | 违规 | 同一缓存结果贡献两次 |
+| `sh:in (<urn:f>)` | 通过 | 列表项是允许的值 |
+
+内核约定活动中的同一形状和焦点再次进入时报告递归错误。因此 `sh:or (<urn:Y> <urn:R>)` 仍须返回错误。见[手写断言](../src/shacl/NestedCases.lean)、[外部和内嵌 Shapes 回归](../tests/v4_shacl.rs)及[证明边界](core-verification.md#嵌套逻辑列表)。
+
 ### 在结果中间暂停读取
 
 这是内核向查询器供行的约定。调用一次 `next()` 可以跳过若干不符合条件的行，遇到第一条可见行就返回。下一次调用从余下的行继续。一次成功的完整读取必须在最后一行之后得到 `None`，读取失败不能充当正常结束。这项约定只涉及同一次迭代，不给没有 `ORDER BY` 的 SPARQL 结果规定顺序。
@@ -388,6 +411,7 @@ WHERE { ?s <urn:p> ?o . VALUES ?n { 1 1 } }
 
 | 风险 | 核对方式 | 仍须信任或单独验证 |
 |---|---|---|
+| 命名子形状漏编译，或逻辑列表丢掉后续失败 | 用匿名与命名形状作对照，分别变更依赖收集、运算符、扫描方式与返回值。[嵌套证明](../src/shacl/NestedProof.lean)逐层组合访问与扫描 | RDF 列表解码、依赖收集的完备性和原生叶子约束 |
 | 两层同时误读关联形状的失败规则 | 用规范、手写成功与失败预期、交换兄弟顺序和关闭互斥作对照。`qualifies_failure` 与 [qualifies_correct](../src/shacl/ConstraintsProof.lean) 分别约束规格和生产函数 | 子形状枚举完整，回调和缓存对同一输入给出一致的成功、违规或失败。证明不区分多次失败的错误文本 |
 | 新常量改变旧编号，过滤器取错槽 | [head_only_term](../crates/compiler/src/v4_materialize/DatalogCases.lean) 检查常量域。新谓词排在已有词项前，跨默认图和具名图，重复变量排除干扰事实，三种过滤器分别检查重载前后结果 | 规范化、跨模块字段投影和集合适配器 |
 | 错误数据被原样保存 | 从逻辑后果独立解释加载行，再比较同一请求的答案。检查错误视图中不应出现的行 | `Saved` 本身不推出 `Stored`。前者保留十个字段并给出四元组成员关系，后者还要求物理行的重数和断言位正确。组合证明使用同一次物化、压实和位图构建，同时给出两个结论。任意来源的外部 Pack 仍不具备这项保证 |

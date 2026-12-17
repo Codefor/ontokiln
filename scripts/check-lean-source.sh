@@ -114,7 +114,7 @@ case "$kind" in
     symbols+=(--start-from ontokiln::shacl::targets::choose)
     symbols+=(--start-from ontokiln::shacl::targets::data_view)
     symbols+=(--start-from ontokiln::shacl::path::render)
-    for entry in failed outside declaration violation tally qualifies; do
+    for entry in failed outside declaration violation tally qualifies combine; do
       symbols+=(--start-from "ontokiln::shacl::constraints::$entry")
     done
     for entry in native scope direct check product solutions; do
@@ -173,11 +173,13 @@ if [[ "$kind" == shacl ]]; then
   lean -DwarningAsError=true -o "$out/src/shacl/PathProof.olean" src/shacl/PathProof.lean || exit 41
   lean -DwarningAsError=true -o "$out/src/shacl/constraints.olean" src/shacl/constraints.lean
   for dep in crates/pack/src/v4/Rdf crates/compiler/src/v4_materialize/RdfRules \
-      crates/reasoner/src/v4/Algebra src/shacl/RdfPath src/shacl/RdfValidation; do
+      crates/reasoner/src/v4/Algebra src/shacl/RdfPath src/shacl/RdfValidation src/shacl/RdfNested; do
     mkdir -p "$out/$(dirname "$dep")"
     lean -DwarningAsError=true -o "$out/$dep.olean" "$dep.lean"
   done
   lean -DwarningAsError=true -o "$out/src/shacl/ConstraintsProof.olean" src/shacl/ConstraintsProof.lean || exit 41
+  lean -DwarningAsError=true -o "$out/src/shacl/LogicalProof.olean" src/shacl/LogicalProof.lean || exit 41
+  lean -DwarningAsError=true -o "$out/src/shacl/NestedProof.olean" src/shacl/NestedProof.lean || exit 41
   lean -DwarningAsError=true -o "$out/src/shacl/EvaluationProof.olean" src/shacl/EvaluationProof.lean || exit 41
   lean -DwarningAsError=true -o "$out/src/shacl/RdfBatch.olean" src/shacl/RdfBatch.lean
   lean -DwarningAsError=true -o "$out/src/shacl/BatchProof.olean" src/shacl/BatchProof.lean || exit 41

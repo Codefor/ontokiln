@@ -9,6 +9,31 @@ import subprocess
 from spec_matrix import check_chain_failure, check_charge_failure, check_pull_failure
 
 cases = {
+    "api-validate-logic-names": (
+        "src/shacl.rs",
+        """if (member.starts_with('<') || member.starts_with("_:"))""",
+        'if member.starts_with("_:")',
+    ),
+    "api-validate-logic-values": (
+        "src/shacl.rs",
+        'let logical_lists = ["and", "or", "xone"]',
+        'let logical_lists = ["and", "or", "xone", "in"]',
+    ),
+    "api-validate-logic-xone": (
+        "src/shacl.rs",
+        '("xone", "XoneConstraintComponent", Logical::ExactlyOne)',
+        '("xone", "XoneConstraintComponent", Logical::Any)',
+    ),
+    "constraint-logic-early": (
+        "src/shacl/constraints.rs",
+        "match scan(children, false, check)",
+        "match scan(children, true, check)",
+    ),
+    "constraint-logic-invert": (
+        "src/shacl/constraints.rs",
+        "Ok(!failed(kind, children.len(), passed))",
+        "Ok(failed(kind, children.len(), passed))",
+    ),
     "api-validate-visit-key": (
         "src/shacl.rs",
         "(shape.to_owned(), focus.to_owned())",

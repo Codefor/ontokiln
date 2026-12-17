@@ -298,6 +298,31 @@ def inspect_visits(lean, paths, specs, group, boundaries):
             ("src/shacl/RdfValidation", "RDF.Validation.render"),
         }, ("budget.evaluate", "evaluation.solutions", "report.aggregate")),
     ]
+    inspect_shacl_roots(lean, paths, specs, group, boundaries, requirements)
+
+
+def inspect_nested(lean, paths, specs, group, boundaries):
+    # Each root must itself reach the named operations. An extracted Rust
+    # function is a boundary, so inspect the inner scan separately.
+    model = "src/shacl/RdfNested"
+    nested = {(model, "RDF.Validation.Nested." + name) for name in
+              ("collect", "combine", "decideList", "invoke", "layer", "validate", "Valid")}
+    requirements = [
+        (("src/shacl/ConstraintsProof", "scan_correct"),
+         {(model, "RDF.Validation.Nested.collect")}, ("constraints.scan",)),
+        (("src/shacl/LogicalProof", "combine_semantics"),
+         {("src/shacl/RdfValidation", "RDF.Validation.logical")}, ("constraints.combine",)),
+        (("src/shacl/NestedProof", "nested_exact"), nested | {
+            ("src/shacl/NestedProof", "NestedSource.handler"),
+            ("src/shacl/NestedProof", "NestedSource.childCheck"),
+            ("src/shacl/budget", "ShaclBudget.Memo.run"),
+            ("src/shacl/budget", "ShaclBudget.Memo.Restored"),
+        }, ("budget.evaluate", "constraints.combine")),
+    ]
+    inspect_shacl_roots(lean, paths, specs, group, boundaries, requirements)
+
+
+def inspect_shacl_roots(lean, paths, specs, group, boundaries, requirements):
     for key, required, calls in requirements:
         edges = set()
         alone, _ = inspect_group(lean, paths, {key}, specs, edges, required)
@@ -359,6 +384,7 @@ def compiled_evidence(entries, boundaries=None):
                 if capture == "shacl":
                     inspect_batch(lean / "lean", paths, specs, group, boundaries)
                     inspect_visits(lean / "lean", paths, specs, group, boundaries)
+                    inspect_nested(lean / "lean", paths, specs, group, boundaries)
             result.update(group)
             premises.update(counts)
     compare_dataset(datasets["dataset"], datasets["lifecycle"])
