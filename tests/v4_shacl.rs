@@ -722,6 +722,50 @@ fn qualified_sibling_failure_survives_an_earlier_match() {
 }
 
 #[test]
+fn qualified_count_propagates_failure_after_a_valid_value() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        "<urn:s> <urn:p> <urn:b>, <urn:a> .",
+        "turtle",
+        "no-rules-v1",
+    );
+    let pack = root.path().join("count.pack");
+    engine.save_pack(&pack).unwrap();
+    let restored = OntologyEngine::load_pack(&pack).unwrap();
+    // Values are visited in term order. The first counts. At b the A
+    // sibling matches, but Z must still be checked for a validation failure.
+    for (excluded, failure_at, exact, expected) in [
+        ("b", "c", 1, Some(true)),
+        ("b", "c", 2, Some(false)),
+        ("b", "b", 1, None),
+        ("c", "c", 2, Some(true)),
+    ] {
+        let shapes = format!(
+            r#"
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            <urn:Parent> a sh:NodeShape; sh:targetNode <urn:s>; sh:property <urn:P>, <urn:Q>, <urn:R> .
+            <urn:P> sh:path <urn:p>; sh:qualifiedValueShape <urn:Child>;
+                sh:qualifiedMinCount {exact}; sh:qualifiedMaxCount {exact}; sh:qualifiedValueShapesDisjoint true .
+            <urn:Child> sh:nodeKind sh:IRI .
+            <urn:Q> sh:path <urn:q>; sh:qualifiedValueShape <urn:A>; sh:qualifiedMinCount 0 .
+            <urn:R> sh:path <urn:r>; sh:qualifiedValueShape <urn:Z>; sh:qualifiedMinCount 0 .
+            <urn:A> sh:hasValue <urn:{excluded}> .
+            <urn:Z> sh:sparql [ sh:select "SELECT $this ($this = <urn:{failure_at}> AS ?failure) WHERE {{ }}" ] .
+        "#
+        );
+        let input = source(root.path(), "count.ttl", "turtle", &shapes);
+        for e in [&engine, &restored] {
+            let result = e.validate_shape_sources(std::slice::from_ref(&input), None, None, 64);
+            match expected {
+                None => assert!(result.unwrap_err().to_string().contains("failure=true")),
+                Some(pass) => assert_eq!(result.unwrap()["conforms"], pass),
+            }
+        }
+    }
+}
+
+#[test]
 fn composed_reports_keep_focus_and_custom_value_identity() {
     let root = tempdir().unwrap();
     let engine = build(

@@ -87,6 +87,26 @@ def valueRows (base : Violation) (focus : Term) (call : S → Term → Except E 
   (result.1.map (fun bs => (vs.zip bs).filterMap fun (v,ok) =>
     if ok then none else some { base with focus, value := some v }), result.2)
 
+/-- One decision per value. A sibling match can exclude a value, but
+cannot hide a later failure. All visits share state, including errors. -/
+def siblingDecision (passed : Bool) (check : S → T → Except E Bool × S)
+    (s : S) (others : List T) : Except E Bool × S :=
+  let seen := collect check s others
+  (seen.1.map (fun bs => passed && !(bs.any id)), seen.2)
+
+def qualifiedValue (check : S → T → Except E Bool × S) (child : T)
+    (others : List T) (s : S) : Except E Bool × S :=
+  match check s child with
+  | (.error e, next) => (.error e, next)
+  | (.ok passed, next) => siblingDecision passed check next others
+
+/-- Input values and siblings are already resolved and ordered. Failure
+discards the whole count, while retaining the state of the failing visit. -/
+def qualifiedCount {V : Type} (check : V → S → T → Except E Bool × S)
+    (child : T) (others : List T) (s : S) (vs : List V) : Except E Nat × S :=
+  let seen := collect (fun st v => qualifiedValue (check v) child others st) s vs
+  (seen.1.map (fun bs => bs.count true), seen.2)
+
 -- Refinement
 /-- Bridge to the independent SHACL definition for any extensional
 children. The operational result can additionally account for resource errors. -/

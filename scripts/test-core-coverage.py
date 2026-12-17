@@ -190,12 +190,23 @@ class CoverageTests(unittest.TestCase):
         group = obligations.approved(Path(obligations.LOCK).read_text())
         calls = [("scan_correct", "constraints.scan"), ("combine_semantics", "constraints.combine"),
                  ("nested_exact", "constraints.combine"), ("nested_exact", "budget.evaluate")]
+        sibling_calls = ("constraints.qualifies", "constraints.scan")
+        calls.extend(("qualifies_state", op) for op in sibling_calls)
+        calls.extend((root, op) for root in ("qualified_step_exact", "qualified_count_exact")
+                     for op in (*sibling_calls, "budget.evaluate"))
         calls.extend(("root_exact", op) for op in ("budget.evaluate", "constraints.combine"))
         calls.extend((root, op) for root in ("aggregate_values_exact", "batch_exact") for op in
                      ("budget.evaluate", "constraints.combine", "report.aggregate"))
         for root, missing in calls:
             def capture(lean, paths, roots, specs, edges, required):
                 key, = roots
+                if key[1] == "qualifies_state":
+                    self.assertIn(("src/shacl/RdfNested", "RDF.Validation.Nested.siblingDecision"), required)
+                if key[1] in ("qualified_step_exact", "qualified_count_exact"):
+                    self.assertIn(("src/shacl/RdfNested", "RDF.Validation.Nested.qualifiedValue"), required)
+                if key[1] == "qualified_count_exact":
+                    self.assertIn(("src/shacl/RdfNested", "RDF.Validation.Nested.qualifiedCount"), required)
+                    self.assertIn(("src/shacl/ComposedProof", "ComposedSource.handler"), required)
                 if key[1] == "batch_exact":
                     for name in ("layer", "one", "sequenceRows", "limit"):
                         self.assertIn(("src/shacl/RdfComposed", "RDF.Validation.Composed." + name), required)

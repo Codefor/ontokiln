@@ -827,6 +827,11 @@ cases = {
         "match tally(siblings, false, check)",
         "match tally(siblings, true, check)",
     ),
+    "api-validate-qualified-prefix": (
+        "src/shacl.rs",
+        "count += 1u64;",
+        "count += 1u64; break;",
+    ),
     "api-validate-sibling-child": (
         "src/shacl.rs",
         "constraints::qualifies(passed, &siblings,",

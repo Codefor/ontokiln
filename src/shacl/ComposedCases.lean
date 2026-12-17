@@ -62,4 +62,17 @@ theorem unwind :
   repeat' apply And.intro
   all_goals rfl
 
+/-- A complete report may be reused exactly at the budget limit.
+A later failure invalidates the count even after a successful value. -/
+theorem qualified_cache :
+    let seen := validate (plan []) 2 1 (leaf,y)
+    let check := conformsAt id (call 2 1 (Composed.layer (Composed.plain 1) (plan []) 2 2))
+    let hit := qualifiedCount check leaf [] seen.2 [y]
+    let fail := qualifiedCount check leaf [] ShaclBudget.Memo.empty [x,y]
+    hit.1 = .ok 0 ∧ hit.2.spent = 1 ∧ hit.2.cache (leaf,y) = some [child] ∧
+    fail.1 = .error .work ∧ fail.2.spent = 1 ∧ fail.2.depth = 0 ∧
+    fail.2.cache (leaf,x) = some [] ∧ fail.2.cache (leaf,y) = none := by
+  repeat' apply And.intro
+  all_goals rfl
+
 end RDF.ComposedCases

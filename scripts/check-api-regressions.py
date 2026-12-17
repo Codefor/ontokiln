@@ -67,6 +67,7 @@ EXPECTED = {
     "api-validate-nullable": ("v4_shacl", "explicit_focus_can_take_zero_steps_outside_the_graph"),
     "api-validate-inverse": ("v4_shacl", "native_inverse_sequences_reverse_every_step"),
     "constraint-sibling-stop": ("v4_shacl", "qualified_sibling_failure_survives_an_earlier_match"),
+    "api-validate-qualified-prefix": ("v4_shacl", "qualified_count_propagates_failure_after_a_valid_value"),
     "api-validate-sibling-child": ("v4_shacl", "qualified_sibling_failure_survives_an_earlier_match"),
     "api-validate-sibling-scope": ("v4_shacl", "selected_property_keeps_native_sibling_constraints"),
     "api-validate-sibling": ("v4_shacl", "disjoint_siblings_exclude_the_current_value_shape_across_properties"),

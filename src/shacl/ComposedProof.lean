@@ -248,4 +248,94 @@ theorem batch_exact (prog : Program) (fits : Fits prog) (d w : Usize)
     (framed _ _ _ _) (fun s => by cases h : check s <;> simp [late,h,status])
     vec gs empty rfl room cap
 
+/-- Observe the child and its siblings at one value. The second WP on
+the sibling input observes the state of the scan inside qualifies. The
+by-value Rust wrapper exposes only the decision, so the projections both
+start from t. Neither threaded state nor any charge is applied twice. -/
+def qualifiedStep (api : Machine) (d w : Usize) (child : Term) (xs : Slice Term)
+    (v : Term) (s : Cache) (post : Outcome Payload Bool → Prop) : Prop :=
+  let check := test api d w v
+  check.test s child ⦃ r =>
+    match r.1 with
+    | .Err e => post (.error e,r.2)
+    | .Ok b => let t := r.2
+      constraints.qualifies check b xs t ⦃ out =>
+        constraints.scan check xs false t ⦃ last =>
+          post (Constraints.Source.answer out,last.2) ⦄ ⦄ ⦄
+
+theorem qualified_step_exact (law : Session api id errors body) (space : d.val < Usize.max)
+    (child : Term) (xs : Slice Term) (v : Term) (s : Cache)
+    (post : Outcome Payload Bool → Prop)
+    (accept : post (qualifiedValue (conformsAt (codec w).read (call d.val w.val body) v)
+      child xs.val s)) :
+    qualifiedStep api d w child xs v s post := by
+  unfold qualifiedStep
+  apply Aeneas.Std.WP.spec_mono (test_exact law space v s child)
+  rintro ⟨out,t⟩ same
+  rw [qualifiedValue,← same] at accept
+  cases out with
+  | Err e => exact accept
+  | Ok b =>
+    apply Aeneas.Std.WP.spec_mono (LogicalList.qualifies_state
+      (state := id) (call := conformsAt (codec w).read (call d.val w.val body) v)
+      (test_exact law space v) b xs t)
+    intro a reached
+    apply Aeneas.Std.WP.spec_mono reached
+    intro p eq
+    simp only [id] at eq
+    rw [eq]
+    exact accept
+
+/-- Continuation model of the outer value loop, with mathematical
+counts. The Rust value enumeration and u64 increment are not extracted. -/
+def countVisits (api : Machine) (d w : Usize) (child : Term) (xs : Slice Term)
+    (post : Outcome Payload Nat → Prop) : List Term → Cache → Nat → Prop
+  | [], s, n => post (.ok n,s)
+  | v :: vs, s, n => qualifiedStep api d w child xs v s fun p =>
+    match p with
+    | (.error e,t) => post (.error e,t)
+    | (.ok b,t) => countVisits api d w child xs post vs t (if b then n+1 else n)
+
+private theorem count_loop (law : Session api id errors body) (space : d.val < Usize.max)
+    (child : Term) (xs : Slice Term) (post : Outcome Payload Nat → Prop)
+    (vs : List Term) (s : Cache) (n : Nat)
+    (accept : let result := qualifiedCount (conformsAt (codec w).read (call d.val w.val body)) child xs.val s vs
+      post (result.1.map (n + ·),result.2)) :
+    countVisits api d w child xs post vs s n := by
+  induction vs generalizing s n with
+  | nil => simpa [countVisits,qualifiedCount,collect,Except.map] using accept
+  | cons v vs ih =>
+    rw [countVisits]
+    apply qualified_step_exact law space
+    simp only [qualifiedCount,collect] at accept
+    cases r : qualifiedValue (conformsAt (codec w).read (call d.val w.val body) v)
+        child xs.val s with
+    | mk q t =>
+      rw [r] at accept
+      cases q with
+      | error => exact accept
+      | ok b =>
+        apply ih
+        unfold qualifiedCount
+        dsimp only at accept ⊢
+        generalize collect (fun st v => qualifiedValue (conformsAt (codec w).read
+          (call d.val w.val body) v) child xs.val st) t vs = rest at accept ⊢
+        obtain ⟨ans,u⟩ := rest
+        cases ans <;> cases b <;>
+          simpa [Except.map,List.count_cons,Nat.add_assoc,Nat.add_comm,Nat.add_left_comm] using accept
+
+/-- Instantiate the callbacks with the recursive cache of complete reports.
+A later failure discards the accumulated count, not the state of the visit. -/
+theorem qualified_count_exact (prog : Program) (fits : Fits prog) (d w : Usize)
+    (space : d.val < Usize.max) (child : Term) (xs : Slice Term)
+    (vs : List Term) (s : Cache) :
+    countVisits (handler prog d w d.val) d w child xs
+      (fun p => p = qualifiedCount (conformsAt (codec w).read
+        (call d.val w.val (Composed.layer (codec w) prog d.val d.val))) child xs.val s vs)
+      vs s 0 := by
+  apply count_loop (handler_exact prog fits d w space d.val) space
+  generalize qualifiedCount _ _ _ _ _ = result
+  obtain ⟨r,t⟩ := result
+  cases r <;> simp [Except.map]
+
 end ComposedSource

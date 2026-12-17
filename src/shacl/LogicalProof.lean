@@ -80,4 +80,49 @@ theorem combine_semantics
   intro p same
   rw [← logical_exact op g x lookup call agrees (state f),← same]
 
+/-- The by-value callback in Rust's tally drops the state projection.
+Observe the result of qualifies and the state of its internal scan on
+the same initial input. Both are pure projections, not two sequential
+scans. There is no extensionality assumption on the callback. -/
+theorem qualifies_state
+    (law : ∀ f t, api.test f t ⦃ p => (answer p.1,state p.2) = call (state f) t ⦄)
+    (passed : Bool) (xs : Slice T) (f : F) :
+    constraints.qualifies api passed xs f ⦃ out =>
+      constraints.scan api xs false f ⦃ p =>
+        (answer out,state p.2) = siblingDecision passed call (state f) xs.val ⦄ ⦄ := by
+  have saved := scan_correct law xs f
+  obtain ⟨total,_⟩ := counts call (state f) xs.val
+  unfold constraints.qualifies siblingDecision
+  apply Aeneas.Std.WP.spec_bind (tally_correct law xs false f)
+  intro r a
+  rw [total] at a
+  cases r with
+  | Err e =>
+    cases t : (collect call (state f) xs.val).1 <;>
+      simp [count,Except.map,t] at a
+    simp only [Aeneas.Std.WP.spec_ok]
+    apply Aeneas.Std.WP.spec_mono saved
+    intro p h
+    simp [answer,h.2,t,Except.map,a]
+  | Ok n =>
+    cases t : (collect call (state f) xs.val).1 <;>
+      simp [count,Except.map,t] at a
+    case ok bs =>
+      cases passed
+      · simp only [Bool.false_eq_true, ite_false, Aeneas.Std.WP.spec_ok]
+        apply Aeneas.Std.WP.spec_mono saved
+        intro p h
+        simp [answer,h.2,t,Except.map]
+      · simp only [ite_true]
+        apply Aeneas.Std.WP.spec_bind (logical_correct .None xs.len n)
+        intro bad result
+        rw [Aeneas.Std.WP.spec_ok]
+        apply Aeneas.Std.WP.spec_mono saved
+        intro p h
+        have none : bs.any id = false ↔ bs.count true = 0 := by
+          simp [List.count_eq_zero]
+        simp only [logical,Constraints.satisfied,a] at result
+        rw [← none] at result
+        cases bad <;> simp_all [answer,Except.map]
+
 end LogicalList
