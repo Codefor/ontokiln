@@ -1,0 +1,57 @@
+import examples.Derivation
+
+namespace RDF.ReplayCases
+open Datalog Replay
+
+private def iri (x : String) : Value := some (.resource (.iri ("urn:" ++ x)))
+private def fact (x y : String) : Quad :=
+  ⟨none,⟨.iri ("urn:" ++ x),"urn:p",.resource (.iri ("urn:" ++ y))⟩⟩
+private def edge (x y : String) : Atom :=
+  ⟨.fixed none,.var x,.fixed (iri "p"),.var y⟩
+private def trans : Rule :=
+  ⟨"T",edge "x" "z",[edge "x" "y",edge "y" "z"],[("y",.iri)]⟩
+private def ctx : Context := ⟨"snapshot",
+  [("D1",fact "a" "b"),("D2",fact "b" "c"),("D3",fact "c" "d"),
+   ("D4",fact "d" "c"),("D5",fact "a" "c")],[trans]⟩
+private def first := Step.leaf "D1" (fact "a" "b")
+private def second := Step.leaf "D2" (fact "b" "c")
+private def ac := fact "a" "c"
+private def applyT (l r : Nat) (mid last : String) : Step :=
+  .derive "T" [l,r] [("x",iri "a"),("y",iri mid),("z",iri last)] (fact "a" last)
+private def run (steps : List Step) := Replay.check ctx ac ⟨"snapshot",steps⟩ 5
+
+/-- The target is also explicit. Its presence cannot repair an invalid derivation. -/
+theorem two_paths :
+    run [.leaf "D5" ac] = .accepted ∧
+    run [first,second,applyT 0 1 "b" "c"] = .accepted ∧
+    run [first,.leaf "D4" (fact "d" "c"),applyT 0 1 "b" "c"] = .invalid ∧
+    run [first,second,applyT 1 0 "b" "c"] = .invalid := by decide
+
+theorem chained :
+    let steps := [first,second,applyT 0 1 "b" "c",Step.leaf "D3" (fact "c" "d"),
+      applyT 2 3 "c" "d"]
+    Replay.check ctx (fact "a" "d") ⟨"snapshot",steps⟩ 5 = .accepted ∧
+    Replay.check ctx (fact "a" "d") ⟨"snapshot",steps⟩ 4 = .exhausted ∧
+    run steps = .invalid := by decide
+
+theorem no_shortcuts :
+    run [] = .invalid ∧
+    run [.leaf "D2" ac] = .invalid ∧
+    run [.leaf "D2" ac,.leaf "D5" ac] = .invalid ∧
+    run [first,applyT 0 1 "b" "c"] = .invalid ∧
+    run [applyT 1 2 "b" "c",first,second,.leaf "D5" ac] = .invalid ∧
+    run [first,second,applyT 0 1 "c" "c"] = .invalid ∧
+    Replay.check ctx ac ⟨"stale",[.leaf "D5" ac]⟩ 1 = .invalid ∧
+    Replay.check {ctx with rules := [trans,trans]} ac ⟨"snapshot",[.leaf "D5" ac]⟩ 1 = .unsupported := by
+  decide
+
+theorem identities :
+    let blank (d : String) : Quad := ⟨none,⟨.blank d "b","urn:p",.literal (plain "c")⟩⟩
+    let trusted : Context := ⟨"input",[("D1",blank "D1")],[]⟩
+    let direct (q : Quad) := Replay.check trusted q ⟨"input",[.leaf "D1" q]⟩ 1
+    direct (blank "D1") = .accepted ∧ direct (blank "D2") = .invalid ∧
+    direct {blank "D1" with graph := some (.iri "urn:g")} = .invalid ∧
+    direct ⟨none,⟨.blank "D1" "b","urn:p",.literal (tagged "c" "fr")⟩⟩ = .invalid := by
+  decide
+
+end RDF.ReplayCases

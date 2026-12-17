@@ -33,3 +33,5 @@ jobs:
           test: 'false'
           lint: 'false'
           use-mathlib-cache: 'false'
+      - name: Replay independent RDF certificates and reject invalid traces
+        run: python3 -B examples/replay/test_replay.py
