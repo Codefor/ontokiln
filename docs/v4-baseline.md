@@ -12,7 +12,7 @@
 |---|---|---|---|
 | 单元/语义 | crates/pack、compiler、reasoner、shacl/engine 的 Rust 测试 | Pack 完整性、规则闭包、绑定语义、具名图、SHACL-SPARQL | 非性能基准 |
 | frozen CLI | benchmarks/v4_baseline_regression.py，100K 与 1M | 原冻结生成器的显式/推导公式，七类 SPARQL 精确 RDF 解、Shapes 违规 | 每次 CLI 新进程与 Pack 重载 |
-| resident 100K | benchmarks/v4_resident_baseline.py，1 次预热、3 次正式采样 | 同上，并验证编译前/后、持久化前/后的答案 | **一个 Engine 常驻**；逐阶段单独计时 |
+| resident 100K | benchmarks/v4_resident_baseline.py，1 次预热、3 次正式采样 | 同上，并验证编译前/后、持久化前/后的答案 | 每组请求复用同一实例，全量和单焦点的首次校验分别使用独立实例 |
 | resident 1M | 同上，1 次预热、1 次采样，容量/正确性门禁 | 同上 | 记录单样本；不能由此计算 P95 |
 | 生产本体 | 实际 Ontology TTL、Rule IR、SPARQL、SHACL 资产 | 独立 golden cases，视图、RDF 类型、完整 target 解析 | 单机固定 A/B，重复 3 次以上 |
 
@@ -27,13 +27,28 @@ Rust example: examples/v4_resident_bench.rs。
 - `materialize_ms`：规则准备、正向不动点求值、最终闭包组装；独立于 compile。
 - `reasoner_init_ms`：从完成的 Pack 创建 Engine，不包含文件读取。
 - `save_ms`：完整 Pack v4 写入、数据摘要/原子发布。
-- `load_ms`：读取、校验、解码与构造 Engine；只计一次。
+- `load_ms`：第一次读取、校验、解码与构造 Engine。供单焦点校验使用的第二次加载另计。
 - `cold_after_load_ms`：首次读取该 Query 或首次 SHACL 校验（可能构建数据图/缓存）。
-- `shacl_focused`：固定 ProbeShape + 单个 focus，衡量局部校验的首次与常驻热耗时；不得与全目标 SHACL 的规模线性扫描相混淆。
+- `shacl_focused` 固定 ProbeShape 和单个目标节点，按下表区分实例状态。
 - `hot.{query,shacl}.median_ms`：同一 Engine 对象预热后进行的 N 次实际请求；不重新 load_pack。
 - `memory.*`：Linux `/proc/self/status` 的阶段 RSS / 高水位；macOS 阶段字段为 null，Python 使用 `/usr/bin/time -l` 记录整个 Rust 进程高水位到 `process_peak_rss_kib`。它们不等于 PSS。
 
 **不要将 CLI 每请求 Pack 加载的查询时间与 resident 热查询时间相比较。不要将 Debug 与 Release 结果直接除法宣称优化收益。**
+
+## 单焦点 SHACL 的计时边界
+
+同一份 Pack 先后加载两次。第一次加载的实例执行查询和全量校验，随后执行一次单焦点对照并释放。第二次加载的实例只执行单焦点请求。每次都核对形状、目标节点、覆盖范围和违规数，预热和正式采样的结果必须与首次请求一致。
+
+| `shacl_focused` 字段 | 比较指标 | 测量内容 |
+|---|---|---|
+| `after_full_ms` | `after_full.shacl_focused` | 全量校验之后的首次单焦点请求，可能复用已构建的数据图 |
+| `load_ms` | `load.shacl_focused` | 为独立实例重新加载 Pack 的时间，单独记录 |
+| `cold_after_load_ms` | `first.shacl_focused` | 独立实例收到的第一个请求，包含按需构图成本 |
+| `median_ms` | `hot.shacl_focused` | 同一独立实例首次请求和预热之后，正式样本的中位数 |
+
+Rust 原始报告和 Python 汇总报告均升级到 v2。旧版本 `shacl_focused.first_ms` 对应上表的 `after_full_ms`。跨版本比较会被拒绝，请使用同一版基准重新测量。此变更仅涉及基准报告，Pack v4 和生产接口保持不变。
+
+这里的“冷”指引擎实例尚未执行过校验。进程、内存分配器和文件系统页缓存仍可复用。Linux 上用 `memory.before_validation` 与 `after_first_full`、`before_focused` 与 `after_first_focused` 查看首次校验前后进程的驻留量。高水位覆盖整个进程，不能据此分摊每个实例或某个缓存的内存。
 
 ## 可复现命令
 
@@ -52,7 +67,7 @@ python3 -B benchmarks/v4_resident_baseline.py \
 
 # 100 万事实与 862,490 条完整推导事实
 python3 -B benchmarks/v4_resident_baseline.py \
-  --facts 1000000 --samples 3 --warmups 1 \
+  --facts 1000000 --samples 1 --warmups 1 \
   --binary target/release/examples/v4_resident_bench \
   --output target/v4-baselines/1m.json
 
@@ -62,7 +77,7 @@ python3 -B benchmarks/v4_resident_baseline.py \
   --facts 100000 --samples 3 --warmups 1 \
   --binary target/release/examples/v4_resident_bench \
   --output target/v4-baselines/100k-after.json \
-  --compare target/v4-baselines/100k-before.json
+  --compare target/v4-baselines/100k.json
 ```
 
 可选使用 `--max-regression-ratio 1.25` 在控制宿主上拒绝超过 25% 的耗时回退；GitHub 公共 Runner 默认只报告性能数字，不按绝对时延硬拒绝。CI 运行结果存放于 GitHub Actions `v4-resident-benchmark` 工件，含完整 JSON，包括各样本、基线身份、内核阶段时间、冷/热时延、目标数量和 RSS。

@@ -2,12 +2,13 @@
 """Pack v4 frozen-corpus *resident* functional and performance regression.
 
 The generator and all SPARQL/SHACL expected results are independent of the
-new Rust executor. The Rust example keeps one read-only engine alive through
-warmups and measured requests; no CLI pack-load cost is hidden in query latency.
+new Rust executor. Each warmup and sample series reuses one engine. Focused SHACL starts
+from a fresh load of the same Pack, with the reload timed separately.
 """
 import argparse
 import hashlib
 import json
+import math
 import os
 import platform
 import re
@@ -81,6 +82,34 @@ def annotate_comparison(output, before, max_regression_ratio):
     return failed
 
 
+def focused_metrics(data):
+    focus = data["shacl_focused"]
+    metrics = {}
+    for phase, field in [("first", "cold_after_load_ms"), ("after_full", "after_full_ms"),
+                         ("hot", "median_ms"), ("load", "load_ms")]:
+        value = focus.get(field)
+        require(type(value) in (int, float) and math.isfinite(value) and value >= 0,
+                f"missing or invalid shacl_focused.{field}")
+        metrics[f"{phase}.shacl_focused"] = value
+    return metrics
+
+
+def check_focused(data, samples):
+    focused_metrics(data)
+    focus = data["shacl_focused"]["result"]
+    require(
+        focus["checked_shapes"] == 1
+        and focus["conforms"] is True
+        and focus["violations"] == 0
+        and focus["target_count"] == 1
+        and focus["coverage"] == [{"shape": NS + "ProbeShape", "target_count": 1,
+                                  "focus_nodes": [f"<{NS}order/000000000>"]}],
+        "focused ProbeShape no longer has the independently expected target/result",
+    )
+    require(len(data["shacl_focused"]["samples_ms"]) == samples,
+            "missing focused SHACL samples")
+
+
 def flatten_metrics(report):
     metrics = {f"build.{name}": number for name, number
                in report["benchmark"]["build_ms"].items()}
@@ -89,9 +118,8 @@ def flatten_metrics(report):
     metrics.update({f"first.query.{name}": data["cold_after_load_ms"] for name, data
                     in report["benchmark"]["queries"].items()})
     metrics["first.shacl"] = report["benchmark"]["shacl"]["cold_after_load_ms"]
-    metrics["first.shacl_focused"] = report["benchmark"]["shacl_focused"]["first_ms"]
+    metrics.update(focused_metrics(report["benchmark"]))
     metrics["hot.shacl"] = report["benchmark"]["shacl"]["median_ms"]
-    metrics["hot.shacl_focused"] = report["benchmark"]["shacl_focused"]["median_ms"]
     return metrics
 
 
@@ -141,7 +169,7 @@ def execute(args):
             raise RuntimeError(f"resident benchmark failed ({completed.returncode}): "
                                f"{completed.stderr[-6000:]}")
         data = json.loads(raw_report.read_text(encoding="utf8"))
-        require(data["schema_version"] == "ontokiln-v4-resident-benchmark/v1",
+        require(data["schema_version"] == "ontokiln-v4-resident-benchmark/v2",
                 "unexpected benchmark result contract")
         require(data["build_identity"]["mode"] == "release", "benchmark is not Release")
         # Persist no ephemeral local directory identifiers in the public baseline.
@@ -189,21 +217,12 @@ def execute(args):
                 f"SHACL target set differs: expected {expect_coverage}, got {covered}")
         require(len(data["shacl"]["samples_ms"]) == args.samples,
                 "missing SHACL samples")
-        focus = data["shacl_focused"]["result"]
-        require(
-            focus["checked_shapes"] == 1
-            and focus["conforms"] is True
-            and focus["violations"] == 0
-            and focus["target_count"] == 1,
-            "focused ProbeShape no longer has the independently expected target/result",
-        )
-        require(len(data["shacl_focused"]["samples_ms"]) == args.samples,
-                "missing focused SHACL samples")
+        check_focused(data, args.samples)
         require(data["pack_bytes"] > 0, "empty pack")
         digest = suite_digest(corpus, rules, selected,
                               (root / "shapes.ttl").read_bytes())
         output = {
-            "schema_version": "ontokiln-v4-resident-regression/v1",
+            "schema_version": "ontokiln-v4-resident-regression/v2",
             "status": "PASS",
             "generator": GENERATOR,
             "facts": args.facts,
@@ -246,6 +265,10 @@ def execute(args):
             "resident_queries_median_ms": {name: case["median_ms"]
                 for name, case in data["queries"].items()},
             "resident_shacl_median_ms": data["shacl"]["median_ms"],
+            "first_shacl_ms": data["shacl"]["cold_after_load_ms"],
+            "first_shacl_focused_ms": data["shacl_focused"]["cold_after_load_ms"],
+            "after_full_shacl_focused_ms": data["shacl_focused"]["after_full_ms"],
+            "focused_load_ms": data["shacl_focused"]["load_ms"],
             "resident_shacl_focused_median_ms": data["shacl_focused"]["median_ms"],
             "peak_rss_kib": peak_rss,
             "report": str(args.output),
