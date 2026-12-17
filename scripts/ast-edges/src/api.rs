@@ -1335,11 +1335,50 @@ fn request_visits(s: &Bodies) -> bool {
     )
 }
 
+// External Shapes can use the Pack indexes without constructing an RDF
+// graph. Check the deferred source, including its use on first SPARQL
+// execution. The query parser and the conversion to oxrdf remain adapters.
+fn validation_graph(g: &Bodies) -> bool {
+    route!(g, "GraphSource::get", {
+        match self {
+            Self::Ready(g) => g,
+            Self::Resident(engine) => engine.data_graph(),
+        }
+    }) && route!(g, "ValidationData::graph", {
+        match self {
+            Self::Memory(graph) => graph.graph,
+            Self::Pack { graph, .. } => graph.get(),
+        }
+    }) && route!(g, "ValidationData::prepare_queries", {
+        match self {
+            Self::Memory(g) => g.graph.prepare_queries(),
+            Self::Pack { graph, .. } => Ok(PreparedQueries::new(*graph)),
+        }
+    }) && route!(g, "PreparedQueries::new", {
+        Self {
+            source,
+            dataset: RefCell::new(None),
+            queries: RefCell::new(BTreeMap::new()),
+        }
+    }) && route!(g, "PreparedQueries::query_bindings", {
+        ..;
+        let mut dataset = self.dataset.borrow_mut();
+        if dataset.is_none() {
+            *dataset = Some(self.source.get().query_dataset()?);
+        }
+        Self::collect_query_results(
+            query
+                .on_queryable_dataset(dataset.as_ref().expect("SHACL dataset"))
+                .execute()?,
+            was_ask,
+        )
+    })
+}
+
 fn validate(e: &Bodies, s: &Bodies) -> bool {
     route!(e, "OntologyEngine::validate", {
-        let data = self.data_graph();
         let embedded = shapes.is_none();
-        let shapes = shapes.unwrap_or(data);
+        let shapes = shapes.unwrap_or_else(|| self.data_graph());
         let selected = selected_shapes.cloned().unwrap_or_else(|| {
             let indexed = if embedded {
                 shapes.indexed().with_pack(self.pack())
@@ -1349,7 +1388,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             crate::shacl::targets::discover(&indexed)
         });
         let report = crate::shacl::validate_with_native_cache(
-            data,
+            crate::rdf_graph::GraphSource::Resident(self),
             shapes,
             &selected,
             focus_node,
@@ -1403,6 +1442,12 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
         )
     }) && route!(s, "validate_data", {
         ..;
+        let queries = data.prepare_queries()?;
+        let graph = TargetGraph {
+            shapes: &shapes,
+            data: &data,
+            queries: &queries,
+        };
         let focus = focus.map(str::to_owned);
         let mut foci = Vec::with_capacity(selected.len());
         for shape in selected {
@@ -1712,7 +1757,8 @@ pub fn extract() {
     let dataset = dataset(&e, &r);
     let query = query(&e, &q, &r);
     let derived = derived_pass() && derived(&e, &q);
-    let validate = validate(&e, &s) && request_visits(&s);
+    let validate =
+        validate(&e, &s) && validation_graph(&read("src/rdf_graph.rs")) && request_visits(&s);
     println!("import src.engine.routes\nnamespace Api\ndef extracted : Routes := {{
         prepare := {prepare}, materialize := {materialize}, save := {save}, load := {load},
         query := {query}, dataset := {dataset}, derived := {derived}, validate := {validate} }}\nend Api");

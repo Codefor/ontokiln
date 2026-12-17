@@ -94,7 +94,7 @@ pub fn validate_with_depth(
 
 /// Reuse the immutable native SHACL graph across validations on one Engine.
 pub(crate) fn validate_with_native_cache(
-    data: &Graph,
+    data: crate::rdf_graph::GraphSource<'_>,
     shapes: &Graph,
     selected: &BTreeSet<String>,
     focus: Option<&str>,

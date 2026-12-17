@@ -48,6 +48,8 @@ Rust example: examples/v4_resident_bench.rs。
 
 Rust 原始报告和 Python 汇总报告均升级到 v2。旧版本 `shacl_focused.first_ms` 对应上表的 `after_full_ms`。跨版本比较会被拒绝，请使用同一版基准重新测量。此变更仅涉及基准报告，Pack v4 和生产接口保持不变。
 
+本套件的外部 `ProbeShape` 通过 `rdf:type` 和 `sh:hasValue` 检查一条推导类型，直接读取 Pack 索引。它不需要创建数据图或 Rudof 原生图。嵌入式 Shapes 需要先从数据图发现形状，执行 SHACL-SPARQL 或进入原生校验器时也会按需构图。即使只指定一个焦点，也可能触发这些路径。报告仅代表被测形状及其约束。
+
 这里的“冷”指引擎实例尚未执行过校验。进程、内存分配器和文件系统页缓存仍可复用。Linux 上用 `memory.before_validation` 与 `after_first_full`、`before_focused` 与 `after_first_focused` 查看首次校验前后进程的驻留量。高水位覆盖整个进程，不能据此分摊每个实例或某个缓存的内存。
 
 ## 可复现命令

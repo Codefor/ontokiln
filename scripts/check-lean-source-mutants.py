@@ -867,6 +867,16 @@ cases = {
         "siblings.remove(&child);",
         "",
     ),
+    "api-validate-eager": (
+        "src/engine.rs",
+        "shapes.unwrap_or_else(|| self.data_graph())",
+        "shapes.unwrap_or(self.data_graph())",
+    ),
+    "api-validate-empty-dataset": (
+        "src/rdf_graph.rs",
+        "Some(self.source.get().query_dataset()?)",
+        "Some(oxrdf::Dataset::new())",
+    ),
     "api-validate-external": (
         "src/engine.rs",
         "self.validate(Some(&shapes), selected_shapes, focus_node, max_depth)",
