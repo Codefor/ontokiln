@@ -48,6 +48,7 @@ mod candidates;
 #[path = "v4_materialize/relation.rs"]
 mod relation;
 
+mod constants;
 #[path = "v4_materialize/filters.rs"]
 mod filters;
 use filters::Check;
@@ -77,8 +78,21 @@ struct Program {
     variables: usize,
 }
 
-fn var(s: &str) -> bool {
-    rule_contract::variable_name(s.as_bytes())
+struct Missing<'a> {
+    old: &'a [String],
+    extra: BTreeSet<String>,
+}
+
+impl constants::Dictionary<&str> for Missing<'_> {
+    fn known(&self, key: &str) -> bool {
+        self.old
+            .binary_search_by(|word| word.as_str().cmp(key))
+            .is_ok()
+    }
+
+    fn insert(&mut self, key: &str) {
+        self.extra.insert(key.to_owned());
+    }
 }
 
 struct RdfCodec;
@@ -510,6 +524,81 @@ pub fn materialize(
     materialize_compiled(input, profile, user_rules)
 }
 
+// Only the iterators, spelling comparison and RDF parser are adapters.
+// Keep both sorted inputs streaming, with at most one pending word each.
+trait Words<T> {
+    fn pull(&mut self) -> Option<T>;
+}
+
+impl<T, I: Iterator<Item = T>> Words<T> for I {
+    fn pull(&mut self) -> Option<T> {
+        self.next()
+    }
+}
+
+trait Spelling {
+    type Error;
+    fn before(&self, other: &Self) -> bool;
+    fn parse_kind(&self) -> std::result::Result<u8, Self::Error>;
+}
+
+impl Spelling for String {
+    type Error = anyhow::Error;
+    fn before(&self, other: &Self) -> bool {
+        self < other
+    }
+    fn parse_kind(&self) -> Result<u8> {
+        Ok(term_kind(&self.parse::<Term>()?))
+    }
+}
+
+struct Expanded<T> {
+    words: Vec<T>,
+    kinds: Vec<u8>,
+    mapping: Vec<u32>,
+}
+
+fn expand_terms<T: Spelling, I: Words<T>, C: Words<T>>(
+    mut original: I,
+    old_kinds: &[u8],
+    mut additions: C,
+    output: Expanded<T>,
+) -> std::result::Result<Expanded<T>, T::Error> {
+    let Expanded {
+        mut words,
+        mut kinds,
+        mut mapping,
+    } = output;
+    let mut old = 0;
+    let mut current = original.pull();
+    let mut extra = additions.pull();
+    loop {
+        let insert = match (&current, &extra) {
+            (Some(word), Some(next)) => next.before(word),
+            (None, Some(_)) => true,
+            (_, None) => false,
+        };
+        if insert {
+            let next = extra.expect("pending rule constant");
+            kinds.push(next.parse_kind()?);
+            words.push(next);
+            extra = additions.pull();
+        } else if let Some(word) = current {
+            mapping[old] = words.len() as u32;
+            words.push(word);
+            kinds.push(old_kinds[old]);
+            old += 1;
+            current = original.pull();
+        } else {
+            return Ok(Expanded {
+                words,
+                kinds,
+                mapping,
+            });
+        }
+    }
+}
+
 pub(crate) fn materialize_compiled(
     mut input: CompiledSources,
     profile: &str,
@@ -542,17 +631,17 @@ pub(crate) fn materialize_compiled(
     }
     rules.extend(user_rules.iter().cloned());
     let rules = normalize_rules(&rules)?;
-    let mut constants = BTreeSet::new();
-    for rule in &rules {
-        for constant in rule.head.iter().chain(rule.body.iter().flatten()) {
-            if constant != "DEFAULT"
-                && !var(constant)
-                && input.terms.binary_search(constant).is_err()
-            {
-                constants.insert(constant.clone());
-            }
-        }
-    }
+    let atoms = rules
+        .iter()
+        .flat_map(|rule| std::iter::once(&rule.head).chain(&rule.body).map(tokens));
+    let constants = constants::collect(
+        atoms,
+        Missing {
+            old: &input.terms,
+            extra: BTreeSet::new(),
+        },
+    )
+    .extra;
     ensure!(
         input
             .terms
@@ -565,24 +654,22 @@ pub(crate) fn materialize_compiled(
     let (vocabulary, kind) = if constants.is_empty() {
         (input.terms, input.kind)
     } else {
-        let mut mapping = vec![0; input.terms.len()];
-        let mut words = Vec::with_capacity(input.terms.len() + constants.len());
-        let mut kinds = Vec::with_capacity(words.capacity());
-        let mut constants = constants.into_iter().peekable();
-        for (old, word) in input.terms.into_iter().enumerate() {
-            while constants.peek().is_some_and(|constant| constant < &word) {
-                let constant = constants.next().expect("peeked constant");
-                kinds.push(term_kind(&constant.parse::<Term>()?));
-                words.push(constant);
-            }
-            mapping[old] = words.len() as u32;
-            words.push(word);
-            kinds.push(input.kind[old]);
-        }
-        for constant in constants {
-            kinds.push(term_kind(&constant.parse::<Term>()?));
-            words.push(constant);
-        }
+        let capacity = input.terms.len() + constants.len();
+        let output = Expanded {
+            mapping: vec![0; input.terms.len()],
+            words: Vec::with_capacity(capacity),
+            kinds: Vec::with_capacity(capacity),
+        };
+        let Expanded {
+            words,
+            kinds,
+            mapping,
+        } = expand_terms(
+            input.terms.into_iter(),
+            &input.kind,
+            constants.into_iter(),
+            output,
+        )?;
         for quad in &mut quads {
             *quad = crate::v4::term_remap::remap_quad(*quad, &mapping, DEFAULT_GRAPH);
         }

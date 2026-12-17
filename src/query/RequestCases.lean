@@ -17,3 +17,15 @@ theorem projection (cols : String → Bool) :
   simp [derivedColumns]
 
 end Request.Cases
+
+namespace Request.Cases
+
+-- The second '<' starts <urn:a>, so the comparison must not hide $this.
+theorem compact_filter :
+    iriEnd 0 [50, 38, 38, 36, 116, 104, 105, 115, 61, 60, 117, 114, 110, 58, 97, 62] = none ∧
+    iriEnd 0 [117, 114, 110, 58, 97, 62] = some 5 := by decide
+
+theorem comment_breaks : commentEnd 13 ∧ commentEnd 10 ∧ ¬commentEnd 32 := by
+  simp [commentEnd]
+
+end Request.Cases

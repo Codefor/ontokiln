@@ -94,6 +94,14 @@ theorem sources (ds : List (List Q × D)) :
       induction qs <;> simp_all [List.replicate_succ]
     simpa [facts, Function.comp_def, repeat_id] using ih
 
+/-- Keep the input sequence and all occurrences until Pack compaction.
+An empty document contributes no facts but still occupies a metadata slot. -/
+def occurrences (ds : List (String × List Q)) : List (String × Q) :=
+  ds.flatMap fun (doc, qs) => qs.map (doc, ·)
+
+def numbered (ds : List (String × List Q)) : List (List Q × Nat) :=
+  ds.zipIdx.map fun (doc, i) => (doc.2, i)
+
 end SourceIds
 
 namespace SourceIds

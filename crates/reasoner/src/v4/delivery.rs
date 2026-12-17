@@ -1,7 +1,7 @@
 //! Translate Dataset patterns to physical scans without collecting query results.
 use super::{
     dataset_route::{self, Route, Scope},
-    overlay::Encoded,
+    overlay::{self, Encoded},
 };
 
 pub(super) trait Names {
@@ -137,4 +137,69 @@ pub(super) fn dispatch<A, R, D: Streams<A, R>>(
         Scan::Union(keys) => dataset.union(keys, view, extra),
         Scan::Named(keys, graph) => dataset.named(keys, graph, view),
     }
+}
+
+// Keep the pulls lazy. The loops stop at the first visible row, retaining
+// the underlying iterator for the caller's next request.
+pub(super) fn next_named<T>(
+    source: &mut impl Iterator<Item = (usize, [u32; 4])>,
+    default: u32,
+) -> Option<([Encoded<T>; 3], Encoded<T>)> {
+    loop {
+        match source.next() {
+            Some((_, quad)) => {
+                if let Some(named) = project(&quad, default) {
+                    return Some(named);
+                }
+            }
+            None => return None,
+        }
+    }
+}
+
+pub(super) fn next_added<T: overlay::Equal, R: std::borrow::Borrow<[Encoded<T>; 3]>>(
+    source: &mut impl Iterator<Item = R>,
+    pattern: &[Option<Encoded<T>>; 3],
+) -> Option<R> {
+    loop {
+        match source.next() {
+            Some(row) => {
+                if overlay::matches(pattern, row.borrow()) {
+                    return Some(row);
+                }
+            }
+            None => return None,
+        }
+    }
+}
+
+fn next_base<T, S: overlay::Rows<T>>(
+    source: &mut impl Iterator<Item = [u32; 3]>,
+    overlay: &S,
+) -> Option<[Encoded<T>; 3]> {
+    loop {
+        match source.next() {
+            Some(row) => {
+                if let Some(visible) = overlay::base(overlay, row) {
+                    return Some(visible);
+                }
+            }
+            None => return None,
+        }
+    }
+}
+
+pub(super) fn next_union<T, S: overlay::Rows<T>, I: Iterator<Item = [u32; 3]>>(
+    packed: &mut Option<I>,
+    overlay: &S,
+    extra: &mut impl Iterator<Item = [Encoded<T>; 3]>,
+) -> Option<[Encoded<T>; 3]> {
+    if let Some(source) = packed {
+        if let Some(visible) = next_base(source, overlay) {
+            return Some(visible);
+        }
+        // Do not poll an exhausted Pack again, even for a non-fused iterator.
+        *packed = None;
+    }
+    extra.next()
 }

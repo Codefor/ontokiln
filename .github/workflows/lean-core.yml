@@ -18,8 +18,11 @@ jobs:
           fetch-depth: 0
       - name: Check source contracts and coverage guardrails
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
+          if [[ "$BASE_SHA" == 0000000000000000000000000000000000000000 ]]; then
+            BASE_SHA=""
+          fi
           python3 scripts/check-core-coverage.py --base "$BASE_SHA"
           python3 scripts/test-core-coverage.py
       - name: Build and check the core Lean models

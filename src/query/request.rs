@@ -94,3 +94,24 @@ impl Columns for Vec<String> {
 pub(crate) fn derived_columns<C: Columns>(columns: &C) -> bool {
     columns.has("s") && columns.has("p") && columns.has("o")
 }
+
+// Scan the suffix immediately after '<'. A second '<' starts a new
+// candidate, e.g. in 1<2&&$this=<urn:a>. The parser checks escapes.
+pub(super) fn iri_end(tail: &[u8]) -> Option<usize> {
+    let mut i = 0;
+    while i < tail.len() {
+        let byte = tail[i];
+        if byte == b'>' {
+            return Some(i);
+        }
+        if byte <= b' ' || matches!(byte, b'"' | b'<' | b'^' | b'`' | b'{' | b'|' | b'}') {
+            return None;
+        }
+        i += 1;
+    }
+    None
+}
+
+pub(super) fn comment_end(byte: u8) -> bool {
+    byte == b'\n' || byte == b'\r'
+}

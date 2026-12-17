@@ -270,66 +270,53 @@ impl<'a> QueryableDataset<'a> for Dataset<'a> {
     ) -> impl Iterator<Item = io::Result<InternalQuad<Encoded>>> + use<'a> {
         let scan = delivery::plan(self.names, subject, predicate, object, graph);
         let pattern = [subject.cloned(), predicate.cloned(), object.cloned()];
-        let overlay = self.overlay;
-        let overlay_rows = overlay
-            .iter()
-            .filter(move |row| overlay::matches(&pattern, row))
-            .map(|row| {
-                Ok(InternalQuad {
-                    subject: row[0].clone(),
-                    predicate: row[1].clone(),
-                    object: row[2].clone(),
-                    graph_name: None,
-                })
-            });
+        let mut rows = self.overlay.iter();
+        let overlay_rows =
+            std::iter::from_fn(move || delivery::next_added(&mut rows, &pattern)).cloned();
         delivery::dispatch(self, scan, self.view, overlay_rows)
     }
 }
 
 type Rows<'a> = Box<dyn Iterator<Item = io::Result<InternalQuad<Encoded>>> + 'a>;
 
-impl<'a, A: Iterator<Item = io::Result<InternalQuad<Encoded>>> + 'a> delivery::Streams<A, Rows<'a>>
-    for Dataset<'a>
-{
+fn default_quad([subject, predicate, object]: [Encoded; 3]) -> io::Result<InternalQuad<Encoded>> {
+    Ok(InternalQuad {
+        subject,
+        predicate,
+        object,
+        graph_name: None,
+    })
+}
+
+impl<'a, A: Iterator<Item = [Encoded; 3]> + 'a> delivery::Streams<A, Rows<'a>> for Dataset<'a> {
     fn empty() -> Rows<'a> {
         Box::new(std::iter::empty())
     }
 
     fn added(extra: A) -> Rows<'a> {
-        Box::new(extra)
+        Box::new(extra.map(default_quad))
     }
 
-    fn union(&self, [s, p, o]: [Option<u32>; 3], view: View, extra: A) -> Rows<'a> {
+    fn union(&self, [s, p, o]: [Option<u32>; 3], view: View, mut extra: A) -> Rows<'a> {
         let overlay = self.overlay;
-        let base = self
-            .pack
-            .union_triples(s, p, o, view)
-            .filter_map(move |row| overlay::base(overlay, row))
-            .map(|[subject, predicate, object]| {
-                Ok(InternalQuad {
-                    subject,
-                    predicate,
-                    object,
-                    graph_name: None,
-                })
-            });
-        Box::new(base.chain(extra))
+        let mut packed = Some(self.pack.union_triples(s, p, o, view));
+        Box::new(
+            std::iter::from_fn(move || delivery::next_union(&mut packed, overlay, &mut extra))
+                .map(default_quad),
+        )
     }
 
     fn named(&self, [s, p, o]: [Option<u32>; 3], graph: Option<u32>, view: View) -> Rows<'a> {
-        Box::new(
-            self.pack
-                .matching(s, p, o, graph, view)
-                .filter_map(|(_, q)| delivery::project(&q, DEFAULT_GRAPH))
-                .map(|([subject, predicate, object], graph)| {
-                    Ok(InternalQuad {
-                        subject,
-                        predicate,
-                        object,
-                        graph_name: Some(graph),
-                    })
-                }),
-        )
+        let mut rows = self.pack.matching(s, p, o, graph, view);
+        let named = std::iter::from_fn(move || delivery::next_named(&mut rows, DEFAULT_GRAPH));
+        Box::new(named.map(|([subject, predicate, object], graph)| {
+            Ok(InternalQuad {
+                subject,
+                predicate,
+                object,
+                graph_name: Some(graph),
+            })
+        }))
     }
 }
 
@@ -381,6 +368,193 @@ mod tests {
             .unwrap();
         let result: serde_json::Value = serde_json::from_slice(&response).unwrap();
         assert_eq!(result["boolean"], true);
+    }
+
+    #[test]
+    fn lazy_streams_stop_at_each_visible_row() {
+        use std::cell::Cell;
+
+        let named_reads = Cell::new(0);
+        let mut quads = [
+            (0, [DEFAULT_GRAPH, 1, 2, 3]),
+            (1, [7, 1, 2, 3]),
+            (2, [8, 1, 2, 3]),
+        ]
+        .into_iter()
+        .inspect(|_| named_reads.set(named_reads.get() + 1));
+        for (graph, count) in [(7, 2), (8, 3)] {
+            let (triple, name) = delivery::next_named::<Term>(&mut quads, DEFAULT_GRAPH).unwrap();
+            assert!(name == Encoded::Stored(graph));
+            assert!(triple == [1, 2, 3].map(Encoded::Stored));
+            assert_eq!(named_reads.get(), count);
+        }
+        assert!(delivery::next_named::<Term>(&mut quads, DEFAULT_GRAPH).is_none());
+
+        let raw = [[1, 2, 3], [1, 2, 4], [1, 2, 5]];
+        let added = raw.map(|t| t.map(Encoded::Stored));
+        let pattern = [None, None, Some(Encoded::Stored(4))];
+        let mut request = added.iter();
+        assert!(delivery::next_added(&mut request, &pattern) == Some(&added[1]));
+        assert_eq!(request.len(), 1);
+        assert!(delivery::next_added(&mut request, &pattern).is_none());
+
+        let overlay = HashSet::from([added[0].clone(), added[2].clone()]);
+        let mut calls = 0;
+        let mut packed = Some(std::iter::from_fn(|| {
+            calls += 1;
+            assert!(calls <= 4, "polled the Pack after exhaustion");
+            raw.get(calls - 1).copied()
+        }));
+        let mut extra = [added[2].clone(), added[0].clone()].into_iter();
+        let mut pull = || delivery::next_union(&mut packed, &overlay, &mut extra);
+        assert!(pull() == Some(added[1].clone()));
+        assert!(pull() == Some(added[2].clone()));
+        assert!(pull() == Some(added[0].clone()));
+        assert!(pull().is_none());
+        assert!(pull().is_none());
+        assert_eq!(calls, 4);
+    }
+
+    // Inspect rows before the SPARQL evaluator can discard extra results.
+    // Each column has two stored choices, a wildcard and a foreign value.
+    #[test]
+    fn dataset_bound_rows_match_direct_filtering() {
+        let words = ["a", "b", "o", "p", "q", "s", "t", "x", "foreign", "other"]
+            .map(|x| format!("<urn:{x}>"));
+        let facts = [
+            ([DEFAULT_GRAPH, 5, 3, 2], true),
+            ([DEFAULT_GRAPH, 6, 4, 7], false),
+            ([0, 5, 3, 2], true),
+            ([1, 5, 3, 2], false),
+            ([0, 6, 3, 2], false),
+            ([1, 5, 4, 2], true),
+            ([1, 5, 3, 7], true),
+        ];
+        let pack = PackV4::from_statements(
+            words[..8].to_vec(),
+            facts
+                .map(|(quad, asserted)| Statement {
+                    quad,
+                    asserted,
+                    sources: vec![],
+                })
+                .into(),
+            Metadata::new("datalog-v1", true),
+        )
+        .unwrap();
+        let engine = EngineV4::new(pack);
+        // A foreign subject, overlap with Pack, repeated request rows, and
+        // two different external objects that must not compare equal.
+        let extras = [
+            [8, 3, 7],
+            [5, 3, 2],
+            [6, 8, 2],
+            [5, 3, 8],
+            [5, 3, 8],
+            [5, 3, 9],
+        ];
+        let terms = words.each_ref().map(|s| s.parse::<Term>().unwrap());
+        let id = |term| match term {
+            Encoded::Stored(id) if id < 8 => id,
+            Encoded::External(t) if t == terms[8] => 8,
+            Encoded::External(t) if t == terms[9] => 9,
+            _ => panic!("wrong term encoding"),
+        };
+        for extra in [&[][..], &extras[..]] {
+            let added: Vec<_> = extra
+                .iter()
+                .map(|row| row.map(|i| terms[i as usize].clone()))
+                .collect();
+            let overlay = overlay::build(&engine.pack, &added);
+            let choices = |a, b| [None, Some(a), Some(b), Some(8)];
+            for (view, names) in [
+                (View::Asserted, &engine.named_asserted),
+                (View::Inferred, &engine.named_inferred),
+                (View::Closure, &engine.named_closure),
+            ] {
+                let dataset = Dataset {
+                    pack: &engine.pack,
+                    view,
+                    names,
+                    overlay: &overlay,
+                };
+                let terms = terms
+                    .each_ref()
+                    .map(|t| dataset.internalize_term(t.clone()).unwrap());
+                let term = |i: u32| &terms[i as usize];
+                // None means all named graphs. Compare a real graph, another
+                // graph, a stored non-graph, and a missing name separately.
+                for graph in [
+                    Some(DEFAULT_GRAPH),
+                    None,
+                    Some(0),
+                    Some(1),
+                    Some(5),
+                    Some(8),
+                ] {
+                    let scope = graph.map(|g| (g != DEFAULT_GRAPH).then(|| term(g)));
+                    for s in choices(5, 6) {
+                        for p in choices(3, 4) {
+                            for o in choices(2, 7) {
+                                let mut expected = BTreeSet::new();
+                                for ([g, a, b, c], asserted) in facts {
+                                    let visible = match view {
+                                        View::Asserted => asserted,
+                                        View::Inferred => !asserted,
+                                        View::Closure => true,
+                                    };
+                                    if !visible
+                                        || s.is_some_and(|v| v != a)
+                                        || p.is_some_and(|v| v != b)
+                                        || o.is_some_and(|v| v != c)
+                                    {
+                                        continue;
+                                    }
+                                    if graph == Some(DEFAULT_GRAPH) {
+                                        expected.insert([DEFAULT_GRAPH, a, b, c]);
+                                    } else if g != DEFAULT_GRAPH && graph.is_none_or(|x| x == g) {
+                                        expected.insert([g, a, b, c]);
+                                    }
+                                }
+                                if graph == Some(DEFAULT_GRAPH) {
+                                    for &[a, b, c] in extra {
+                                        if s.is_none_or(|v| v == a)
+                                            && p.is_none_or(|v| v == b)
+                                            && o.is_none_or(|v| v == c)
+                                        {
+                                            expected.insert([DEFAULT_GRAPH, a, b, c]);
+                                        }
+                                    }
+                                }
+                                let mut actual: Vec<_> = dataset
+                                    .internal_quads_for_pattern(
+                                        s.map(term),
+                                        p.map(term),
+                                        o.map(term),
+                                        scope,
+                                    )
+                                    .map(|row| {
+                                        let row = row.unwrap();
+                                        [
+                                            row.graph_name.map(id).unwrap_or(DEFAULT_GRAPH),
+                                            id(row.subject),
+                                            id(row.predicate),
+                                            id(row.object),
+                                        ]
+                                    })
+                                    .collect();
+                                actual.sort_unstable();
+                                assert_eq!(
+                                    actual,
+                                    expected.into_iter().collect::<Vec<_>>(),
+                                    "{view:?} {graph:?} {s:?} {p:?} {o:?} {extra:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

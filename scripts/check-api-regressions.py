@@ -1,4 +1,4 @@
-"""Replay the Rust entry-point controls against specific public API tests."""
+"""Replay Rust entry-point and Dataset controls against named native tests."""
 import os
 from pathlib import Path
 import shutil
@@ -10,12 +10,86 @@ import spec_matrix
 CHAIN = "v4_api_composition", "custom_chain_views_overlay_and_validation_survive_delivery"
 NAMES = "v4_api_composition", "duplicate_documents_and_inferred_graph_catalog_survive_reload"
 LOADER = "v4_artifact_contract", "ordinary_loader_checks_semantics_and_completion_independently"
+VIEWS = "v4_api_composition", "public_views_match_reachability_before_and_after_reload"
+PATH_CASE = "v4_shacl", "compact_property_path_never_becomes_a_wildcard"
+ADAPTER = "ontokiln-reasoner", "v4::tests::dataset_bound_rows_match_direct_filtering"
+PULL = "ontokiln-reasoner", "v4::tests::lazy_streams_stop_at_each_visible_row"
+OVERLAY = {"overlay-skip", "overlay-match", "overlay-overlap", "overlay-external-identity",
+           "overlay-build-object", "dataset-overlay-only"}
 EXPECTED = {
+    **{f"api-validate-composed-{name}": (
+        "v4_shacl", "composed_parent_reuses_full_property_report_and_rejects_late_cycles")
+       for name in ("focus", "forward", "cache")},
+    **{f"api-validate-nested-{name}": ("v4_shacl", "nested_property_reports_keep_each_failing_value")
+       for name in ("term", "node", "not", "group")},
+    **{name: ("v4_shacl", "named_logical_members_keep_native_constraints_after_reload")
+       for name in ("api-validate-logic-names", "api-validate-logic-values")},
+    **{name: ("v4_shacl", "logical_lists_propagate_late_errors_and_keep_repeated_members")
+       for name in ("api-validate-logic-xone", "constraint-logic-early", "constraint-logic-invert")},
+    **{name: ("v4_shacl", "visits_reuse_completed_pairs_only_within_one_validation")
+       for name in ("api-validate-visit-key", "api-validate-visit-depth",
+                    "constraint-visit-save", "constraint-visit-cycle")},
+    **{name: ("v4_shacl", "composed_reports_keep_focus_and_custom_value_identity")
+       for name in ("api-validate-focus-term", "api-validate-value-term")},
+    "api-dataset-select-blank": ("v4_api_composition", "mixed_select_keeps_blank_links_and_rejects_bad_rows_atomically"),
+    "api-derived-late-prefix": ("v4_api_composition", "fresh_links_keep_all_32_scopes_and_prior_bindings"),
+    **{name: ("v4_api_composition", "construct_blank_identity_is_per_occurrence_and_per_query")
+       for name in ("api-dataset-blank-collapse", "api-dataset-blank-split")},
+    **{name: ("v4_api_composition", "derived_chain_reads_all_prior_facts_and_discards_failures")
+       for name in ("api-derived-visible", "api-derived-extend", "isolation-query-order",
+                    "isolation-query-visibility", "isolation-query-replace", "isolation-query-partial")},
+    **{name: ("v4_api_composition", "derived_limits_span_assets_and_stop_at_the_first_error")
+       for name in ("api-derived-carry", "api-derived-full-set", "api-derived-error",
+                    "api-derived-count", "charge-increment", "charge-fact-limit",
+                    "charge-duplicate", "charge-priority")},
+    **{f"api-dataset-{name}": ("v4_api_composition", "derived_columns_are_named_and_each_visit_counts_across_reload")
+       for name in ("select-columns", "select-direction", "select-failure",
+                    "construct-direction", "construct-failure")},
+    "api-dataset-copy": ADAPTER,
+    **{name: PULL for name in ("pull-named-advance", "pull-added-filter", "pull-base-advance",
+                               "pull-prefetch", "pull-restart", "pull-drop-tail")},
+    "api-dataset-added": ADAPTER,
+    "api-dataset-default-output": ADAPTER,
+    **{name: ADAPTER for name in sorted(OVERLAY | {"api-dataset-overlay-keys"})},
+    **{name: ADAPTER for name in ("api-dataset-ignore-graph", "dataset-bound-foreign",
+                                 "dataset-bound-stored", "dataset-graph", "dataset-dispatch", "dataset-project")},
+    **{f"api-dataset-{name}": ("v4_api_composition", "mixed_graph_answers_preserve_view_scope_and_multiplicity")
+       for name in ("named-view", "named-keys", "named-graph", "named-output", "register-bit", "union-keys")},
+    "union-omit-object": ("v4_rdf_reference", "rdf_views_match_lean_before_and_after_delivery"),
+    "eval-scope": ("v4_shacl", "direct_select_binds_the_current_shape_on_each_evaluation"),
+    "eval-solution-row": ("v4_shacl", "direct_select_preserves_each_solution_before_deduplication"),
+    "eval-solution-failure": ("v4_shacl", "direct_select_failure_is_not_an_ordinary_violation"),
+    "query-iri-whitespace": PATH_CASE,
+    "query-comment-cr": PATH_CASE,
+    "api-query-bound-view": VIEWS,
+    "api-query-bound-input": VIEWS,
+    "api-derived-standalone": VIEWS,
+    "api-validate-nullable": ("v4_shacl", "explicit_focus_can_take_zero_steps_outside_the_graph"),
+    "api-validate-inverse": ("v4_shacl", "native_inverse_sequences_reverse_every_step"),
+    "constraint-sibling-stop": ("v4_shacl", "qualified_sibling_failure_survives_an_earlier_match"),
+    "api-validate-sibling-child": ("v4_shacl", "qualified_sibling_failure_survives_an_earlier_match"),
+    "api-validate-sibling-scope": ("v4_shacl", "selected_property_keeps_native_sibling_constraints"),
+    "api-validate-sibling": ("v4_shacl", "disjoint_siblings_exclude_the_current_value_shape_across_properties"),
+    "api-validate-external": ("v4_shacl", "shacl_sparql_constraint_and_sequence_path_consume_closure"),
+    **{f"api-prepare-{name}": ("v4_api_composition", "empty_document_keeps_its_slot_across_preparation_and_rule_remapping")
+       for name in ("documents", "repeat", "pairing", "local-id")},
     **{f"api-{name}": CHAIN for name in (
         "prepare-digest", "prepare-rules", "materialize-user", "materialize-output",
         "save-index", "query-local", "query-view", "dataset-bindings", "derived-overlay",
         "derived-budget", "validate-focus", "validate-view", "validate-count",
     )},
+    **{f"api-materialize-{name}": ("v4_rdf_reference", "kernel::new_constants_keep_slots_and_graphs_after_delivery")
+       for name in ("remap", "filter")},
+    **{f"api-materialize-{name}": ("v4_api_composition", "physical_rows_keep_their_own_assertion_and_sources")
+       for name in ("bitmap", "range", "origins")},
+    **{name: ("v4_api_composition", "grouped_sources_stay_with_their_rows_when_constants_interleave")
+       for name in ("api-materialize-groups", "ids-expand-order", "ids-expand-index", "ids-interval-end")},
+    **{name: ("v4_api_composition", "inactive_body_and_head_constants_are_in_the_delivered_dictionary")
+       for name in ("api-materialize-head", "api-materialize-body", "rule-constants-column")},
+    **{name: ("v4_api_composition", "equal_keys_across_parallel_partitions_keep_flags_and_sources")
+       for name in ("compact-key", "pack-assemble", "pack-borrow", "api-save-columns")},
+    **{f"api-{name}": ("v4_api_composition", "pack_ids_resolve_to_exact_words_and_document_names")
+       for name in ("load-spelling", "materialize-documents", "load-documents", "save-width", "load-term-id")},
     "api-load-provenance": NAMES,
     "api-dataset-names": NAMES,
     "api-load-validate": LOADER,
@@ -25,8 +99,9 @@ EXPECTED = {
 
 def run(root, env, case, expected):
     suite, name = case
+    target = ["-p", suite, "--lib"] if case in (ADAPTER, PULL) else ["--test", suite]
     result = subprocess.run(
-        ["cargo", "test", "--locked", "--test", suite, "--", "--exact", name],
+        ["cargo", "test", "--locked", *target, "--", "--exact", name],
         cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
     code, status = (0, "ok") if expected else (101, "FAILED")
@@ -38,7 +113,13 @@ def run(root, env, case, expected):
 def main():
     os.chdir(Path(__file__).resolve().parents[1])
     controls = spec_matrix.validate_rust(Path(spec_matrix.RUST_CONTROLS).read_text())
-    entries = {k for k in controls if k.startswith("api-")}
+    prefixes = (
+        "pull-", "dataset-bound-", "rule-constants-", "compact-key", "pack-assemble", "pack-borrow",
+        "api-", "charge-", "isolation-query-", "ids-expand-", "ids-interval-", "query-iri-", "query-comment-", "eval-solution-",
+        "eval-scope", "union-", "constraint-logic-", "constraint-sibling-", "constraint-visit-save", "constraint-visit-cycle",
+    )
+    entries = {k for k in controls if k.startswith(prefixes) or k in OVERLAY or k in
+               ("dataset-graph", "dataset-dispatch", "dataset-project")}
     if entries != EXPECTED.keys():
         raise ValueError(f"Review API controls {entries ^ EXPECTED.keys()}")
     # Keep the checkout intact even on interruption. Use the same revision

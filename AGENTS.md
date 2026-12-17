@@ -50,10 +50,13 @@ OntoKiln 是可嵌入的 **Rust 全内存 RDF 编译与推理内核**。当前�
 - 新功能先说明对调用方可见的行为、成立前提、一个正例和一个反例。已有合同内的行为先更新模块旁的 Lean 规格，再实现 Rust 和源码证明。新增独立行为分配新编号，同步扩充 [覆盖表](docs/core-coverage.md) 和 [证明清单](scripts/core-contracts.txt)，保留已有编号和保证。纯重构沿用原合同。
 - 每项登记生产源码、证明模块和必需定理。新增源码提取入口、Rust 单边错误对照和原生回归。CI 核对新文件、定理、合同状态与编译产物。已有文件新增行为仍需评审者判断是否应新增合同。不可仅改文档、缩小分母或把核心逻辑移到未验证的回调来提高比例。
 - 评审时分开检查规格、调用位置和编译后的定理类型。给新增语义写独立预期，覆盖允许与拒绝的情况。除 Rust 错误实现外，给关键规格加入能编译但违反预期的对照。逐项标明仍需信任的解析器、回调和调用链。
-- 在[独立断言清单](scripts/core-cases.tsv)为每项合同登记相邻 Lean 断言与可编译的错误规格。纯模型用例同步加入 Lake。维护既有 Rust 反例名称及归属，禁止用同一处改动重复计数。改动六个公开入口或下层调用时，审阅[调用位置](scripts/ast-edges/src/api.rs)、[组合证明](src/engine/ApiProof.lean)、[校验组合](src/engine/ValidateProof.lean)及[跨接口回归](tests/v4_api_composition.rs)。明确检查覆盖哪些语句、跳过哪些适配操作。用 `python3 scripts/check-api-regressions.py` 确认各入口反例同时触发指定的原生测试。
+- 在[独立断言清单](scripts/core-cases.tsv)为每项合同登记相邻 Lean 断言与可编译的错误规格。纯模型用例同步加入 Lake。维护既有 Rust 反例的名称、归属和具体改动。按产出的文件内容去重。改动公开入口或下层调用时，审阅[调用位置](scripts/ast-edges/src/api.rs)、[组合证明](src/engine/ApiProof.lean)、[校验组合](src/engine/ValidateProof.lean)及[跨接口回归](tests/v4_api_composition.rs)。明确检查覆盖哪些语句、跳过哪些适配操作。用 `python3 scripts/check-api-regressions.py` 确认各入口反例同时触发指定的原生测试。
+- 在 [Engine 接口清单](scripts/engine-api.txt)登记每个 `OntologyEngine` 固有公开方法的合同和检查组。生产任务通过 rustdoc 核对默认构建，并逐个移除提取器中的方法验证对应证明确实失败。涉及视图的改动同时验证应出现和不应出现的结果。新增复杂前提时给出能满足前提的具体输入或构造定理，并说明外部依赖。对验收逻辑同时检查合法输入会被接受、非法输入会被拒绝。审阅 CI 的 `core-premises.tsv`，不能把未发现直接矛盾视作前提已证明可满足。
 - 生产证明的完整名称和命题类型由 [类型清单](scripts/core-types.lock)记录。新增定理后用 `python3 scripts/check-core-coverage.py --print-types` 查看候选结果，核对命题及前提后只登记新增项。保持已有义务，增强保证时追加新定理。不得自动刷新基准使检查通过。
+- 定理签名相同也可能改变承诺。用 `python3 scripts/check-core-coverage.py --print-specs` 查看命题引用的本地声明，对照[规格依赖清单](scripts/core-specs.lock)审阅新增定义、间接依赖与前提字段。保留原规格和证明。若有意改变已有合同，单独说明兼容影响并评审基准迁移。同步核对覆盖表各项数量，不把依赖声明或反例计入合同数。
 - E1 面向可信生产者和 SCM 可追溯的原制品。保留外部替换 Pack 的反例。Lean 与源码提取工具只用于开发和 CI，普通加载不引入 Lean、签名服务或重复推理。
 - 运行 `python3 scripts/check-core-coverage.py` 和 `python3 scripts/test-core-coverage.py`。正向提取后运行 `scripts/check-lean-lifecycle.sh`、`scripts/check-lean-traversal.sh` 和 `python3 scripts/check-core-coverage.py --compiled`。审阅每项依赖，分段证明覆盖率不代表整个程序已获端到端证明。
+- 涉及[独立 RDF 参考语义](docs/rdf-reference.md)的改动，先注明依据属于外部规范还是内核约定。参考定义和生成预期的程序只依赖标准库及其他独立定义。生产证明和算法模型通过单独的文件与之比较。保留手写正反例，核对冻结答案差异，禁止从被测 Rust 生成预期。
 
 ## 功能与性能门禁
 

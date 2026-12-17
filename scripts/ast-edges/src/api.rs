@@ -1,10 +1,10 @@
-//! Verify the six public entry bodies and selected call sites below them.
+//! Verify the public Engine routes and selected call sites below them.
 //! A pattern is anchored at both ends. Only an explicit `..;` can skip
 //! adapter statements. No nested AST search, test modules or textual matches.
 use std::{collections::BTreeMap, fs};
 use syn::{Block, Expr, ImplItem, Item, Stmt, Type, parse_quote};
 
-type Bodies = BTreeMap<String, Vec<Block>>;
+type Bodies = BTreeMap<String, Vec<(syn::Signature, Block)>>;
 
 fn read(path: &str) -> Bodies {
     let mut bodies = Bodies::new();
@@ -16,7 +16,7 @@ fn read(path: &str) -> Bodies {
             Item::Fn(f) => bodies
                 .entry(f.sig.ident.to_string())
                 .or_default()
-                .push(*f.block),
+                .push((f.sig, *f.block)),
             Item::Impl(i) => {
                 let Type::Path(ty) = *i.self_ty else { continue };
                 let owner = &ty.path.segments.last().unwrap().ident;
@@ -25,7 +25,7 @@ fn read(path: &str) -> Bodies {
                         bodies
                             .entry(format!("{owner}::{}", f.sig.ident))
                             .or_default()
-                            .push(f.block);
+                            .push((f.sig, f.block));
                     }
                 }
             }
@@ -47,10 +47,25 @@ fn matches(body: &[Stmt], pattern: &[Stmt]) -> bool {
 }
 
 fn check(src: &Bodies, name: &str, pattern: Block) -> bool {
-    let ok =
-        matches!(src.get(name).map(Vec::as_slice), Some([b]) if matches(&b.stmts, &pattern.stmts));
+    let ok = matches!(src.get(name).map(Vec::as_slice), Some([(_, b)]) if matches(&b.stmts, &pattern.stmts));
     if !ok {
         eprintln!("Review API route at {name}");
+    }
+    ok
+}
+
+// The Dataset stream methods destructure several same-typed arguments.
+// Changing [s, p, o] to [o, p, s] leaves the entire body unchanged.
+fn method(src: &Bodies, owner: &str, expected: syn::ImplItemFn) -> bool {
+    let name = format!("{owner}::{}", expected.sig.ident);
+    signature_and_body(src, &name, expected)
+}
+
+fn signature_and_body(src: &Bodies, name: &str, expected: syn::ImplItemFn) -> bool {
+    let ok = matches!(src.get(name).map(Vec::as_slice), Some([(sig, body)])
+        if sig == &expected.sig && body == &expected.block);
+    if !ok {
+        eprintln!("Review method signature and body at {name}");
     }
     ok
 }
@@ -58,7 +73,7 @@ fn check(src: &Bodies, name: &str, pattern: Block) -> bool {
 // These checks constrain the input and order of top-level matches. Their
 // arms are separate adapter obligations, not implied by this comparison.
 fn inputs(src: &Bodies, name: &str, expected: &[Expr]) -> bool {
-    let Some([body]) = src.get(name).map(Vec::as_slice) else {
+    let Some([(_, body)]) = src.get(name).map(Vec::as_slice) else {
         return false;
     };
     let mut observed = body.stmts.iter().filter_map(|stmt| match stmt {
@@ -72,10 +87,11 @@ fn inputs(src: &Bodies, name: &str, expected: &[Expr]) -> bool {
     ok
 }
 
-// The result consumer differs between normal and derived queries. Both
-// must supply the very same four request arguments to the evaluator.
-fn dispatch(src: &Bodies, name: &str) -> bool {
-    let Some([body]) = src.get(name).map(Vec::as_slice) else {
+// The ordinary serializer is outside this route. The derived visitor below
+// transforms the next request, so its entire body is checked separately.
+fn query_dispatch(src: &Bodies) -> bool {
+    let name = "EngineV4::execute_bound_overlay";
+    let Some([(_, body)]) = src.get(name).map(Vec::as_slice) else {
         return false;
     };
     let [Stmt::Expr(Expr::MethodCall(call), None)] = body.stmts.as_slice() else {
@@ -129,8 +145,35 @@ fn prepare(e: &Bodies, c: &Bodies) -> bool {
             self.parsed_sources.extend(additional);
             compile_parsed(self.parsed_sources)
         })
+        && route!(c, "Dictionary::last_is", {
+            self.vocabulary.last() == Some(text)
+        })
+        && route!(c, "Dictionary::append", {
+            self.vocabulary.push(text);
+            self.kind.push(tag);
+        })
+        && route!(c, "Dictionary::write", {
+            self.mappings[document][local as usize] = id;
+        })
         && route!(c, "compile_parsed", {
-            ..;
+            let mappings = parsed_sources
+                .iter()
+                .map(|parsed| vec![DEFAULT_GRAPH; parsed.terms.len()])
+                .collect::<Vec<_>>();
+            let mut words = parsed_sources
+                .iter_mut()
+                .enumerate()
+                .flat_map(|(document, parsed)| {
+                    std::mem::take(&mut parsed.terms)
+                        .into_iter()
+                        .map(move |(term, local)| source_ids::Word {
+                            text: term.to_string(),
+                            document,
+                            local,
+                            tag: term_kind(&term),
+                        })
+                })
+                .collect::<Vec<_>>();
             words.par_sort_unstable_by(|left, right| left.text.cmp(&right.text));
             let Dictionary {
                 vocabulary,
@@ -146,6 +189,10 @@ fn prepare(e: &Bodies, c: &Bodies) -> bool {
             )
             .context("Pack v4 term ID space exhausted")?;
             ..;
+            meta.documents = parsed_sources
+                .iter()
+                .map(|parsed| parsed.document.clone())
+                .collect();
             let remap = |(document, mut parsed): (usize, ParsedSource)| -> Result<_> {
                 let document_id = u32::try_from(document)?;
                 let mapping = &mappings[document];
@@ -154,6 +201,20 @@ fn prepare(e: &Bodies, c: &Bodies) -> bool {
                 }
                 Ok((parsed.quads, document_id))
             };
+            let remapped = if parsed_sources.len() == 1 {
+                parsed_sources
+                    .into_iter()
+                    .enumerate()
+                    .map(remap)
+                    .collect::<Vec<Result<_>>>()
+            } else {
+                parsed_sources
+                    .into_par_iter()
+                    .enumerate()
+                    .map(remap)
+                    .collect::<Vec<Result<_>>>()
+            };
+            let remapped = remapped.into_iter().collect::<Result<Vec<_>>>()?;
             ..;
             let Facts { quads, source_ids } = source_ids::flatten(
                 remapped.into_iter(),
@@ -163,16 +224,172 @@ fn prepare(e: &Bodies, c: &Bodies) -> bool {
                 },
             );
             ..;
+            Ok(CompiledSources {
+                terms: vocabulary,
+                quads,
+                source_offsets: Vec::new(),
+                source_ids,
+                metadata: meta,
+                kind,
+            })
+        })
+        && route!(c, "Facts::repeat", {
+            self.source_ids.extend(std::iter::repeat_n(document, count));
+        })
+        && route!(c, "Facts::extend", {
+            self.quads.extend(rows);
         })
 }
 
-fn materialize(m: &Bodies, p: &Bodies) -> bool {
-    route!(m, "materialize_compiled", {
+fn expansion_and_sources(m: &Bodies) -> bool {
+    route!(m, "String::before", { self < other })
+        && route!(m, "String::parse_kind", {
+            Ok(term_kind(&self.parse::<Term>()?))
+        })
+        && route!(m, "I::pull", { self.next() })
+        && route!(m, "expand_terms", {
+            let Expanded {
+                mut words,
+                mut kinds,
+                mut mapping,
+            } = output;
+            let mut old = 0;
+            let mut current = original.pull();
+            let mut extra = additions.pull();
+            loop {
+                let insert = match (&current, &extra) {
+                    (Some(word), Some(next)) => next.before(word),
+                    (None, Some(_)) => true,
+                    (_, None) => false,
+                };
+                if insert {
+                    let next = extra.expect("pending rule constant");
+                    kinds.push(next.parse_kind()?);
+                    words.push(next);
+                    extra = additions.pull();
+                } else if let Some(word) = current {
+                    mapping[old] = words.len() as u32;
+                    words.push(word);
+                    kinds.push(old_kinds[old]);
+                    old += 1;
+                    current = original.pull();
+                } else {
+                    return Ok(Expanded {
+                        words,
+                        kinds,
+                        mapping,
+                    });
+                }
+            }
+        })
+        && route!(m, "materialize", {
+            ..;
+            ensure!(
+                (0..pack.quad_count()).all(|row| pack.is_asserted(row)),
+                "Pack v4 materialization requires asserted-only input"
+            );
+            if profile == "no-rules-v1"
+                && pack.metadata().profile_id == "no-rules-v1"
+                && pack.metadata().fixpoint_reached
+            {
+                let stats = Materialization {
+                    explicit_facts: pack.quad_count(),
+                    ..Materialization::default()
+                };
+                return Ok((pack, stats));
+            }
+            let kind = pack
+                .terms()
+                .iter()
+                .map(|text| text.parse::<Term>().map(|term| term_kind(&term)))
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            let mut quads = Vec::with_capacity(pack.quad_count());
+            let mut source_offsets = Vec::with_capacity(pack.quad_count() + 1);
+            let mut source_ids = Vec::new();
+            source_offsets.push(0);
+            for row in 0..pack.quad_count() {
+                quads.push(pack.quad(row).expect("validated Pack row"));
+                source_ids.extend_from_slice(pack.sources(row).expect("validated Pack provenance"));
+                source_offsets.push(source_ids.len() as u64);
+            }
+            let input = CompiledSources {
+                terms: pack.terms().to_vec(),
+                quads,
+                source_offsets,
+                source_ids,
+                metadata: pack.metadata().clone(),
+                kind,
+            };
+            drop(pack);
+            materialize_compiled(input, profile, user_rules)
+        })
+}
+
+fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
+    route!(m, "Missing::known", {
+        self.old
+            .binary_search_by(|word| word.as_str().cmp(key))
+            .is_ok()
+    }) && route!(m, "Missing::insert", {
+        self.extra.insert(key.to_owned());
+    }) && route!(m, "tokens", {
+        row.each_ref().map(|value| {
+            rule_text::token::<_, _, _, _, slot_plan::Text, RdfCodec>(value.as_str(), "DEFAULT")
+        })
+    }) && route!(m, "materialize_compiled", {
         let mut rules = profile_rules(profile)?;
         ..;
         rules.extend(user_rules.iter().cloned());
         let rules = normalize_rules(&rules)?;
-        ..;
+        let atoms = rules
+            .iter()
+            .flat_map(|rule| std::iter::once(&rule.head).chain(&rule.body).map(tokens));
+        let constants = constants::collect(
+            atoms,
+            Missing {
+                old: &input.terms,
+                extra: BTreeSet::new(),
+            },
+        )
+        .extra;
+        ensure!(
+            input
+                .terms
+                .len()
+                .checked_add(constants.len())
+                .is_some_and(|len| len < u32::MAX as usize),
+            "Pack v4 term ID space exhausted"
+        );
+        let mut quads = input.quads;
+        let (vocabulary, kind) = if constants.is_empty() {
+            (input.terms, input.kind)
+        } else {
+            let capacity = input.terms.len() + constants.len();
+            let output = Expanded {
+                mapping: vec![0; input.terms.len()],
+                words: Vec::with_capacity(capacity),
+                kinds: Vec::with_capacity(capacity),
+            };
+            let Expanded {
+                words,
+                kinds,
+                mapping,
+            } = expand_terms(
+                input.terms.into_iter(),
+                &input.kind,
+                constants.into_iter(),
+                output,
+            )?;
+            for quad in &mut quads {
+                *quad = crate::v4::term_remap::remap_quad(*quad, &mapping, DEFAULT_GRAPH);
+            }
+            (words, kinds)
+        };
+        let dictionary: HashMap<_, _> = vocabulary
+            .iter()
+            .enumerate()
+            .map(|(id, term)| (term.as_str(), id as u32))
+            .collect();
         let program = compile_rules(&rules, &dictionary)?;
         let (result, explicit_facts) =
             saturation::checked::<_, HashSet<Quad>, HashMap<_, _>, HashMap<_, _>>(
@@ -194,6 +411,56 @@ fn materialize(m: &Bodies, p: &Bodies) -> bool {
         metadata.fixpoint_reached = true;
         ..;
         Ok((PackV4::from_statements(vocabulary, rows, metadata)?, stats))
+    }) && route!(m, "normalize_rules", {
+        use rule_admission::Invalid;
+        use rule_plan::InvalidFilter;
+        rule_admission::validate(
+            rules,
+            HashSet::new(),
+            "",
+            slot_plan::Text,
+            |rule: &Rule| -> Result<Normalized> {
+                let body = rule_batch::traverse(&rule.body, |a: &Vec<String>| atom(a))?;
+                let head = atom(&rule.head)?;
+                let rows: Vec<_> = body.iter().map(tokens).collect();
+                let names = rule_plan::slots::<_, slot_plan::Text>(rows.as_flattened());
+                if let Some(h) = rule_plan::unbound::<_, slot_plan::Text>(&names, &tokens(&head)) {
+                    bail!("UNSAFE_RULE: unbound head variable {h}");
+                }
+                let checks = rule_batch::traverse(&rule.filters, |f: &Filter| {
+                    rule_plan::resolve::<_, slot_plan::Text>(
+                        &names,
+                        &f.var,
+                        &f.op,
+                        "isIRI",
+                        "isResource",
+                        "isLiteral",
+                    )
+                })
+                .map_err(|e| {
+                    anyhow::anyhow!(match e {
+                        InvalidFilter::Unbound =>
+                            "UNSUPPORTED_RULE_PROFILE: unbound filter variable",
+                        InvalidFilter::Unsupported =>
+                            "UNSUPPORTED_RULE_PROFILE: unsupported term-kind filter",
+                    })
+                })?;
+                let slots = names.into_iter().map(str::to_owned).collect();
+                Ok(Normalized {
+                    rule_id: rule.rule_id.clone(),
+                    head,
+                    body,
+                    filters: rule.filters.clone(),
+                    slots,
+                    checks,
+                })
+            },
+        )
+        .map_err(|error| match error {
+            Invalid::Id => anyhow::anyhow!("RULE_INVALID: duplicate or empty rule id"),
+            Invalid::Arity => anyhow::anyhow!("RULE_INVALID: rule requires 1..16 atoms"),
+            Invalid::Rule(source) => source,
+        })
     }) && route!(m, "compile_rules", {
         rule_batch::traverse(rules, |rule: &Normalized| {
             let slots: Vec<_> = rule.slots.iter().map(String::as_str).collect();
@@ -208,9 +475,77 @@ fn materialize(m: &Bodies, p: &Bodies) -> bool {
             )
             .context("missing normalized rule term or variable")
         })
+    }) && route!(c, "source_statements", {
+        quads
+            .into_iter()
+            .enumerate()
+            .map(|(row, quad)| {
+                let (start, end) = source_ids::interval(&offsets, row);
+                Statement {
+                    quad,
+                    asserted: true,
+                    sources: ids[start..end].to_vec(),
+                }
+            })
+            .collect()
     }) && route!(p, "PackV4::from_statements", {
-        ..;
-        statements.par_sort_unstable_by_key(|record| record.quad);
+        ensure!(
+            terms.len() < u32::MAX as usize && statements.len() < u32::MAX as usize,
+            "Pack v4 term/row ID space exhausted"
+        );
+        ensure!(!metadata.profile_id.is_empty(), "empty rule profile");
+        ensure!(
+            metadata.semantics == "rdf-dataset-union/v1",
+            "unsupported Pack v4 dataset semantics"
+        );
+        for pair in terms.windows(2) {
+            ensure!(pair[0] < pair[1], "Pack v4 terms must be sorted and unique");
+        }
+        let parsed = parse_dictionary(&terms)?;
+        let mut documents = HashSet::new();
+        for document in &metadata.documents {
+            ensure!(
+                !document.document_id.is_empty() && documents.insert(document.document_id.as_str()),
+                "missing or duplicate source document ID"
+            );
+        }
+        for statement in &statements {
+            let [g, s, p, o] = statement.quad;
+            for id in [s, p, o]
+                .into_iter()
+                .chain((g != DEFAULT_GRAPH).then_some(g))
+            {
+                ensure!(
+                    (id as usize) < parsed.len(),
+                    "Pack v4 term ID out of bounds"
+                );
+            }
+            ensure!(
+                resource(&parsed[s as usize]),
+                "RDF subject must be an IRI or blank node"
+            );
+            ensure!(
+                matches!(parsed[p as usize], oxrdf::Term::NamedNode(_)),
+                "RDF predicate must be an IRI"
+            );
+            if g != DEFAULT_GRAPH {
+                ensure!(
+                    resource(&parsed[g as usize]),
+                    "RDF graph must be an IRI or blank node"
+                );
+            }
+            ensure!(
+                statement.asserted || statement.sources.is_empty(),
+                "inferred facts cannot invent asserting documents"
+            );
+            for source in &statement.sources {
+                ensure!(
+                    (*source as usize) < metadata.documents.len(),
+                    "Pack v4 source document ID out of bounds"
+                );
+            }
+        }
+        statements.par_sort_unstable_by_key(compile_rows::statement_key);
         let capacity = statements.len();
         let compile_rows::Columns {
             mut quads,
@@ -226,18 +561,57 @@ fn materialize(m: &Bodies, p: &Bodies) -> bool {
                 ids: Vec::new(),
             },
         );
-        ..;
+        ensure!(
+            metadata.fixpoint_reached || !flags.contains(&false),
+            "Pack v4 inferred facts require a completed rule fixpoint"
+        );
+        let count = quads.len();
+        if count < capacity / 2 {
+            quads.shrink_to_fit();
+            source_offsets.shrink_to_fit();
+        }
         let asserted = bitmap::build(&flags);
-        ..;
+        drop(flags);
+        let mut spo = sequence(count)?;
+        let mut pos = spo.clone();
+        let mut osp = spo.clone();
+        if quads
+            .first()
+            .is_some_and(|first| quads.iter().any(|quad| quad[0] != first[0]))
+        {
+            spo.par_sort_unstable_by_key(|&i| key(quads[i as usize], 0));
+        }
+        pos.par_sort_unstable_by_key(|&i| key(quads[i as usize], 1));
+        osp.par_sort_unstable_by_key(|&i| key(quads[i as usize], 2));
+        let pack = Self::assemble(
+            terms,
+            FactColumns {
+                quads,
+                asserted,
+                source_offsets,
+                source_ids,
+            },
+            spo,
+            pos,
+            osp,
+            metadata,
+        );
         pack.validate_with_terms(Some(&parsed))?;
         Ok(pack)
+    }) && route!(p, "PackV4::is_asserted", {
+        is_asserted(&self.asserted, row)
+    }) && route!(p, "PackV4::sources", {
+        let start = *self.source_offsets.get(row)? as usize;
+        let end = *self.source_offsets.get(row + 1)? as usize;
+        self.source_ids.get(start..end)
     })
 }
 
 fn save(e: &Bodies, r: &Bodies, p: &Bodies) -> bool {
     route!(e, "OntologyEngine::save_pack", {
         self.reasoner.save_pack(path)
-    }) && route!(r, "EngineV4::save_pack", { self.pack.save(path) })
+    }) && route!(e, "OntologyEngine::pack", { self.reasoner.pack() })
+        && route!(r, "EngineV4::save_pack", { self.pack.save(path) })
         && route!(p, "PackV4::save", {
             ..;
             let metadata = serde_json::to_vec(&self.metadata)?;
@@ -248,19 +622,20 @@ fn save(e: &Bodies, r: &Bodies, p: &Bodies) -> bool {
                 strings.extend_from_slice(term.as_bytes());
                 term_offsets.push(strings.len() as u64);
             }
+            let facts = self.fact_columns();
             let mut body = Vec::new();
             body::encode(
                 &mut body,
                 &body::Fields {
                     offsets: &term_offsets,
                     strings: &strings,
-                    quads: &self.quads,
-                    bitmap: &self.asserted,
+                    quads: facts.quads,
+                    bitmap: facts.asserted,
                     spo: &self.spo,
                     pos: &self.pos,
                     osp: &self.osp,
-                    source_offsets: &self.source_offsets,
-                    source_ids: &self.source_ids,
+                    source_offsets: facts.source_offsets,
+                    source_ids: facts.source_ids,
                     metadata: &metadata,
                 },
             );
@@ -296,21 +671,33 @@ fn decode(p: &Bodies) -> bool {
             source_ids,
             metadata: encoded_metadata,
         } = body::decode(&mut input)?;
-        ..;
+        let string_bytes = strings.len();
+        ensure!(
+            term_offsets.first() == Some(&0) && term_offsets.last() == Some(&(string_bytes as u64)),
+            "invalid Pack v4 term offsets"
+        );
+        let mut terms = Vec::with_capacity(term_offsets.len() - 1);
+        for offsets in term_offsets.windows(2) {
+            let (a, b) = (usize::try_from(offsets[0])?, usize::try_from(offsets[1])?);
+            ensure!(a < b && b <= strings.len(), "invalid Pack v4 term boundary");
+            terms.push(std::str::from_utf8(&strings[a..b])?.to_owned());
+        }
         let asserted = bitmap.to_vec();
         let metadata: Metadata = serde_json::from_slice(encoded_metadata)?;
         ensure!(input.offset == body.len(), "Pack v4 trailing bytes");
-        let pack = Self {
+        let pack = Self::assemble(
             terms,
-            quads,
-            asserted,
+            FactColumns {
+                quads,
+                asserted,
+                source_offsets,
+                source_ids,
+            },
             spo,
             pos,
             osp,
-            source_offsets,
-            source_ids,
             metadata,
-        };
+        );
         pack.validate()?;
         Ok((pack, encoded_metadata))
     })
@@ -344,6 +731,8 @@ fn load(e: &Bodies, a: &Bodies, p: &Bodies) -> bool {
         publication::publish(PackV4::load(path))
     }) && route!(e, "OntologyEngine::load_pack_with_manifest", {
         publication::publish(crate::artifact::load_pack(path, manifest))
+    }) && route!(e, "OntologyEngine::from_pack", {
+        publication::publish(Ok(pack))
     }) && route!(a, "PackFormat::decode", {
         PackV4::from_bytes_with_metadata(bytes)
     }) && route!(e, "OntologyEngine::marked", {
@@ -352,13 +741,74 @@ fn load(e: &Bodies, a: &Bodies, p: &Bodies) -> bool {
         let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
         Self::from_bytes(&bytes)
     }) && route!(p, "PackV4::from_bytes", { Ok(Self::decode(bytes)?.0) })
+        && route!(p, "PackV4::from_bytes_with_metadata", {
+            let (pack, metadata) = Self::decode(bytes)?;
+            Ok((pack, serde_json::from_slice(metadata)?))
+        })
         && decode(p)
+        && route!(p, "PackV4::terms", { &self.terms })
+        && route!(p, "PackV4::metadata", { &self.metadata })
+        && route!(p, "PackV4::term", {
+            self.terms.get(id as usize).map(String::as_str)
+        })
+        && route!(p, "PackV4::term_id", {
+            self.terms
+                .binary_search_by(|value| value.as_str().cmp(term))
+                .ok()
+                .map(|index| index as u32)
+        })
+        && route!(p, "PackV4::quad", { self.quads.get(row).copied() })
         && route!(p, "PackV4::validate", { self.validate_with_terms(None) })
 }
 
+fn derived_visitor(r: &Bodies) -> bool {
+    method(
+        r,
+        "EngineV4",
+        parse_quote! {
+            pub fn visit_bound_overlay(
+                &self,
+                query: &Query,
+                view: View,
+                bindings: &[(oxrdf::Variable, oxrdf::Term)],
+                added: &[[Term; 3]],
+                mut visit: impl FnMut([Term; 3]) -> Result<()>,
+            ) -> Result<()> {
+                self.with_bound_overlay(query, view, bindings, added, |results| {
+                    match results {
+                        QueryResults::Solutions(rows) => {
+                            for name in ["s", "p", "o"] {
+                                ensure!(rows.variables().iter().any(|v| v.as_str() == name),
+                                    "INVALID_QUERY|derived SELECT requires s, p and o columns");
+                            }
+                            for row in rows {
+                                let row = row?;
+                                let [s, p, o] = ["s", "p", "o"].map(|name| row.get(name).cloned()
+                                    .ok_or_else(|| anyhow::anyhow!("INVALID_QUERY|derived query returned an unbound RDF term")));
+                                let (s, p, o) = (s?, p?, o?);
+                                ensure!(matches!(s, Term::NamedNode(_) | Term::BlankNode(_)) && matches!(p, Term::NamedNode(_)),
+                                    "INVALID_QUERY|derived query returned an invalid RDF subject or predicate");
+                                visit([s, p, o])?;
+                            }
+                        }
+                        QueryResults::Graph(rows) => {
+                            for row in rows {
+                                let row = row?;
+                                visit([row.subject.into(), row.predicate.into(), row.object])?;
+                            }
+                        }
+                        QueryResults::Boolean(_) => anyhow::bail!("INVALID_QUERY|derived query requires SELECT or CONSTRUCT"),
+                    }
+                    Ok(())
+                })
+            }
+        },
+    )
+}
+
 fn dataset(e: &Bodies, r: &Bodies) -> bool {
-    dispatch(r, "EngineV4::execute_bound_overlay")
-        && dispatch(r, "EngineV4::visit_bound_overlay")
+    query_dispatch(r)
+        && derived_visitor(r)
         && route!(e, "OntologyEngine::initialize", {
             Self {
                 reasoner: EngineV4::new(pack),
@@ -368,7 +818,10 @@ fn dataset(e: &Bodies, r: &Bodies) -> bool {
             }
         })
         && route!(r, "EngineV4::with_bound_overlay", {
-            ..;
+            ensure!(
+                self.pack.metadata().fixpoint_reached || view == View::Asserted,
+                "inferred/closure view requires completed materialization"
+            );
             let names = delivery::names_for(
                 view,
                 &self.named_asserted,
@@ -389,18 +842,235 @@ fn dataset(e: &Bodies, r: &Bodies) -> bool {
             }
             consume(prepared.explain(graph).0?)
         })
-        && route!(r, "Dataset::internal_quads_for_pattern", {
-            let scan = delivery::plan(self.names, subject, predicate, object, graph);
-            let pattern = [subject.cloned(), predicate.cloned(), object.cloned()];
-            ..;
-            delivery::dispatch(self, scan, self.view, overlay_rows)
-        })
+        && method(
+            r,
+            "EngineV4",
+            parse_quote! {
+                pub fn new(pack: PackV4) -> Self {
+                    let mut asserted = BTreeSet::new();
+                    let mut inferred = BTreeSet::new();
+                    for (row, quad) in pack.matching(None, None, None, None, View::Closure) {
+                        delivery::register(
+                            &mut asserted,
+                            &mut inferred,
+                            quad[0],
+                            pack.is_asserted(row),
+                            DEFAULT_GRAPH,
+                        );
+                    }
+                    let named_closure: Vec<_> = asserted.union(&inferred).copied().collect();
+                    Self {
+                        pack,
+                        named_asserted: asserted.into_iter().collect(),
+                        named_inferred: inferred.into_iter().collect(),
+                        named_closure,
+                    }
+                }
+            },
+        )
+        && method(
+            r,
+            "BTreeSet",
+            parse_quote! {
+                fn insert_graph(&mut self, graph: u32) {
+                    self.insert(graph);
+                }
+            },
+        )
+        && method(
+            r,
+            "PackV4",
+            parse_quote! {
+                fn lookup(&self, term: &Term) -> Option<u32> {
+                    self.term_id(&term.to_string())
+                }
+            },
+        )
+        && method(
+            r,
+            "PackV4",
+            parse_quote! {
+                fn read(&self, id: u32) -> io::Result<Term> {
+                    self.term(id)
+                        .ok_or_else(|| io::Error::other("invalid Pack v4 term ID"))?
+                        .parse::<Term>()
+                        .map_err(io::Error::other)
+                }
+            },
+        )
+        && method(
+            r,
+            "PackV4",
+            parse_quote! {
+                fn copy(term: &Term) -> Term {
+                    term.clone()
+                }
+            },
+        )
+        && method(
+            r,
+            "Dataset",
+            parse_quote! {
+                fn internalize_term(&self, term: Term) -> io::Result<Encoded> {
+                    Ok(overlay::internalize(self.pack, &term))
+                }
+            },
+        )
+        && method(
+            r,
+            "Dataset",
+            parse_quote! {
+                fn externalize_term(&self, term: Encoded) -> io::Result<Term> {
+                    overlay::externalize(self.pack, term)
+                }
+            },
+        )
+        && method(
+            r,
+            "Dataset",
+            parse_quote! {
+                fn internal_named_graphs(&self) -> impl Iterator<Item = io::Result<Encoded>> + use<'a> {
+                    self.names.iter().copied().map(|id| Ok(Encoded::Stored(id)))
+                }
+            },
+        )
+        && method(
+            r,
+            "Dataset",
+            parse_quote! {
+                fn contains_internal_graph_name(&self, graph: &Encoded) -> io::Result<bool> {
+                    Ok(delivery::listed(self.names, graph))
+                }
+            },
+        )
+        && method(
+            r,
+            "Term",
+            parse_quote! {
+                fn same(left: &Term, right: &Term) -> bool {
+                    left == right
+                }
+            },
+        )
+        && method(
+            r,
+            "HashSet",
+            parse_quote! {
+                fn empty() -> Self {
+                    Self::new()
+                }
+            },
+        )
+        && method(
+            r,
+            "HashSet",
+            parse_quote! {
+                fn add(&mut self, row: [Encoded; 3]) {
+                    self.insert(row);
+                }
+            },
+        )
+        && method(
+            r,
+            "HashSet",
+            parse_quote! {
+                fn contains_row(&self, row: &[Encoded; 3]) -> bool {
+                    self.contains(row)
+                }
+            },
+        )
+        && method(
+            r,
+            "Dataset",
+            parse_quote! {
+                fn internal_quads_for_pattern(
+                    &self,
+                    subject: Option<&Encoded>,
+                    predicate: Option<&Encoded>,
+                    object: Option<&Encoded>,
+                    graph: Option<Option<&Encoded>>,
+                ) -> impl Iterator<Item = io::Result<InternalQuad<Encoded>>> + use<'a> {
+                    let scan = delivery::plan(self.names, subject, predicate, object, graph);
+                    let pattern = [subject.cloned(), predicate.cloned(), object.cloned()];
+                    let mut rows = self.overlay.iter();
+                    let overlay_rows =
+                        std::iter::from_fn(move || delivery::next_added(&mut rows, &pattern)).cloned();
+                    delivery::dispatch(self, scan, self.view, overlay_rows)
+                }
+            },
+        )
+        && signature_and_body(
+            r,
+            "default_quad",
+            parse_quote! {
+                fn default_quad([subject, predicate, object]: [Encoded; 3]) -> io::Result<InternalQuad<Encoded>> {
+                    Ok(InternalQuad {
+                        subject,
+                        predicate,
+                        object,
+                        graph_name: None,
+                    })
+                }
+            },
+        )
+        && method(
+            r,
+            "Dataset",
+            parse_quote! {
+                fn empty() -> Rows<'a> {
+                    Box::new(std::iter::empty())
+                }
+            },
+        )
+        && method(
+            r,
+            "Dataset",
+            parse_quote! {
+                fn added(extra: A) -> Rows<'a> {
+                    Box::new(extra.map(default_quad))
+                }
+            },
+        )
+        && method(
+            r,
+            "Dataset",
+            parse_quote! {
+                fn union(&self, [s, p, o]: [Option<u32>; 3], view: View, mut extra: A) -> Rows<'a> {
+                    let overlay = self.overlay;
+                    let mut packed = Some(self.pack.union_triples(s, p, o, view));
+                    Box::new(
+                        std::iter::from_fn(move || delivery::next_union(&mut packed, overlay, &mut extra))
+                            .map(default_quad),
+                    )
+                }
+            },
+        )
+        && method(
+            r,
+            "Dataset",
+            parse_quote! {
+                fn named(&self, [s, p, o]: [Option<u32>; 3], graph: Option<u32>, view: View) -> Rows<'a> {
+                    let mut rows = self.pack.matching(s, p, o, graph, view);
+                    let named = std::iter::from_fn(move || delivery::next_named(&mut rows, DEFAULT_GRAPH));
+                    Box::new(named.map(|([subject, predicate, object], graph)| {
+                        Ok(InternalQuad {
+                            subject,
+                            predicate,
+                            object,
+                            graph_name: Some(graph),
+                        })
+                    }))
+                }
+            },
+        )
 }
 
 fn query(e: &Bodies, q: &Bodies, r: &Bodies) -> bool {
     route!(e, "OntologyEngine::query", {
         crate::query::local_query(query)?;
         self.reasoner.select_or_ask(query, view)
+    }) && route!(e, "OntologyEngine::query_bound", {
+        self.query_with_overlay(query, view, parameters, rdf_bindings, values, &[])
     }) && route!(q, "local_query", {
         local(
             text,
@@ -428,8 +1098,58 @@ fn query(e: &Bodies, q: &Bodies, r: &Bodies) -> bool {
     })
 }
 
+// The extracted derive loop calls a trait. Its closure adapter must forward
+// the actual accumulated slice, then append each successful batch in full.
+fn derived_pass() -> bool {
+    let pass = read("src/engine/isolation.rs");
+    method(
+        &pass,
+        "F",
+        parse_quote! {
+            fn run(&mut self, query: &T, visible: &[R]) -> Result<Vec<R>, E> {
+                self(query, visible)
+            }
+        },
+    ) && method(
+        &pass,
+        "F",
+        parse_quote! {
+            fn extend(overlay: &mut Vec<R>, rows: Vec<R>) {
+                overlay.extend(rows);
+            }
+        },
+    )
+}
+
 fn derived(e: &Bodies, q: &Bodies) -> bool {
-    route!(e, "OntologyEngine::query_with_derived", {
+    // The source proof handles the decision branches. Keep the two bounds
+    // and all concrete set operations tied to this request's actual fields.
+    inputs(
+        e,
+        "charge_derived",
+        &[parse_quote!((
+            visited <= max_intermediate_rows,
+            seen.size() < max_derived_facts,
+        ))],
+    ) && method(
+        e,
+        "HashSet",
+        parse_quote! {
+            fn size(&self) -> u64 { self.len() as u64 }
+        },
+    ) && method(
+        e,
+        "HashSet",
+        parse_quote! {
+            fn known(&self, fact: &[Term; 3]) -> bool { self.contains(fact) }
+        },
+    ) && method(
+        e,
+        "HashSet",
+        parse_quote! {
+            fn remember(&mut self, fact: &[Term; 3]) -> bool { self.insert(fact.clone()) }
+        },
+    ) && route!(e, "OntologyEngine::query_with_derived", {
         let derived_queries = options.queries;
         let max_derived_facts = options.max_derived_facts;
         let max_intermediate_rows = options.max_intermediate_rows;
@@ -466,21 +1186,28 @@ fn derived(e: &Bodies, q: &Bodies) -> bool {
                 let mut next = Vec::new();
                 self.reasoner
                     .visit_bound_overlay(&prepared, view, &bindings, overlay, |fact| {
-                        visited = visited.checked_add(1).ok_or_else(|| {
-                            anyhow::anyhow!(
+                        match charge_derived(
+                            &mut unique,
+                            &fact,
+                            visited,
+                            max_intermediate_rows,
+                            max_derived_facts,
+                        ) {
+                            DerivedCharge::Overflow => anyhow::bail!(
                                 "BUDGET_EXHAUSTED|derived intermediate counter overflow"
-                            )
-                        })?;
-                        ensure!(
-                            visited <= max_intermediate_rows,
-                            "BUDGET_EXHAUSTED|derived query intermediate row limit"
-                        );
-                        if unique.insert(fact.clone()) {
-                            ensure!(
-                                unique.len() as u64 <= max_derived_facts,
-                                "BUDGET_EXHAUSTED|derived query fact limit"
-                            );
-                            next.push(fact);
+                            ),
+                            DerivedCharge::Rows => anyhow::bail!(
+                                "BUDGET_EXHAUSTED|derived query intermediate row limit"
+                            ),
+                            DerivedCharge::Facts => {
+                                anyhow::bail!("BUDGET_EXHAUSTED|derived query fact limit")
+                            }
+                            DerivedCharge::Accept(count, emit) => {
+                                visited = count;
+                                if emit {
+                                    next.push(fact);
+                                }
+                            }
                         }
                         Ok(())
                     })?;
@@ -508,6 +1235,10 @@ fn derived(e: &Bodies, q: &Bodies) -> bool {
     }) && route!(e, "BoundRequest::execute", {
         self.engine
             .execute_bound_overlay(&query, self.view, &bindings, self.overlay)
+    }) && route!(e, "OntologyEngine::derived_query", {
+        crate::query::local_derived_query(query)?;
+        let parsed = spargebra::SparqlParser::new().parse_query(query)?;
+        self.reasoner.execute(&parsed, view)
     }) && route!(q, "local_derived_query", {
         local(
             text,
@@ -515,6 +1246,93 @@ fn derived(e: &Bodies, q: &Bodies) -> bool {
             "derived data requires a local SELECT s p o or CONSTRUCT query",
         )
     })
+}
+
+// The extracted budget loop takes an abstract session. Check that the
+// concrete request uses the same key and counters for every callback.
+fn request_visits(s: &Bodies) -> bool {
+    method(
+        s,
+        "Composed",
+        parse_quote! {
+            fn cached(&self, key: &VisitKey) -> Option<Vec<Value>> {
+                self.cache.get(key).cloned()
+            }
+        },
+    ) && method(
+        s,
+        "Composed",
+        parse_quote! {
+            fn enter(&mut self, key: &VisitKey) -> Option<usize> {
+                self.active.insert(key.clone()).then_some(self.active.len())
+            }
+        },
+    ) && method(
+        s,
+        "Composed",
+        parse_quote! {
+            fn charge(&mut self, next: usize) {
+                self.visits = next;
+            }
+        },
+    ) && method(
+        s,
+        "Composed",
+        parse_quote! {
+            fn inner(&mut self, key: &VisitKey) -> Result<Vec<Value>> {
+                self.evaluate_inner(&key.0, &key.1)
+            }
+        },
+    ) && method(
+        s,
+        "Composed",
+        parse_quote! {
+            fn leave(&mut self, key: &VisitKey) {
+                self.active.remove(key);
+            }
+        },
+    ) && method(
+        s,
+        "Composed",
+        parse_quote! {
+            fn save(&mut self, key: VisitKey, result: &Vec<Value>) {
+                self.cache.insert(key, result.clone());
+            }
+        },
+    ) && method(
+        s,
+        "Composed",
+        parse_quote! {
+            fn reject(reason: budget::Stop) -> anyhow::Error {
+                match reason {
+                    budget::Stop::Cycle => {
+                        anyhow::anyhow!("recursive SHACL shape evaluation is unsupported")
+                    }
+                    budget::Stop::Depth => {
+                        ShaclBudgetExceeded("SHACL validation depth budget exceeded").into()
+                    }
+                    budget::Stop::Work => ShaclBudgetExceeded("SHACL evaluation budget exceeded").into(),
+                }
+            }
+        },
+    ) && method(
+        s,
+        "Composed",
+        parse_quote! {
+            fn evaluate(&mut self, shape: &str, focus: &str) -> Result<Vec<Value>> {
+                let key = (shape.to_owned(), focus.to_owned());
+                budget::evaluate(self, key, self.max_depth, self.visits, self.work_budget)
+            }
+        },
+    ) && method(
+        s,
+        "Composed",
+        parse_quote! {
+            fn visit(&mut self, shape: &String, node: &String) -> Result<Vec<Value>> {
+                self.evaluate(shape, node)
+            }
+        },
+    )
 }
 
 fn validate(e: &Bodies, s: &Bodies) -> bool {
@@ -549,6 +1367,10 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             "violations":report.count,
             "report":report.report
         }))
+    }) && route!(e, "OntologyEngine::validate_shape_sources", {
+        let mut shapes = Graph::default();
+        ..;
+        self.validate(Some(&shapes), selected_shapes, focus_node, max_depth)
     }) && route!(e, "OntologyEngine::data_graph", {
         self.validation_graph.get_or_init(|| {
             let pack = self.pack();
@@ -595,6 +1417,75 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             });
         }
         ..;
+        let mut reachable = selected.clone();
+        let mut pending = selected.iter().cloned().collect::<Vec<_>>();
+        let links = [
+            "property",
+            "target",
+            "node",
+            "not",
+            "and",
+            "or",
+            "xone",
+            "qualifiedValueShape",
+            "path",
+            "inversePath",
+            "alternativePath",
+            "zeroOrMorePath",
+            "oneOrMorePath",
+            "zeroOrOnePath",
+            "in",
+            "languageIn",
+            "ignoredProperties",
+            "sparql",
+            "prefixes",
+            "declare",
+            "targetType",
+            "parameter",
+            "validator",
+        ];
+        let logical_lists = ["and", "or", "xone"].map(|p| iri(&format!("{SH}{p}")));
+        let disjoint = iri(&format!("{SH}qualifiedValueShapesDisjoint"));
+        let property_link = iri(&format!("{SH}property"));
+        let qualified = iri(&format!("{SH}qualifiedValueShape"));
+        let mut scanned = BTreeSet::new();
+        while let Some(node) = pending.pop() {
+            for t in shapes.outgoing(&node) {
+                // A selected property may be reachable without its parent. Compile
+                // sibling value shapes, without scheduling their parents as roots.
+                if t[1] == disjoint && value(&t[2]) == "true" {
+                    for parent in shapes.subjects(&property_link, &node) {
+                        for prop in shapes.object_terms(&parent, &property_link) {
+                            for child in shapes.object_terms(prop, &qualified) {
+                                if reachable.insert(child.to_owned()) {
+                                    pending.push(child.to_owned());
+                                }
+                            }
+                        }
+                    }
+                }
+                if logical_lists.contains(&t[1])
+                    && scanned.insert(t[2].clone())
+                    && let Ok(members) = rdf_list(&shapes, &t[2])
+                {
+                    for member in members {
+                        if (member.starts_with('<') || member.starts_with("_:"))
+                            && reachable.insert(member.clone())
+                        {
+                            pending.push(member);
+                        }
+                    }
+                }
+                if (t[2].starts_with("_:")
+                    || links.iter().any(|p| t[1] == iri(&format!("{SH}{p}"))))
+                    && (t[2].starts_with("_:") || t[2].starts_with('<'))
+                    && reachable.insert(t[2].clone())
+                {
+                    pending.push(t[2].clone());
+                }
+            }
+        }
+        ..;
         validate_composed(
             &data,
             &queries,
@@ -607,15 +1498,206 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             },
             caches,
         )
+    }) && route!(s, "native_path", {
+        use SHACLPath::*;
+        match path {
+            Predicate { .. } => {
+                if reversed {
+                    SHACLPath::inverse(path.clone())
+                } else {
+                    path.clone()
+                }
+            }
+            Inverse { path } => native_path(path, !reversed),
+            Sequence { paths } => {
+                let mut steps: Vec<_> = paths.iter().map(|p| native_path(p, reversed)).collect();
+                if reversed {
+                    steps.reverse();
+                }
+                SHACLPath::sequence(steps)
+            }
+            Alternative { paths } => {
+                SHACLPath::alternative(paths.iter().map(|p| native_path(p, reversed)).collect())
+            }
+            ZeroOrMore { path } => SHACLPath::zero_or_more(native_path(path, reversed)),
+            OneOrMore { path } => SHACLPath::one_or_more(native_path(path, reversed)),
+            ZeroOrOne { path } => SHACLPath::zero_or_one(native_path(path, reversed)),
+        }
+    }) && route!(s, "allows_empty_path", {
+        use path::{Node, Op};
+        ensure!(
+            fuel > 0,
+            ShaclBudgetExceeded("SHACL path depth budget exceeded")
+        );
+        let Node::Apply(op, children) = path::resolve(graph, key)? else {
+            return Ok(false);
+        };
+        match op {
+            Op::Star | Op::Optional => Ok(true),
+            Op::Plus | Op::Inverse | Op::Sequence | Op::Alternative => {
+                let any = matches!(op, Op::Alternative);
+                for child in &children {
+                    if allows_empty_path(graph, child, fuel - 1)? == any {
+                        return Ok(any);
+                    }
+                }
+                Ok(!any)
+            }
+        }
+    }) && route!(s, "Validators::report", {
+        let mut report = self.direct_report();
+        report["source_constraint_component"] = json!(value(component));
+        report["value"] = json!(value(node));
+        report["value_term"] = json!(node);
+        report
+    }) && route!(s, "Composed::evaluate_inner", {
+        ..;
+        if values.is_empty()
+            && let Some(key) = &path_key
+            && !key.starts_with('<')
+            && allows_empty_path(self.shapes, key, 32)?
+        {
+            ensure!(
+                focus.len().saturating_mul(2) <= 1024 * 1024,
+                ShaclBudgetExceeded("SHACL SELECT result budget exceeded")
+            );
+            values.insert(focus.to_owned());
+        }
+        ..;
+        let violation = |component: &str| {
+            json!({
+                "focus_node": value(focus),
+                "focus_term": focus,
+                "path": path,
+                "message": message,
+                "source_shape": value(shape),
+                "source_constraint_component": format!("{SH}{component}"),
+                "shape_ref": value(shape)
+            })
+        };
+        ..;
+        for child in self.shapes.objects(shape, &iri(&format!("{SH}property"))) {
+            for node in &values {
+                violations.extend(self.evaluate(&child, node)?);
+            }
+        }
+        // Keep the parent focus and the actual value separate through report deduplication.
+        let value_violation = |component: &str, node: &str| {
+            let mut row = violation(component);
+            row["value"] = json!(value(node));
+            row["value_term"] = json!(node);
+            row
+        };
+        for child in self.shapes.objects(shape, &iri(&format!("{SH}node"))) {
+            for node in &values {
+                if !self.evaluate(&child, node)?.is_empty() {
+                    violations.push(value_violation("NodeConstraintComponent", node));
+                }
+            }
+        }
+        for child in self.shapes.objects(shape, &iri(&format!("{SH}not"))) {
+            for node in &values {
+                if self.evaluate(&child, node)?.is_empty() {
+                    violations.push(value_violation("NotConstraintComponent", node));
+                }
+            }
+        }
+        for (local, component, kind) in [
+            ("or", "OrConstraintComponent", Logical::Any),
+            ("and", "AndConstraintComponent", Logical::All),
+            ("xone", "XoneConstraintComponent", Logical::ExactlyOne),
+        ] {
+            for head in self.shapes.objects(shape, &iri(&format!("{SH}{local}"))) {
+                let children = rdf_list(self.shapes, &head)?;
+                for node in &values {
+                    if !constraints::combine(kind, &children, &mut |child: &String| {
+                        self.evaluate(child, node).map(|rows| rows.is_empty())
+                    })? {
+                        violations.push(value_violation(component, node));
+                    }
+                }
+            }
+        }
+        for child in self
+            .shapes
+            .objects(shape, &iri(&format!("{SH}qualifiedValueShape")))
+        {
+            let mut siblings = BTreeSet::new();
+            if self
+                .shapes
+                .objects(shape, &iri(&format!("{SH}qualifiedValueShapesDisjoint")))
+                .iter()
+                .any(|t| value(t) == "true")
+            {
+                for parent in self.shapes.subjects(&iri(&format!("{SH}property")), shape) {
+                    for property in self.shapes.objects(&parent, &iri(&format!("{SH}property"))) {
+                        siblings.extend(
+                            self.shapes
+                                .objects(&property, &iri(&format!("{SH}qualifiedValueShape"))),
+                        );
+                    }
+                }
+                siblings.remove(&child);
+            }
+            let siblings: Vec<_> = siblings.into_iter().collect();
+            let mut count = 0;
+            for node in &values {
+                let passed = self.evaluate(&child, node)?.is_empty();
+                if constraints::qualifies(passed, &siblings, |sibling: &String| {
+                    self.evaluate(sibling, node).map(|rows| rows.is_empty())
+                })? {
+                    count += 1u64;
+                }
+            }
+            for (local, component) in [
+                ("qualifiedMinCount", "QualifiedMinCountConstraintComponent"),
+                ("qualifiedMaxCount", "QualifiedMaxCountConstraintComponent"),
+            ] {
+                for bound in self.shapes.objects(shape, &iri(&format!("{SH}{local}"))) {
+                    let bound = value(&bound).parse::<u64>()?;
+                    if constraints::outside(local == "qualifiedMinCount", count, bound) {
+                        violations.push(violation(component));
+                    }
+                }
+            }
+        }
+        ensure!(
+            violations.len() <= self.work_budget,
+            ShaclBudgetExceeded("SHACL report budget exceeded")
+        );
+        Ok(violations)
     }) && route!(s, "validate_composed", {
         ..;
+        let (schemas, cache, active, visits) = isolation::validation();
+        let context = Composed {
+            data,
+            queries,
+            shapes,
+            reachable,
+            native: None,
+            native_cache: caches.map(|c| c.native),
+            schema_cache: caches.map(|c| c.schemas),
+            schema_configuration,
+            schemas,
+            cache,
+            active,
+            visits,
+            max_depth: limits.max_depth,
+            work_budget: limits.work_budget,
+        };
         let result = report::aggregate(foci, context)?;
         ..;
     })
 }
 
 pub fn extract() {
-    let e = read("src/engine.rs");
+    let mut e = read("src/engine.rs");
+    // The inventory audit removes one body in memory. A route that does
+    // not actually depend on the registered method would stay green.
+    if let Some(omit) = std::env::args().nth(2) {
+        let name = format!("OntologyEngine::{omit}");
+        assert!(e.remove(&name).is_some(), "missing method {name}");
+    }
     let c = read("crates/compiler/src/v4.rs");
     let m = read("crates/compiler/src/v4_materialize.rs");
     let p = read("crates/pack/src/v4.rs");
@@ -624,13 +1706,13 @@ pub fn extract() {
     let r = read("crates/reasoner/src/v4.rs");
     let s = read("src/shacl.rs");
     let prepare = prepare(&e, &c);
-    let materialize = materialize(&m, &p);
+    let materialize = expansion_and_sources(&m) && materialize(&m, &p, &c);
     let save = save(&e, &r, &p);
     let load = load(&e, &a, &p);
     let dataset = dataset(&e, &r);
     let query = query(&e, &q, &r);
-    let derived = derived(&e, &q);
-    let validate = validate(&e, &s);
+    let derived = derived_pass() && derived(&e, &q);
+    let validate = validate(&e, &s) && request_visits(&s);
     println!("import src.engine.routes\nnamespace Api\ndef extracted : Routes := {{
         prepare := {prepare}, materialize := {materialize}, save := {save}, load := {load},
         query := {query}, dataset := {dataset}, derived := {derived}, validate := {validate} }}\nend Api");

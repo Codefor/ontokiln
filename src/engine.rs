@@ -34,6 +34,60 @@ pub struct DerivedOptions<'a> {
     pub max_intermediate_rows: u64,
 }
 
+// The set is shared across all assets of one request, never across requests.
+trait DerivedFacts<F> {
+    fn size(&self) -> u64;
+    fn known(&self, fact: &F) -> bool;
+    fn remember(&mut self, fact: &F) -> bool;
+}
+
+impl DerivedFacts<[Term; 3]> for std::collections::HashSet<[Term; 3]> {
+    fn size(&self) -> u64 {
+        self.len() as u64
+    }
+    fn known(&self, fact: &[Term; 3]) -> bool {
+        self.contains(fact)
+    }
+    fn remember(&mut self, fact: &[Term; 3]) -> bool {
+        self.insert(fact.clone())
+    }
+}
+
+enum DerivedCharge {
+    Overflow,
+    Rows,
+    Facts,
+    Accept(u64, bool),
+}
+
+// Q2. Every visit costs one row, including duplicates. A full set can
+// still admit duplicates. A rejected visit must not change the set.
+fn charge_derived<F, S: DerivedFacts<F>>(
+    seen: &mut S,
+    fact: &F,
+    visited: u64,
+    max_intermediate_rows: u64,
+    max_derived_facts: u64,
+) -> DerivedCharge {
+    let Some(visited) = visited.checked_add(1) else {
+        return DerivedCharge::Overflow;
+    };
+    match (
+        visited <= max_intermediate_rows,
+        seen.size() < max_derived_facts,
+    ) {
+        (false, _) => DerivedCharge::Rows,
+        (true, true) => DerivedCharge::Accept(visited, seen.remember(fact)),
+        (true, false) => {
+            if seen.known(fact) {
+                DerivedCharge::Accept(visited, false)
+            } else {
+                DerivedCharge::Facts
+            }
+        }
+    }
+}
+
 struct BoundRequest<'a> {
     engine: &'a EngineV4,
     query: &'a str,
@@ -246,21 +300,28 @@ impl OntologyEngine {
                 let mut next = Vec::new();
                 self.reasoner
                     .visit_bound_overlay(&prepared, view, &bindings, overlay, |fact| {
-                        visited = visited.checked_add(1).ok_or_else(|| {
-                            anyhow::anyhow!(
+                        match charge_derived(
+                            &mut unique,
+                            &fact,
+                            visited,
+                            max_intermediate_rows,
+                            max_derived_facts,
+                        ) {
+                            DerivedCharge::Overflow => anyhow::bail!(
                                 "BUDGET_EXHAUSTED|derived intermediate counter overflow"
-                            )
-                        })?;
-                        ensure!(
-                            visited <= max_intermediate_rows,
-                            "BUDGET_EXHAUSTED|derived query intermediate row limit"
-                        );
-                        if unique.insert(fact.clone()) {
-                            ensure!(
-                                unique.len() as u64 <= max_derived_facts,
-                                "BUDGET_EXHAUSTED|derived query fact limit"
-                            );
-                            next.push(fact);
+                            ),
+                            DerivedCharge::Rows => anyhow::bail!(
+                                "BUDGET_EXHAUSTED|derived query intermediate row limit"
+                            ),
+                            DerivedCharge::Facts => {
+                                anyhow::bail!("BUDGET_EXHAUSTED|derived query fact limit")
+                            }
+                            DerivedCharge::Accept(count, emit) => {
+                                visited = count;
+                                if emit {
+                                    next.push(fact);
+                                }
+                            }
                         }
                         Ok(())
                     })?;
@@ -409,6 +470,34 @@ mod tests {
     use sha2::{Digest, Sha256};
     use std::fs;
     use tempfile::tempdir;
+
+    #[test]
+    fn rejected_derived_visits_do_not_mutate_the_set() {
+        let first = ["<urn:s>", "<urn:p>", "<urn:a>"].map(|s| s.parse::<Term>().unwrap());
+        let other = ["<urn:s>", "<urn:p>", "<urn:b>"].map(|s| s.parse::<Term>().unwrap());
+        let mut seen = std::collections::HashSet::new();
+        assert!(matches!(
+            charge_derived(&mut seen, &first, 0, 1, 1),
+            DerivedCharge::Accept(1, true)
+        ));
+        assert!(matches!(
+            charge_derived(&mut seen, &other, 1, 1, 1),
+            DerivedCharge::Rows
+        ));
+        assert!(matches!(
+            charge_derived(&mut seen, &other, 1, 2, 1),
+            DerivedCharge::Facts
+        ));
+        assert!(matches!(
+            charge_derived(&mut seen, &first, u64::MAX - 1, u64::MAX, 1),
+            DerivedCharge::Accept(u64::MAX, false)
+        ));
+        assert!(matches!(
+            charge_derived(&mut seen, &other, u64::MAX, u64::MAX, 2),
+            DerivedCharge::Overflow
+        ));
+        assert_eq!(seen, std::collections::HashSet::from([first]));
+    }
 
     fn source(dir: &Path, name: &str, data: &str) -> Source {
         let path = dir.join(name);

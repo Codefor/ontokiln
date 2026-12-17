@@ -1,10 +1,119 @@
 """Require Lean to reject incompatible changes to current production Rust."""
 import argparse
+from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import subprocess
 
+from spec_matrix import check_chain_failure, check_charge_failure, check_pull_failure
+
 cases = {
+    "api-validate-composed-focus": (
+        "src/shacl.rs",
+        "violations.extend(self.evaluate(&child, node)?);",
+        "violations.extend(self.evaluate(&child, focus)?);",
+    ),
+    "api-validate-composed-forward": (
+        "src/shacl.rs",
+        "violations.extend(self.evaluate(&child, node)?);",
+        "let _ = self.evaluate(&child, node)?;",
+    ),
+    "api-validate-composed-cache": (
+        "src/shacl.rs",
+        "self.cache.insert(key, result.clone());",
+        "self.cache.insert(key, Vec::new());",
+    ),
+    "api-validate-nested-term": (
+        "src/shacl.rs",
+        'row["value_term"] = json!(node);',
+        'row["value_term"] = json!(value(node));',
+    ),
+    "api-validate-nested-node": (
+        "src/shacl.rs",
+        'value_violation("NodeConstraintComponent", node)',
+        'violation("NodeConstraintComponent")',
+    ),
+    "api-validate-nested-not": (
+        "src/shacl.rs",
+        'value_violation("NotConstraintComponent", node)',
+        'value_violation("NotConstraintComponent", focus)',
+    ),
+    "api-validate-nested-group": (
+        "src/shacl.rs",
+        'value_violation(component, node)',
+        'violation(component)',
+    ),
+    "api-validate-logic-names": (
+        "src/shacl.rs",
+        """if (member.starts_with('<') || member.starts_with("_:"))""",
+        'if member.starts_with("_:")',
+    ),
+    "api-validate-logic-values": (
+        "src/shacl.rs",
+        'let logical_lists = ["and", "or", "xone"]',
+        'let logical_lists = ["and", "or", "xone", "in"]',
+    ),
+    "api-validate-logic-xone": (
+        "src/shacl.rs",
+        '("xone", "XoneConstraintComponent", Logical::ExactlyOne)',
+        '("xone", "XoneConstraintComponent", Logical::Any)',
+    ),
+    "constraint-logic-early": (
+        "src/shacl/constraints.rs",
+        "match scan(children, false, check)",
+        "match scan(children, true, check)",
+    ),
+    "constraint-logic-invert": (
+        "src/shacl/constraints.rs",
+        "Ok(!failed(kind, children.len(), passed))",
+        "Ok(failed(kind, children.len(), passed))",
+    ),
+    "api-validate-visit-key": (
+        "src/shacl.rs",
+        "(shape.to_owned(), focus.to_owned())",
+        "(shape.to_owned(), shape.to_owned())",
+    ),
+    "api-validate-visit-depth": (
+        "src/shacl.rs",
+        "key, self.max_depth, self.visits, self.work_budget",
+        "key, self.work_budget, self.visits, self.max_depth",
+    ),
+    "constraint-visit-save": (
+        "src/shacl/budget.rs",
+        "ctx.save(key, rows);",
+        "let _ = (key, rows);",
+    ),
+    "constraint-visit-cycle": (
+        "src/shacl/budget.rs",
+        "return Err(C::reject(Stop::Cycle));",
+        "return Err(C::reject(Stop::Work));",
+    ),
+    "constraint-visit-unwind": (
+        "src/shacl/budget.rs",
+        "ctx.leave(&key);",
+        "if result.is_ok() { ctx.leave(&key); }",
+    ),
+    "constraint-visit-charge": (
+        "src/shacl/budget.rs",
+        "ctx.charge(next);",
+        "ctx.charge(visits);",
+    ),
+    "api-validate-focus-term": (
+        "src/shacl.rs",
+        '"focus_term": focus,',
+        '"focus_term": value(focus),',
+    ),
+    "api-validate-value-term": (
+        "src/shacl.rs",
+        'report["value_term"] = json!(node);',
+        'report["value_term"] = json!(value(node));',
+    ),
+    "api-dataset-select-blank": (
+        "crates/reasoner/src/v4.rs",
+        "visit([s, p, o])?;",
+        "if !matches!(s, Term::BlankNode(_)) { visit([s, p, o])?; }",
+    ),
     "rule-admission-size": (
         "crates/compiler/src/v4_materialize/rule_admission.rs",
         "!rule_contract::body_size(rule.body_len())",
@@ -104,6 +213,11 @@ cases = {
         "crates/compiler/src/v4_materialize/saturation.rs",
         "let mut i = 0;\n    while i < program.len()",
         "let mut i = 1;\n    while i < program.len()",
+    ),
+    "rule-silent-error": (
+        "crates/compiler/src/v4_materialize/saturation.rs",
+        "error => return error,",
+        "Status::InvalidKind => return Status::Done,\n            error => return error,",
     ),
     "rule-frontier": (
         "crates/compiler/src/v4_materialize/saturation.rs",
@@ -360,20 +474,202 @@ cases = {
         "if dataset {",
         "if !dataset {",
     ),
+    "query-iri-whitespace": (
+        "src/query/request.rs",
+        """if byte <= b' ' || matches!(byte, b'"' | b'<' | b'^' | b'`' | b'{' | b'|' | b'}') {""",
+        "if byte <= b' ' {",
+    ),
+    "query-comment-cr": (
+        "src/query/request.rs",
+        "byte == b'\\n' || byte == b'\\r'",
+        "byte == b'\\n'",
+    ),
     "query-local": (
         "src/query/request.rs",
         "&& !token.qualified(source)",
         "&& token.qualified(source)",
+    ),
+    "api-prepare-local-id": (
+        "crates/compiler/src/v4.rs",
+        "self.mappings[document][local as usize] = id;",
+        "self.mappings[document][local as usize] = local;",
+    ),
+    "api-prepare-documents": (
+        "crates/compiler/src/v4.rs",
+        ".map(|parsed| parsed.document.clone())",
+        ".rev().map(|parsed| parsed.document.clone())",
+    ),
+    "api-prepare-repeat": (
+        "crates/compiler/src/v4.rs",
+        "std::iter::repeat_n(document, count)",
+        "std::iter::repeat_n(document.saturating_sub(1), count)",
+    ),
+    "api-prepare-pairing": (
+        "crates/compiler/src/v4.rs",
+        "source_offsets: Vec::new(),\n        source_ids,",
+        "source_offsets: Vec::new(),\n        source_ids: source_ids.into_iter().rev().collect(),",
     ),
     "api-prepare-digest": (
         "crates/compiler/src/v4.rs",
         "source.base_iri.clone(),\n        &source.expected_sha256,",
         "source.base_iri.clone(),\n        &source.document_id,",
     ),
+    "api-load-spelling": (
+        "crates/pack/src/v4.rs",
+        "terms.push(std::str::from_utf8(&strings[a..b])?.to_owned());",
+        "terms.push(std::str::from_utf8(&strings[a..b])?.to_lowercase());",
+    ),
+    "api-materialize-documents": (
+        "crates/pack/src/v4.rs",
+        "let asserted = bitmap::build(&flags);",
+        "let asserted = bitmap::build(&flags);\n        let mut metadata = metadata;\n        metadata.documents.reverse();",
+    ),
+    "api-load-documents": (
+        "crates/pack/src/v4.rs",
+        "let metadata: Metadata = serde_json::from_slice(encoded_metadata)?;",
+        "let mut metadata: Metadata = serde_json::from_slice(encoded_metadata)?;\n        metadata.documents.reverse();",
+    ),
+    "api-save-width": (
+        "crates/pack/src/v4.rs",
+        "term_offsets.push(strings.len() as u64);",
+        "term_offsets.push(term_offsets.last().unwrap() + term.chars().count() as u64);",
+    ),
+    "api-load-term-id": (
+        "crates/pack/src/v4.rs",
+        "self.terms.get(id as usize).map(String::as_str)",
+        "self.terms.get((id ^ 1) as usize).map(String::as_str)",
+    ),
     "api-load-provenance": (
         "crates/pack/src/v4.rs",
         "self.metadata.documents.len(),\n            &self.asserted,",
         "self.quads.len(),\n            &self.asserted,",
+    ),
+    "pull-named-advance": (
+        "crates/reasoner/src/v4/delivery.rs",
+        "return Some(named);\n                }",
+        "return Some(named);\n                } else { let _ = source.next(); }",
+    ),
+    "pull-added-filter": (
+        "crates/reasoner/src/v4/delivery.rs",
+        "if overlay::matches(pattern, row.borrow()) {",
+        "if !overlay::matches(pattern, row.borrow()) {",
+    ),
+    "pull-base-advance": (
+        "crates/reasoner/src/v4/delivery.rs",
+        "return Some(visible);\n                }",
+        "return Some(visible);\n                } else { let _ = source.next(); }",
+    ),
+    "pull-prefetch": (
+        "crates/reasoner/src/v4/delivery.rs",
+        "if let Some(visible) = next_base(source, overlay) {",
+        "let _ = extra.next(); if let Some(visible) = next_base(source, overlay) {",
+    ),
+    "pull-restart": (
+        "crates/reasoner/src/v4/delivery.rs",
+        "*packed = None;",
+        "let _ = packed;",
+    ),
+    "pull-drop-tail": (
+        "crates/reasoner/src/v4/delivery.rs",
+        "    extra.next()",
+        "    None",
+    ),
+    "api-dataset-select-columns": (
+        "crates/reasoner/src/v4.rs",
+        'let [s, p, o] = ["s", "p", "o"].map',
+        'let [s, p, o] = ["s", "o", "p"].map',
+    ),
+    "api-dataset-select-direction": (
+        "crates/reasoner/src/v4.rs",
+        "visit([s, p, o])?;",
+        "visit([o, p, s])?;",
+    ),
+    "api-dataset-select-failure": (
+        "crates/reasoner/src/v4.rs",
+        "visit([s, p, o])?;",
+        "let _ = visit([s, p, o]);",
+    ),
+    "api-dataset-construct-direction": (
+        "crates/reasoner/src/v4.rs",
+        "visit([row.subject.into(), row.predicate.into(), row.object])?;",
+        "visit([row.object, row.predicate.into(), row.subject.into()])?;",
+    ),
+    "api-dataset-construct-failure": (
+        "crates/reasoner/src/v4.rs",
+        "visit([row.subject.into(), row.predicate.into(), row.object])?;",
+        "let _ = visit([row.subject.into(), row.predicate.into(), row.object]);",
+    ),
+    "api-dataset-blank-collapse": (
+        "crates/reasoner/src/v4.rs",
+        "visit([row.subject.into(), row.predicate.into(), row.object])?;",
+        'let obj = match row.object { Term::BlankNode(_) => "_:single".parse::<Term>().unwrap(), t => t }; '
+        'visit([row.subject.into(), row.predicate.into(), obj])?;',
+    ),
+    "api-dataset-blank-split": (
+        "crates/reasoner/src/v4.rs",
+        "visit([row.subject.into(), row.predicate.into(), row.object])?;",
+        "let obj = match row.object { Term::BlankNode(_) => Term::BlankNode(oxrdf::BlankNode::default()), t => t }; "
+        "visit([row.subject.into(), row.predicate.into(), obj])?;",
+    ),
+    "api-dataset-copy": (
+        "crates/reasoner/src/v4.rs",
+        "fn copy(term: &Term) -> Term {\n        term.clone()",
+        'fn copy(_: &Term) -> Term {\n        "<urn:other>".parse().unwrap()',
+    ),
+    "overlay-build-object": (
+        "crates/reasoner/src/v4/overlay.rs",
+        "internalize(dictionary, at(row, 2)),",
+        "internalize(dictionary, at(row, 0)),",
+    ),
+    "api-dataset-added": (
+        "crates/reasoner/src/v4.rs",
+        "Box::new(extra.map(default_quad))",
+        "Box::new(extra.take(0).map(default_quad))",
+    ),
+    "api-dataset-default-output": (
+        "crates/reasoner/src/v4.rs",
+        "fn default_quad([subject, predicate, object]:",
+        "fn default_quad([object, predicate, subject]:",
+    ),
+    "api-dataset-named-view": (
+        "crates/reasoner/src/v4.rs",
+        ".matching(s, p, o, graph, view)",
+        ".matching(s, p, o, graph, View::Closure)",
+    ),
+    "api-dataset-named-keys": (
+        "crates/reasoner/src/v4.rs",
+        "fn named(&self, [s, p, o]:",
+        "fn named(&self, [o, p, s]:",
+    ),
+    "api-dataset-named-graph": (
+        "crates/reasoner/src/v4.rs",
+        ".matching(s, p, o, graph, view)",
+        ".matching(s, p, o, graph.map(|_| DEFAULT_GRAPH), view)",
+    ),
+    "api-dataset-overlay-keys": (
+        "crates/reasoner/src/v4.rs",
+        "let pattern = [subject.cloned(), predicate.cloned(), object.cloned()];",
+        "let pattern = [subject.cloned(), predicate.cloned(), None];",
+    ),
+    "api-dataset-ignore-graph": (
+        "crates/reasoner/src/v4.rs",
+        ".matching(s, p, o, graph, view)",
+        ".matching(s, p, o, None, view)",
+    ),
+    "api-dataset-named-output": (
+        "crates/reasoner/src/v4.rs",
+        ".map(|([subject, predicate, object], graph)|",
+        ".map(|([object, predicate, subject], graph)|",
+    ),
+    "api-dataset-register-bit": (
+        "crates/reasoner/src/v4.rs",
+        "pack.is_asserted(row),",
+        "!pack.is_asserted(row),",
+    ),
+    "api-dataset-union-keys": (
+        "crates/reasoner/src/v4.rs",
+        ".union_triples(s, p, o, view)",
+        ".union_triples(s, o, p, view)",
     ),
     "api-dataset-bindings": (
         "crates/reasoner/src/v4.rs",
@@ -390,10 +686,90 @@ cases = {
         "rules.extend(user_rules.iter().cloned());",
         "rules.extend(user_rules.iter().take(0).cloned());",
     ),
+    "api-materialize-filter": (
+        "crates/compiler/src/v4_materialize.rs",
+        "&f.var,",
+        '"?g",',
+    ),
+    "rule-constants-column": (
+        "crates/compiler/src/v4_materialize/constants.rs",
+        "while i < 4 {",
+        "while i < 3 {",
+    ),
+    "api-materialize-head": (
+        "crates/compiler/src/v4_materialize.rs",
+        "std::iter::once(&rule.head).chain(&rule.body).map(tokens)",
+        "rule.body.iter().map(tokens)",
+    ),
+    "api-materialize-body": (
+        "crates/compiler/src/v4_materialize.rs",
+        ".chain(&rule.body).map(tokens)",
+        ".chain(rule.body.iter().take(1)).map(tokens)",
+    ),
+    "compact-key": (
+        "crates/pack/src/v4/compile_rows.rs",
+        "    row.quad\n}",
+        "    [row.quad[1], row.quad[2], row.quad[3], row.quad[0]]\n}",
+    ),
+    "pack-assemble": (
+        "crates/pack/src/v4.rs",
+        "source_ids: facts.source_ids,\n            metadata,",
+        "source_ids: Vec::new(),\n            metadata,",
+    ),
+    "pack-borrow": (
+        "crates/pack/src/v4.rs",
+        "source_ids: &self.source_ids,",
+        "source_ids: &self.pos,",
+    ),
+    "api-save-columns": (
+        "crates/pack/src/v4.rs",
+        "source_ids: facts.source_ids,\n                metadata: &metadata,",
+        "source_ids: &self.pos,\n                metadata: &metadata,",
+    ),
+    "ids-interval-end": (
+        "crates/compiler/src/v4/source_ids.rs",
+        "offsets[row + 1] as usize",
+        "offsets[row] as usize",
+    ),
+    "ids-expand-order": (
+        "crates/compiler/src/v4_materialize.rs",
+        "=> next.before(word),",
+        "=> word.before(next),",
+    ),
+    "ids-expand-index": (
+        "crates/compiler/src/v4_materialize.rs",
+        "mapping[old] = words.len() as u32;",
+        "mapping[old] = 0;",
+    ),
+    "api-materialize-groups": (
+        "crates/compiler/src/v4_materialize.rs",
+        'source_ids.extend_from_slice(pack.sources(row).expect("validated Pack provenance"));',
+        'source_ids.extend(pack.sources(row).expect("validated Pack provenance").iter().take(1));',
+    ),
+    "api-materialize-remap": (
+        "crates/compiler/src/v4_materialize.rs",
+        "mapping[old] = words.len() as u32;",
+        "mapping[old] = old as u32;",
+    ),
     "api-materialize-output": (
         "crates/compiler/src/v4_materialize.rs",
         "rows.extend(inferred.into_iter().map(|quad| Statement {",
         "rows.extend(inferred.into_iter().take(0).map(|quad| Statement {",
+    ),
+    "api-materialize-bitmap": (
+        "crates/pack/src/v4.rs",
+        "let asserted = bitmap::build(&flags);",
+        "let asserted = bitmap::build(&flags.iter().rev().copied().collect::<Vec<_>>());",
+    ),
+    "api-materialize-range": (
+        "crates/pack/src/v4.rs",
+        "let end = *self.source_offsets.get(row + 1)? as usize;",
+        "let end = *self.source_offsets.get(row)? as usize;",
+    ),
+    "api-materialize-origins": (
+        "crates/compiler/src/v4.rs",
+        "sources: ids[start..end].to_vec(),",
+        "sources: ids[start..end].iter().copied().take(1).collect(),",
     ),
     "api-save-index": (
         "crates/pack/src/v4.rs",
@@ -420,6 +796,57 @@ cases = {
         "self.reasoner.select_or_ask(query, view)",
         "self.reasoner.select_or_ask(query, View::Closure)",
     ),
+    "api-query-bound-view": (
+        "src/engine.rs",
+        "self.query_with_overlay(query, view, parameters, rdf_bindings, values, &[])",
+        "let view = match view { View::Inferred => View::Closure, other => other }; "
+        "self.query_with_overlay(query, view, parameters, rdf_bindings, values, &[])",
+    ),
+    "api-query-bound-input": (
+        "src/engine.rs",
+        "self.query_with_overlay(query, view, parameters, rdf_bindings, values, &[])",
+        "self.query_with_overlay(query, view, parameters, &BTreeMap::new(), values, &[])",
+    ),
+    "api-derived-standalone": (
+        "src/engine.rs",
+        "self.reasoner.execute(&parsed, view)",
+        "self.reasoner.execute(&parsed, View::Closure)",
+    ),
+    "api-validate-nullable": (
+        "src/shacl.rs",
+        "Op::Star | Op::Optional => Ok(true)",
+        "Op::Star | Op::Optional => Ok(false)",
+    ),
+    "api-validate-inverse": (
+        "src/shacl.rs",
+        "steps.reverse();",
+        "steps.rotate_left(0);",
+    ),
+    "constraint-sibling-stop": (
+        "src/shacl/constraints.rs",
+        "match tally(siblings, false, check)",
+        "match tally(siblings, true, check)",
+    ),
+    "api-validate-sibling-child": (
+        "src/shacl.rs",
+        "constraints::qualifies(passed, &siblings,",
+        "constraints::qualifies(!passed, &siblings,",
+    ),
+    "api-validate-sibling-scope": (
+        "src/shacl.rs",
+        "shapes.subjects(&property_link, &node)",
+        "shapes.subjects(&qualified, &node)",
+    ),
+    "api-validate-sibling": (
+        "src/shacl.rs",
+        "siblings.remove(&child);",
+        "",
+    ),
+    "api-validate-external": (
+        "src/engine.rs",
+        "self.validate(Some(&shapes), selected_shapes, focus_node, max_depth)",
+        "self.validate(None, selected_shapes, focus_node, max_depth)",
+    ),
     "api-dataset-names": (
         "crates/reasoner/src/v4.rs",
         "&self.named_inferred,",
@@ -434,6 +861,61 @@ cases = {
         "src/engine.rs",
         "visited <= max_intermediate_rows,",
         "visited < max_intermediate_rows,",
+    ),
+    "api-derived-carry": (
+        "src/engine.rs",
+        "visited = count;",
+        "visited = count - 1;",
+    ),
+    "api-derived-full-set": (
+        "src/engine.rs",
+        "self.contains(fact)",
+        "!self.contains(fact)",
+    ),
+    "api-derived-error": (
+        "src/engine.rs",
+        "BUDGET_EXHAUSTED|derived query fact limit",
+        "BUDGET_EXHAUSTED|derived query intermediate row limit",
+    ),
+    "api-derived-count": (
+        "src/engine.rs",
+        "derived_queries.len() <= 32",
+        "derived_queries.len() < 32",
+    ),
+    "api-derived-visible": (
+        "src/engine/isolation.rs",
+        "self(query, visible)",
+        "self(query, &[])",
+    ),
+    "api-derived-late-prefix": (
+        "src/engine/isolation.rs",
+        "self(query, visible)",
+        "self(query, &visible[..visible.len().min(16)])",
+    ),
+    "api-derived-extend": (
+        "src/engine/isolation.rs",
+        "overlay.extend(rows);",
+        "*overlay = rows;",
+    ),
+    "charge-increment": (
+        "src/engine.rs",
+        "visited.checked_add(1)",
+        "visited.checked_add(0)",
+    ),
+    "charge-fact-limit": (
+        "src/engine.rs",
+        "seen.size() < max_derived_facts",
+        "seen.size() <= max_derived_facts",
+    ),
+    "charge-duplicate": (
+        "src/engine.rs",
+        "if seen.known(fact)",
+        "if !seen.known(fact)",
+    ),
+    "charge-priority": (
+        "src/engine.rs",
+        "(false, _) => DerivedCharge::Rows",
+        "(false, _) => DerivedCharge::Facts",
     ),
     "api-validate-focus": (
         "src/shacl.rs",
@@ -519,6 +1001,16 @@ cases = {
         "src/shacl/evaluation.rs",
         "api.report(component, node)",
         "api.report(node, component)",
+    ),
+    "eval-solution-row": (
+        "src/shacl/evaluation.rs",
+        "api.render(&rows[i])",
+        "api.render(&rows[0])",
+    ),
+    "eval-solution-failure": (
+        "src/shacl/evaluation.rs",
+        "if A::failed(&rows[i]) {",
+        "if A::failed(&rows[0]) {",
     ),
     "eval-direct": (
         "src/shacl/evaluation.rs",
@@ -610,6 +1102,16 @@ cases = {
         "Encoded::Stored(id) => dictionary.read(id),",
         "Encoded::Stored(_) => dictionary.read(0),",
     ),
+    "overlay-external-identity": (
+        "crates/reasoner/src/v4/overlay.rs",
+        "T::same(value, found),",
+        "T::same(value, value),",
+    ),
+    "dataset-overlay-only": (
+        "crates/reasoner/src/v4/delivery.rs",
+        "Route::OverlayOnly => Scan::Added,",
+        "Route::OverlayOnly => Scan::Empty,",
+    ),
     "overlay-match": (
         "crates/reasoner/src/v4/overlay.rs",
         "agrees(at(pattern, 2), at(row, 2))",
@@ -619,6 +1121,16 @@ cases = {
         "crates/reasoner/src/v4/overlay.rs",
         "if added.contains_row(&triple) {",
         "if !added.contains_row(&triple) {",
+    ),
+    "dataset-bound-foreign": (
+        "crates/reasoner/src/v4/delivery.rs",
+        "Some(Encoded::External(_)) => None,",
+        "Some(Encoded::External(_)) => Some(None),",
+    ),
+    "dataset-bound-stored": (
+        "crates/reasoner/src/v4/delivery.rs",
+        "Some(Encoded::Stored(id)) => Some(Some(*id)),",
+        "Some(Encoded::Stored(_)) => Some(None),",
     ),
     "dataset-catalog": (
         "crates/reasoner/src/v4/delivery.rs",
@@ -715,6 +1227,16 @@ cases = {
         "pass.run(&queries[i], &overlay)",
         "pass.run(&queries[i], &[])",
     ),
+    "isolation-query-replace": (
+        "src/engine/isolation.rs",
+        "Ok(rows) => F::extend(&mut overlay, rows),",
+        "Ok(rows) => overlay = rows,",
+    ),
+    "isolation-query-partial": (
+        "src/engine/isolation.rs",
+        "Err(error) => return Err(error),",
+        "Err(error) => return if i == 0 { Err(error) } else { Ok(overlay) },",
+    ),
     "isolation-visit-count": (
         "src/engine/isolation.rs",
         "A::empty(), 0)",
@@ -765,26 +1287,67 @@ cases = {
         "depth > max_depth",
         "depth >= max_depth",
     ),
+    "midpoint": (
+        "crates/pack/src/v4/matching_kernel.rs",
+        "size -= half;",
+        "size -= half - 1;",
+    ),
+    "iterator": (
+        "crates/pack/src/v4/matching_kernel.rs",
+        "self.cursor += 1;",
+        "self.cursor += 2;",
+    ),
+    "adapter": (
+        "crates/pack/src/v4/matching.rs",
+        "&self.pos,\n            &self.osp,",
+        "&self.osp,\n            &self.pos,",
+    ),
+    "index-reject-valid": (
+        "crates/pack/src/v4/matching_kernel.rs",
+        "if index.len() != quads.len() {",
+        "if index.len() <= quads.len() {",
+    ),
+    "index": (
+        "crates/pack/src/v4/matching_kernel.rs",
+        "before(previous, current, false)",
+        "before(previous, current, true)",
+    ),
+    "union-omit-object": (
+        "crates/pack/src/v4/matching_kernel.rs",
+        " && previous[2] == current[2]",
+        "",
+    ),
+    "union": (
+        "crates/pack/src/v4/matching_kernel.rs",
+        "if !same_triple(self.previous, triple) {",
+        "if same_triple(self.previous, triple) {",
+    ),
 }
 
 rule_cases = {
+    "rule-constants-column",
     "rule-quoted", "rule-subject",
     "rule-admission-size", "rule-plan-arity", "rule-plan-body",
     "rule-batch-start", "rule-batch-error", "rule-canonical", "rule-text-column",
     "rule-text-token", "bucket-append-row", "bucket-existing",
     "binding", "bucket-insert", "bucket-key", "bucket-read", "candidate", "rollback",
     "rule-filter", "rule-head", "rule-pivot", "rule-join-rollback", "rule-all-pivots",
-    "rule-seed", "rule-fresh", "rule-round", "rule-frontier",
+    "rule-seed", "rule-fresh", "rule-round", "rule-silent-error", "rule-frontier",
     "rule-slot-plan", "rule-head-admission", "rule-atom-frame", "rule-atom-encoding",
     "rule-filter-name", "rule-fresh-id",
 }
 
-pack_cases = {"bitmap-encode", "bitmap-padding", "provenance-duplicate", "provenance-inferred"}
+pack_cases = {
+    "pack-assemble", "pack-borrow",
+    "bitmap-encode", "bitmap-padding", "provenance-duplicate", "provenance-inferred",
+    "midpoint", "iterator", "adapter", "index", "index-reject-valid", "union", "union-omit-object",
+}
 
 standalone = {
+    **{k: "pulls" for k in cases if k.startswith("pull-")},
     **{k: "compiler" for k in cases if k.startswith("ids-")},
     **{k: "wire" for k in cases if k.startswith(("compact-", "frame-", "body-"))},
-    **{k: "manifest" for k in cases if k.startswith(("publication-", "isolation-"))},
+    **{k: "manifest" for k in cases if k.startswith(("publication-", "isolation-", "charge-"))},
     **{k: "shacl" for k in cases if k.startswith(("report-", "targets-", "path-", "constraint-", "eval-"))},
     **{k: "dataset" for k in cases if k.startswith(("overlay-", "dataset-", "policy-"))},
     **{k: "query" for k in cases if k.startswith("query-")},
@@ -801,11 +1364,22 @@ index, count = parser.parse_args().shard
 if not 1 <= index <= count <= len(cases):
     parser.error("expected 1 <= INDEX <= COUNT <= number of cases")
 
+pull_targets = {
+    "pull-named-advance": "named",
+    "pull-added-filter": "added",
+    "pull-base-advance": "base",
+    "pull-prefetch": "append",
+    "pull-restart": "append",
+    "pull-drop-tail": "append",
+}
+
+rejected = []
 # Each runner edits an isolated checkout. With no arguments, run all cases.
 for kind, (filename, before, after) in list(cases.items())[index - 1::count]:
     path = Path(filename)
     original = path.read_text()
-    assert original.count(before) == 1
+    if original.count(before) != 1:
+        raise SystemExit(f"{kind}: expected a unique mutation site")
     check, envvar = (
         (["crates/compiler/src/v4_materialize/check.sh"], "RULE_PROOF_OUT")
         if kind in rule_cases
@@ -822,12 +1396,32 @@ for kind, (filename, before, after) in list(cases.items())[index - 1::count]:
     print(f"Require rejection of {kind} mutation", flush=True)
     try:
         path.write_text(original.replace(before, after))
+        digest = sha256(path.read_bytes()).hexdigest()
+        diagnostics = {}
+        chain_control = kind in ("isolation-query-replace", "isolation-query-partial")
+        if chain_control or kind.startswith(("pull-", "charge-")):
+            diagnostics = dict(stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         result = subprocess.run(
             check,
             env={**os.environ, **extra, envvar: str(Path.cwd() / "target" / f"source-mutant-{kind}")},
-            check=False,
+            check=False, **diagnostics,
         )
+        if diagnostics:
+            print(result.stdout, end="")
         if result.returncode != 41:
             raise SystemExit(f"{kind}: expected proof rejection (41), got {result.returncode}")
+        if chain_control:
+            check_chain_failure(result.stdout, Path("src/engine/IsolationProof.lean"))
+        elif kind.startswith("charge-"):
+            check_charge_failure(result.stdout, Path("src/engine/ChargeProof.lean"))
+        elif kind.startswith("pull-"):
+            check_pull_failure(pull_targets[kind], result.stdout,
+                               Path("crates/reasoner/src/v4/PullProof.lean"))
     finally:
         path.write_text(original)
+    rejected.append([kind, digest])
+
+# Only emit after every proof rejected its change and the sources were restored.
+if os.getenv("GITHUB_OUTPUT"):
+    with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+        print(f"shard_{index}={json.dumps(rejected, separators=(',', ':'))}", file=out)

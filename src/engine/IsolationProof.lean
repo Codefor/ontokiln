@@ -28,6 +28,17 @@ structure MapLaw (m : isolation.Map M K V) (get : M → K → Option V) : Prop w
   store : ∀ t k v, m.store t k v ⦃ t' =>
     get t' = fun k' => if k' = k then some v else get t k' ⦄
 
+/-- A total function with point updates realizes the cache laws without
+assuming anything about the external hash table. -/
+theorem cache_witness (K V : Type) [DecidableEq K] :
+    ∃ api : isolation.Map (K → Option V) K V, MapLaw api id := by
+  let api : isolation.Map (K → Option V) K V := {
+    same := fun k l => .ok (decide (k = l))
+    empty := .ok (fun _ => none)
+    get := fun t k => .ok (t k)
+    store := fun t k v => .ok (fun j => if j = k then some v else t j) }
+  refine ⟨api, ?_, ?_, ?_, ?_⟩ <;> simp [api]
+
 /-- This is the critical section of SchemaCache::get_or_compile. The
     mutex, hash identity of configurations and immutable Arc copies are
     external. The cache replacement algorithm is part of the proof. -/

@@ -1,0 +1,4 @@
+no-rules-v1	-
+datalog-v1	-
+rdfs-supported-v1	urn:a http://www.w3.org/1999/02/22-rdf-syntax-ns#type urn:C
+rdfs-property-chain-v1	urn:a http://www.w3.org/1999/02/22-rdf-syntax-ns#type urn:C,urn:b urn:q urn:a

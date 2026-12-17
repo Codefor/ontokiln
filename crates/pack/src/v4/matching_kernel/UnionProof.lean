@@ -1,3 +1,5 @@
+import crates.pack.src.v4.Iteration
+import crates.pack.src.v4.RdfRows
 import crates.pack.src.v4.matching_kernel.IndexProof
 import crates.pack.src.v4.dataset_union
 
@@ -153,6 +155,52 @@ def runUnion (pack : ontokiln_pack.v4.PackV4) (s p o : Option U32) (view : match
   let state ← ontokiln_pack.v4.PackV4.union_triples pack s p o view
   drainUnion (state.matches.permutation.val.length + 1) state
 
+/-- Recover the actual Pack words consumed by the downstream Dataset.
+This inverse is only used for observation, never for reading the Pack. -/
+def rawOf (t : Triple) : Array U32 3#usize :=
+  .make 3#usize [unword t.s, unword t.p, unword t.o]
+
+private theorem raw_back (t : RawTriple) : rawOf (decodeTriple t) = t := by
+  have back (n : U32) : unword (word n) = n := UScalar.eq_of_val_eq (unword_val _)
+  apply Aeneas.Std.Array.ext
+  have len : t.val.length = 3 := by simp
+  obtain ⟨s,p,o,h⟩ := List.length_eq_three.mp len
+  simp [rawOf, decodeTriple, h, back]
+
+private theorem unbind {α β : Type} {m : Result α} {k : α → Result β} {y : β}
+    (h : Aeneas.Std.bind m k = .ok y) : ∃ x, m = .ok x ∧ k x = .ok y := by
+  cases m <;> simp_all
+
+private theorem emitted (n : Nat) (m : matching_kernel.UnionTriples) (xs : List Triple)
+    (h : drainUnion n m = .ok xs) :
+    Iteration.Emits (fun s x t => unionNext s = .ok (x,t)) m (xs.map rawOf) := by
+  induction n generalizing m xs with
+  | zero => simp [drainUnion] at h
+  | succ n ih =>
+    rw [drainUnion] at h
+    obtain ⟨⟨out, after⟩, one, rest⟩ := unbind h
+    cases out with
+    | none =>
+      have eq : [] = xs := Result.ok_injective rest
+      subst xs
+      exact ⟨after, one⟩
+    | some x =>
+      obtain ⟨ys, tail, eq⟩ := unbind rest
+      have e : decodeTriple x :: ys = xs := Result.ok_injective eq
+      subst xs
+      rw [List.map_cons, raw_back]
+      exact ⟨after, one, ih after ys tail⟩
+
+theorem union_emits (p : PackV4) (s pred o : Option U32) (v : matching_kernel.View)
+    (xs : List Triple) (result : runUnion p s pred o v = .ok xs) :
+    ∃ m, PackV4.union_triples p s pred o v = .ok m ∧
+      Iteration.Emits (fun i x j =>
+        matching_kernel.UnionTriples.Insts.CoreIterTraitsIteratorIteratorArrayU323.next i =
+          .ok (x,j)) m (xs.map rawOf) := by
+  unfold runUnion at result
+  obtain ⟨m, start, h⟩ := unbind result
+  exact ⟨m, start, emitted _ _ _ h⟩
+
 theorem union_after_acceptance (pack : ontokiln_pack.v4.PackV4)
     (s p o : Option U32) (view : matching_kernel.View)
     (accepted : ontokiln_pack.v4.matching.PackV4.index_integrity pack = .ok .Valid) :
@@ -191,6 +239,31 @@ theorem union_after_acceptance (pack : ontokiln_pack.v4.PackV4)
     rfl
   rw [same]
   exact DatasetUnion.unionTriples_correct (decodeQuery q) store.model valid.1
+
+/-- Enumerating all visible SPOs and decoding them returns exactly the RDF
+default graph, once per triple. The two representation assumptions concern
+physical rows only, never the output of the iterator. -/
+theorem rdf_union_after_acceptance (pack : ontokiln_pack.v4.PackV4)
+    (v : matching_kernel.View) (d : RdfRows.Dictionary)
+    (accepted : ontokiln_pack.v4.matching.PackV4.index_integrity pack = .ok .Valid)
+    (faithful : RdfRows.Faithful d (Storage.ofPack pack).model.physical) :
+    runUnion pack none none none v ⦃ ts =>
+      (ts.map (RdfRows.decode d)).Nodup ∧ ∀ t, t ∈ ts.map (RdfRows.decode d) ↔
+        RDF.defaultGraph (RdfRows.interpret d (Storage.ofPack pack).model.physical)
+          (RdfRows.view (decodeView v)) t ⦄ := by
+  apply Aeneas.Std.WP.spec_mono (union_after_acceptance pack none none none v accepted)
+  intro ts h
+  exact RdfRows.decoded_union d _ faithful (decodeView v) ts h.1 h.2
+
+/-- Both premises hold simultaneously on nonempty physical storage. -/
+theorem rdf_union_witness (q : RawQuad) (d : RdfRows.Dictionary) :
+    ∃ p : ontokiln_pack.v4.PackV4, p.quads.val = [q] ∧
+      ontokiln_pack.v4.matching.PackV4.index_integrity p = .ok .Valid ∧
+      RdfRows.Faithful d (Storage.ofPack p).model.physical := by
+  obtain ⟨p, one, accepted⟩ := singleton_accepted q
+  refine ⟨p, one, accepted, ?_⟩
+  have one' : (Storage.ofPack p).quads.val = [q] := by simp [Storage.ofPack, alloc.vec.Vec.deref, one]
+  constructor <;> simp [Storage.model, one', List.range_succ]
 
 /-- info: 'PackMatching.Source.union_after_acceptance' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in

@@ -1,5 +1,7 @@
 //! Assertion bitmap encoding and validation for physical Pack rows.
 #[derive(Debug, PartialEq, Eq)]
+// Distinguish Pack checks from the rule filter discriminant in joint extraction.
+#[repr(u8)]
 pub(super) enum Check {
     Valid,
     Length,

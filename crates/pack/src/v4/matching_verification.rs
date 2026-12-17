@@ -201,3 +201,44 @@ fn native_upper_bound_witness() {
         "fully bound default-graph quad was lost"
     );
 }
+
+/// Compare acceptance with independently sorted row IDs. Vary just one
+/// index at a time, including all short, exact-length and overlong layouts.
+#[cfg(test)]
+#[test]
+fn index_acceptance_matches_sorted_rows() {
+    use super::matching_kernel::IndexCheck;
+    let choices = [0u32, 1, 2, 3, ROWS.len() as u32, u32::MAX];
+    for order in 0..3 {
+        let mut expected: Vec<u32> = (0..ROWS.len() as u32).collect();
+        expected.sort_by_key(|&row| {
+            let [g, s, p, o] = ROWS[row as usize];
+            match order {
+                0 => (s, p, o, g),
+                1 => (p, o, s, g),
+                _ => (o, s, p, g),
+            }
+        });
+        let mut pack = fixture(0b1001);
+        let mut accepted = 0;
+        for length in 0..=ROWS.len() + 1 {
+            for mut code in 0..choices.len().pow(length as u32) {
+                let index = match order {
+                    0 => &mut pack.spo,
+                    1 => &mut pack.pos,
+                    _ => &mut pack.osp,
+                };
+                index.clear();
+                for _ in 0..length {
+                    index.push(choices[code % choices.len()]);
+                    code /= choices.len();
+                }
+                let valid = *index == expected;
+                let actual = matches!(pack.index_integrity(), IndexCheck::Valid);
+                assert_eq!(actual, valid, "order {order}, length {length}");
+                accepted += usize::from(actual);
+            }
+        }
+        assert_eq!(accepted, 1);
+    }
+}

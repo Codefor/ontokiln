@@ -186,9 +186,68 @@ theorem derived_columns_correct {C : Type} (api : request.Columns C) (cols : C)
   simp [request.derived_columns, law, derivedColumns]
   cases has "s" <;> cases has "p" <;> simp
 
+theorem comment_end_correct (byte : U8) :
+    request.comment_end byte ⦃ b => b = true ↔ commentEnd byte.val ⦄ := by
+  unfold request.comment_end
+  split <;> simp_all [commentEnd, UScalar.eq_equiv]
+
+private theorem iri_loop (xs : Slice U8) (i : Usize) :
+    request.iri_end_loop xs i ⦃ r =>
+      r.map UScalar.val = iriEnd i.val ((xs.val.drop i.val).map UScalar.val) ⦄ := by
+  rw [request.iri_end_loop.eq_def]
+  dsimp only
+  split
+  · have inside : i.val < xs.val.length := by scalar_tac
+    rw [List.drop_eq_getElem_cons inside, List.map_cons]
+    apply Aeneas.Std.WP.spec_bind (Slice.index_usize_spec xs i inside)
+    intro c same
+    rw [← same, iriEnd]
+    split
+    · rename_i close
+      simp [close]
+    rename_i notClose
+    have notEnd : c.val ≠ 62 := by scalar_tac
+    simp only [ite_eq_right notEnd]
+    split
+    · rename_i space
+      have low : c.val ≤ 32 := by scalar_tac
+      simp [low]
+    rename_i high
+    have above : ¬ c.val ≤ 32 := by scalar_tac
+    simp only [above, false_or]
+    split
+    all_goals try solve | rw [ite_eq_left (by decide)]
+                          simp
+    rename_i h34 h60 h94 h96 h123 h124 h125
+    have allowed : c.val ∉ [34, 60, 94, 96, 123, 124, 125] := by
+      simp only [List.mem_cons, List.not_mem_nil, or_false]
+      rintro (h | h | h | h | h | h | h)
+      · exact h34 ((UScalar.eq_equiv _ _).mpr h)
+      · exact h60 ((UScalar.eq_equiv _ _).mpr h)
+      · exact h94 ((UScalar.eq_equiv _ _).mpr h)
+      · exact h96 ((UScalar.eq_equiv _ _).mpr h)
+      · exact h123 ((UScalar.eq_equiv _ _).mpr h)
+      · exact h124 ((UScalar.eq_equiv _ _).mpr h)
+      · exact h125 ((UScalar.eq_equiv _ _).mpr h)
+    simp only [ite_eq_right allowed, Aeneas.Std.bind_ok, Bool.false_eq_true, ↓reduceIte]
+    step as ⟨j, next⟩
+    apply Aeneas.Std.WP.spec_mono (iri_loop xs j)
+    intro r h
+    simp [h, next]
+  · have done : xs.val.length ≤ i.val := by scalar_tac
+    simp [List.drop_of_length_le done, iriEnd]
+termination_by xs.val.length - i.val
+decreasing_by scalar_decr_tac
+
+/-- The first closing bracket before any disqualifying byte, or none. -/
+theorem iri_end_correct (xs : Slice U8) :
+    request.iri_end xs ⦃ r => r.map UScalar.val = iriEnd 0 (xs.val.map UScalar.val) ⦄ := by
+  simpa [request.iri_end] using iri_loop xs 0#usize
+
 open Lean in
 run_cmd do
-  for n in [``accepted_correct, ``local_correct, ``project_correct, ``run_correct, ``derived_columns_correct] do
+  for n in [``accepted_correct, ``local_correct, ``project_correct, ``run_correct, ``derived_columns_correct,
+      ``comment_end_correct, ``iri_end_correct] do
     for a in ← Lean.collectAxioms n do
       unless a ∈ [``propext, ``Classical.choice, ``Quot.sound] do
         throwError "{n} uses unexpected axiom {a}"

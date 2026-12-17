@@ -35,11 +35,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 0 checks the positive proofs and the five Pack controls. The
+        # 0 checks the positive proofs and specification controls. The
         # other runners partition every case in check-lean-source-mutants.
         shard: [0, 1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # Each matrix runner emits only its own uniquely named report.
+    outputs:
+      shard_1: ${{ steps.mutants.outputs.shard_1 }}
+      shard_2: ${{ steps.mutants.outputs.shard_2 }}
+      shard_3: ${{ steps.mutants.outputs.shard_3 }}
+      shard_4: ${{ steps.mutants.outputs.shard_4 }}
+      shard_5: ${{ steps.mutants.outputs.shard_5 }}
+      shard_6: ${{ steps.mutants.outputs.shard_6 }}
     env:
       MATHLIB_NO_CACHE_ON_UPDATE: '1'
     steps:
@@ -104,50 +112,8 @@ jobs:
           scripts/check-lean-lifecycle.sh
           scripts/check-lean-traversal.sh
           python3 scripts/check-core-coverage.py --compiled
-      - name: Reject Rust-only index, wrapper, search and graph iterator mutants
-        if: matrix.shard == 0
-        run: |
-          directory=crates/pack/src/v4
-          originals=$(mktemp -d)
-          cp "$directory"/{matching,matching_kernel}.rs "$originals"
-          restore() { cp "$originals"/{matching,matching_kernel}.rs "$directory"; }
-          trap 'restore; rm -rf -- "$originals"' EXIT
-          for mutant in midpoint iterator adapter index union; do
-            restore
-            python3 - "$directory" "$mutant" <<'PY'
-          from pathlib import Path
-          import sys
-
-          file, old, new = {
-              "midpoint": ("matching_kernel.rs", "size -= half;", "size -= half - 1;"),
-              "iterator": ("matching_kernel.rs", "self.cursor += 1;", "self.cursor += 2;"),
-              "index": (
-                  "matching_kernel.rs",
-                  "before(previous, current, false)",
-                  "before(previous, current, true)",
-              ),
-              "union": (
-                  "matching_kernel.rs",
-                  "if !same_triple(self.previous, triple) {",
-                  "if same_triple(self.previous, triple) {",
-              ),
-              "adapter": (
-                  "matching.rs",
-                  "&self.pos,\n            &self.osp,",
-                  "&self.osp,\n            &self.pos,",
-              ),
-          }[sys.argv[2]]
-          path = Path(sys.argv[1]) / file
-          source = path.read_text()
-          assert source.count(old) == 1
-          path.write_text(source.replace(old, new))
-          PY
-            status=0
-            PACK_PROOF_OUT="$PWD/target/pack-source-$mutant" \
-              crates/pack/src/v4/matching_kernel/check.sh || status=$?
-            test "$status" -eq 41
-          done
-      - name: Reject Rust-only rule, compiler, wire, Dataset and SHACL mutants
+      - name: Reject Rust-only mutations in the shared registry
+        id: mutants
         if: matrix.shard != 0
         run: python3 scripts/check-lean-source-mutants.py --shard ${{ matrix.shard }} 6
       - uses: actions/upload-artifact@v4
@@ -155,6 +121,10 @@ jobs:
         with:
           name: ontokiln-kernel-translations
           path: |
+            target/core-premises.tsv
+            target/core-boundaries.tsv
+            target/source-lifecycle/GraphProjectionRust.lean
+            target/source-lifecycle/GraphProjectionRust.llbc
             target/pack-source-lean/full_pack.llbc
             target/pack-source-lean/FullPack.lean
             target/rule-source-lean/RuleRust.llbc
@@ -188,3 +158,8 @@ jobs:
     steps:
       - name: Require all production proofs and negative controls
         run: test "${{ needs.source-checks.result }}" = success
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Match all rejected Rust files to the registry
+        env:
+          RUST_REPORTS: ${{ toJSON(needs.source-checks.outputs) }}
+        run: python3 scripts/spec_matrix.py

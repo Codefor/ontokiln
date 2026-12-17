@@ -9,7 +9,7 @@ repo=$(git -C "$here" rev-parse --show-toplevel)
 : "${PACK_LEAN_BIN:?Path to Lean 4.36.0 bin directory}"
 out=${RULE_PROOF_OUT:-"$repo/target/rule-source-lean"}
 model=crates/compiler/src/v4_materialize/binding
-mkdir -p "$out/$(dirname "$model")"
+mkdir -p "$out/$(dirname "$model")" "$out/crates/pack/src/v4"
 out=$(cd "$out" && pwd)
 export PATH="$PACK_LEAN_BIN:$PATH"
 
@@ -33,6 +33,7 @@ RUSTUP_TOOLCHAIN="$nightly" LD_LIBRARY_PATH="$sysroot/lib${LD_LIBRARY_PATH:+:$LD
   --start-from 'ontokiln_compiler::v4_materialize::rule_batch::traverse' \
   --start-from 'ontokiln_compiler::v4_materialize::rule_admission::validate' \
   --start-from 'ontokiln_compiler::v4_materialize::rule_plan' \
+  --start-from 'ontokiln_compiler::v4_materialize::constants::collect' \
   --start-from 'ontokiln_compiler::v4_materialize::rule_text::row' \
   --start-from 'ontokiln_compiler::v4_materialize::rule_text::token' \
   --start-from 'ontokiln_compiler::v4_materialize::rule_ir::frame' \
@@ -56,10 +57,13 @@ RUSTUP_TOOLCHAIN="$nightly" LD_LIBRARY_PATH="$sysroot/lib${LD_LIBRARY_PATH:+:$LD
 lake_paths=$(cd "${PACK_AENEAS_PROJECT:-$PACK_AENEAS_DIR/backends/lean}" && lake env printenv LEAN_PATH)
 export LEAN_PATH="$out:$PACK_AENEAS_LIB:$lake_paths"
 (cd "$out" && lean -o RuleRust.olean RuleRust.lean)
-for spec in "$model" "${model%/*}/bucket_key" "${model%/*}/relation" "${model%/*}/filters" "${model%/*}/rule_ir"; do
+for spec in crates/pack/src/v4/Rdf crates/pack/src/v4/RdfImage "${model%/*}/RdfRules" "${model%/*}/Datalog" "${model%/*}/RdfSubstitution" \
+    "$model" "${model%/*}/bucket_key" "${model%/*}/relation" "${model%/*}/filters" "${model%/*}/rule_ir"; do
   lean -DwarningAsError=true -o "$out/$spec.olean" "$spec.lean"
 done
-for proof in RuleBatchProof BindingProof CandidatesProof BucketKeyProof RelationProof FilterProof AtomScanProof BucketsProof HeadProof JoinProof PivotProof FrontierProof RoundProof SaturationProof RuleContractProof SlotPlanProof RuleIRProof RuleNamesProof RuleTextProof RulePlanProof RuleAdmissionProof; do
+lean -DwarningAsError=true -o "$out/${model%/*}/constants.olean" "$here/constants.lean"
+for proof in ConstantProof RuleBatchProof BindingProof CandidatesProof BucketKeyProof RelationProof FilterProof AtomScanProof BucketsProof HeadProof JoinProof PivotProof FrontierProof RoundProof SaturationProof RuleContractProof SlotPlanProof RuleIRProof RuleNamesProof RuleTextProof RulePlanProof RuleAdmissionProof \
+    RdfBindingProof RdfGroundProof RdfTerminalProof RdfSaturationProof RdfWitnessProof RdfCodecProof RdfPlanProof; do
   lean -DwarningAsError=true -o "$out/crates/compiler/src/v4_materialize/$proof.olean" \
     "$here/$proof.lean" || exit 41
 done

@@ -38,7 +38,12 @@ let loaded = OntologyEngine::load_pack(std::path::Path::new("/data/ontology.pack
 - 派生 SELECT 必须公开投影 `?s ?p ?o`，隐藏的初始绑定不能补齐缺列。CONSTRUCT 复用变量绑定的空白节点，仅模板自身的空白节点按解重新创建。因此后续派生查询仍可按原节点联接。
 - 原始查询中以 `urn:ontokiln:param:` 开头的 IRI 可声明参数槽。外部 `ValuesTable` 里的 RDF 项始终按数据绑定，即使 IRI 恰好有同样的前缀也保持原值，不做二次模板替换。
 - `query_bound` 和 `query_with_derived` 的初始变量会在规划前提供给逻辑优化器，绑定值仍由原求值器按 RDF 词项处理。优化器保守地保留输入变量，不将其跨投影替换为常量；子查询仅接收其投影允许的输入。现有参数、VALUES 槽、公开列、重复行和绑定准入规则保持不变；仅在 ASK/CONSTRUCT 的 FILTER 中出现、未进入内部投影的绑定仍按既有规则拒绝。
+- 按 [SHACL §4.7.3](https://www.w3.org/TR/shacl/#QualifiedValueShapeConstraintComponent)，单选属性形状且开启互斥限定计数时，仍须编译经父形状到达的兄弟值形状。仅补齐这些依赖，不增加校验目标。例如一个 IRI 满足当前值形状，兄弟要求字面量时应计入，兄弟要求 IRI 时应排除。旧版在单选时可能丢失兄弟的原生约束，导致误报少计或漏报超限。见[单选回归](../tests/v4_shacl.rs)。
+- 选择根 Shape 时，`sh:and`、`sh:or` 和 `sh:xone` 会纳入列表引用的命名和匿名子形状，保持每个列表位置和失败传播。旧版本可能漏报命名子形状的原生约束。修复后同一 Pack 可能报告更多违规，或暴露原先漏检的错误声明。普通 `sh:in` 列表中的 IRI 是取值。见[最小示例](rdf-reference.md#逻辑列表里的命名形状)。
 - SHACL 支持内核已实现的 Core、Property Path 与本地 SHACL-SPARQL/自定义目标；不承诺 SHACL JS、任意 OWL 推理或外部 I/O。
+- 直接 `sh:sparql` 约束绑定 `$this`、`$currentShape`。报告新增 `source_constraint` 标识约束。投影的 IRI `?path` 优先于属性路径，字面量 `?message` 优先于约束及 Shape 的消息。`?value` 同时产生易读的 `value` 和保留 RDF 拼写的 `value_term`。完全相同的报告仍去重，因此不同违规可能比旧版本多。直接约束或自定义校验器返回布尔真 `?failure` 时整次校验失败。校验数据集未提供 Shapes 命名图，约束引用 `$shapesGraph` 时返回错误。
+
+组合校验的违规报告保留原有的 `focus_node`，并用 `focus_term` 保存带类型的 RDF 拼写。自定义校验器和 `sh:node`、`sh:not`、`sh:and`、`sh:or`、`sh:xone` 的逐值违规均提供 `value` 和 `value_term`。后五种约束原先可能把多个违规值合并为一条，升级后同一 Pack 的违规数可能增加。例如 IRI `<urn:x>`、字符串 `"urn:x"` 和法语字面量 `"urn:x"@fr` 可显示为同一个文本，但必须保留三条违规。完整结果相同时仍去重。原生校验库单独生成的报告格式不变。
 
 ## Pack/Manifest 合同
 
@@ -70,7 +75,7 @@ Turtle/TriG 未指定 `base_iri` 时，先按文档自身的绝对 IRI 或 `@bas
 
 派生查询逐条消费 RDF 结果，在消费时执行 `max_intermediate_rows` 和 `max_derived_facts`，不先完整序列化结果；超限拒绝整次请求，不返回部分 Overlay。这些限制约束输出行/事实，不能代替查询内部排序、聚合或连接的执行预算。
 
-SHACL 的隐式类目标与显式 `targetClass` 使用相同的子类实例语义。常驻 Engine 直接复用 Pack 索引，缓存单个 Shapes 配置的不可变 Schema；配置变化会替换缓存。focus、访问状态、结果缓存与 native runner 保持请求隔离。
+SHACL 的隐式类目标与显式 `targetClass` 使用相同的子类实例语义。常驻 Engine 直接复用 Pack 索引，缓存单个 Shapes 配置的不可变 Schema；配置变化会替换缓存。focus、访问状态、结果缓存与 native runner 保持请求隔离。组合 SHACL 按形状和焦点复用本次请求内已完成的结果。命中不增加深度或工作量，重新进入同一活动键会使校验失败。详见[共享子形状示例](rdf-reference.md#同一子形状被访问两次)。
 
 `ontokiln_compiler::v4::prepare_sources(&[Source])` verifies hashes and retains parsed RDF with document-local blank nodes. `PreparedSources::project(&SourceSelection, max_items)` returns a bounded, structured metadata selection without parsing again or building Pack indexes. Predicates, exact RDF object filters, membership predicates and related predicates are supplied by the caller; the core has no business vocabulary. Metadata is a per-document SPO union; named graphs remain in the retained dataset. Directional language literals retain their RDF 1.2 text direction as `direction: "ltr"` or `direction: "rtl"`; the field is omitted for other literals. Quoted RDF-star triples in selected data are explicitly rejected; this limit does not affect the existing build path.
 

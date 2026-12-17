@@ -55,3 +55,19 @@ def derivedColumns (columns : String → Bool) : Prop :=
   ∀ name ∈ ["s", "p", "o"], columns name = true
 
 end Request
+
+namespace Request
+
+/-- After an opening angle bracket, the first closing bracket must precede
+any space, control or forbidden delimiter. Escape validity and the choice
+between a comparison and a relative IRI belong to the parser. -/
+def iriEnd (i : Nat) : List Nat → Option Nat
+  | [] => none
+  | c :: rest =>
+    if c = 62 then some i
+    else if c ≤ 32 ∨ c ∈ [34, 60, 94, 96, 123, 124, 125] then none
+    else iriEnd (i + 1) rest
+
+def commentEnd (c : Nat) : Prop := c = 10 ∨ c = 13
+
+end Request

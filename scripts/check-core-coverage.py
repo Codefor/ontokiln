@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 import core_obligations as obligations
+import engine_api
 import spec_matrix
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,7 +23,6 @@ BOUNDARIES = {
     "crates/pack/src/v4/matching_verification.rs",  # Kani
     "crates/pack/src/v4/index_selection.rs", "crates/pack/src/v4/matching_bounds.rs",  # Anneal
     # Adapters spanning multiple entries. The inventory does not certify whole files.
-    "crates/compiler/src/v4_materialize.rs",
     "crates/pack/src/v4.rs", "crates/reasoner/src/v4.rs", "src/artifact.rs",
     "src/rdf_graph.rs", "src/query.rs", "src/shacl.rs",
 }
@@ -72,6 +72,25 @@ def validate(entries, document, rust_files, modules, previous=None):
     return ids
 
 
+def check_totals(document, entries, specs, cases, controls, methods):
+    """Keep the published inventory distinct from proof execution results."""
+    expected = {
+        "行为合同": len({entry[0] for entry in entries.values()}),
+        "证明模块": len(entries),
+        "Engine 公开方法": len(methods),
+        "必需定理": len(obligations.keys(entries)),
+        "其中入口语法检查": len(entries["src/engine/RoutesProof"][3]),
+        "规格依赖声明": len(specs),
+        "错误规格": len(cases),
+        "Rust 变体": len(controls),
+        "其中 API 接线变体": sum(name.startswith("api-") for name in controls),
+    }
+    for label, count in expected.items():
+        values = re.findall(rf"^\| {re.escape(label)} \| (\d+) \|", document, re.M)
+        if values != [str(count)]:
+            raise ValueError(f"Review coverage table {label}: expected {count}, found {values}")
+
+
 def fresh(output, module, owners, root=ROOT):
     """Check local source timestamps, including transitive Lean specs.
 
@@ -96,7 +115,7 @@ def fresh(output, module, owners, root=ROOT):
             continue
         seen.add(name)
         if name == "src/engine/RoutesProof":
-            inputs = ["src/engine.rs", "src/query.rs", "src/artifact.rs", "src/shacl.rs",
+            inputs = ["src/engine.rs", "src/engine/isolation.rs", "src/query.rs", "src/artifact.rs", "src/shacl.rs",
                       "crates/compiler/src/v4.rs", "crates/compiler/src/v4_materialize.rs",
                       "crates/pack/src/v4.rs", "crates/reasoner/src/v4.rs",
                       "scripts/ast-edges/Cargo.toml", "scripts/ast-edges/Cargo.lock",
@@ -109,8 +128,11 @@ def fresh(output, module, owners, root=ROOT):
         source = root / (name + ".lean")
         if not source.is_file() or source.stat().st_mtime_ns > compiled:
             return False
-        imports = re.findall(r"^import\s+((?:src|crates)\.[\w.]+)", source.read_text(), re.M)
-        todo.extend(dep.replace(".", "/") for dep in imports)
+        imports = re.findall(r"^import\s+([\w.]+)", source.read_text(), re.M)
+        for dep in imports:
+            path = dep.replace(".", "/")
+            if path.startswith(("src/", "crates/")) or (root / (path + ".lean")).is_file():
+                todo.append(path)
     return True
 
 
@@ -135,6 +157,8 @@ def main():
     mode.add_argument("--compiled", action="store_true")
     mode.add_argument("--print-types", action="store_true",
                       help="Print a candidate type inventory for review. Does not approve it.")
+    mode.add_argument("--print-specs", action="store_true",
+                      help="Print candidate hashes for declarations used by the reviewed types.")
     parser.add_argument("--base", help="Git commit from the PR base")
     args = parser.parse_args()
     os.chdir(ROOT)
@@ -145,39 +169,96 @@ def main():
     roots = [Path("src"), *Path("crates").glob("*/src")]
     rust = {str(p) for root in roots for p in root.rglob("*.rs")}
     proofs = {str(p.with_suffix("")) for root in roots for p in root.rglob("*Proof.lean")}
-    ids = validate(entries, Path("docs/core-coverage.md").read_text(), rust, proofs, previous)
-    spec_matrix.validate(Path(spec_matrix.REGISTRY).read_text(), ids,
-                         from_base(args.base, spec_matrix.REGISTRY))
-    spec_matrix.validate_rust(Path(spec_matrix.RUST_CONTROLS).read_text(),
-                              from_base(args.base, spec_matrix.RUST_CONTROLS))
-    if not args.print_types:
+    document = Path("docs/core-coverage.md").read_text()
+    ids = validate(entries, document, rust, proofs, previous)
+    cases = spec_matrix.validate(Path(spec_matrix.REGISTRY).read_text(), ids,
+                                 from_base(args.base, spec_matrix.REGISTRY))
+    controls = spec_matrix.validate_rust(Path(spec_matrix.RUST_CONTROLS).read_text(),
+                                         from_base(args.base, spec_matrix.RUST_CONTROLS))
+    methods = engine_api.registry(Path(engine_api.REGISTRY).read_text(), ids,
+                                  from_base(args.base, engine_api.REGISTRY))
+    printing = args.print_types or args.print_specs
+    if not printing:
         expected = obligations.approved(Path(obligations.LOCK).read_text())
         old = obligations.approved(from_base(args.base, obligations.LOCK))
         obligations.check_lock(entries, expected, old)
+        specs = obligations.read_specs(Path(obligations.SPECS).read_text())
+        if not specs:
+            raise ValueError("Empty Lean specification inventory")
+        previous_specs = obligations.read_specs(from_base(args.base, obligations.SPECS))
+        obligations.check_specs(previous_specs, specs, allow_additions=True)
+        check_totals(document, entries, specs, cases, controls, methods)
     owners = {m: e[2] for m, e in entries.items()}
     complete = set(ids)
     missing = []
     for module, (key, capture, _, names) in entries.items():
         proof = Path(module + ".lean")
         check_declarations(proof.read_text(), key, proof, names)
-        if args.compiled or args.print_types:
+        if args.compiled or printing:
             output = obligations.folder(capture) / (module + ".olean")
             if not fresh(output, module, owners):
                 missing.append(str(output))
                 complete.discard(key)
-    if args.print_types:
+    if printing:
         if missing:
             raise ValueError(f"Missing or stale Lean outputs {missing}")
+        observed, dependencies, premises = obligations.compiled_evidence(entries)
+        if args.print_specs:
+            print("# Lean 4.36.0 | module\tdeclaration\tSHA-256 of elaborated declaration")
+            for (module, name), digest in sorted(dependencies.items()):
+                print(module, name, digest, sep="\t")
+            return
         print("# Production Lean 4.36.0 | module  full theorem name  SHA-256 of elaborated type")
-        for (module, _), (qualified, digest) in sorted(obligations.compiled_types(entries).items()):
+        for (module, _), (qualified, digest) in sorted(observed.items()):
             print(module, qualified, digest)
         return
     audit = ""
     if args.compiled and not missing:
-        observed = obligations.compiled_types(entries)
+        boundaries = set()
+        observed, dependencies, premises = obligations.compiled_evidence(entries, boundaries)
+        required = {
+            *((group, "rust", "ManifestRust", "ontokiln.engine.charge_derived")
+              for group in ("manifest", "lifecycle")),
+            ("dataset", "rust", "DatasetRust", "ontokiln_reasoner.v4.delivery.names_for"),
+            ("dataset", "rust", "DatasetRust", "ontokiln_reasoner.v4.delivery.plan"),
+            ("dataset", "rust", "DatasetRust", "ontokiln_reasoner.v4.delivery.dispatch"),
+            *(("lifecycle", "rust", "DatasetRust", f"ontokiln_reasoner.v4.delivery.{name}")
+              for name in ("next_named", "next_added", "next_base", "next_union",
+                           "register", "names_for", "plan", "dispatch")),
+            *(("lifecycle", "rust", "FullPack", f"ontokiln_pack.v4.matching_kernel.{ty}.next")
+              for ty in ("Matches.Insts.CoreIterTraitsIteratorIteratorPairUsizeArrayU324",
+                         "UnionTriples.Insts.CoreIterTraitsIteratorIteratorArrayU323")),
+            ("lifecycle", "rust", "DatasetRust", "ontokiln_reasoner.v4.overlay.build"),
+            ("lifecycle", "rust", "DatasetRust", "ontokiln_reasoner.v4.overlay.internalize"),
+            ("lifecycle", "rust", "DatasetRust", "ontokiln_reasoner.v4.overlay.matches"),
+            ("lifecycle", "rust", "DatasetRust", "ontokiln_reasoner.v4.overlay.base"),
+            ("lifecycle", "rust", "FullPack", "ontokiln_pack.v4.PackV4.union_triples"),
+            ("lifecycle", "rust", "FullPack", "ontokiln_pack.v4.matching.PackV4.matching"),
+            ("lifecycle", "rust", "DatasetRust", "ontokiln_reasoner.v4.delivery.project"),
+            ("lifecycle", "rust", "DatasetRust", "ontokiln_reasoner.v4.delivery.bound"),
+        }
+        if not required <= boundaries:
+            raise ValueError(f"Missing captured graph operations {sorted(required - boundaries)}")
+        edges = ["capture\tkind\tmodule\tdeclaration"]
+        edges.extend("\t".join(edge) for edge in sorted(boundaries))
+        Path("target/core-boundaries.tsv").write_text("\n".join(edges) + "\n")
         obligations.compare(expected, observed)
+        obligations.check_specs(specs, dependencies)
+        engine_api.audit(methods)
+        # Only outer proof arguments are counted. A search finding no
+        # contradiction does not construct an inhabitant of the assumptions.
+        rows = ["contract\tmodule\ttheorem\touter_proof_arguments"]
+        for (module, name), count in sorted(premises.items()):
+            rows.append(f"{entries[module][0]}\t{module}\t{observed[module, name][0]}\t{count}")
+        Path("target/core-premises.tsv").write_text("\n".join(rows) + "\n")
+        conditional = sum(n > 0 for n in premises.values())
         audit = (f"Checked {len(observed)}/{len(expected)} theorem types and axioms "
-                 f"in {len(entries)} modules. This count does not measure specification completeness.")
+                 f"in {len(entries)} modules and {len(dependencies)} local specification dependencies. "
+                 f"Listed {len(boundaries)} captured Rust and library dependencies by capture. "
+                 f"Checked registration and omission of {len(methods)} public Engine methods. "
+                 f"Screened {len(premises)} theorems for contradictory premises "
+                 f"({conditional} with outer proof arguments, {sum(premises.values())} arguments). "
+                 "This is not a proof of satisfiability or specification completeness.")
         print(audit, flush=True)
         subprocess.run([sys.executable, "scripts/test-lean-audit.py"], check=True)
         subprocess.run([sys.executable, "scripts/check-spec-controls.py"], check=True)

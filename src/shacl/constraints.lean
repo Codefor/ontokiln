@@ -28,8 +28,9 @@ def violation : Form → Option Bool → Nat → Option Bool
   | .select, none, n => some (decide (0 < n))
   | _, _, _ => none
 
-/-- Each child can consume request state and fail. For sibling exclusion,
-    stop at the first match. Logical lists evaluate every member. -/
+/-- Each child can consume request state and fail. The optional early
+    exit is only valid when later errors cannot affect the answer.
+    Qualified counts and logical lists must visit all members. -/
 def tally {S T E : Type} (evaluate : S → T → Except E Bool × S)
     (first : Bool) (s : S) : List T → Except E Nat
   | [] => .ok 0
@@ -87,5 +88,15 @@ def assign {B T E : Type} (insert : B → T → Except E B) (limit : Nat) (overf
 def product {B T E : Type} (insert : B → T → Except E B) (limit : Nat) (overflow : E)
     (rows : List B) (ts : List T) : Except E (List B) :=
   assign insert limit overflow [] (rows.flatMap (fun b => ts.map (b, ·)))
+
+end Constraints
+
+namespace Constraints
+
+/-- A direct SELECT yields one report per solution before final report
+deduplication. A failure anywhere invalidates the entire batch. -/
+def solutions {T R E : Type} (failed : T → Bool) (render : T → R) (error : E)
+    (rows : List T) : Except E (List R) :=
+  if rows.any failed then .error error else .ok (rows.map render)
 
 end Constraints

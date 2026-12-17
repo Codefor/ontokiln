@@ -193,9 +193,70 @@ theorem product_correct (law : Parameters params key insert overflow)
   exact product_loop law bs ts limit (alloc.vec.Vec.new B) 0#usize
 end
 
+section
+variable {T A : Type} {adapter : evaluation.Solution A T R E}
+    {ctx : A} {fails : T → Bool} {render : T → R} {error : E}
+
+structure SolutionLaw (api : evaluation.Solution A T R E) (ctx : A)
+    (fails : T → Bool) (render : T → R) (error : E) : Prop where
+  test : ∀ t, api.failed t = .ok (fails t)
+  failure : api.failure = .ok error
+  row : ∀ t, api.render ctx t = .ok (render t)
+
+theorem solution_witness (fails : T → Bool) (render : T → R) (error : E) :
+    ∃ api : evaluation.Solution Unit T R E, SolutionLaw api () fails render error := by
+  exact ⟨⟨fun t => .ok (fails t), .ok error, fun _ t => .ok (render t)⟩,
+    fun _ => rfl, rfl, fun _ => rfl⟩
+
+private theorem solutions_loop (law : SolutionLaw adapter ctx fails render error)
+    (xs : Slice T) (out : alloc.vec.Vec R) (i : Usize) (size : out.val.length = i.val) :
+    evaluation.solutions_loop adapter ctx xs out i ⦃ r =>
+      reports r = (solutions fails render error (xs.val.drop i.val)).map (out.val ++ ·) ⦄ := by
+  rw [evaluation.solutions_loop.eq_def]
+  dsimp only
+  split
+  · have inside : i.val < xs.val.length := by scalar_tac
+    have room : out.val.length < Usize.max := by
+      have max := Slice.length_ineq xs
+      omega
+    rw [List.drop_eq_getElem_cons inside]
+    apply Aeneas.Std.WP.spec_bind (Slice.index_usize_spec xs i inside)
+    intro t same
+    rw [← same, law.test]
+    cases h : fails t with
+    | true => simp [law.failure, solutions, h, reports, Except.map]
+    | false =>
+      simp only [Aeneas.Std.bind_ok, Bool.false_eq_true, ↓reduceIte, law.row]
+      apply Aeneas.Std.WP.spec_bind (alloc.vec.Vec.push_spec out (render t) room)
+      intro more added
+      step as ⟨j, next⟩
+      apply Aeneas.Std.WP.spec_mono (solutions_loop law xs more j (by simp [added, next, size]))
+      intro r result
+      rw [result, added, next]
+      simp [solutions, h]
+      split <;> simp [Except.map]
+  · have done : xs.val.length ≤ i.val := by scalar_tac
+    simp [List.drop_of_length_le done, reports, solutions, Except.map]
+termination_by xs.val.length - i.val
+decreasing_by scalar_decr_tac
+
+/-- Preserve every solution in order, including duplicates. An explicit
+failure anywhere prevents even the successful prefix from escaping. -/
+theorem solutions_correct (law : SolutionLaw adapter ctx fails render error) (xs : Slice T) :
+    evaluation.solutions adapter ctx xs ⦃ r =>
+      reports r = solutions fails render error xs.val ⦄ := by
+  apply Aeneas.Std.WP.spec_mono (solutions_loop law xs (alloc.vec.Vec.new R) 0#usize rfl)
+  intro r result
+  have empty : (alloc.vec.Vec.new R).val = [] := rfl
+  simp [empty] at result
+  rw [result]
+  cases solutions fails render error xs.val <;> rfl
+end
+
 open Lean in
 run_cmd do
-  for n in [``scope_correct, ``native_correct, ``direct_correct, ``check_correct, ``product_correct] do
+  for n in [``scope_correct, ``native_correct, ``direct_correct, ``check_correct, ``product_correct,
+      ``solution_witness, ``solutions_correct] do
     for a in ← Lean.collectAxioms n do
       unless a ∈ [``propext, ``Classical.choice, ``Quot.sound] do
         throwError "{n} uses unexpected axiom {a}"
