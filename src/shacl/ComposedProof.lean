@@ -584,6 +584,24 @@ private theorem linked (plan : Plan) (fits : FitsPlan plan) (d w : Usize)
             simp only [limit,h,↓reduceDIte] <;>
             simp only [List.length_append,Nat.add_assoc] at h <;> simp [observe,codec,h]
 
+/-- The production adapter consumes an ordered list. Compare its full
+result, including the first error and final cache, with the graph-derived
+order. The index/provider still owes membership, uniqueness and key order. -/
+theorem ordered_block_exact (plan : Plan) (fits : FitsPlan plan) (d w : Usize)
+    (space : d.val < Usize.max) (fuel : Nat) (k : Key) (s : Cache) (acc : Rows)
+    (b : Block) (fit : FitsBlock b) (g : Graph) (disjoint : Bool)
+    (key : Term → _root_.String)
+    (inj : ∀ a c, a ∈ graphSiblings g k.1 b.child disjoint →
+      c ∈ graphSiblings g k.1 b.child disjoint → key a = key c → a = c)
+    (members : ∀ x, x ∈ b.others ↔ x ∈ graphSiblings g k.1 b.child disjoint)
+    (unique : b.others.Nodup) (sorted : b.others.Pairwise (fun a c => key a ≤ key c)) :
+    runBlocks (handler plan d w fuel) d w k s acc [b] ⦃ result =>
+      result = prepend acc (blocks (codec w).read
+        (call d.val w.val (Spec (codec w) plan d.val fuel)) k s
+          [{b with others := orderedSiblings key g k.1 b.child disjoint}]) ⦄ := by
+  rw [← orderedSiblings_unique key g k.1 b.child disjoint b.others inj members unique sorted]
+  exact blocks_exact (linked plan fits d w space fuel) space k s acc [b] (by simpa using fit)
+
 theorem qualified_root_exact (prog : Plan) (fits : FitsPlan prog) (d w : Usize)
     (space : d.val < Usize.max) (k : Key) :
     budget.evaluate (handler prog d w d.val) empty k d 0#usize w ⦃ p =>

@@ -114,6 +114,19 @@ def orient : Path → Bool → Path
   | .plus p, rev => .plus (orient p rev)
   | .star p, rev => .star (orient p rev)
 
+/-- The native backend only handles Inverse applied directly to a predicate.
+Endpoint equality alone does not guarantee this syntactic precondition. -/
+def nativeReady : Path → Bool
+  | .inverse (.pred _) | .pred _ => true
+  | .inverse _ => false
+  | .seq p q | .alt p q => nativeReady p && nativeReady q
+  | .optional p | .plus p | .star p => nativeReady p
+
+/-- A SHACL sequence is stored as a vector, not a binary tree. -/
+def nativeSteps (ps : List Path) (rev : Bool) : List Path :=
+  let mapped := ps.map (fun p => orient p rev)
+  if rev then mapped.reverse else mapped
+
 theorem compose_exact (l r : Edges) (s t : Term) :
     (s, t) ∈ compose l r ↔ ∃ x, (s, x) ∈ l ∧ (x, t) ∈ r := by
   simp [compose, List.mem_flatMap, List.mem_filterMap]
@@ -279,5 +292,52 @@ theorem orient_values (g : List Triple) (x y : Term) (p : Path) :
   have hv : nodes g ⊆ distinct (x :: nodes g) := fun t ht => by simp [ht]
   rw [(values_exact _ _ _ _).2, (values_exact _ _ _ _).2, edges_exact _ _ hv,
       edges_exact _ _ hv, (orient_exact _ _ _).1]
+
+/-- The empty suffix is a proof device for the tail of a valid sequence.
+This does not admit empty RDF lists as SHACL sequence paths. -/
+def follows (v : List Term) (edge : String → Rel) : List Path → Rel
+  | [] => fun x y => x = y
+  | p :: ps => fun x y => ∃ z, denotes v edge p x z ∧ follows v edge ps z y
+
+private theorem follows_snoc (v : List Term) (edge : String → Rel)
+    (ps : List Path) (p : Path) (x y : Term) :
+    follows v edge (ps ++ [p]) x y ↔ ∃ z, follows v edge ps x z ∧ denotes v edge p z y := by
+  induction ps generalizing x with
+  | nil => simp [follows]
+  | cons a as ih =>
+    simp only [List.cons_append, follows, ih]
+    constructor
+    · rintro ⟨u,hu,z,hz,endStep⟩
+      exact ⟨z,⟨u,hu,hz⟩,endStep⟩
+    · rintro ⟨z,⟨u,hu,hz⟩,endStep⟩
+      exact ⟨u,hu,z,hz,endStep⟩
+
+theorem orient_ready (p : Path) (rev : Bool) : nativeReady (orient p rev) = true := by
+  induction p generalizing rev <;> cases rev <;> simp_all [orient,nativeReady]
+
+/-- Independent of graph size, sequence length and nested path operators.
+The two guarantees cover backend admissibility and the order of traversal. -/
+theorem nativeSteps_exact (v : List Term) (edge : String → Rel) (ps : List Path)
+    (rev : Bool) :
+    (∀ p ∈ nativeSteps ps rev, nativeReady p = true) ∧
+    ∀ x y, follows v edge (nativeSteps ps rev) x y ↔
+      (if rev then follows v edge ps y x else follows v edge ps x y) := by
+  constructor
+  · intro p hp
+    have hm : p ∈ ps.map (fun q => orient q rev) := by
+      cases rev <;> simpa only [nativeSteps, Bool.false_eq_true, ↓reduceIte,
+        List.mem_reverse] using hp
+    obtain ⟨q,_,rfl⟩ := List.mem_map.mp hm
+    exact orient_ready q rev
+  · induction ps with
+    | nil => intro x y; cases rev <;> simp [nativeSteps,follows,eq_comm]
+    | cons p ps ih =>
+      intro x y
+      cases rev
+      · change follows v edge (orient p false :: nativeSteps ps false) x y ↔ _
+        simp only [follows,ih,(orient_exact v edge p).1,Bool.false_eq_true,↓reduceIte]
+      · rw [show nativeSteps (p :: ps) true = nativeSteps ps true ++ [orient p true] by
+              simp [nativeSteps], follows_snoc]
+        simp only [follows,ih,(orient_exact v edge p).2,↓reduceIte,and_comm]
 
 end RDF.Paths

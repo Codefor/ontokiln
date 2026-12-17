@@ -150,6 +150,13 @@ def graphSiblings (g : Graph) (prop child : Term) (disjoint : Bool) : List Term 
   let qualifiedShape := Path.pred "http://www.w3.org/ns/shacl#qualifiedValueShape"
   siblings child disjoint (values g prop (.seq (.inverse property) (.seq property qualifiedShape)))
 
+/-- Engine convention. The sibling set is visited in ascending order of
+the stored term spelling, not parent traversal order or the display label.
+The caller supplies the same key as the Rust string index. -/
+def orderedSiblings (key : Term → String) (g : Graph) (prop child : Term)
+    (disjoint : Bool) : List Term :=
+  (graphSiblings g prop child disjoint).mergeSort fun x y => decide (key x ≤ key y)
+
 theorem siblings_exact (child other : Term) (disjoint : Bool) (allChildren : List Term) :
     other ∈ siblings child disjoint allChildren ↔
       disjoint ∧ other ∈ allChildren ∧ other ≠ child := by
@@ -181,6 +188,36 @@ theorem graphSiblings_exact (g : Graph) (prop child : Term) (disjoint : Bool) :
     exact ⟨on,ne,p,q,hp,hq,hr⟩
   · rintro ⟨on,ne,p,q,hp,hq,hr⟩
     exact ⟨on,⟨_,⟨p,rfl,hp⟩,_,⟨p,rfl,hq⟩,q,rfl,hr⟩,ne⟩
+
+theorem orderedSiblings_exact (key : Term → String) (g : Graph) (prop child : Term)
+    (disjoint : Bool) :
+    let xs := orderedSiblings key g prop child disjoint
+    xs.Nodup ∧ xs.Pairwise (fun a b => key a ≤ key b) ∧
+      ∀ t, t ∈ xs ↔ t ∈ graphSiblings g prop child disjoint := by
+  let cmp := fun x y => decide (key x ≤ key y)
+  have perm := List.mergeSort_perm (graphSiblings g prop child disjoint) cmp
+  refine ⟨perm.nodup_iff.mpr (graphSiblings_exact g prop child disjoint).1, ?_,
+    fun _ => perm.mem_iff⟩
+  have sorted := List.pairwise_mergeSort (le := cmp)
+    (fun _ _ _ i j => decide_eq_true (Std.le_trans (of_decide_eq_true i) (of_decide_eq_true j)))
+    (fun a b => by simp [cmp,Std.le_total]) (graphSiblings g prop child disjoint)
+  simpa only [orderedSiblings,cmp,decide_eq_true_eq] using sorted
+
+/-- A different enumeration with the same members, no duplicates and the
+same ordering passes exactly the same list to the stateful evaluator. The
+key must distinguish siblings, even if two shapes happen to behave alike. -/
+theorem orderedSiblings_unique (key : Term → String) (g : Graph) (prop child : Term)
+    (disjoint : Bool) (xs : List Term)
+    (inj : ∀ a b, a ∈ graphSiblings g prop child disjoint →
+      b ∈ graphSiblings g prop child disjoint → key a = key b → a = b)
+    (members : ∀ t, t ∈ xs ↔ t ∈ graphSiblings g prop child disjoint)
+    (nd : xs.Nodup) (sorted : xs.Pairwise (fun a b => key a ≤ key b)) :
+    xs = orderedSiblings key g prop child disjoint := by
+  obtain ⟨unique,order,mem⟩ := orderedSiblings_exact key g prop child disjoint
+  apply List.Perm.eq_of_pairwise _ sorted order
+  · exact (List.perm_ext_iff_of_nodup nd unique).mpr fun t => (members t).trans (mem t).symm
+  · exact fun a b ha hb ab ba =>
+      inj a b ((members a).mp ha) ((mem b).mp hb) (Std.le_antisymm ab ba)
 
 theorem qualifies_failure {α : Type} (passed : Bool) (other : List α) (test : α → Option Bool) :
     qualifies passed other test = none ↔ ∃ x ∈ other, test x = none := by

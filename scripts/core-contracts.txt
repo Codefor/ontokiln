@@ -93,7 +93,7 @@ S4 shacl src/shacl/ValueReportProof src/shacl/report.rs emit_exact vector_witnes
 S4 shacl src/shacl/BatchProof src/shacl/report.rs aggregate_exact direct_exact
 S4 shacl src/shacl/VisitReportProof src/shacl/report.rs report_exact
 S4 shacl src/shacl/CachedDirectProof src/shacl/evaluation.rs transparent cached_direct_exact
-S4 shacl src/shacl/ComposedProof src/shacl/budget.rs action_exact loop_exact handler_exact root_exact batch_exact qualified_step_exact qualified_count_exact bounds_exact qualified_root_exact qualified_batch_exact
+S4 shacl src/shacl/ComposedProof src/shacl/budget.rs action_exact loop_exact handler_exact root_exact batch_exact qualified_step_exact qualified_count_exact bounds_exact qualified_root_exact qualified_batch_exact ordered_block_exact
 E1 api src/engine/RoutesProof src/engine.rs build_path save_path load_path query_path derived_path validation_path
 E1 pack crates/pack/src/v4/matching_kernel/ColumnsProof crates/pack/src/v4.rs assemble_exact borrow_exact
 E1 lifecycle src/engine/RdfDeliveryProof crates/pack/src/v4.rs restore_fields handoff ship

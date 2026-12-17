@@ -71,6 +71,7 @@ EXPECTED = {
     "api-validate-qualified-limit": ("v4_shacl", "qualified_bounds_report_each_property_violation_once"),
     "api-validate-qualified-row": ("v4_shacl", "qualified_bounds_report_each_property_violation_once"),
     "api-validate-qualified-parents": ("v4_shacl", "qualified_siblings_from_all_parents_can_abort_a_later_target"),
+    "api-validate-qualified-order": ("v4_shacl", "qualified_sibling_order_selects_the_first_error"),
     "api-validate-sibling-child": ("v4_shacl", "qualified_sibling_failure_survives_an_earlier_match"),
     "api-validate-sibling-scope": ("v4_shacl", "selected_property_keeps_native_sibling_constraints"),
     "api-validate-sibling": ("v4_shacl", "disjoint_siblings_exclude_the_current_value_shape_across_properties"),

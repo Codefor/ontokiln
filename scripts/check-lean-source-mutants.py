@@ -847,6 +847,11 @@ cases = {
         'for parent in self.shapes.subjects(&iri(&format!("{SH}property")), shape) {',
         'for parent in self.shapes.subjects(&iri(&format!("{SH}property")), shape).into_iter().take(1) {',
     ),
+    "api-validate-qualified-order": (
+        "src/shacl.rs",
+        "let siblings: Vec<_> = siblings.into_iter().collect();",
+        "let siblings: Vec<_> = siblings.into_iter().rev().collect();",
+    ),
     "api-validate-sibling-child": (
         "src/shacl.rs",
         "constraints::qualifies(passed, &siblings,",

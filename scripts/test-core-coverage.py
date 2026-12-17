@@ -195,7 +195,7 @@ class CoverageTests(unittest.TestCase):
         calls.extend((root, op) for root in ("qualified_step_exact", "qualified_count_exact")
                      for op in (*sibling_calls, "budget.evaluate"))
         calls.append(("bounds_exact", "constraints.outside"))
-        calls.extend((root, op) for root in ("qualified_root_exact", "qualified_batch_exact")
+        calls.extend((root, op) for root in ("qualified_root_exact", "qualified_batch_exact", "ordered_block_exact")
                      for op in (*sibling_calls, "constraints.outside", "constraints.combine", "budget.evaluate"))
         calls.append(("qualified_batch_exact", "report.aggregate"))
         calls.extend(("root_exact", op) for op in ("budget.evaluate", "constraints.combine"))
@@ -211,13 +211,17 @@ class CoverageTests(unittest.TestCase):
                 if key[1] == "qualified_count_exact":
                     self.assertIn(("src/shacl/RdfNested", "RDF.Validation.Nested.qualifiedCount"), required)
                     self.assertIn(("src/shacl/ComposedProof", "ComposedSource.handler"), required)
-                if key[1] in ("bounds_exact", "qualified_root_exact", "qualified_batch_exact"):
+                if key[1] in ("bounds_exact", "qualified_root_exact", "qualified_batch_exact", "ordered_block_exact"):
                     self.assertIn(("src/shacl/RdfComposed", "RDF.Validation.Composed.Qualified.boundRows"), required)
-                if key[1] in ("qualified_root_exact", "qualified_batch_exact"):
+                if key[1] in ("qualified_root_exact", "qualified_batch_exact", "ordered_block_exact"):
                     self.assertIn(("src/shacl/RdfComposed", "RDF.Validation.Composed.Qualified.layer"), required)
                     self.assertIn(("src/shacl/RdfNested", "RDF.Validation.Nested.qualifiedCount"), required)
                     self.assertIn(("src/shacl/ComposedProof", "ComposedSource.Qualified.handler"), required)
                     self.assertIn(("src/shacl/budget", "ShaclBudget.Memo.run"), required)
+                if key[1] == "ordered_block_exact":
+                    for name in ("graphSiblings", "orderedSiblings"):
+                        self.assertIn(("src/shacl/RdfValidation", "RDF.Validation." + name), required)
+                    self.assertIn(("src/shacl/ComposedProof", "ComposedSource.Qualified.runBlocks"), required)
                 if key[1] == "qualified_batch_exact":
                     self.assertIn(("src/shacl/report", "ShaclReport.expected"), required)
                 if key[1] == "batch_exact":

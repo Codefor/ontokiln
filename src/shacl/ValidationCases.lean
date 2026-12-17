@@ -32,6 +32,31 @@ theorem sibling_parents :
     a ∉ found ∧ .resource (.iri "d") ∉ found ∧ graphSiblings shapes p a false = [] := by
   decide
 
+private theorem sortTwo (x y : Term) (cmp : Term → Term → Bool) :
+    [x,y].mergeSort cmp = if cmp x y then [x,y] else [y,x] := by
+  rw [List.mergeSort.eq_3]
+  simp [List.MergeSort.Internal.splitInTwo, List.merge.eq_3]
+
+/-- Reversing the graph or sharing a child across two properties does not
+change visitation order. Changing the key order does change it. -/
+theorem sibling_order :
+    let p := Term.resource (.iri "P")
+    let c := Term.resource (.iri "c")
+    let first := fun t => if t = b then "<urn:A>" else "<urn:Z>"
+    let last := fun t => if t = b then "<urn:Z>" else "<urn:A>"
+    orderedSiblings first shapes p a true = [b,c] ∧
+    orderedSiblings first shapes.reverse p a true = [b,c] ∧
+    orderedSiblings last shapes p a true = [c,b] ∧
+    orderedSiblings last shapes p a false = [] := by
+  let p := Term.resource (.iri "P")
+  let c := Term.resource (.iri "c")
+  have f : graphSiblings shapes p a true = [b,c] := by decide
+  have r : graphSiblings shapes.reverse p a true = [c,b] := by decide
+  have off : graphSiblings shapes p a false = [] := by decide
+  dsimp only [p,c] at f r off
+  simp only [orderedSiblings,f,r,off,sortTwo,List.mergeSort_nil]
+  decide
+
 theorem sibling_failure :
     qualifies true [some true, none] id = none ∧
     qualifies true [none, some true] id = none ∧

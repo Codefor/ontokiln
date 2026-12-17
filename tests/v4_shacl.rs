@@ -722,6 +722,48 @@ fn qualified_sibling_failure_survives_an_earlier_match() {
 }
 
 #[test]
+fn qualified_sibling_order_selects_the_first_error() {
+    let dir = tempdir().unwrap();
+    let engine = build(
+        dir.path(),
+        "<urn:s> <urn:p> <urn:x> .",
+        "turtle",
+        "no-rules-v1",
+    );
+    let pack = dir.path().join("order.pack");
+    engine.save_pack(&pack).unwrap();
+    let restored = OntologyEngine::load_pack(&pack).unwrap();
+    // Each sibling fails differently. Only the sibling name controls
+    // which error reaches the caller, even if the parents are reordered.
+    for (cycle, fail, reason) in [("A", "Z", "recursive SHACL"), ("Z", "A", "failure=true")] {
+        for (left, right) in [("Q", "R"), ("R", "Q")] {
+            let ttl = format!(
+                r#"
+                @prefix sh: <http://www.w3.org/ns/shacl#> .
+                <urn:P> a sh:PropertyShape; sh:targetNode <urn:s>; sh:path <urn:p>;
+                    sh:qualifiedValueShape <urn:Child>; sh:qualifiedMinCount 1;
+                    sh:qualifiedValueShapesDisjoint true .
+                <urn:Child> sh:nodeKind sh:IRI .
+                <urn:Left> sh:property <urn:P>, <urn:{left}> .
+                <urn:Right> sh:property <urn:P>, <urn:{right}> .
+                <urn:Q> sh:path <urn:q>; sh:qualifiedValueShape <urn:{cycle}>; sh:qualifiedMinCount 0 .
+                <urn:R> sh:path <urn:r>; sh:qualifiedValueShape <urn:{fail}>; sh:qualifiedMinCount 0 .
+                <urn:{cycle}> sh:node <urn:{cycle}> .
+                <urn:{fail}> sh:sparql [ sh:select "SELECT $this (true AS ?failure) WHERE {{ }}" ] .
+            "#
+            );
+            let input = [source(dir.path(), "order.ttl", "turtle", &ttl)];
+            for e in [&engine, &restored] {
+                let err = e
+                    .validate_shape_sources(&input, None, None, 64)
+                    .unwrap_err();
+                assert!(err.to_string().contains(reason), "{cycle} {left} {err}");
+            }
+        }
+    }
+}
+
+#[test]
 fn qualified_count_propagates_failure_after_a_valid_value() {
     let root = tempdir().unwrap();
     let engine = build(
@@ -1349,6 +1391,43 @@ fn selected_property_keeps_native_sibling_constraints() {
                 assert_eq!(r["report"]["target_count"], 1);
                 assert_eq!(r["conforms"], pass, "{root} {bound} {kind}: {r}");
                 assert_eq!(r["violations"], usize::from(!pass));
+            }
+        }
+    }
+}
+
+#[test]
+fn inverse_vector_keeps_both_optional_branches_and_cancels_middle_inverse() {
+    let dir = tempdir().unwrap();
+    let engine = build(
+        dir.path(),
+        "<urn:a> <urn:p> <urn:b> . <urn:c> <urn:q> <urn:b> ; <urn:r> <urn:d> .
+         <urn:z> <urn:p> <urn:e> . <urn:d> <urn:q> <urn:e> .",
+        "turtle",
+        "no-rules-v1",
+    );
+    let saved = dir.path().join("path.pack");
+    engine.save_pack(&saved).unwrap();
+    let loaded = OntologyEngine::load_pack(&saved).unwrap();
+    // d --^r--> c --q--> b --^p--> a. Skipping ^r gives d --q--> e --^p--> z.
+    for path in [
+        "[ sh:inversePath ( <urn:p> [ sh:inversePath <urn:q> ] [ sh:zeroOrOnePath <urn:r> ] ) ]",
+        "( [ sh:zeroOrOnePath [ sh:inversePath <urn:r> ] ] <urn:q> [ sh:inversePath <urn:p> ] )",
+    ] {
+        let shapes = format!(
+            "@prefix sh: <http://www.w3.org/ns/shacl#> .
+            <urn:S> a sh:PropertyShape; sh:targetNode <urn:d>; sh:path {path};
+                sh:minCount 2; sh:maxCount 2; sh:in ( <urn:a> <urn:z> ) ."
+        );
+        for e in [&engine, &loaded] {
+            assert_eq!(validate(dir.path(), e, &shapes)["conforms"], true, "{path}");
+            for missing in ["<urn:a>", "<urn:z>"] {
+                let wrong = shapes.replace(missing, "<urn:wrong>");
+                assert_eq!(
+                    validate(dir.path(), e, &wrong)["conforms"],
+                    false,
+                    "{wrong}"
+                );
             }
         }
     }

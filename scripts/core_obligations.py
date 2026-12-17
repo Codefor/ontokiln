@@ -339,6 +339,11 @@ def inspect_nested(lean, paths, specs, group, boundaries):
             ("src/shacl/budget", "ShaclBudget.Memo.run"),
         }, ("budget.evaluate", "constraints.qualifies", "constraints.scan")),
         (("src/shacl/ComposedProof", "bounds_exact"), {bounds}, ("constraints.outside",)),
+        (("src/shacl/ComposedProof", "ordered_block_exact"), qualified | {
+            ("src/shacl/RdfValidation", "RDF.Validation.graphSiblings"),
+            ("src/shacl/RdfValidation", "RDF.Validation.orderedSiblings"),
+            ("src/shacl/ComposedProof", "ComposedSource.Qualified.runBlocks"),
+        }, qualified_calls),
         (("src/shacl/ComposedProof", "qualified_root_exact"), qualified, qualified_calls),
         (("src/shacl/ComposedProof", "qualified_batch_exact"),
          qualified | {("src/shacl/report", "ShaclReport.expected")},
