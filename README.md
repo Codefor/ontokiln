@@ -1,6 +1,8 @@
 # OntoKiln
 
-OntoKiln 是 Rust 实现的**纯内存 RDF 本体编译与推理内核**。唯一的构建产物是 **Pack v4**，不维护 Pack v3、SQLite Full 或其他历史格式的长期兼容层。
+OntoKiln 是面向大规模本体的**高性能、可嵌入、可验证的编译与推理引擎**。应用将一版 RDF 与规则编译成只读快照，在本地、CI 和生产环境中复用。当前内核用 Rust 实现，采用纯内存执行。
+
+[产品目标与补丁策略](PRODUCT.md) · [架构与数据流](ARCHITECTURE.md) · [路线图](ROADMAP.md) · [开发与评审](AGENTS.md)
 
 - **Build**：加载 Turtle、N-Triples、TriG 和 N-Quads，在内存中完成规则物化，获得常驻 `OntologyEngine`，可同时保存成 Pack v4。
 - **Load**：从 Pack v4 恢复不可变本体及其 RDF 具名图、索引、断言/推导事实和来源元数据。
