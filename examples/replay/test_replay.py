@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 HERE = Path(__file__).resolve().parent
-DIRECT = ["--direct"] if "--direct" in sys.argv else []
+RUNNER = [arg for arg in sys.argv if arg in ("--direct", "--native")]
 
 
 class Replay(unittest.TestCase):
@@ -25,7 +25,7 @@ class Replay(unittest.TestCase):
 
     def expect(self, status, code, *flags):
         result = subprocess.run(
-            [sys.executable, HERE / "check.py", *DIRECT, *self.paths, *flags],
+            [sys.executable, HERE / "check.py", *RUNNER, *self.paths, *flags],
             capture_output=True, text=True, timeout=60,
         )
         self.assertEqual((result.stdout.strip(), result.returncode), (status, code), result.stderr)
@@ -69,6 +69,6 @@ class Replay(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if DIRECT:
-        sys.argv.remove("--direct")
+    for arg in RUNNER:
+        sys.argv.remove(arg)
     unittest.main()

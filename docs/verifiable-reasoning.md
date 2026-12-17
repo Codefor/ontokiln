@@ -2,7 +2,13 @@
 
 ## 按需生成并独立复核
 
-**实验范围**　指定一条目标四元组，Rust 示例从真实的 OntoKiln Pack v4 中找出一条依据，Lean 根据调用方提供的输入逐步复核。常规构建、加载与查询不记录推导历史，也不依赖 Lean。示例只支持 `transitive-iri-v1`，即在指定物理图上给一个谓词配置一条传递规则。它没有为任意 RDFS、OWL 或自定义规则提供证据导出。
+**实验范围**　指定一条目标四元组，Rust 示例从真实的 OntoKiln Pack v4 中找出一条依据，Lean 根据调用方提供的输入逐步复核。常规构建、加载与查询不记录推导历史，也不依赖 Lean。目前覆盖下表中的 IRI 子集，尚未覆盖通用 RDF 词项、完整 RDFS 语义或 OWL。
+
+| 请求中的 `profile` | 物理图与规则 | Rust 物化配置 |
+|---|---|---|
+| `transitive-iri-v1` | 指定 `graph` 和 `predicate`，对一个谓词取传递闭包 | `datalog-v1` 加一条固定规则 |
+| `rdfs-supported-v1` | `graph` 必须为 `null`，内置 6 条规则，可追加 0 至 16 条自定义规则 | `rdfs-supported-v1` 加用户规则 |
+| `datalog-iri-v1` | 一张指定图，1 至 16 条自定义规则 | `datalog-v1` 加用户规则 |
 
 在仓库根目录用项目指定的 Lean、Rust 和 Python 3 运行。首次构建后只需重复最后一条命令。
 
@@ -13,6 +19,36 @@ python3 examples/replay/prove.py examples/replay/context.json examples/replay/ta
 ```
 
 [联合入口](../examples/replay/prove.py)把两份请求文件的字节保留在内存中。Rust 在自己的副本上生成候选证据。生成结束后，入口用原始字节为复核器另建副本，防止误用生成器改写过的目标。两个程序仍在同一操作系统账户下运行，请使用可信的可执行文件。只有复核进程成功并返回 `accepted` 时，才向标准输出写出原证据，状态写入标准错误。使用自定义 Cargo 输出目录时，通过 `--binary` 指定生成器路径。示例中的 A 依赖 C 会得到两条来源和一次规则应用，见下方[推导示例](#例子)。
+
+### 复核一条同时使用 RDFS 和业务规则的推导
+
+下例要解释一个传感器为何属于 `ActiveAsset`。分别查看[可信输入](../examples/replay/mixed-context.json)和[指定目标](../examples/replay/mixed-target.json)，然后运行联合入口。
+
+```bash
+python3 examples/replay/prove.py examples/replay/mixed-context.json examples/replay/mixed-target.json
+```
+
+| 结论 | 所需前提 | 对应规则 |
+|---|---|---|
+| 传感器 `within` 洞穴 | 传感器 `locatedIn` 洞穴，且 `locatedIn` 是 `within` 的子属性 | `rdfs-v1:property` |
+| 传感器是 `Station` | `within` 的定义域是 `Station`，且上一步的关系成立 | `rdfs-v1:domain` |
+| 传感器是 `Asset` | `Station` 是 `Asset` 的子类，且上一步类型成立 | `rdfs-v1:type` |
+| 传感器是 `ActiveAsset` | 同一对象属于 `Asset`，且有 `status active` 的显式事实 | `mark-active` |
+
+完整证据含五条带文档来源的事实和四次规则应用。另三条内置规则处理子类传递、子属性传递和值域。[Lean 规则适配](../examples/Derivation/Profiles.lean)从独立的 RDF 规格取六条规则，统一变量名和前提顺序。检查器只从调用方指定的上下文取得自定义规则。即使两条前提都成立，调换 `mark-active` 的引用次序也会被拒绝。
+
+两个新配置的上下文都要求 `profile`、`graph`、`rules`、`sources` 四个字段。仅使用内置规则时显式提供 `"rules": []`。每条用户规则包含唯一的 `id`、一个 `head` 和含一至两个原子的 `body`。每个原子按主语、谓词、宾语排列，沿用上下文指定的同一个物理图。变量用 `?` 开头，后接英文字母、数字或下划线，头部变量必须出现在体内。规则 ID 允许英文字母、数字、下划线、点和连字符。两者均不能为空。暂不接受用户过滤器、否定、图变量或跨图联接。
+
+图名使用简化的 `urn:`，`null` 表示物理默认图。简化 URN 的后缀只含英文字母、数字、下划线、点、连字符或冒号。新增配置的三元组位置还允许 `rdf:type`、`rdfs:subClassOf`、`rdfs:subPropertyOf`、`rdfs:domain`、`rdfs:range` 的完整 IRI。来源可包含其他物理图上的显式事实，不能用它们补全指定图的前提。
+
+### 重复复核时预编译检查器
+
+```bash
+lake build ontokiln-replay
+python3 examples/replay/prove.py examples/replay/mixed-context.json examples/replay/mixed-target.json --native
+```
+
+`prove.py` 和 `check.py` 都可显式指定 `--native`，运行本地构建的 `.lake/build/bin/ontokiln-replay`。两种入口共用同一份 [Lean 源码](../examples/Replay.lean)和 Python 侧的输入冻结、重复键检查与摘要计算。修改检查器后重新构建。找不到可执行文件时返回执行错误，不会跳过复核。默认仍用 `lake env lean --run`，设置好 `LEAN_PATH` 的调用方也可使用 `--direct`。这些选项不影响常规 Rust 引擎。
 
 ### 分开执行，复用一次物化的 Pack
 
@@ -29,8 +65,9 @@ python3 "$demo/prove.py" "$demo/context.json" "$tmp/other.json" --load-pack "$tm
 
 第一条请求的 Rust 输出仍是候选证据。复核方只需可信的[上下文](../examples/replay/context.json)、另行指定的[目标](../examples/replay/target.json)和[证据](../examples/replay/certificate.json)，无需访问 Pack、Rust 或物化过程。第二条请求改查 A 依赖 B，命中显式声明，只需一步。**上下文与目标必须由请求方独立选定。** 若允许提交者同时指定三者，复核通过也不能确认它证明的是请求方关心的结论。
 
-- [快照适配](../examples/replay/snapshot.rs)按文档分组、排序并序列化为 N-Quads，调用 `OntologyEngine::build` 和 `datalog-v1`。可选的 `--save-pack` 只创建新文件。`--load-pack` 直接加载同一约定生成的可信 Pack，核对文档、内容摘要、规则指纹和固定点标记，不重新物化。该检查可发现版本混用，无法认证生产者身份。
-- [Rust 生成器](../examples/derive.rs)先查闭包。对推导目标，沿同图同谓词的显式索引反向广度优先搜索，选择一条最短的非空路径。从来源表取叶子，再逐步合成结论并核对中间事实。长度为 k 的路径生成 k 个叶子和 k−1 次规则应用。自依赖也必须有真实边或环。证据说明目标可以如何推出，无法还原物化时最先触发的规则顺序。
+- [快照适配](../examples/replay/snapshot.rs)按文档分组、排序并序列化为 N-Quads，根据上表调用 `OntologyEngine::build`。可选的 `--save-pack` 只创建新文件。`--load-pack` 直接加载同一约定生成的可信 Pack，核对文档、内容摘要、规则指纹和固定点标记，不重新物化。该检查可发现版本混用，无法认证生产者身份。
+- [Rust 生成器](../examples/derive.rs)先查闭包，显式命中直接取来源。对单谓词传递配置的推导目标，沿同图同谓词的显式索引反向广度优先搜索，选择一条最短的非空路径。从来源表取叶子，再逐步合成结论并核对中间事实。长度为 k 的路径生成 k 个叶子和 k−1 次规则应用。自依赖也必须有真实边或环。证据说明目标可以如何推出，无法还原物化时最先触发的规则顺序。
+- [按目标反查规则](../examples/replay/backchain.rs)用于两个新配置。从目标反向匹配规则头，再按已有绑定查找满足前提的 Pack 行。尚无证明的前提等待显式事实或已证规则实例。每个结论只展开一次，只有循环而没有依据时无法生成证据。最后只输出目标依赖的步骤，共用的前提只写一次。此路径取找到的一份有效证明，不保证最短。
 - [Lean 命令行](../examples/Replay.lean)使用自己的规则定义，调用[类型化检查器](../examples/Derivation.lean)重新实例化每一步。它不读取 Rust 的闭包，也不需要相信 Rust 选择了正确的路径。
 
 ### 拒绝路径与资源限制
@@ -50,7 +87,7 @@ python3 -B examples/replay/test_engine.py --binary target/debug/examples/derive
 | `unsupported` | 2 | 请求超出演示支持的范围，例如未知 profile |
 | `exhausted` | 3 | 超过显式资源上限，不能判断目标真假 |
 
-以上为独立复核协议。生成阶段另有 `not-found`（4，目标未命中这份快照）和 `error`（5，快照不匹配、引擎或文件错误）。未命中无法证明目标为假。启动失败或工具链故障应按执行错误处理。命令行限制每文件 64 KiB，每数组最多 256 项，默认最多 64 步，可调到 256。步数限制约束证据长度，未限制物化时间或搜索访问的边数。示例接受简化的 `urn:` 词项，四元组按图、主语、谓词、宾语排列，`null` 图表示物理默认图。传递规则固定于一个图和一个谓词，前提从 0 编号，必须引用之前的步骤。每步绑定表是待验证的见证，变量必须恰好各出现一次。检查器用同一组绑定重新生成全部前提和结论，逐项比较，拒绝错绑、顺序错误和前向引用。
+以上为独立复核协议。生成阶段另有 `not-found`（4，目标未命中这份快照）和 `error`（5，快照不匹配、引擎或文件错误）。未命中无法证明目标为假。启动失败或工具链故障应按执行错误处理。命令行限制每文件 64 KiB，每数组最多 256 项，默认最多 64 步，可调到 256。步数限制约束所选证据的长度。两个新配置的反查还限制每次请求最多访问 65,536 条规则体匹配行，超过时返回 `exhausted`，不会输出部分证据。该限制不约束构建和物化的耗时或内存，原单谓词传递搜索不计入此限制。四元组按图、主语、谓词、宾语排列。前提从 0 编号，必须引用之前的步骤。每步绑定表是待验证的见证，变量必须恰好各出现一次。检查器用同一组绑定重新生成全部前提和结论，逐项比较，拒绝错绑、顺序错误和前向引用。
 
 [Python 入口](../examples/replay/check.py)拒绝重复 JSON 键，冻结本次读取的三个文件，并对可信上下文原始字节计算 SHA-256。即使只改变换行也要更新证据。摘要绑定字节，文档来源仍由调用方负责确认。这是小规模重放工具，还没有流式查索引、全量闭包比对或生产负载性能承诺。
 
@@ -93,7 +130,7 @@ python3 -B examples/replay/test_engine.py --binary target/debug/examples/derive
 | `accepted_trace` | 末步恰为请求目标。每一步都可推出且有合法依据，包括末步未使用的分支。规则体各位置必须引用对应的更早步骤 |
 | `accepted_in_build` | 若独立 Datalog 参考模型构建成功，则被接受的目标必在其闭包中。检查本身无需构建闭包 |
 
-这四条定理证明[实际运行的类型化检查函数](../examples/Derivation.lean)。[独立案例](../examples/DerivationCases.lean)覆盖多步推导、另一条合法依据无法挽救错误路径、空白节点作用域和文字身份。类型化模型支持的范围比命令行更宽。输入解码、摘要计算、来源真实性、编译运行环境、Rust 证据生成算法和生产闭包均在本证明边界之外。即使单条推导成立，也未检查其他规则实例是否存在非法结论。
+这四条定理证明[实际运行的类型化检查函数](../examples/Derivation.lean)。[独立案例](../examples/DerivationCases.lean)覆盖多步推导、另一条合法依据无法挽救错误路径、空白节点作用域和文字身份。`wire_templates` 固定了六条内置规则的变量名、前提顺序和过滤条件。`mixed_profile` 检查一个混合推导在规则齐全、缺失和前提倒置时的判定。类型化模型支持的范围比命令行更宽。输入解码、摘要计算、来源真实性、编译运行环境、Rust 证据生成算法和生产闭包均在本证明边界之外。即使单条推导成立，也未检查其他规则实例是否存在非法结论。
 
 ### 进入产品的条件
 

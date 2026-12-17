@@ -51,6 +51,8 @@ def prove(args):
         verify = [sys.executable, HERE / "check.py", *inputs, candidate, *limit]
         if args.direct:
             verify.append("--direct")
+        elif args.native:
+            verify.append("--native")
         result = subprocess.run(verify, stdout=subprocess.PIPE)
     if result.returncode or result.stdout.strip() != b"accepted":
         sys.stderr.buffer.write(result.stdout)
@@ -68,7 +70,9 @@ def main():
                         default=HERE.parents[1] / "target/debug/examples/derive")
     parser.add_argument("--load-pack", type=Path)
     parser.add_argument("--limit", type=int, default=64)
-    parser.add_argument("--direct", action="store_true", help="use lean with an existing LEAN_PATH")
+    runner = parser.add_mutually_exclusive_group()
+    runner.add_argument("--direct", action="store_true", help="use lean with an existing LEAN_PATH")
+    runner.add_argument("--native", action="store_true", help="use the local lake build ontokiln-replay executable")
     args = parser.parse_args()
     try:
         return prove(args)

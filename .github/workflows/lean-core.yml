@@ -44,3 +44,8 @@ jobs:
           cargo +1.95.0 build --locked --example derive
           cargo +1.95.0 test --locked --example derive
           python3 -B examples/replay/test_engine.py --binary target/debug/examples/derive
+      - name: Exercise the same verifier as a compiled Lean executable
+        run: |
+          lake build ontokiln-replay
+          python3 -B examples/replay/test_replay.py --native
+          python3 -B examples/replay/test_engine.py --native --binary target/debug/examples/derive

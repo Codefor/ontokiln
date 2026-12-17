@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 
 
@@ -24,9 +25,16 @@ def main():
     parser.add_argument("target", type=Path)
     parser.add_argument("certificate", type=Path)
     parser.add_argument("--limit", type=int, default=64)
-    parser.add_argument("--direct", action="store_true", help="use lean with an existing LEAN_PATH")
+    runner = parser.add_mutually_exclusive_group()
+    runner.add_argument("--direct", action="store_true", help="use lean with an existing LEAN_PATH")
+    runner.add_argument("--native", action="store_true", help="use the local lake build ontokiln-replay executable")
     args = parser.parse_args()
-    command = ["lean"] if args.direct else ["lake", "env", "lean"]
+    root = Path(__file__).resolve().parents[2]
+    if args.native:
+        command = [root / ".lake" / "build" / "bin" / "ontokiln-replay"]
+    else:
+        command = [] if args.direct else ["lake", "env"]
+        command.extend(["lean", "--run", "examples/Replay.lean"])
     with TemporaryDirectory() as tmp:
         paths = []
         try:
@@ -47,10 +55,13 @@ def main():
             print("invalid")
             return 1
         # Pass the same bytes that were hashed, even if an input path changes.
-        return subprocess.run(
-            [*command, "--run", "examples/Replay.lean", *paths, digest, str(args.limit)],
-            cwd=Path(__file__).resolve().parents[2],
-        ).returncode
+        try:
+            return subprocess.run(
+                [*command, *paths, digest, str(args.limit)], cwd=root,
+            ).returncode
+        except OSError as err:
+            print(f"error: {err}", file=sys.stderr)
+            return 5
 
 
 if __name__ == "__main__":

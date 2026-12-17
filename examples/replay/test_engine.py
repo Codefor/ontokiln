@@ -1,5 +1,6 @@
 """Request an engine witness, then pass its exact bytes to the separate Lean CLI."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -10,6 +11,10 @@ import unittest
 HERE = Path(__file__).resolve().parent
 P = "urn:link"
 G = "urn:named"
+TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+RDFS = "http://www.w3.org/2000/01/rdf-schema#"
+CODES = {"accepted": 0, "invalid": 1, "unsupported": 2, "exhausted": 3,
+         "not-found": 4, "error": 5}
 
 
 def edge(x, y, graph=None):
@@ -18,7 +23,7 @@ def edge(x, y, graph=None):
 
 class EngineReplay(unittest.TestCase):
     binary = HERE.parents[1] / "target" / "debug" / "examples" / "derive"
-    direct = False
+    runner = []
 
     def setUp(self):
         tmp = TemporaryDirectory()
@@ -36,11 +41,10 @@ class EngineReplay(unittest.TestCase):
         cmd = [sys.executable, HERE / "check.py", self.ctx, self.goal, self.proof]
         if limit is not None:
             cmd.extend(["--limit", str(limit)])
-        if self.direct:
-            cmd.append("--direct")
+        cmd.extend(self.runner)
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
         self.assertEqual((result.stdout.strip(), result.returncode),
-                         (expected, 0 if expected == "accepted" else 1), result.stderr)
+                         (expected, CODES[expected]), result.stderr)
 
     def derive(self, goal, *flags, limit=None, failure=None):
         self.goal.write_text(json.dumps(goal))
@@ -49,7 +53,7 @@ class EngineReplay(unittest.TestCase):
         result = subprocess.run([self.binary, self.ctx, self.goal, *flags],
                                 capture_output=True, timeout=60)
         if failure:
-            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.returncode, CODES[failure], result.stderr)
             self.assertEqual(result.stdout, b"")
             self.assertTrue(result.stderr.startswith(failure.encode()), result.stderr)
             return
@@ -96,12 +100,125 @@ class EngineReplay(unittest.TestCase):
         self.assertEqual(len(long["steps"]), 255)
         self.derive(edge("0", "129"), *reload, limit=256, failure="exhausted")
 
+    def test_rdfs_and_custom_rule_share_one_witness(self):
+        self.ctx.write_bytes((HERE / "mixed-context.json").read_bytes())
+        goal = json.loads((HERE / "mixed-target.json").read_bytes())
+        self.assertEqual(goal, [None, "urn:sensor", TYPE, "urn:ActiveAsset"])
+        cert = self.derive(goal, "--save-pack", self.pack)
+        steps = cert["steps"]
+        required = {"rdfs-v1:property", "rdfs-v1:domain", "rdfs-v1:type", "mark-active"}
+        self.assertTrue(required <= {s.get("rule") for s in steps})
+        self.assertEqual(steps[-1]["rule"], "mark-active")
+        reload = ("--load-pack", self.pack)
+        self.derive(goal, *reload, limit=1, failure="exhausted")
+        self.verify("exhausted", limit=1)
+
+        # Reversing two true premises still violates the ordered rule body.
+        steps[-1]["refs"].reverse()
+        self.proof.write_text(json.dumps(cert))
+        self.verify("invalid")
+        steps[-1]["refs"].reverse()
+
+        # Keep the id and head, change one condition and recompute the digest.
+        # Both the old proof and a reload for an unchanged leaf must fail.
+        ctx = json.loads(self.ctx.read_bytes())
+        ctx["rules"][0]["body"][1][2] = "urn:inactive"
+        self.ctx.write_text(json.dumps(ctx))
+        cert["sha256"] = hashlib.sha256(self.ctx.read_bytes()).hexdigest()
+        self.proof.write_text(json.dumps(cert))
+        self.verify("invalid")
+        self.derive(ctx["sources"][0][1], *reload, failure="error")
+        self.derive(goal, failure="not-found")
+
+    def test_builtin_rdfs_uses_only_the_physical_default_graph(self):
+        sc, sp = RDFS + "subClassOf", RDFS + "subPropertyOf"
+        triples = [
+            ["urn:A", sc, "urn:B"], ["urn:B", sc, "urn:C"],
+            [P, sp, "urn:q"], ["urn:q", sp, "urn:r"],
+            [P, RDFS + "range", "urn:A"], ["urn:x", P, "urn:y"],
+        ]
+        rows = [["S", [None, *t]] for t in triples] + [["N", edge("x", "z", G)]]
+        self.ctx.write_text(json.dumps({"profile": "rdfs-supported-v1", "graph": None,
+                                        "rules": [], "sources": rows}))
+        for atom, rule in [
+            (["urn:A", sc, "urn:C"], "subclass-transitive"),
+            ([P, sp, "urn:r"], "subproperty-transitive"),
+            (["urn:y", TYPE, "urn:A"], "range"),
+        ]:
+            flag = "--load-pack" if self.pack.exists() else "--save-pack"
+            cert = self.derive([None, *atom], flag, self.pack)
+            self.assertEqual(cert["steps"][-1]["rule"], "rdfs-v1:" + rule)
+        self.derive([None, "urn:z", TYPE, "urn:A"], "--load-pack", self.pack, failure="not-found")
+
+    def test_named_datalog_recursion_and_repeated_variable(self):
+        rules = [
+            {"id": "chain", "head": ["?x", P, "?z"],
+             "body": [["?x", P, "?y"], ["?y", P, "?z"]]},
+            {"id": "loop", "head": ["?x", "urn:loop", "?p"], "body": [["?x", "?p", "?x"]]},
+        ]
+        rows = [["N", edge(x, y, G)] for x, y in ("ab", "bc", "ca")] + [["D", edge("c", "d")]]
+        self.ctx.write_text(json.dumps({"profile": "datalog-iri-v1", "graph": G,
+                                        "rules": rules, "sources": rows}))
+        cert = self.derive([G, "urn:a", "urn:loop", P], "--save-pack", self.pack)
+        last = cert["steps"][-1]
+        self.assertEqual(last["rule"], "loop")
+        self.assertEqual(dict(last["bindings"]), {"x": "urn:a", "p": P})
+        self.assertEqual([cert["steps"][i]["fact"] for i in last["refs"]], [edge("a", "a", G)])
+        self.derive(edge("a", "d", G), "--load-pack", self.pack, failure="not-found")
+        self.derive(edge("a", "b", G), "--load-pack", self.pack, limit=1)
+
+    def test_two_derived_premises_reuse_the_same_leaf(self):
+        forward = ["?x", "urn:forward", "?y"]
+        reverse = ["?y", "urn:reverse", "?x"]
+        pair = ["?x", "urn:pair", "?y"]
+        rules = [
+            {"id": "pair", "head": pair, "body": [forward, reverse]},
+            {"id": "cycle", "head": forward, "body": [pair]},
+            {"id": "forward", "head": forward, "body": [["?x", P, "?y"]]},
+            {"id": "reverse", "head": reverse, "body": [["?x", P, "?y"]]},
+        ]
+        self.ctx.write_text(json.dumps({"profile": "datalog-iri-v1", "graph": None,
+                                        "rules": rules, "sources": [["D", edge("a", "b")]]}))
+        goal = [None, "urn:a", "urn:pair", "urn:b"]
+        # Both branches depend on the same source. The cycle cannot justify either one.
+        self.derive(goal, "--save-pack", self.pack, limit=3, failure="exhausted")
+        self.assertFalse(self.pack.exists())
+        steps = self.derive(goal, limit=4)["steps"]
+        self.assertEqual(len(steps), 4)
+        branches = [steps[i] for i in steps[-1]["refs"]]
+        self.assertEqual([s["rule"] for s in branches], ["forward", "reverse"])
+        self.assertEqual([s["refs"] for s in branches], [[0], [0]])
+
+    def test_profiles_reject_bad_rules_even_for_an_explicit_goal(self):
+        leaf = edge("a", "b")
+        rule = {"id": "copy", "head": ["?x", "urn:q", "?y"], "body": [["?x", P, "?y"]]}
+        ctx = {"profile": "datalog-iri-v1", "graph": None, "sources": [["D", leaf]]}
+        for change in [
+            {"rules": []},
+            {"rules": [rule, rule]},
+            {"rules": [dict(rule, id=str(i)) for i in range(17)]},
+            {"rules": [dict(rule, head=["?fresh", P, "?y"])]},
+            {"rules": [dict(rule, body=rule["body"] * 3)]},
+            {"profile": "rdfs-supported-v1", "graph": G, "rules": []},
+        ]:
+            with self.subTest(change=change):
+                self.ctx.write_text(json.dumps({**ctx, **change}))
+                self.derive(leaf, failure="unsupported")
+                self.proof.write_text(json.dumps({
+                    "sha256": hashlib.sha256(self.ctx.read_bytes()).hexdigest(),
+                    "steps": [{"document": "D", "fact": leaf}],
+                }))
+                self.verify("unsupported")
+        self.ctx.write_text(json.dumps(dict(ctx, rules=[list(rule.values())])))
+        self.derive(leaf, failure="invalid")
+        self.trusted([["D", leaf]], predicate=TYPE)
+        self.derive(leaf, failure="unsupported")
+
     def test_publish_only_verified_bytes(self):
         self.trusted([["D1", edge("a", "b")], ["D2", edge("b", "c")]])
         expected = self.derive(edge("a", "c"), "--save-pack", self.pack)
         cmd = [sys.executable, HERE / "prove.py", self.ctx, self.goal]
-        if self.direct:
-            cmd.append("--direct")
+        cmd.extend(self.runner)
         for flags in ([], ["--load-pack", self.pack]):
             result = subprocess.run([*cmd, "--binary", self.binary, *flags],
                                     capture_output=True, timeout=60)
@@ -215,8 +332,10 @@ class EngineReplay(unittest.TestCase):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
-    parser.add_argument("--direct", action="store_true")
+    runner = parser.add_mutually_exclusive_group()
+    runner.add_argument("--direct", action="store_true", help="use lean with an existing LEAN_PATH")
+    runner.add_argument("--native", action="store_true", help="use the local lake build ontokiln-replay executable")
     args, rest = parser.parse_known_args()
     EngineReplay.binary = args.binary.resolve()
-    EngineReplay.direct = args.direct
+    EngineReplay.runner = ["--direct"] if args.direct else ["--native"] if args.native else []
     unittest.main(argv=[sys.argv[0], *rest])

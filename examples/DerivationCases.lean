@@ -1,4 +1,5 @@
 import examples.Derivation
+import examples.Derivation.Profiles
 
 namespace RDF.ReplayCases
 open Datalog Replay
@@ -67,5 +68,51 @@ theorem indexed_trace :
     two (.derive "T" [0] bs q) = .invalid ∧
     two (.derive "T" [0,0] (("x",iri "a") :: bs) q) = .invalid ∧
     two (.derive "unknown" [0,0] bs q) = .invalid := by decide
+
+/-- Check the exact certificate layouts against the independently projected
+RDFS rules. In particular, range keeps its resource guard and property
+requires the schema edge first. Rule-list order has no effect on replay. -/
+theorem wire_templates :
+    let x := Cell.var "x"
+    let y := Cell.var "y"
+    let a := Cell.var "a"
+    let b := Cell.var "b"
+    let c := Cell.var "c"
+    let p := Cell.var "p"
+    let q := Cell.var "q"
+    let t := Profiles.iri (Profiles.rdf ++ "type")
+    let sub := Profiles.iri (Profiles.rdfs ++ "subClassOf")
+    let prop := Profiles.iri (Profiles.rdfs ++ "subPropertyOf")
+    let dom := Profiles.iri (Profiles.rdfs ++ "domain")
+    let rng := Profiles.iri (Profiles.rdfs ++ "range")
+    let atDefault (s p o : Cell) : Atom := ⟨.fixed none,s,p,o⟩
+    rdfsRules.map (fun r => (r.id,r.head,r.body,r.filters)) = [
+      ("rdfs-v1:type",atDefault x t b,[atDefault x t a,atDefault a sub b],[]),
+      ("rdfs-v1:subclass-transitive",atDefault a sub c,[atDefault a sub b,atDefault b sub c],[]),
+      ("rdfs-v1:domain",atDefault x t c,[atDefault p dom c,atDefault x p y],[]),
+      ("rdfs-v1:range",atDefault y t c,[atDefault p rng c,atDefault x p y],[("y",.resource)]),
+      ("rdfs-v1:property",atDefault x q y,[atDefault p prop q,atDefault x p y],[]),
+      ("rdfs-v1:subproperty-transitive",atDefault a prop c,[atDefault a prop b,atDefault b prop c],[])]
+    := by decide
+
+/-- A user rule may depend on an inferred type, but the same certificate
+fails if either rule is absent or its body references are out of order. -/
+theorem mixed_profile :
+    let t := Profiles.rdf ++ "type"
+    let child : Quad := ⟨none,⟨.iri "urn:a",t,.resource (.iri "urn:B")⟩⟩
+    let parent : Quad := ⟨none,⟨.iri "urn:a",t,.resource (.iri "urn:C")⟩⟩
+    let sub : Quad := ⟨none,⟨.iri "urn:B",Profiles.rdfs ++ "subClassOf",.resource (.iri "urn:C")⟩⟩
+    let user : Rule := ⟨"classify",Profiles.atom (.var "s") (.fixed (iri "p")) (.fixed (iri "c")),
+      [Profiles.atom (.var "s") (Profiles.iri t) (.fixed (iri "C"))],[]⟩
+    let checkChain (rules : List Rule) (refs : List Nat) :=
+      let trusted : Context := ⟨"input",[("D1",child),("D2",sub)],rules⟩
+      let steps := [Step.leaf "D1" child,Step.leaf "D2" sub,
+        Step.derive "rdfs-v1:type" refs [("x",iri "a"),("a",iri "B"),("b",iri "C")] parent,
+        Step.derive "classify" [2] [("s",iri "a")] ac]
+      Replay.check trusted ac ⟨"input",steps⟩ 4
+    checkChain (rdfsRules ++ [user]) [0,1] = .accepted ∧
+    checkChain (rdfsRules ++ [user]) [1,0] = .invalid ∧
+    checkChain rdfsRules [0,1] = .invalid ∧
+    checkChain [user] [0,1] = .invalid := by decide
 
 end RDF.ReplayCases

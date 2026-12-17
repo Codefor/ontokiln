@@ -13,6 +13,8 @@ use std::{
     process::ExitCode,
 };
 
+#[path = "replay/backchain.rs"]
+mod backchain;
 #[path = "replay/snapshot.rs"]
 mod snapshot;
 
@@ -21,7 +23,7 @@ const MAX_ITEMS: usize = 256;
 type Fact = (Option<String>, String, String, String);
 
 #[derive(Parser)]
-#[command(about = "Emit one transitive-iri-v1 certificate as JSON on stdout")]
+#[command(about = "Emit one candidate certificate for a requested Pack fact")]
 struct Request {
     context: PathBuf,
     target: PathBuf,
@@ -43,8 +45,17 @@ struct Context {
     // Required even when null (the physical default graph).
     #[serde(deserialize_with = "Deserialize::deserialize")]
     graph: Option<String>,
-    predicate: String,
+    predicate: Option<String>,
+    rules: Option<Vec<CustomRule>>,
     sources: Vec<(String, Fact)>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CustomRule {
+    id: String,
+    head: [String; 3],
+    body: Vec<[String; 3]>,
 }
 
 #[derive(Serialize)]
@@ -61,9 +72,9 @@ enum Step {
         fact: Fact,
     },
     Apply {
-        rule: &'static str,
-        refs: [usize; 2],
-        bindings: [(&'static str, String); 3],
+        rule: String,
+        refs: Vec<usize>,
+        bindings: Vec<(String, String)>,
         fact: Fact,
     },
 }
@@ -106,20 +117,81 @@ fn urn(s: &str) -> bool {
     })
 }
 
-fn supported((g, s, p, o): &Fact) -> bool {
-    g.as_deref().is_none_or(urn) && urn(s) && urn(p) && urn(o)
+fn iri(s: &str) -> bool {
+    urn(s)
+        || matches!(
+            s,
+            "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+                | "http://www.w3.org/2000/01/rdf-schema#subClassOf"
+                | "http://www.w3.org/2000/01/rdf-schema#subPropertyOf"
+                | "http://www.w3.org/2000/01/rdf-schema#domain"
+                | "http://www.w3.org/2000/01/rdf-schema#range"
+        )
+}
+
+fn parse_context(bytes: &[u8]) -> Result<Context, Failure> {
+    // Serde structs also admit positional arrays. Check the JSON object
+    // boundaries (including nested rules), then decode the original bytes
+    // so that duplicate fields cannot disappear into a map.
+    let json: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| Failure::Invalid)?;
+    if json.as_object().is_none_or(|o| o.len() != 4)
+        || json["rules"]
+            .as_array()
+            .is_some_and(|rs| rs.iter().any(|r| !r.is_object()))
+    {
+        return Err(Failure::Invalid);
+    }
+    let ctx: Context = serde_json::from_slice(bytes).map_err(|_| Failure::Invalid)?;
+    match ctx.profile.as_str() {
+        "transitive-iri-v1" if ctx.predicate.is_none() => Err(Failure::Invalid),
+        "rdfs-supported-v1" | "datalog-iri-v1" if ctx.rules.is_none() => Err(Failure::Invalid),
+        _ => Ok(ctx),
+    }
+}
+
+fn valid_rule(rule: &CustomRule) -> bool {
+    let token = |s: &String| {
+        s.strip_prefix('?').map_or_else(
+            || iri(s),
+            |name| !name.is_empty() && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'),
+        )
+    };
+    !rule.id.is_empty()
+        && rule
+            .id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
+        && (1..=2).contains(&rule.body.len())
+        && rule.body.iter().flatten().all(token)
+        && rule.head.iter().all(|t| {
+            token(t) && (!t.starts_with('?') || rule.body.iter().flatten().any(|b| b == t))
+        })
 }
 
 fn scope(ctx: &Context, target: &Fact) -> Result<(), Failure> {
-    if ctx.sources.len() > MAX_ITEMS {
+    let rules = ctx.rules.as_deref().unwrap_or_default();
+    if ctx.sources.len() > MAX_ITEMS
+        || rules.len() > MAX_ITEMS
+        || rules.iter().any(|r| r.body.len() > MAX_ITEMS)
+    {
         return Err(Failure::Exhausted);
     }
     if ctx.sources.iter().any(|(id, _)| id.is_empty()) {
         return Err(Failure::Invalid);
     }
-    if ctx.profile != "transitive-iri-v1"
+    let mut names = std::collections::BTreeSet::new();
+    let valid_iri = match ctx.profile.as_str() {
+        "transitive-iri-v1" if ctx.predicate.as_deref().is_some_and(urn) => urn,
+        "rdfs-supported-v1" if ctx.graph.is_none() => iri,
+        "datalog-iri-v1" if !rules.is_empty() => iri,
+        _ => return Err(Failure::Unsupported),
+    };
+    let supported = |(g, s, p, o): &Fact| {
+        g.as_deref().is_none_or(urn) && valid_iri(s) && valid_iri(p) && valid_iri(o)
+    };
+    if rules.len() > 16
+        || !rules.iter().all(|r| valid_rule(r) && names.insert(&r.id))
         || !ctx.graph.as_deref().is_none_or(urn)
-        || !urn(&ctx.predicate)
         || !supported(target)
         || ctx.sources.iter().any(|(_, q)| !supported(q))
     {
@@ -144,20 +216,20 @@ fn ids(pack: &PackV4, (g, s, p, o): &Fact) -> Option<Quad> {
     ])
 }
 
+fn word(pack: &PackV4, id: u32) -> Result<String> {
+    let name = pack
+        .term(id)
+        .and_then(|t| t.strip_prefix('<')?.strip_suffix('>'))
+        .filter(|name| iri(name))
+        .context("unexpected term in snapshot")?;
+    Ok(name.to_owned())
+}
 fn fact(pack: &PackV4, [g, s, p, o]: Quad) -> Result<Fact> {
-    let iri = |id| -> Result<String> {
-        let name = pack
-            .term(id)
-            .and_then(|t| t.strip_prefix('<')?.strip_suffix('>'))
-            .filter(|name| urn(name))
-            .context("unexpected term in snapshot")?;
-        Ok(name.to_owned())
-    };
     Ok((
-        (g != DEFAULT_GRAPH).then(|| iri(g)).transpose()?,
-        iri(s)?,
-        iri(p)?,
-        iri(o)?,
+        (g != DEFAULT_GRAPH).then(|| word(pack, g)).transpose()?,
+        word(pack, s)?,
+        word(pack, p)?,
+        word(pack, o)?,
     ))
 }
 
@@ -225,15 +297,19 @@ fn leaf(pack: &PackV4, row: usize) -> Result<(Quad, Step)> {
 fn explain(
     pack: &PackV4,
     ctx: &Context,
+    rules: &[ontokiln_compiler::Rule],
     target: &Fact,
     limit: usize,
 ) -> Result<Vec<Step>, Failure> {
     let q = ids(pack, target).ok_or(Failure::NotFound)?;
     let row = lookup(pack, q).ok_or(Failure::NotFound)?;
+    if ctx.rules.is_some() && !pack.is_asserted(row) {
+        return backchain::explain(pack, rules, row, limit, backchain::MAX_VISITS);
+    }
     let rows = if pack.is_asserted(row) {
         vec![row]
     } else {
-        if target.0 != ctx.graph || target.2 != ctx.predicate {
+        if target.0 != ctx.graph || ctx.predicate.as_ref() != Some(&target.2) {
             return Err(Failure::Unsupported);
         }
         path(pack, q)?
@@ -263,9 +339,13 @@ fn render(pack: &PackV4, q: Quad, rows: &[usize]) -> Result<Vec<Step>> {
         let i = steps.len();
         steps.push(premise);
         steps.push(Step::Apply {
-            rule: "transitive",
-            refs: [i - 1, i],
-            bindings: [("x", head.1.clone()), ("y", middle), ("z", head.3.clone())],
+            rule: "transitive".into(),
+            refs: vec![i - 1, i],
+            bindings: vec![
+                ("x".into(), head.1.clone()),
+                ("y".into(), middle),
+                ("z".into(), head.3.clone()),
+            ],
             fact: head,
         });
     }
@@ -278,18 +358,13 @@ fn generate(request: Request) -> Result<Vec<u8>, Failure> {
         return Err(Failure::Exhausted);
     }
     let bytes = read(&request.context)?;
-    // Serde also permits positional arrays for structs. Lean requires an
-    // object with explicit field names, including the graph when it is null.
-    if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
-        return Err(Failure::Invalid);
-    }
-    let ctx = serde_json::from_slice(&bytes).map_err(|_| Failure::Invalid)?;
+    let ctx = parse_context(&bytes)?;
     let target = serde_json::from_slice(&read(&request.target)?).map_err(|_| Failure::Invalid)?;
     scope(&ctx, &target)?;
-    let engine = snapshot::open(&ctx, request.load_pack.as_deref())?;
+    let (engine, rules) = snapshot::open(&ctx, request.load_pack.as_deref())?;
     let proof = Certificate {
         sha256: format!("{:x}", Sha256::digest(&bytes)),
-        steps: explain(engine.pack(), &ctx, &target, request.limit)?,
+        steps: explain(engine.pack(), &ctx, &rules, &target, request.limit)?,
     };
     let output = serde_json::to_vec(&proof).context("encode certificate")?;
     if output.len() > MAX_BYTES {
@@ -362,14 +437,15 @@ fn shortest_witness_for_every_nonempty_three_node_graph() -> Result<()> {
         let ctx = Context {
             profile: "transitive-iri-v1".into(),
             graph: None,
-            predicate: "urn:p".into(),
+            predicate: Some("urn:p".into()),
+            rules: None,
             sources,
         };
-        let engine = snapshot::open(&ctx, None)?;
+        let (engine, rules) = snapshot::open(&ctx, None)?;
         for (x, row) in dist.iter().enumerate() {
             for (y, &length) in row.iter().enumerate() {
                 let goal = edge(x, y);
-                let request = |limit| explain(engine.pack(), &ctx, &goal, limit);
+                let request = |limit| explain(engine.pack(), &ctx, &rules, &goal, limit);
                 if length == INF {
                     assert!(
                         matches!(request(64), Err(Failure::NotFound)),

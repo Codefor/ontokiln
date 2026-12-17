@@ -125,3 +125,7 @@ roots = [
   "crates.compiler.src.v4_materialize.RdfRules",
   "crates.pack.src.v4.RdfCases",
 ]
+
+[[lean_exe]]
+name = "ontokiln-replay"
+root = "examples.Replay"

@@ -1,0 +1,21 @@
+{
+  "profile": "rdfs-supported-v1",
+  "graph": null,
+  "rules": [
+    {
+      "id": "mark-active",
+      "head": ["?x", "http://www.w3.org/1999/02/22-rdf-syntax-ns#type", "urn:ActiveAsset"],
+      "body": [
+        ["?x", "http://www.w3.org/1999/02/22-rdf-syntax-ns#type", "urn:Asset"],
+        ["?x", "urn:status", "urn:active"]
+      ]
+    }
+  ],
+  "sources": [
+    ["observations", [null, "urn:sensor", "urn:locatedIn", "urn:cave"]],
+    ["schema", [null, "urn:locatedIn", "http://www.w3.org/2000/01/rdf-schema#subPropertyOf", "urn:within"]],
+    ["schema", [null, "urn:within", "http://www.w3.org/2000/01/rdf-schema#domain", "urn:Station"]],
+    ["schema", [null, "urn:Station", "http://www.w3.org/2000/01/rdf-schema#subClassOf", "urn:Asset"]],
+    ["observations", [null, "urn:sensor", "urn:status", "urn:active"]]
+  ]
+}

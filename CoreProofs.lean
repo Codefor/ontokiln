@@ -148,7 +148,8 @@ run_cmd do
   let env ← getEnv
   for (name, allowed) in [
       (`examples.Derivation, [`crates.compiler.src.v4_materialize.Datalog]),
-      (`examples.DerivationCases, [`examples.Derivation]),
+      (`examples.Derivation.Profiles, [`crates.compiler.src.v4_materialize.Profiles]),
+      (`examples.DerivationCases, [`examples.Derivation, `examples.Derivation.Profiles]),
       (`crates.pack.src.v4.Iteration, []),
       (`crates.pack.src.v4.IterationCases, [`crates.pack.src.v4.Iteration]),
       (`crates.pack.src.v4.Rdf, []),
@@ -204,6 +205,7 @@ run_cmd do
       ``RDF.Replay.accepted_entails, ``RDF.Replay.accepted_in_build, ``RDF.Replay.accepted_scope,
       ``RDF.Replay.accepted_trace, ``RDF.ReplayCases.indexed_trace,
       ``RDF.ReplayCases.two_paths, ``RDF.ReplayCases.chained,
+      ``RDF.ReplayCases.wire_templates, ``RDF.ReplayCases.mixed_profile,
       ``RDF.ReplayCases.no_shortcuts, ``RDF.ReplayCases.identities,
       ``RDF.check_exact, ``RDF.language_identity,
       ``RDF.views_partition, ``RDF.closure_union,
