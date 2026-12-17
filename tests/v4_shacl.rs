@@ -108,6 +108,47 @@ fn shacl_data_graph_includes_named_graph_facts() {
 }
 
 #[test]
+fn native_shapes_read_distinct_pack_closure_before_and_after_reload() {
+    let root = tempdir().unwrap();
+    let data = r#"
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+        @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+        <urn:item> <urn:age> "007"^^xsd:integer .
+        <urn:age> rdfs:subPropertyOf <urn:value> .
+        <urn:a> { <urn:item> <urn:label> "nom"@fr ; <urn:details> _:record . }
+        <urn:b> { <urn:item> <urn:label> "nom"@fr . }
+    "#;
+    let engine = build(root.path(), data, "trig", "rdfs-supported-v1");
+    let path = root.path().join("native.pack");
+    engine.save_pack(&path).unwrap();
+    let loaded = OntologyEngine::load_pack(&path).unwrap();
+    // The typed value only occurs by inference, the language-tagged string
+    // twice across named graphs, and the blank node only in one named graph.
+    let shapes = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+        @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+        <urn:Shape> a sh:NodeShape ; sh:targetNode <urn:item> ;
+            sh:property <urn:Number>, <urn:Label>, <urn:Details> .
+        <urn:Number> sh:path <urn:value> ; sh:minCount 1 ; sh:datatype xsd:integer .
+        <urn:Label> sh:path <urn:label> ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype rdf:langString .
+        <urn:Details> sh:path <urn:details> ; sh:minCount 1 ; sh:nodeKind sh:BlankNode .
+    "#;
+    let wrong = shapes.replace("sh:maxCount 1", "sh:maxCount 0");
+    let mut reports = Vec::new();
+    for instance in [&engine, &loaded] {
+        let accepted = validate(root.path(), instance, shapes);
+        assert_eq!(accepted["conforms"], true, "{accepted}");
+        assert_eq!(accepted["report"]["target_count"], 1);
+        let rejected = validate(root.path(), instance, &wrong);
+        assert_eq!(rejected["violations"], 1, "{rejected}");
+        assert_eq!(validate(root.path(), instance, shapes), accepted);
+        reports.push((accepted, rejected));
+    }
+    assert_eq!(reports[0], reports[1]);
+}
+
+#[test]
 fn alternative_inverse_and_repeated_paths_use_the_same_focus() {
     let root = tempdir().unwrap();
     let engine = build(

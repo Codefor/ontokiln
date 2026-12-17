@@ -867,6 +867,21 @@ cases = {
         "siblings.remove(&child);",
         "",
     ),
+    "api-validate-native-view": (
+        "src/shacl.rs",
+        "pack.union_triples(None, None, None, targets::data_view())",
+        "pack.union_triples(None, None, None, ontokiln_pack::v4::View::Asserted)",
+    ),
+    "api-validate-native-columns": (
+        "src/shacl.rs",
+        "add_native(&mut graph, s, p, o)?;",
+        "add_native(&mut graph, p, s, o)?;",
+    ),
+    "api-validate-native-cache": (
+        "src/shacl.rs",
+        "graph: crate::rdf_graph::GraphSource::Resident(_),",
+        "graph: crate::rdf_graph::GraphSource::Ready(_),",
+    ),
     "api-validate-eager": (
         "src/engine.rs",
         "shapes.unwrap_or_else(|| self.data_graph())",

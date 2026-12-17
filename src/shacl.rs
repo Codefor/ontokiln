@@ -952,15 +952,14 @@ impl Composed<'_, '_, '_> {
                 }
                 let focus = focus.parse::<oxrdf::Term>()?;
                 let runner = runner.as_mut().expect("prepared engine");
-                let data = self.data.graph();
                 let native = if let Some(cache) = self.native_cache {
                     cache
-                        .get_or_init(|| native_graph(data).map_err(|e| e.to_string()))
+                        .get_or_init(|| native_graph(self.data).map_err(|e| e.to_string()))
                         .as_ref()
                         .map_err(|message| anyhow::anyhow!("SHACL input failed: {message}"))?
                 } else {
                     if self.native.is_none() {
-                        self.native = Some(native_graph(data)?);
+                        self.native = Some(native_graph(self.data)?);
                     }
                     self.native.as_ref().expect("prepared native graph")
                 };
@@ -1165,39 +1164,81 @@ impl Composed<'_, '_, '_> {
         Ok(violations)
     }
 }
-fn native_graph(data: &Graph) -> Result<rudof_rdf::rdf_impl::InMemoryGraph> {
-    let triples = &data.triples;
+
+fn native_term(term: &str) -> Result<oxrdf::Term> {
+    if let Some(label) = term.strip_prefix("_:") {
+        // Preserve the N-Triples boundary. Term parsing can truncate internal
+        // consecutive dots, while the blank node constructor permits colons.
+        ensure!(
+            !label.contains(':'),
+            "SHACL input failed: invalid blank node label"
+        );
+        oxrdf::BlankNode::new(label)
+            .map(oxrdf::Term::BlankNode)
+            .map_err(|e| anyhow::anyhow!("SHACL input failed: {e}"))
+    } else {
+        term.parse::<oxrdf::Term>()
+            .map_err(|e| anyhow::anyhow!("SHACL input failed: {e}"))
+    }
+}
+
+fn add_native(
+    graph: &mut InMemoryGraph,
+    s: &oxrdf::Term,
+    p: &oxrdf::Term,
+    o: &oxrdf::Term,
+) -> Result<()> {
+    let subject: oxrdf::NamedOrBlankNodeRef<'_> = match s {
+        oxrdf::Term::NamedNode(node) => node.as_ref().into(),
+        oxrdf::Term::BlankNode(node) => node.as_ref().into(),
+        _ => anyhow::bail!("SHACL input failed: subject must be an IRI or blank node"),
+    };
+    let predicate = match p {
+        oxrdf::Term::NamedNode(node) => node.as_ref(),
+        _ => anyhow::bail!("SHACL input failed: predicate must be an IRI"),
+    };
+    graph.add_triple_ref(subject, predicate, o.as_ref())?;
+    Ok(())
+}
+
+fn native_graph(data: &ValidationData<'_>) -> Result<InMemoryGraph> {
+    let mut graph = InMemoryGraph::new();
+    if let ValidationData::Pack {
+        pack,
+        graph: crate::rdf_graph::GraphSource::Resident(_),
+    } = data
+    {
+        // Only decode IDs in the same distinct SPO closure used by data_graph.
+        // Graph names and unused rule constants can occur solely in the dictionary.
+        let mut terms = vec![None; pack.term_count()];
+        for ids in pack.union_triples(None, None, None, targets::data_view()) {
+            for id in ids {
+                let slot = &mut terms[id as usize];
+                if slot.is_none() {
+                    *slot = Some(native_term(pack.term(id).expect("validated Pack term"))?);
+                }
+            }
+            let [s, p, o] = ids.map(|id| terms[id as usize].as_ref().expect("decoded Pack term"));
+            add_native(&mut graph, s, p, o)?;
+        }
+        return Ok(graph);
+    }
+
+    // Embedded shapes already need the shared data graph for discovery.
+    let triples = &data.graph().triples;
     let mut terms = HashMap::new();
     for term in triples.iter().flatten() {
         if !terms.contains_key(term.as_str()) {
-            let parsed = if let Some(label) = term.strip_prefix("_:") {
-                // 独立 Term 解析会截断内部连续点；构造器允许冒号，须保持 NTriples 边界。
-                ensure!(
-                    !label.contains(':'),
-                    "SHACL input failed: invalid blank node label"
-                );
-                oxrdf::BlankNode::new(label)
-                    .map(oxrdf::Term::BlankNode)
-                    .map_err(|e| anyhow::anyhow!("SHACL input failed: {e}"))?
-            } else {
-                term.parse::<oxrdf::Term>()
-                    .map_err(|e| anyhow::anyhow!("SHACL input failed: {e}"))?
-            };
-            terms.insert(term.as_str(), parsed);
+            terms.insert(term.as_str(), native_term(term)?);
         }
     }
-    let mut graph = rudof_rdf::rdf_impl::InMemoryGraph::new();
     for [s, p, o] in triples {
-        let subject: oxrdf::NamedOrBlankNodeRef<'_> = match &terms[s.as_str()] {
-            oxrdf::Term::NamedNode(node) => node.as_ref().into(),
-            oxrdf::Term::BlankNode(node) => node.as_ref().into(),
-            _ => anyhow::bail!("SHACL input failed: subject must be an IRI or blank node"),
-        };
-        let predicate = match &terms[p.as_str()] {
-            oxrdf::Term::NamedNode(node) => node.as_ref(),
-            _ => anyhow::bail!("SHACL input failed: predicate must be an IRI"),
-        };
-        graph.add_triple_ref(subject, predicate, terms[o.as_str()].as_ref())?;
+        add_native(
+            &mut graph,
+            &terms[s.as_str()],
+            &terms[p.as_str()],
+            &terms[o.as_str()],
+        )?;
     }
     Ok(graph)
 }

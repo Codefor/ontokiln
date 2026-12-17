@@ -441,7 +441,11 @@ impl OntologyEngine {
             crate::shacl::targets::discover(&indexed)
         });
         let report = crate::shacl::validate_with_native_cache(
-            crate::rdf_graph::GraphSource::Resident(self),
+            if embedded {
+                crate::rdf_graph::GraphSource::Ready(shapes)
+            } else {
+                crate::rdf_graph::GraphSource::Resident(self)
+            },
             shapes,
             &selected,
             focus_node,
@@ -904,7 +908,8 @@ mod tests {
         assert_eq!(result["checked_shapes"], 1);
         assert_eq!(result["conforms"], false);
         assert!(result["violations"].as_u64().unwrap() > 0);
-        assert!(engine.validation_graph.get().is_some());
+        // Rudof can consume the Pack union without materializing a second graph.
+        assert!(engine.validation_graph.get().is_none());
         assert!(engine.native_graph.get().is_some());
         let native_ptr = engine.native_graph.get().unwrap() as *const _;
         assert_eq!(

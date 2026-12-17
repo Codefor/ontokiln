@@ -1388,7 +1388,11 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             crate::shacl::targets::discover(&indexed)
         });
         let report = crate::shacl::validate_with_native_cache(
-            crate::rdf_graph::GraphSource::Resident(self),
+            if embedded {
+                crate::rdf_graph::GraphSource::Ready(shapes)
+            } else {
+                crate::rdf_graph::GraphSource::Resident(self)
+            },
             shapes,
             &selected,
             focus_node,
@@ -1543,6 +1547,42 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             },
             caches,
         )
+    }) && route!(s, "native_graph", {
+        let mut graph = InMemoryGraph::new();
+        if let ValidationData::Pack {
+            pack,
+            graph: crate::rdf_graph::GraphSource::Resident(_),
+        } = data
+        {
+            let mut terms = vec![None; pack.term_count()];
+            for ids in pack.union_triples(None, None, None, targets::data_view()) {
+                for id in ids {
+                    let slot = &mut terms[id as usize];
+                    if slot.is_none() {
+                        *slot = Some(native_term(pack.term(id).expect("validated Pack term"))?);
+                    }
+                }
+                let [s, p, o] =
+                    ids.map(|id| terms[id as usize].as_ref().expect("decoded Pack term"));
+                add_native(&mut graph, s, p, o)?;
+            }
+            return Ok(graph);
+        }
+        let triples = &data.graph().triples;
+        ..;
+        Ok(graph)
+    }) && route!(s, "add_native", {
+        let subject: oxrdf::NamedOrBlankNodeRef<'_> = match s {
+            oxrdf::Term::NamedNode(node) => node.as_ref().into(),
+            oxrdf::Term::BlankNode(node) => node.as_ref().into(),
+            _ => anyhow::bail!("SHACL input failed: subject must be an IRI or blank node"),
+        };
+        let predicate = match p {
+            oxrdf::Term::NamedNode(node) => node.as_ref(),
+            _ => anyhow::bail!("SHACL input failed: predicate must be an IRI"),
+        };
+        graph.add_triple_ref(subject, predicate, o.as_ref())?;
+        Ok(())
     }) && route!(s, "native_path", {
         use SHACLPath::*;
         match path {
@@ -1608,6 +1648,36 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             );
             values.insert(focus.to_owned());
         }
+        ..;
+        let mut violations = evaluation::native(
+            compiled.closed(),
+            !compiled.components().is_empty(),
+            !compiled.property_shapes().is_empty(),
+            focus,
+            |focus: &str| -> Result<Vec<Value>> {
+                if runner.is_none() {
+                    *runner = Some(NativeEngine::new());
+                }
+                let focus = focus.parse::<oxrdf::Term>()?;
+                let runner = runner.as_mut().expect("prepared engine");
+                let native = if let Some(cache) = self.native_cache {
+                    cache
+                        .get_or_init(|| native_graph(self.data).map_err(|e| e.to_string()))
+                        .as_ref()
+                        .map_err(|message| anyhow::anyhow!("SHACL input failed: {message}"))?
+                } else {
+                    if self.native.is_none() {
+                        self.native = Some(native_graph(self.data)?);
+                    }
+                    self.native.as_ref().expect("prepared native graph")
+                };
+                let targets = FocusNodes::single(focus);
+                let report = compiled
+                    .validate(native, runner, Some(&targets), Some(compiled), schema)
+                    .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?;
+                Ok(report.iter().map(|r|json!({"focus_node":r.focus_node().to_string(),"path":r.path().map(ToString::to_string).unwrap_or_default(),"message":r.message().unwrap_or("SHACL violation"),"shape_ref":r.source().map(ToString::to_string).unwrap_or_default()})).collect())
+            },
+        )?;
         ..;
         let violation = |component: &str| {
             json!({
