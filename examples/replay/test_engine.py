@@ -167,6 +167,32 @@ class EngineReplay(unittest.TestCase):
         self.derive(edge("a", "d", G), "--load-pack", self.pack, failure="not-found")
         self.derive(edge("a", "b", G), "--load-pack", self.pack, limit=1)
 
+    def test_join_witness_stays_local_as_the_closure_grows(self):
+        rule = {"id": "join", "head": ["?x", "urn:r", "?y"],
+                "body": [["?x", "urn:p", "?z"], ["?z", "urn:q", "?y"]]}
+        ctx = {"profile": "datalog-iri-v1", "graph": None, "rules": [rule]}
+        goal = [None, "urn:x0", "urn:r", "urn:y0"]
+        rows = [["L", [None, f"urn:x{i}", "urn:p", "urn:middle"]] for i in range(128)]
+        rows += [["R", [None, "urn:middle", "urn:q", f"urn:y{i}"]] for i in range(128)]
+        # Start with the only two sources needed by this goal.
+        ctx["sources"] = [rows[0], rows[128]]
+        self.ctx.write_text(json.dumps(ctx))
+        small = self.derive(goal, limit=3)
+        ctx["sources"] = rows
+        self.ctx.write_text(json.dumps(ctx))
+        wide = self.derive(goal, "--save-pack", self.pack, limit=3)
+        self.assertNotEqual(small["sha256"], wide["sha256"])
+        self.assertEqual(small["steps"], wide["steps"])
+        self.assertEqual(len(wide["steps"]), 3)
+        self.pack.unlink()
+        self.verify(limit=3)
+
+        # Exceeding the context budget must not return a partial certificate.
+        rows.append(["R", [None, "urn:middle", "urn:q", "urn:extra"]])
+        self.ctx.write_text(json.dumps(ctx))
+        self.derive(goal, failure="exhausted")
+        self.verify("exhausted")
+
     def test_two_derived_premises_reuse_the_same_leaf(self):
         forward = ["?x", "urn:forward", "?y"]
         reverse = ["?y", "urn:reverse", "?x"]

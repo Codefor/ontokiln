@@ -289,3 +289,45 @@ fn a_cycle_in_the_closure_is_not_a_source() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn bound_join_needs_two_matches_even_in_a_wide_closure() -> Result<()> {
+    use super::{ids, lookup, parse_context, scope, snapshot};
+    let mut context = parse_context(
+        br#"{
+        "profile":"datalog-iri-v1","graph":null,"sources":[],
+        "rules":[{"id":"join","head":["?x","urn:r","?y"],
+                  "body":[["?x","urn:p","?z"],["?z","urn:q","?y"]]}]
+        }"#,
+    )
+    .unwrap();
+    for i in 0..128 {
+        context.sources.push((
+            "L".into(),
+            (None, format!("urn:x{i:03}"), "urn:p".into(), "urn:m".into()),
+        ));
+        context.sources.push((
+            "R".into(),
+            (None, "urn:m".into(), "urn:q".into(), format!("urn:y{i:03}")),
+        ));
+    }
+    // Both requested endpoints sort last. Dropping either binding in a
+    // lookup would spend the visit budget on unrelated matches.
+    let target = (None, "urn:x127".into(), "urn:r".into(), "urn:y127".into());
+    scope(&context, &target).unwrap();
+    let (engine, rules) = snapshot::open(&context, None)?;
+    let pack = engine.pack();
+    assert_eq!(
+        pack.matching(None, None, None, None, View::Inferred)
+            .count(),
+        128 * 128
+    );
+    let root = lookup(pack, ids(pack, &target).unwrap()).unwrap();
+    assert!(matches!(
+        explain(pack, &rules, root, 3, 1),
+        Err(Failure::Exhausted)
+    ));
+    let steps = explain(pack, &rules, root, 3, 2).unwrap();
+    assert_eq!(steps.len(), 3);
+    Ok(())
+}
