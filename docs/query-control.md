@@ -23,6 +23,47 @@ ontokiln validate --pack graph.pack --shapes roots.ttl --shapes constraints.ttl 
 
 外部 Shapes 的简单正向谓词若只需读取当前焦点的属性值，可直接用 Pack 闭包索引取得的去重值构造临时原生图。支持计数、nodeKind、datatype、数值上下界、长度、pattern、uniqueLang、in 及其组合。临时图仅用于这一项原生校验，不进入共享缓存。嵌套形状仍可访问完整数据。需要其他三元组的原生约束（如 class）、复杂路径和未识别的组件走完整图。若完整原生图已缓存则复用它。uniqueLang 消息中同一语言的多个值按 RDF 词项文本排序，便于比对局部与全量结果。
 
+## 给整条派生链设置预算
+
+用两次 CONSTRUCT 模拟一次请求。第一步写入三个临时布尔值，第二步按这些值选中分支，最后用 SELECT 沿生效的边追溯字段。本例中合作方模式开启、别名不可用、徽标关闭，配送面板应取邮编。
+
+```bash
+cargo build --locked --release --bin ontokiln
+bin=${CARGO_TARGET_DIR:-target}/release/ontokiln
+src=examples/scenarios
+d=$(mktemp -d)
+"$bin" build --sources "$src/ontology" --pack "$d/data.pack"
+"$bin" query --pack "$d/data.pack" --derived "$src/request.rq" \
+  --derived "$src/choose.rq" --query "$src/trace.rq" \
+  --max-derived-facts 6 --max-intermediate-rows 6 --max-scan-rows 1000 --analyze
+```
+
+把扫描上限改成 0，再运行最后一条命令。第一步只读 VALUES，因此仍能完成。第二步需要读取图，报告中 `derived_stages[1].complete` 为 false，`status` 为 `scan_budget_exceeded`，`final_started` 为 false。进程退出 2，标准输出为空。再次读取这份 Pack，临时条件和分支均不可见。
+
+Rust 应用可直接传入已加载的引擎、参数、初始绑定和 VALUES 表。普通 `OntologyEngine::query_with_derived` 的签名、返回值和停止条件保持不变。下面是同一受控调用的示意，变量由宿主提供。
+
+```rust
+use ontokiln::engine::{DerivedOptions, controlled::{self, DerivedRequest, Options}};
+use ontokiln_pack::v4::View;
+
+let response = controlled::query_with_derived(&engine, DerivedRequest {
+    query: &text, view: View::Closure, parameters: &parameters,
+    rdf_bindings: &bindings, values: &tables,
+    derived: DerivedOptions {
+        queries: &assets, max_derived_facts: 6, max_intermediate_rows: 6,
+    },
+}, &Options {
+    max_scan_rows: Some(1000), analyze: true, ..Default::default()
+});
+let status = response.report.total.status;
+```
+
+- 每个请求最多 32 个派生文件，按传入顺序执行。只接受本地 CONSTRUCT 或投影含 s、p、o 的 SELECT，最终查询仅接受本地 SELECT 或 ASK。派生结果仅进入下一步和最终查询的默认图。CLI 不传模板参数，带参数时使用 Rust 接口。
+- 整次调用共用取消信号、超时以及扫描、计划行、联接、路径、排序预算。算子缓冲上限按同时占用的条目数计。CLI 在加载 Pack 和读取输入文件之后开始计时。检查采用协作式停止，单次解析、索引操作、临时图编码与清理仍可能延迟返回。
+- CLI 新入口默认最多接收 100 万条中间三元组和 10 万条不同的临时事实。前者计重复，后者在整条链内去重。超出任一限制都返回 `failed`，`error` 中保留原入口的 `BUDGET_EXHAUSTED` 及具体原因。`--max-rows` 和显式截断只对最终 SELECT 生效，中间结果永不截断。
+- CLI 将 Rust 的 `report.total` 展开到报告顶层。总计数覆盖整次请求，`solution_rows` 和顶层 `explanation` 只对应最终查询。`derived_stages` 按执行顺序列出已开始的步骤，`index` 从 1 开始。每步单独记录工作量、已接受的中间行和新增去重事实数，开启 `--analyze` 后另含该步执行计划。失败步骤中的计数只供诊断，整份临时图均丢弃。输入文件读取和 CLI 参数错误在进入受控执行之前处理。
+- [端到端测试](../tests/v4_controlled/derived.rs)核对预算跨步骤累计、错误停止、并发隔离、空白节点、绑定和投影。普通与受控路径复用派生准入、行校验、事实计量及请求隔离。新增计量、取消与报告适配代码不在现有 Lean 定理覆盖范围内。
+
 ## 追溯 SHACL 违规来源
 
 ```bash
@@ -63,7 +104,7 @@ if response.report.status == Status::Complete {
 }
 ```
 
-另有 `controlled::query_bound`，参数与 `OntologyEngine::query_bound` 一致，末尾追加 `&Options`。令牌克隆共享取消信号，每个独立请求创建新令牌。派生 Overlay 链暂未接入。
+另有 `controlled::query_bound`，参数与 `OntologyEngine::query_bound` 一致，末尾追加 `&Options`。令牌克隆共享取消信号，每个独立请求创建新令牌。
 
 | 字段 | 口径 |
 |---|---|

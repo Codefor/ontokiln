@@ -81,7 +81,7 @@ cargo test --test v4_scale --locked -- --ignored --nocapture
 
 Turtle/TriG 未指定 `base_iri` 时，先按文档自身的绝对 IRI 或 `@base` 解析；只有需要文件 URL 作为回退时，才把实际 Base IRI 写入 Document 和身份摘要。绝对 IRI 输入不会因 checkout 路径不同而改变 Pack；历史 Pack 继续按原字节加载。
 
-[受控查询](query-control.md)为本地 SELECT / ASK 提供可选的扫描、计划行、连接、传递路径、排序比较、算子缓冲条目和结果行预算。该实验入口保留独立的停止原因，尚未接入派生查询。
+[受控查询](query-control.md)为本地 SELECT / ASK 提供可选的扫描、计划行、连接、传递路径、排序比较、算子缓冲条目和结果行预算。实验入口 `controlled::query_with_derived` 将同一份预算和取消信号用于所有派生步骤及最终查询。
 
 派生查询逐条消费 RDF 结果，在消费时执行 `max_intermediate_rows` 和 `max_derived_facts`，不先完整序列化结果；超限拒绝整次请求，不返回部分 Overlay。这些限制约束输出行/事实，不能代替查询内部排序、聚合或连接的执行预算。
 

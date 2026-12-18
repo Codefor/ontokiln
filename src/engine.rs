@@ -268,6 +268,21 @@ impl OntologyEngine {
         values: &[ValuesTable],
         options: DerivedOptions<'_>,
     ) -> Result<Vec<u8>> {
+        let overlay = self.derive_overlay(view, parameters, rdf_bindings, values, options, None)?;
+        self.query_with_overlay(query, view, parameters, rdf_bindings, values, &overlay)
+    }
+
+    // Shared admission, typed input, budget charging and overlay isolation.
+    // The ordinary path does not allocate a report or install evaluator probes.
+    fn derive_overlay(
+        &self,
+        view: View,
+        parameters: &BTreeMap<String, Parameter>,
+        rdf_bindings: &BTreeMap<String, String>,
+        values: &[ValuesTable],
+        options: DerivedOptions<'_>,
+        mut trace: Option<controlled::Trace<'_>>,
+    ) -> Result<Vec<[Term; 3]>> {
         let derived_queries = options.queries;
         let max_derived_facts = options.max_derived_facts;
         let max_intermediate_rows = options.max_intermediate_rows;
@@ -282,28 +297,33 @@ impl OntologyEngine {
             .iter()
             .map(|(name, value)| Ok((Variable::new(name)?, value.parse::<Term>()?)))
             .collect::<Result<Vec<_>>>()?;
-        let overlay = isolation::derive(
+        let scope = trace.as_ref().map(|trace| trace.scope);
+        isolation::derive(
             derived_queries,
             |text: &String, overlay: &[[Term; 3]]| -> Result<_> {
-                crate::query::local_derived_query(text)?;
-                let mut prepared = parameters::bind_tables(
-                    spargebra::SparqlParser::new().parse_query(text)?,
-                    parameters,
-                    values,
-                )?;
-                let is_select = matches!(prepared, spargebra::Query::Select { .. });
-                if is_select && !rdf_bindings.is_empty() {
-                    let columns =
-                        crate::query::expose_bindings(&mut prepared, rdf_bindings.keys().cloned())?
-                            .context("INVALID_QUERY|missing derived SELECT projection")?;
-                    ensure!(
-                        crate::query::request::derived_columns(&columns),
-                        "INVALID_QUERY|derived SELECT requires s, p and o columns"
-                    );
-                }
-                let mut next = Vec::new();
-                self.reasoner
-                    .visit_bound_overlay(&prepared, view, &bindings, overlay, |fact| {
+                let previous = visited;
+                let known = unique.len();
+                let mut pass = || -> Result<_> {
+                    crate::query::local_derived_query(text)?;
+                    let mut prepared = parameters::bind_tables(
+                        spargebra::SparqlParser::new().parse_query(text)?,
+                        parameters,
+                        values,
+                    )?;
+                    let is_select = matches!(prepared, spargebra::Query::Select { .. });
+                    if is_select && !rdf_bindings.is_empty() {
+                        let columns = crate::query::expose_bindings(
+                            &mut prepared,
+                            rdf_bindings.keys().cloned(),
+                        )?
+                        .context("INVALID_QUERY|missing derived SELECT projection")?;
+                        ensure!(
+                            crate::query::request::derived_columns(&columns),
+                            "INVALID_QUERY|derived SELECT requires s, p and o columns"
+                        );
+                    }
+                    let mut next = Vec::new();
+                    let accept = |fact| -> Result<()> {
                         match charge_derived(
                             &mut unique,
                             &fact,
@@ -328,11 +348,37 @@ impl OntologyEngine {
                             }
                         }
                         Ok(())
-                    })?;
-                Ok(next)
+                    };
+                    match scope {
+                        Some(scope) => scope.visit_overlay(
+                            &self.reasoner,
+                            &prepared,
+                            view,
+                            &bindings,
+                            overlay,
+                            accept,
+                        )?,
+                        None => self
+                            .reasoner
+                            .visit_bound_overlay(&prepared, view, &bindings, overlay, accept)?,
+                    }
+                    Ok(next)
+                };
+                if let Some(trace) = &mut trace {
+                    let (result, metrics) = trace.scope.measure(pass);
+                    trace.stages.push(controlled::DerivedStage {
+                        index: trace.stages.len() + 1,
+                        complete: result.is_ok(),
+                        intermediate_rows: visited - previous,
+                        distinct_facts: unique.len() - known,
+                        metrics,
+                    });
+                    result
+                } else {
+                    pass()
+                }
             },
-        )?;
-        self.query_with_overlay(query, view, parameters, rdf_bindings, values, &overlay)
+        )
     }
 
     /// Execute a local CONSTRUCT or SELECT s/p/o derived-query asset.

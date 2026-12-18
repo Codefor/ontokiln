@@ -1,0 +1,9 @@
+PREFIX x: <urn:ontokiln:lab:>
+CONSTRUCT { ?flag x:requestValue ?value }
+WHERE {
+  VALUES (?flag ?value) {
+    (x:partner true)
+    (x:aliasReady false)
+    (x:badge false)
+  }
+}

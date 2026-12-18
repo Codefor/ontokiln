@@ -685,3 +685,6 @@ fn zero_buffer_allows_streaming_and_slice_pulls_one_product_candidate() {
         engine.query(text, View::Closure).unwrap()
     );
 }
+
+#[path = "v4_controlled/derived.rs"]
+mod derived;

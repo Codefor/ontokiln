@@ -47,6 +47,15 @@ enum Command {
         query: PathBuf,
         #[arg(long, value_enum, default_value_t = ViewMode::Closure)]
         view: ViewMode,
+        /// Ordered request-local CONSTRUCT or SELECT s/p/o file. Repeat up to 32 times.
+        #[arg(long)]
+        derived: Vec<PathBuf>,
+        /// Limit distinct temporary facts across all derived queries (default 100000).
+        #[arg(long, requires = "derived")]
+        max_derived_facts: Option<u64>,
+        /// Limit accepted intermediate triples including duplicates (default 1000000).
+        #[arg(long, requires = "derived")]
+        max_intermediate_rows: Option<u64>,
         /// Execute with operator statistics. Diagnostic JSON goes to stderr.
         #[arg(long)]
         analyze: bool,
@@ -306,6 +315,9 @@ fn main() -> Result<()> {
             pack,
             query,
             view,
+            derived,
+            max_derived_facts,
+            max_intermediate_rows,
             analyze,
             timeout_ms,
             max_scan_rows,
@@ -319,7 +331,8 @@ fn main() -> Result<()> {
         } => {
             let engine = OntologyEngine::load_pack(&pack)?;
             let text = fs::read_to_string(query)?;
-            let answer = if analyze
+            let answer = if !derived.is_empty()
+                || analyze
                 || timeout_ms.is_some()
                 || max_scan_rows.is_some()
                 || max_plan_rows.is_some()
@@ -329,26 +342,52 @@ fn main() -> Result<()> {
                 || max_buffered_rows.is_some()
                 || max_rows.is_some()
             {
-                let response = controlled::query(
-                    &engine,
-                    &text,
-                    view.into(),
-                    &controlled::Options {
-                        timeout: timeout_ms.map(std::time::Duration::from_millis),
-                        max_scan_rows,
-                        max_plan_rows,
-                        max_join_candidates,
-                        max_path_steps,
-                        max_sort_comparisons,
-                        max_buffered_rows,
-                        max_rows,
-                        allow_truncation,
-                        analyze,
-                        ..Default::default()
-                    },
-                );
-                eprintln!("{}", serde_json::to_string(&response.report)?);
-                let Some(answer) = response.answer else {
+                let options = controlled::Options {
+                    timeout: timeout_ms.map(std::time::Duration::from_millis),
+                    max_scan_rows,
+                    max_plan_rows,
+                    max_join_candidates,
+                    max_path_steps,
+                    max_sort_comparisons,
+                    max_buffered_rows,
+                    max_rows,
+                    allow_truncation,
+                    analyze,
+                    ..Default::default()
+                };
+                let answer = if derived.is_empty() {
+                    let response = controlled::query(&engine, &text, view.into(), &options);
+                    eprintln!("{}", serde_json::to_string(&response.report)?);
+                    response.answer
+                } else {
+                    ensure!(
+                        derived.len() <= 32,
+                        "INVALID_REQUEST|at most 32 derived queries are allowed"
+                    );
+                    let queries = derived
+                        .iter()
+                        .map(fs::read_to_string)
+                        .collect::<io::Result<Vec<_>>>()?;
+                    let response = controlled::query_with_derived(
+                        &engine,
+                        controlled::DerivedRequest {
+                            query: &text,
+                            view: view.into(),
+                            parameters: &Default::default(),
+                            rdf_bindings: &Default::default(),
+                            values: &[],
+                            derived: ontokiln::engine::DerivedOptions {
+                                queries: &queries,
+                                max_derived_facts: max_derived_facts.unwrap_or(100_000),
+                                max_intermediate_rows: max_intermediate_rows.unwrap_or(1_000_000),
+                            },
+                        },
+                        &options,
+                    );
+                    eprintln!("{}", serde_json::to_string(&response.report)?);
+                    response.answer
+                };
+                let Some(answer) = answer else {
                     std::process::exit(2);
                 };
                 answer

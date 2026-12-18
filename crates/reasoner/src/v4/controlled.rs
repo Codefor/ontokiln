@@ -76,6 +76,19 @@ pub struct Response {
     pub report: Report,
 }
 
+/// Per-stage work. Peak buffer occupancy and the deadline belong to the request.
+#[derive(Debug, Serialize)]
+pub struct StageMetrics {
+    pub elapsed_ms: f64,
+    pub scan_requests: u64,
+    pub scan_rows: u64,
+    pub plan_rows: u64,
+    pub join_candidates: u64,
+    pub path_steps: u64,
+    pub sort_comparisons: u64,
+    pub explanation: Option<Value>,
+}
+
 /// A fresh execution scope, shared only by the iterators of this request.
 pub struct Execution<'a> {
     options: &'a Options,
@@ -221,12 +234,86 @@ impl<'a> Execution<'a> {
         view: View,
         bindings: &[(Variable, Term)],
     ) -> Result<Vec<u8>> {
+        self.evaluate_overlay(engine, query, view, bindings, &[])
+    }
+
+    /// Measure one stage without resetting the deadline, counters or first stop.
+    /// Move the stage plan out so a subsequent parse failure cannot inherit it.
+    pub fn measure<T>(&self, work: impl FnOnce() -> Result<T>) -> (Result<T>, StageMetrics) {
+        let start = Instant::now();
+        let requests = self.requests.get();
+        let scanned = self.scanned.get();
+        let plan = self.plan_rows.get();
+        let joins = self.join_candidates.get();
+        let paths = self.path_steps.get();
+        let sorts = self.sort_comparisons.get();
+        let result = self
+            .check()
+            .map_err(anyhow::Error::from)
+            .and_then(|()| work());
+        let result = self.check().map_err(anyhow::Error::from).and(result);
+        (
+            result,
+            StageMetrics {
+                elapsed_ms: start.elapsed().as_secs_f64() * 1000.,
+                scan_requests: self.requests.get() - requests,
+                scan_rows: self.scanned.get() - scanned,
+                plan_rows: self.plan_rows.get() - plan,
+                join_candidates: self.join_candidates.get() - joins,
+                path_steps: self.path_steps.get() - paths,
+                sort_comparisons: self.sort_comparisons.get() - sorts,
+                explanation: self.explanation.take(),
+            },
+        )
+    }
+
+    /// Evaluate an admitted final SELECT/ASK with the request's default-graph additions.
+    pub fn evaluate_overlay(
+        &self,
+        engine: &EngineV4,
+        query: &Query,
+        view: View,
+        bindings: &[(Variable, Term)],
+        added: &[[Term; 3]],
+    ) -> Result<Vec<u8>> {
+        self.with_overlay(engine, query, view, bindings, added, |rows| {
+            self.collect(rows)
+        })
+    }
+
+    /// Stream an admitted derived SELECT/CONSTRUCT. Final row truncation never applies here.
+    pub fn visit_overlay(
+        &self,
+        engine: &EngineV4,
+        query: &Query,
+        view: View,
+        bindings: &[(Variable, Term)],
+        added: &[[Term; 3]],
+        mut visit: impl FnMut([Term; 3]) -> Result<()>,
+    ) -> Result<()> {
+        self.with_overlay(engine, query, view, bindings, added, |rows| {
+            EngineV4::visit_results(rows, |fact| {
+                self.check()?;
+                visit(fact)
+            })
+        })
+    }
+
+    fn with_overlay<T>(
+        &self,
+        engine: &EngineV4,
+        query: &Query,
+        view: View,
+        bindings: &[(Variable, Term)],
+        added: &[[Term; 3]],
+        consume: impl FnOnce(QueryResults<'_>) -> Result<T>,
+    ) -> Result<T> {
         self.check()?;
         ensure!(
             engine.pack.metadata().fixpoint_reached || view == View::Asserted,
             "incomplete materialization"
         );
-        let overlay = Default::default();
+        let overlay = super::overlay::build(&engine.pack, added);
         let graph = Metered {
             source: Dataset {
                 pack: &engine.pack,
@@ -251,9 +338,7 @@ impl<'a> Execution<'a> {
             prepared = prepared.substitute_variable(variable.clone(), term.clone());
         }
         let (results, explanation) = prepared.explain(graph);
-        let output = results
-            .map_err(anyhow::Error::from)
-            .and_then(|rows| self.collect(rows));
+        let output = results.map_err(anyhow::Error::from).and_then(consume);
         if self.options.analyze {
             // Read the live tree only after draining the lazy solution iterator.
             let mut bytes = Vec::new();
@@ -422,6 +507,34 @@ mod tests {
         assert_eq!(reply.report.status, Status::Cancelled);
         assert_eq!(reply.report.scan_rows, 1);
         assert!(reply.answer.is_none());
+    }
+
+    #[test]
+    fn cancellation_inside_a_derived_visit_is_latched_before_the_next_fact() {
+        use ontokiln_pack::v4::{Metadata, PackV4};
+        let engine = EngineV4::new(
+            PackV4::from_statements(vec![], vec![], Metadata::new("no-rules-v1", true)).unwrap(),
+        );
+        let query = spargebra::SparqlParser::new()
+            .parse_query("CONSTRUCT { <urn:x> <urn:p> ?o } WHERE { VALUES ?o { 1 2 3 } }")
+            .unwrap();
+        let opts = Options::default();
+        let mut seen = 0;
+        let response = Execution::run(&opts, |scope| {
+            let (outcome, _) = scope.measure(|| {
+                scope.visit_overlay(&engine, &query, View::Closure, &[], &[], |_| {
+                    seen += 1;
+                    opts.cancellation.cancel();
+                    Ok(())
+                })
+            });
+            assert!(outcome.is_err());
+            // Even a consumer that suppresses the error cannot publish a result.
+            Ok(vec![1])
+        });
+        assert_eq!(seen, 1);
+        assert_eq!(response.report.status, Status::Cancelled);
+        assert!(response.answer.is_none());
     }
 
     // VALUES only. Cancel on the first accepted unit of work, after the

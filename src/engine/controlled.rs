@@ -5,7 +5,9 @@ use anyhow::Result;
 use ontokiln_pack::v4::View;
 use ontokiln_reasoner::parameters::{Parameter, ValuesTable};
 use ontokiln_reasoner::v4::controlled::Execution as Scope;
-pub use ontokiln_reasoner::v4::controlled::{CancellationToken, Options, Report, Response, Status};
+pub use ontokiln_reasoner::v4::controlled::{
+    CancellationToken, Options, Report, Response, StageMetrics, Status,
+};
 use spargebra::Query;
 use std::collections::BTreeMap;
 
@@ -42,6 +44,94 @@ pub fn query_bound(
     })
 }
 
+/// The inputs mirror OntologyEngine::query_with_derived. A single Options
+/// instance governs all derived assets and the final SELECT/ASK together.
+pub struct DerivedRequest<'a> {
+    pub query: &'a str,
+    pub view: View,
+    pub parameters: &'a BTreeMap<String, Parameter>,
+    pub rdf_bindings: &'a BTreeMap<String, String>,
+    pub values: &'a [ValuesTable],
+    pub derived: super::DerivedOptions<'a>,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct DerivedStage {
+    /// One-based position in DerivedOptions::queries.
+    pub index: usize,
+    pub complete: bool,
+    /// Accepted visits include duplicates. No facts survive a failed request.
+    pub intermediate_rows: u64,
+    pub distinct_facts: usize,
+    #[serde(flatten)]
+    pub metrics: StageMetrics,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct DerivedReport {
+    /// Request totals. The explanation, if present, is for the final query.
+    #[serde(flatten)]
+    pub total: Report,
+    pub derived_stages: Vec<DerivedStage>,
+    pub final_started: bool,
+}
+
+#[derive(Debug)]
+pub struct DerivedResponse {
+    pub answer: Option<Vec<u8>>,
+    pub report: DerivedReport,
+}
+
+pub(super) struct Trace<'a> {
+    pub(super) scope: &'a Scope<'a>,
+    pub(super) stages: &'a mut Vec<DerivedStage>,
+}
+
+/// Execute one ordered, request-local chain. Only the final SELECT can be
+/// truncated, and only when explicitly requested. All stages share a deadline.
+pub fn query_with_derived(
+    engine: &OntologyEngine,
+    request: DerivedRequest<'_>,
+    options: &Options,
+) -> DerivedResponse {
+    let mut stages = Vec::new();
+    let mut final_started = false;
+    let response = Scope::run(options, |scope| {
+        let overlay = engine.derive_overlay(
+            request.view,
+            request.parameters,
+            request.rdf_bindings,
+            request.values,
+            request.derived,
+            Some(Trace {
+                scope,
+                stages: &mut stages,
+            }),
+        )?;
+        final_started = true;
+        request::run(&Controlled {
+            request: BoundRequest {
+                engine: &engine.reasoner,
+                query: request.query,
+                view: request.view,
+                parameters: request.parameters,
+                rdf_bindings: request.rdf_bindings,
+                values: request.values,
+                overlay: &overlay,
+            },
+            scope,
+        })
+    });
+    DerivedResponse {
+        answer: response.answer,
+        report: DerivedReport {
+            total: response.report,
+            derived_stages: stages,
+            final_started,
+        },
+    }
+}
+
 struct Controlled<'a> {
     request: BoundRequest<'a>,
     scope: &'a Scope<'a>,
@@ -65,8 +155,13 @@ impl Execution<Query, InitialTerms, Vec<String>, Vec<u8>, anyhow::Error> for Con
         self.request.terms()
     }
     fn execute(&self, query: Query, bindings: InitialTerms) -> Result<Vec<u8>> {
-        self.scope
-            .evaluate(self.request.engine, &query, self.request.view, &bindings)
+        self.scope.evaluate_overlay(
+            self.request.engine,
+            &query,
+            self.request.view,
+            &bindings,
+            self.request.overlay,
+        )
     }
     fn restrict(bytes: Vec<u8>, columns: Vec<String>) -> Result<Vec<u8>> {
         BoundRequest::restrict(bytes, columns)
