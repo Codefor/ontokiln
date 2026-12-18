@@ -352,6 +352,43 @@ fn cli_receipt_replay_comparison_and_atomic_rejection() -> Result<()> {
     );
     let detail: Value = serde_json::from_slice(&build.stderr)?;
     assert_eq!(detail["phases"].as_array().unwrap().len(), 6);
+    let check_memory = |phase: &Value| {
+        assert!(phase["elapsed_ms"].as_f64().unwrap() >= 0.);
+        if let Some(rss) = phase["rss_kib"].as_u64() {
+            assert!(phase["sampled_peak_kib"].as_u64().unwrap() >= rss);
+            assert!(phase["samples"].as_u64().unwrap() >= 1);
+        }
+    };
+    for phase in detail["phases"].as_array().unwrap() {
+        check_memory(phase);
+    }
+    let shapes = path("shape.ttl");
+    fs::write(
+        &shapes,
+        "@prefix sh:<http://www.w3.org/ns/shacl#> .
+        <urn:Shape> a sh:NodeShape ; sh:targetNode <urn:s> ; sh:class <urn:Missing> .",
+    )?;
+    let validation = run(
+        &[
+            "validate",
+            "--pack",
+            &pack,
+            "--shapes",
+            &shapes,
+            "--analyze",
+            "--provenance",
+        ],
+        true,
+    );
+    let metrics: Value = serde_json::from_slice(&validation.stderr)?;
+    let report: Value = serde_json::from_slice(&validation.stdout)?;
+    assert_eq!(metrics["load"]["phase"], "load");
+    assert_eq!(metrics["phase"]["phase"], "validate");
+    check_memory(&metrics["load"]);
+    check_memory(&metrics["phase"]);
+    assert_eq!(metrics["targets"], 1);
+    assert_eq!(metrics["violations"], 1);
+    assert_eq!(metrics["violations"], report["violations"]);
     fs::write(&receipt, build.stdout)?;
     let normal = run(
         &[

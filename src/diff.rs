@@ -1,6 +1,6 @@
 //! Compare two independently built, trusted Pack v4 snapshots offline.
 //! No delta is published until all requested observations have succeeded.
-use crate::delivery::{Phase, Recipe};
+use crate::delivery::{Measurement, Phase, Recipe};
 use crate::engine::{OntologyEngine, controlled};
 use anyhow::{Context, Result, ensure};
 use ontokiln_compiler::Source;
@@ -8,7 +8,7 @@ use ontokiln_pack::v4::{DEFAULT_GRAPH, PackV4, View};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::time::Instant;
+
 use std::{
     cmp::Ordering,
     collections::BTreeMap,
@@ -243,14 +243,14 @@ fn query(
 }
 
 fn validate(engine: &OntologyEngine, sources: Option<&[Source]>) -> Result<(Value, Value, Phase)> {
-    let start = Instant::now();
+    let start = Measurement::start();
     let report = if let Some(s) = sources {
         ensure!(!s.is_empty(), "missing external Shapes");
         engine.validate_shape_sources(s, None, None, 64)?
     } else {
         engine.validate(None, None, None, 64)?
     };
-    let phase = Phase::finish("validate", start);
+    let phase = start.finish("validate");
     let digests: Vec<_> = sources
         .unwrap_or_default()
         .iter()
@@ -287,9 +287,9 @@ pub fn compare(a: &OntologyEngine, b: &OntologyEngine, plan: &Plan<'_>) -> Resul
     } else {
         Value::Null
     };
-    let start = Instant::now();
+    let start = Measurement::start();
     let changes = facts(old, new, plan.samples);
-    let phase = Phase::finish("compare_facts", start);
+    let phase = start.finish("compare_facts");
     let queries = plan
         .queries
         .iter()
@@ -338,12 +338,12 @@ fn sources(paths: &[PathBuf]) -> Result<Vec<Source>> {
 }
 
 fn load(path: &Path) -> Result<(OntologyEngine, String, Phase)> {
-    let start = Instant::now();
+    let start = Measurement::start();
     let bytes = fs::read(path).with_context(|| path.display().to_string())?;
     let engine = OntologyEngine::from_pack(PackV4::from_bytes(&bytes)?)?;
     let digest = sha(&bytes);
     drop(bytes);
-    Ok((engine, digest, Phase::finish("load_and_hash", start)))
+    Ok((engine, digest, start.finish("load_and_hash")))
 }
 
 /// A file-based adapter for the CLI and the legacy example.

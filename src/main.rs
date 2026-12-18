@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand, ValueEnum};
 use ontokiln::engine::{OntologyEngine, controlled, explain};
 use ontokiln::{
-    delivery::{self, Phase, Recipe},
+    delivery::{self, Measurement, Recipe},
     diff, scenario,
 };
 use ontokiln_compiler::v4::Source;
@@ -16,7 +16,6 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 use std::{fs, io};
 
 #[derive(Parser)]
@@ -354,10 +353,10 @@ fn main() -> Result<()> {
             if include_recipe {
                 response["recipe"] = serde_json::to_value(Recipe::new(engine.pack(), &rules)?)?;
             }
-            let start = Instant::now();
+            let start = analyze.then(Measurement::start);
             engine.save_pack(&pack)?;
-            if analyze {
-                phases.push(Phase::finish("save", start));
+            if let Some(m) = start {
+                phases.push(m.finish("save"));
                 eprintln!(
                     "{}",
                     json!({"phases":phases,"fixpoint_iterations":stats.fixpoint_iterations,
@@ -495,14 +494,16 @@ fn main() -> Result<()> {
             provenance,
             analyze,
         } => {
+            let begin = analyze.then(Measurement::start);
             let engine = OntologyEngine::load_pack(&pack)?;
+            let load = begin.map(|m| m.finish("load"));
             let selected = (!shape.is_empty()).then(|| shape.into_iter().collect());
             let sources = shapes
                 .into_iter()
                 .enumerate()
                 .map(|(i, path)| source(path, format!("shapes-{i}")))
                 .collect::<Result<Vec<_>>>()?;
-            let start = Instant::now();
+            let start = analyze.then(Measurement::start);
             let report = if provenance {
                 ontokiln::engine::provenance::validate(
                     &engine,
@@ -516,10 +517,10 @@ fn main() -> Result<()> {
             } else {
                 engine.validate_shape_sources(&sources, selected.as_ref(), focus.as_deref(), 64)?
             };
-            if analyze {
+            if let Some(m) = start {
                 eprintln!(
                     "{}",
-                    json!({"phase":Phase::finish("validate",start),"focus":focus,
+                    json!({"load":load,"phase":m.finish("validate"),"focus":focus,
                 "targets":report["report"]["target_count"],"violations":report["violations"]})
                 );
             }

@@ -32,7 +32,7 @@ echo 'SELECT ?s ?v WHERE { ?s <urn:ontokiln:lab:dependsOn> ?v } ORDER BY ?s ?v' 
   --before-recipe "$d/a.json" --after-recipe "$d/b.json" > "$d/diff.json"
 ```
 
-使用 `build --analyze` 时，标准错误输出准备、规范化、物化、压缩建索引、引擎初始化和保存六段用时、轮次与规则求值次数。准备从冻结的 Source 列表开始，文件发现与生成预期摘要不计入。Linux 记录每段结束时进程的 RSS（KiB），无法取得时返回 null。瞬时值不能推算阶段峰值。`validate --analyze` 同样返回校验耗时、目标数和违规数，支持与 [Shape、焦点和来源](query-control.md)组合。两个命令的标准输出仍保留各自的结果。
+使用 `build --analyze` 时，标准错误输出准备、规范化、物化、压缩建索引、引擎初始化和保存六段用时、轮次与规则求值次数。准备从冻结的 Source 列表开始，文件发现与生成预期摘要不计入。Linux 的 rss_kib 为阶段结束时的进程驻留内存，sampled_peak_kib 为开始、每隔约 10 ms 和结束时各次采样的最大值。samples 是成功采样数。读不到 /proc 时返回 null，无法启动采样线程时只保留边界值，sample_interval_ms 为 null。采样会漏掉很短的尖峰，也包含同进程其他任务的内存。默认构建和校验不启动采样线程。`validate --analyze` 分开报告重载和校验耗时、内存、目标数和违规数，支持与 [Shape、焦点和来源](query-control.md)组合。两个命令的标准输出仍保留各自的结果。
 
 `--include-recipe` 显式导出有序用户规则、profile、文档树和语义指纹。请按规则正文的访问权限保存。复核时可传完整构建 JSON 或其中的 recipe 对象。目标、证据和构建回执分开提供。原始 Pack、Manifest 和规则数组的用法继续支持。回执不能替代可信制品来源。属性链的规则仅从原有显式列表重建。详见[单条证据](verifiable-reasoning.md)。
 

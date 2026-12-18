@@ -8,7 +8,11 @@ use ontokiln_compiler::{
 };
 use ontokiln_pack::v4::PackV4;
 use serde::{Deserialize, Serialize};
-use std::time::Instant;
+use std::{
+    sync::mpsc::{self, RecvTimeoutError, Sender},
+    thread::{Builder, JoinHandle},
+    time::{Duration, Instant},
+};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -52,28 +56,96 @@ impl Recipe {
 pub struct Phase {
     pub phase: &'static str,
     pub elapsed_ms: f64,
-    /// Process-wide, end-of-phase sample on Linux. Not a phase peak.
+    /// Linux process RSS at the end of this phase.
     pub rss_kib: Option<u64>,
+    /// Maximum of start, periodic and end samples, not allocator high water.
+    pub sampled_peak_kib: Option<u64>,
+    /// Null if /proc is unavailable or a sampling thread could not start.
+    pub sample_interval_ms: Option<u64>,
+    pub samples: u64,
 }
-impl Phase {
-    pub fn finish(phase: &'static str, start: Instant) -> Self {
-        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.;
-        let rss_kib = std::fs::read_to_string("/proc/self/status")
+
+const INTERVAL_MS: u64 = 10;
+
+fn rss() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    status.lines().find_map(|line| {
+        line.strip_prefix("VmRSS:")?
+            .split_whitespace()
+            .next()?
+            .parse()
             .ok()
-            .and_then(|s| {
-                s.lines().find_map(|l| {
-                    l.strip_prefix("VmRSS:")?
-                        .split_whitespace()
-                        .next()?
-                        .parse()
-                        .ok()
+    })
+}
+
+type Worker = (Sender<()>, JoinHandle<(Option<u64>, u64)>);
+
+/// An opt-in, phase-local sampler. No process-global reset, no worker left
+/// behind after failures. RSS includes unrelated work in the same process.
+pub struct Measurement {
+    start: Instant,
+    initial: Option<u64>,
+    worker: Option<Worker>,
+}
+
+impl Measurement {
+    pub fn start() -> Self {
+        let initial = rss();
+        let worker = initial.and_then(|_| {
+            let (tx, rx) = mpsc::channel();
+            let handle = Builder::new()
+                .name("ontokiln-rss".into())
+                .spawn(move || {
+                    let mut peak = None;
+                    let mut count = 0;
+                    while let Err(RecvTimeoutError::Timeout) =
+                        rx.recv_timeout(Duration::from_millis(INTERVAL_MS))
+                    {
+                        if let Some(value) = rss() {
+                            peak = peak.max(Some(value));
+                            count += 1;
+                        }
+                    }
+                    (peak, count)
                 })
-            });
+                .ok()?;
+            Some((tx, handle))
+        });
         Self {
+            initial,
+            worker,
+            start: Instant::now(),
+        }
+    }
+
+    fn stop(&mut self) -> Option<(Option<u64>, u64)> {
+        let (sender, handle) = self.worker.take()?;
+        drop(sender);
+        handle.join().ok()
+    }
+
+    pub fn finish(mut self, phase: &'static str) -> Phase {
+        self.collect(phase)
+    }
+
+    fn collect(&mut self, phase: &'static str) -> Phase {
+        let elapsed_ms = self.start.elapsed().as_secs_f64() * 1000.;
+        let rss_kib = rss();
+        let periodic = self.stop();
+        let (peak, count) = periodic.unwrap_or_default();
+        Phase {
             phase,
             elapsed_ms,
             rss_kib,
+            sampled_peak_kib: peak.max(self.initial).max(rss_kib),
+            sample_interval_ms: periodic.map(|_| INTERVAL_MS),
+            samples: count + u64::from(self.initial.is_some()) + u64::from(rss_kib.is_some()),
         }
+    }
+}
+impl Drop for Measurement {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -85,22 +157,22 @@ pub fn build(
     rules: &[Rule],
 ) -> Result<(OntologyEngine, Materialization, Vec<Phase>)> {
     let mut phases = Vec::new();
-    let mut start = Instant::now();
+    let mut start = Measurement::start();
     let mut name = "prepare";
     let prepared = prepare_sources(sources)?;
     let (pack, stats) = prepared.build_observed(&[], profile, rules, |phase| {
-        phases.push(Phase::finish(name, start));
+        phases.push(start.collect(name));
+        start = Measurement::start();
         name = match phase {
             BuildPhase::Normalize => "normalize",
             BuildPhase::Materialize => "materialize",
             BuildPhase::Pack => "pack",
         };
-        start = Instant::now();
     })?;
-    phases.push(Phase::finish(name, start));
-    let init = Instant::now();
+    phases.push(start.finish(name));
+    let init = Measurement::start();
     let engine = OntologyEngine::from_pack(pack)?;
-    phases.push(Phase::finish("initialize", init));
+    phases.push(init.finish("initialize"));
     Ok((engine, stats, phases))
 }
 
