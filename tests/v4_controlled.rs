@@ -242,3 +242,50 @@ fn independent_requests_and_admission_fail_closed() {
         assert_eq!(peer.join().unwrap().report.solution_rows, 3);
     });
 }
+
+#[test]
+fn diagnostics_do_not_turn_plain_iris_into_required_parameter_slots() {
+    use ontokiln_reasoner::parameters::Parameter;
+    let engine = engine();
+    let text = "ASK { <urn:ontokiln:param:item> <urn:p> <urn:b> }";
+    let options = Options {
+        analyze: true,
+        ..Default::default()
+    };
+    let plain = query(&engine, text, View::Asserted, &options);
+    assert_eq!(plain.report.status, Status::Complete);
+    assert_eq!(
+        plain.answer.unwrap(),
+        engine.query(text, View::Asserted).unwrap()
+    );
+    let missing = query_bound(
+        &engine,
+        text,
+        View::Asserted,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &[],
+        &options,
+    );
+    assert_eq!(missing.report.status, Status::Failed);
+    let parameters = BTreeMap::from([(
+        "item".into(),
+        Parameter::Iri {
+            value: "urn:a".into(),
+        },
+    )]);
+    let bound = query_bound(
+        &engine,
+        text,
+        View::Asserted,
+        &parameters,
+        &BTreeMap::new(),
+        &[],
+        &options,
+    );
+    assert_eq!(bound.report.status, Status::Complete);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bound.answer.unwrap()).unwrap()["boolean"],
+        true
+    );
+}

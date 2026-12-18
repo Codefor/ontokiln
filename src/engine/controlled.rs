@@ -10,15 +10,13 @@ use spargebra::Query;
 use std::collections::BTreeMap;
 
 pub fn query(engine: &OntologyEngine, text: &str, view: View, options: &Options) -> Response {
-    query_bound(
-        engine,
-        text,
-        view,
-        &BTreeMap::new(),
-        &BTreeMap::new(),
-        &[],
-        options,
-    )
+    // The plain entry point treats all IRIs as data, including IRIs that
+    // would be reserved parameter slots in query_bound.
+    Scope::run(options, |scope| {
+        crate::query::local_query(text)?;
+        let parsed = spargebra::SparqlParser::new().parse_query(text)?;
+        scope.evaluate(&engine.reasoner, &parsed, view, &[])
+    })
 }
 
 pub fn query_bound(
