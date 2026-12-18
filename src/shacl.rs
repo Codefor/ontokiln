@@ -4,6 +4,7 @@
 mod budget;
 mod constraints;
 mod evaluation;
+mod pairs;
 mod path;
 mod report;
 pub(crate) mod targets;
@@ -860,6 +861,11 @@ impl Composed<'_, '_, '_> {
             let delegated = [
                 "property",
                 "hasValue",
+                "languageIn",
+                "equals",
+                "disjoint",
+                "lessThan",
+                "lessThanOrEquals",
                 "node",
                 "not",
                 "or",
@@ -950,7 +956,7 @@ impl Composed<'_, '_, '_> {
                     // building it here would rescan the data once per schema.
                     *runner = Some(NativeEngine::new());
                 }
-                let focus = focus.parse::<oxrdf::Term>()?;
+                let term = native_term(focus)?;
                 let runner = runner.as_mut().expect("prepared engine");
                 let native = if let Some(cache) = self.native_cache {
                     cache
@@ -963,11 +969,11 @@ impl Composed<'_, '_, '_> {
                     }
                     self.native.as_ref().expect("prepared native graph")
                 };
-                let targets = FocusNodes::single(focus);
+                let targets = FocusNodes::single(term);
                 let report = compiled
                     .validate(native, runner, Some(&targets), Some(compiled), schema)
                     .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?;
-                Ok(report.iter().map(|r|json!({"focus_node":r.focus_node().to_string(),"path":r.path().map(ToString::to_string).unwrap_or_default(),"message":r.message().unwrap_or("SHACL violation"),"shape_ref":r.source().map(ToString::to_string).unwrap_or_default()})).collect())
+                native_rows(shape, focus, path.as_deref(), &values, &report)
             },
         )?;
         let message = self
@@ -990,6 +996,9 @@ impl Composed<'_, '_, '_> {
                 "shape_ref": value(shape)
             })
         };
+        violations.extend(original_values(self.data, compiled, &values, violation)?);
+        violations.extend(self.pairs(shape, focus, &values, violation)?);
+        violations.extend(self.languages(shape, &values, violation)?);
         for required in self.shapes.objects(shape, &iri(&format!("{SH}hasValue"))) {
             if !values.contains(&required) {
                 violations.push(violation("HasValueConstraintComponent"));
@@ -1072,7 +1081,22 @@ impl Composed<'_, '_, '_> {
         }
         for child in self.shapes.objects(shape, &iri(&format!("{SH}property"))) {
             for node in &values {
+                let start = violations.len();
                 violations.extend(self.evaluate(&child, node)?);
+                // A cached child can be reached from different target nodes.
+                // Annotate this visit only, leaving the cached result reusable.
+                if node != focus {
+                    for row in &mut violations[start..] {
+                        let via = row
+                            .as_object_mut()
+                            .expect("violation object")
+                            .entry("via")
+                            .or_insert_with(|| json!([]));
+                        via.as_array_mut().expect("parent visits").push(json!({
+                            "shape_term": shape, "focus_term": focus
+                        }));
+                    }
+                }
             }
         }
         // Keep the parent focus and the actual value separate through report deduplication.
@@ -1162,6 +1186,209 @@ impl Composed<'_, '_, '_> {
             ShaclBudgetExceeded("SHACL report budget exceeded")
         );
         Ok(violations)
+    }
+}
+
+/// Each native invocation has exactly one explicitly supplied focus. Rudof
+/// 0.2.12 sometimes puts the shape there and omits the source (e.g. closed,
+/// uniqueLang). Keep the invocation keys and original path spelling instead.
+fn native_rows(
+    shape: &str,
+    focus_term: &str,
+    path: Option<&str>,
+    values: &BTreeSet<String>,
+    report: &[shacl_validation::validation_report::result::ValidationResult],
+) -> Result<Vec<Value>> {
+    use rudof_rdf::rdf_core::term::Object;
+    // Reversing a Rudof literal conversion can change its datatype (decimal
+    // becomes double) or normalize lexical spelling. Join native values back
+    // to their original terms using both datatype and native representation.
+    let mut originals = HashMap::new();
+    if report
+        .iter()
+        .any(|r| matches!(r.value(), Some(Object::Literal(_))))
+    {
+        for spelling in values.iter().filter(|s| s.starts_with('"')) {
+            let Object::Literal(lit) = Object::try_from(native_term(spelling)?)? else {
+                anyhow::bail!("expected native literal")
+            };
+            originals
+                .entry((lit.datatype(), lit))
+                .or_insert_with(Vec::new)
+                .push(spelling);
+        }
+    }
+    let mut rows = Vec::new();
+    let mut recovered = std::collections::HashSet::new();
+    for result in report {
+        let Object::Iri(component) = result.component() else {
+            anyhow::bail!("SHACL component must be an IRI")
+        };
+        // shacl_ir 0.2.9 returns parameter IRIs (e.g. sh:class)
+        // for Core components but a component IRI for sh:closed.
+        let mut component = component.as_str().to_owned();
+        let Some(local) = component.strip_prefix(SH) else {
+            anyhow::bail!("unknown SHACL component")
+        };
+        // These need the original lexical form or the outgoing value triples.
+        // They are checked by original_values against the same compiled IR.
+        if matches!(
+            local,
+            "ClosedConstraintComponent" | "pattern" | "minLength" | "maxLength"
+        ) {
+            continue;
+        }
+        if !component.ends_with("ConstraintComponent") {
+            let Some(first) = component.get_mut(SH.len()..SH.len() + 1) else {
+                anyhow::bail!("unknown SHACL component")
+            };
+            first.make_ascii_uppercase();
+            component.push_str("ConstraintComponent");
+        }
+        let row = json!({
+            "focus_node": value(focus_term), "focus_term": focus_term, "path": path,
+            "message": result.message().unwrap_or("SHACL violation"),
+            "source_shape": value(shape), "shape_ref": value(shape),
+            "source_constraint_component": component.as_str()
+        });
+        if let Some(Object::Literal(lit)) = result.value() {
+            // Several lexical forms can normalize to the same native value.
+            // Expand that bucket just once per component and diagnostic.
+            if !recovered.insert((component, result.message(), lit.datatype(), lit)) {
+                continue;
+            }
+            let spellings = originals
+                .get(&(lit.datatype(), lit.clone()))
+                .ok_or_else(|| anyhow::anyhow!("cannot recover original SHACL literal"))?;
+            for spelling in spellings {
+                rows.push(with_value(row.clone(), spelling));
+            }
+        } else if let Some(object) = result.value() {
+            ensure!(
+                !matches!(object, Object::Triple { .. }),
+                "unsupported SHACL triple value"
+            );
+            let term = oxrdf::Term::from(object.clone());
+            rows.push(with_value(row, &term.to_string()));
+        } else {
+            rows.push(row);
+        }
+    }
+    Ok(rows)
+}
+
+/// Use the compiled Rudof regex and allowed predicates, but keep the
+/// original RDF lexical form and each offending triple (SHACL §§4.4, 4.8).
+fn original_values(
+    data: &ValidationData<'_>,
+    compiled: &shacl_ir::compiled::shape::ShapeIR,
+    values: &BTreeSet<String>,
+    violation: impl Fn(&str) -> Value,
+) -> Result<Vec<Value>> {
+    use shacl_ir::compiled::component_ir::ComponentIR;
+    let mut rows = Vec::new();
+    if compiled.closed() {
+        let allowed: BTreeSet<_> = compiled
+            .allowed_properties()
+            .iter()
+            .map(|p| iri(p.as_str()))
+            .collect();
+        for node in values {
+            data.visit_outgoing(node, |predicate, object| {
+                if !allowed.contains(predicate) {
+                    ensure!(
+                        rows.len() < 4096,
+                        ShaclBudgetExceeded("SHACL closed report budget exceeded")
+                    );
+                    let mut row = with_value(violation("ClosedConstraintComponent"), object);
+                    row["path"] = json!(predicate);
+                    row["subject_term"] = json!(node);
+                    rows.push(row);
+                }
+                Ok(())
+            })?;
+        }
+    }
+    for check in compiled.components() {
+        let component = match check {
+            ComponentIR::Pattern(_) => "PatternConstraintComponent",
+            ComponentIR::MinLength(_) => "MinLengthConstraintComponent",
+            ComponentIR::MaxLength(_) => "MaxLengthConstraintComponent",
+            _ => continue,
+        };
+        for node in values {
+            let text = value(node);
+            let pass = !node.starts_with("_:")
+                && match check {
+                    ComponentIR::Pattern(pattern) => pattern.match_str(&text),
+                    ComponentIR::MinLength(limit) => {
+                        text.chars().count() as isize >= limit.min_length()
+                    }
+                    ComponentIR::MaxLength(limit) => {
+                        text.chars().count() as isize <= limit.max_length()
+                    }
+                    _ => unreachable!(),
+                };
+            if !pass {
+                rows.push(with_value(violation(component), node));
+            }
+        }
+    }
+    Ok(rows)
+}
+
+fn with_value(mut result: Value, node: &str) -> Value {
+    result["value"] = json!(value(node));
+    result["value_term"] = json!(node);
+    result
+}
+
+impl Composed<'_, '_, '_> {
+    // W3C SHACL §4.4.4 uses basic language ranges, not exact tag membership.
+    fn languages(
+        &self,
+        shape: &str,
+        values: &BTreeSet<String>,
+        violation: impl Fn(&str) -> Value,
+    ) -> Result<Vec<Value>> {
+        let mut rows = Vec::new();
+        for head in self
+            .shapes
+            .object_terms(shape, &iri(&format!("{SH}languageIn")))
+        {
+            let ranges = rdf_list(self.shapes, head)?
+                .into_iter()
+                .map(|term| {
+                    let oxrdf::Term::Literal(range) = native_term(&term)? else {
+                        anyhow::bail!("sh:languageIn requires string ranges")
+                    };
+                    ensure!(
+                        range.datatype() == oxrdf::vocab::xsd::STRING,
+                        "sh:languageIn requires string ranges"
+                    );
+                    Ok(range.value().to_ascii_lowercase())
+                })
+                .collect::<Result<Vec<_>>>()?;
+            for node in values {
+                let matches = match native_term(node)? {
+                    oxrdf::Term::Literal(literal) => literal.language().is_some_and(|language| {
+                        let tag = language.to_ascii_lowercase();
+                        ranges.iter().any(|r| {
+                            r == "*"
+                                || &tag == r
+                                || tag
+                                    .strip_prefix(r)
+                                    .is_some_and(|suffix| suffix.starts_with('-'))
+                        })
+                    }),
+                    _ => false,
+                };
+                if !matches {
+                    rows.push(with_value(violation("LanguageInConstraintComponent"), node));
+                }
+            }
+        }
+        Ok(rows)
     }
 }
 

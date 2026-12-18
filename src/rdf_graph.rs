@@ -277,6 +277,33 @@ impl ValidationData<'_> {
         }
     }
 
+    pub(crate) fn visit_outgoing(
+        &self,
+        subject: &str,
+        mut visit: impl FnMut(&str, &str) -> Result<()>,
+    ) -> Result<()> {
+        match self {
+            Self::Memory(graph) => {
+                for [_, predicate, object] in graph.outgoing(subject) {
+                    visit(predicate, object)?;
+                }
+            }
+            Self::Pack { pack, .. } => {
+                if let Some(s) = pack.term_id(subject) {
+                    for [_, p, o] in
+                        pack.union_triples(Some(s), None, None, crate::shacl::targets::data_view())
+                    {
+                        visit(
+                            pack.term(p).expect("validated Pack term"),
+                            pack.term(o).expect("validated Pack term"),
+                        )?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn visit_objects(
         &self,
         subject: &str,

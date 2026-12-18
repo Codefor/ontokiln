@@ -1658,7 +1658,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                 if runner.is_none() {
                     *runner = Some(NativeEngine::new());
                 }
-                let focus = focus.parse::<oxrdf::Term>()?;
+                let term = native_term(focus)?;
                 let runner = runner.as_mut().expect("prepared engine");
                 let native = if let Some(cache) = self.native_cache {
                     cache
@@ -1671,11 +1671,11 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                     }
                     self.native.as_ref().expect("prepared native graph")
                 };
-                let targets = FocusNodes::single(focus);
+                let targets = FocusNodes::single(term);
                 let report = compiled
                     .validate(native, runner, Some(&targets), Some(compiled), schema)
                     .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?;
-                Ok(report.iter().map(|r|json!({"focus_node":r.focus_node().to_string(),"path":r.path().map(ToString::to_string).unwrap_or_default(),"message":r.message().unwrap_or("SHACL violation"),"shape_ref":r.source().map(ToString::to_string).unwrap_or_default()})).collect())
+                native_rows(shape, focus, path.as_deref(), &values, &report)
             },
         )?;
         ..;
@@ -1690,10 +1690,25 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                 "shape_ref": value(shape)
             })
         };
+        violations.extend(original_values(self.data, compiled, &values, violation)?);
+        violations.extend(self.pairs(shape, focus, &values, violation)?);
+        violations.extend(self.languages(shape, &values, violation)?);
         ..;
         for child in self.shapes.objects(shape, &iri(&format!("{SH}property"))) {
             for node in &values {
+                let start = violations.len();
                 violations.extend(self.evaluate(&child, node)?);
+                // A cached child can be reached from different target nodes.
+                // Annotate this visit only, leaving the cached result reusable.
+                if node != focus {
+                    for row in &mut violations[start..] {
+                        let via = row.as_object_mut().expect("violation object")
+                            .entry("via").or_insert_with(|| json!([]));
+                        via.as_array_mut().expect("parent visits").push(json!({
+                            "shape_term": shape, "focus_term": focus
+                        }));
+                    }
+                }
             }
         }
         // Keep the parent focus and the actual value separate through report deduplication.

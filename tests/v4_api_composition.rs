@@ -2,7 +2,7 @@
 use ontokiln::engine::{DerivedOptions, OntologyEngine};
 use ontokiln_compiler::{v4::Source, v4_materialize::Rule};
 use ontokiln_pack::v4::View;
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, path::Path};
 use tempfile::tempdir;
@@ -1452,55 +1452,229 @@ fn all_two_graph_views_match_independent_joins() {
     }
 }
 
-#[test]
-fn inferred_integer_bindings_survive_manifest_delivery() {
-    // Separate subjects must yield two identical projected solutions. The only
-    // rule copies a literal into the inferred view, never the asserted view.
-    let dir = tempdir().unwrap();
-    let rdf =
-        "<urn:a> <urn:input> 9223372036854775808 .\n<urn:b> <urn:input> 9223372036854775808 .\n";
-    let path = dir.path().join("input.ttl");
-    fs::write(&path, rdf).unwrap();
-    let source = Source {
-        path,
-        document_id: "input".into(),
-        format: "turtle".into(),
-        expected_sha256: format!("{:x}", Sha256::digest(rdf)),
-        base_iri: None,
-    };
-    let (built, _) =
-        OntologyEngine::build(&[source], "datalog-v1", &[rule("input", "derived")]).unwrap();
-    let pack = dir.path().join("integers.pack");
-    built.save_pack(&pack).unwrap();
-    let compiler = ontokiln::identity::kernel();
-    let manifest =
-        serde_json::to_value(ontokiln::artifact::describe_pack(&pack, &compiler).unwrap()).unwrap();
-    let loaded = OntologyEngine::load_pack_with_manifest(&pack, &manifest).unwrap();
+fn check_integer_facts(engine: &OntologyEngine) {
+    use ontokiln_pack::v4::DEFAULT_GRAPH;
+    let pack = engine.pack();
+    assert_eq!(
+        pack.terms(),
+        [
+            r#""9223372036854775808"^^<http://www.w3.org/2001/XMLSchema#integer>"#,
+            "<urn:a>",
+            "<urn:b>",
+            "<urn:c>",
+            "<urn:derived>",
+            "<urn:g>",
+            "<urn:input>",
+        ]
+    );
+    // The graph in the first column is independent of the document slots.
+    // A three-column rule reads only the physical default graph.
+    let [n, a, b, c, derived, g, input] = [0, 1, 2, 3, 4, 5, 6];
+    let rows = [
+        ([g, c, input, n], &[1][..]),
+        ([DEFAULT_GRAPH, a, derived, n], &[]),
+        ([DEFAULT_GRAPH, a, input, n], &[0]),
+        ([DEFAULT_GRAPH, b, derived, n], &[]),
+        ([DEFAULT_GRAPH, b, input, n], &[0]),
+    ];
+    assert_eq!(pack.quad_count(), rows.len());
+    for (row, (quad, sources)) in rows.into_iter().enumerate() {
+        assert_eq!(pack.quad(row), Some(quad));
+        assert_eq!(pack.is_asserted(row), !sources.is_empty());
+        assert_eq!(pack.sources(row), Some(sources));
+    }
+    for (view, expected) in [
+        (View::Asserted, &[0, 2, 4][..]),
+        (View::Inferred, &[1, 3]),
+        (View::Closure, &[0, 1, 2, 3, 4]),
+    ] {
+        let mut actual: Vec<_> = pack
+            .matching(None, None, None, None, view)
+            .map(|(row, quad)| {
+                assert_eq!(quad, rows[row].0);
+                row
+            })
+            .collect();
+        actual.sort_unstable();
+        assert_eq!(actual, expected, "{view:?}");
+    }
+}
 
+fn check_integer_query(engine: &OntologyEngine) {
     let query = "SELECT (?n + 1 AS ?next) WHERE { ?s <urn:derived> ?n FILTER(BOUND(?enabled)) }";
     let enabled = BTreeMap::from([("enabled".into(), "<urn:on>".into())]);
-    let row = serde_json::json!({"next": {
+    let row = json!({"next": {
         "type": "literal", "datatype": "http://www.w3.org/2001/XMLSchema#integer",
         "value": "9223372036854775809"
     }});
-    for engine in [&built, &loaded] {
-        for (view, bindings, count) in [
-            (View::Asserted, &enabled, 0),
-            (View::Inferred, &enabled, 2),
-            (View::Closure, &BTreeMap::new(), 0),
-            (View::Closure, &enabled, 2),
-        ] {
+    for (view, count) in [(View::Asserted, 0), (View::Inferred, 2), (View::Closure, 2)] {
+        for (bindings, copies) in [(&enabled, count), (&BTreeMap::new(), 0)] {
             let reply = engine
                 .query_bound(query, view, &BTreeMap::new(), bindings, &[])
                 .unwrap();
             let answer: Value = serde_json::from_slice(&reply).unwrap();
-            assert_eq!(answer["head"]["vars"], serde_json::json!(["next"]));
+            assert_eq!(answer["head"]["vars"], json!(["next"]));
             assert_eq!(
                 answer["results"]["bindings"],
-                Value::Array(vec![row.clone(); count])
+                Value::Array(vec![row.clone(); copies]),
+                "{view:?}, {bindings:?}"
             );
         }
     }
+}
+
+fn check_integer_shape(engine: &OntologyEngine, shapes: &[Source], missing: &str) {
+    let violation = json!({
+        "focus_node": missing, "focus_term": format!("<{missing}>"),
+        "path": "<urn:derived>", "message": "missing copy",
+        "source_shape": "urn:copy", "shape_ref": "urn:copy",
+        "source_constraint_component": "http://www.w3.org/ns/shacl#HasValueConstraintComponent"
+    });
+    for (focus, nodes, violations) in [
+        (Some("<urn:a>"), vec!["<urn:a>"], vec![]),
+        (
+            Some("<urn:b>"),
+            vec!["<urn:b>"],
+            if missing == "urn:b" {
+                vec![violation.clone()]
+            } else {
+                vec![]
+            },
+        ),
+        (
+            Some("<urn:c>"),
+            vec!["<urn:c>"],
+            if missing == "urn:c" {
+                vec![violation.clone()]
+            } else {
+                vec![]
+            },
+        ),
+        (None, vec!["<urn:a>", "<urn:b>", "<urn:c>"], vec![violation]),
+    ] {
+        let report = engine
+            .validate_shape_sources(shapes, None, focus, 64)
+            .unwrap();
+        assert_eq!(
+            report,
+            json!({
+                "checked_shapes": 1, "conforms": violations.is_empty(), "violations": violations.len(),
+                "report": {
+                    "conforms": violations.is_empty(), "violations": violations,
+                    "target_count": nodes.len(),
+                    "coverage": [{"shape": "urn:copy", "target_count": nodes.len(), "focus_nodes": nodes}],
+                    "kernel": ontokiln::identity::kernel(),
+                    "engine": {"name": "ontokiln-rust-shacl", "version": env!("CARGO_PKG_VERSION")}
+                }
+            })
+        );
+    }
+}
+
+#[test]
+fn inferred_integer_bindings_survive_manifest_delivery() {
+    use ontokiln_pack::v4::PackV4;
+    let dir = tempdir().unwrap();
+    let source = |name: &str, format: &str, rdf: &str| {
+        let path = dir.path().join(name);
+        fs::write(&path, rdf).unwrap();
+        Source {
+            path,
+            document_id: name.into(),
+            format: format.into(),
+            expected_sha256: format!("{:x}", Sha256::digest(rdf)),
+            base_iri: None,
+        }
+    };
+    let sources = [
+        source(
+            "input",
+            "turtle",
+            "<urn:a> <urn:input> 9223372036854775808 .\n<urn:b> <urn:input> 9223372036854775808 .\n",
+        ),
+        source(
+            "decoy",
+            "trig",
+            "<urn:g> { <urn:c> <urn:input> 9223372036854775808 . }",
+        ),
+    ];
+    // SHACL sees all three subjects in the union, including the named graph.
+    let shapes = [source(
+        "shapes",
+        "turtle",
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:copy> a sh:PropertyShape ; sh:targetSubjectsOf <urn:input> ;
+            sh:path <urn:derived> ; sh:hasValue 9223372036854775808 ; sh:message "missing copy" .
+    "#,
+    )];
+    let (built, stats) =
+        OntologyEngine::build(&sources, "datalog-v1", &[rule("input", "derived")]).unwrap();
+    assert_eq!((stats.explicit_facts, stats.inferred_facts), (3, 2));
+    let check = |engine: &OntologyEngine| {
+        check_integer_facts(engine);
+        check_integer_query(engine);
+        check_integer_shape(engine, &shapes, "urn:c");
+    };
+    check(&built);
+    let pack = dir.path().join("integers.pack");
+    built.save_pack(&pack).unwrap();
+    let compiler = ontokiln::identity::kernel();
+    let describe = |path: &Path| {
+        serde_json::to_value(ontokiln::artifact::describe_pack(path, &compiler).unwrap()).unwrap()
+    };
+    let manifest = describe(&pack);
+    let original = built.pack();
+    let bytes = fs::read(&pack).unwrap();
+    assert_eq!(
+        manifest["pack"],
+        json!({
+            "bytes": bytes.len(), "sha256": format!("{:x}", Sha256::digest(&bytes))
+        })
+    );
+    assert_eq!(manifest["metadata"], json!(original.metadata()));
+    assert_eq!(manifest["metadata"]["profile_id"], "datalog-v1");
+    assert_eq!(manifest["metadata"]["fixpoint_reached"], true);
+    assert_eq!(
+        manifest["metadata"]["documents"],
+        json!([
+            {"document_id": "input", "format": "turtle", "sha256": sources[0].expected_sha256},
+            {"document_id": "decoy", "format": "trig", "sha256": sources[1].expected_sha256},
+        ])
+    );
+    let loaded = OntologyEngine::load_pack_with_manifest(&pack, &manifest).unwrap();
+    assert_eq!(built.pack().metadata(), loaded.pack().metadata());
+    check(&loaded);
+
+    // Re-encode with the inferred subject b replaced by c. The substitute
+    // passes its own checksum and yields the same two projected answers.
+    // The original trusted manifest must reject the changed bytes.
+    let mut rows: Vec<_> = original.statements().collect();
+    let inferred_b = rows
+        .iter_mut()
+        .find(|r| !r.asserted && original.term(r.quad[1]) == Some("<urn:b>"))
+        .unwrap();
+    inferred_b.quad[1] = original.term_id("<urn:c>").unwrap();
+    let other = dir.path().join("substitute.pack");
+    PackV4::from_statements(original.terms().to_vec(), rows, original.metadata().clone())
+        .unwrap()
+        .save(&other)
+        .unwrap();
+    let substituted = describe(&other);
+    assert_eq!(manifest["metadata"], substituted["metadata"]);
+    assert_eq!(manifest["pack"]["bytes"], substituted["pack"]["bytes"]);
+    assert_ne!(manifest["pack"]["sha256"], substituted["pack"]["sha256"]);
+    let error = OntologyEngine::load_pack_with_manifest(&other, &manifest)
+        .err()
+        .expect("substitute accepted");
+    assert_eq!(
+        error.to_string(),
+        "PACK_MANIFEST_MISMATCH|Pack bytes or digest differ"
+    );
+    let untrusted = OntologyEngine::load_pack_with_manifest(&other, &substituted).unwrap();
+    check_integer_query(&untrusted);
+    check_integer_shape(&untrusted, &shapes, "urn:b");
+
     let mut wrong = manifest;
     wrong["pack"]["sha256"] = Value::String("0".repeat(64));
     assert!(OntologyEngine::load_pack_with_manifest(&pack, &wrong).is_err());

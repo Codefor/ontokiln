@@ -28,6 +28,21 @@ jobs:
         run: cargo test --workspace --locked
       - name: Check kernel identity against Cargo's local packages
         run: python3 -B tests/check_build_identity.py
+      - name: Set up Python for pinned W3C comparisons
+        if: runner.os == 'Linux'
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Check supported answers against W3C, RDFLib, owlrl, clingo and pySHACL
+        if: runner.os == 'Linux'
+        env:
+          RAYON_NUM_THREADS: '2'
+        run: |
+          python -m venv "$RUNNER_TEMP/standards"
+          source "$RUNNER_TEMP/standards/bin/activate"
+          python -m pip install --require-hashes --only-binary=:all: -r tests/standards/requirements-linux.txt
+          cargo build --locked --bin ontokiln
+          python -B tests/standards/check.py --binary target/debug/ontokiln
       - name: Verify query regressions against pinned upstream sources
         if: runner.os == 'Linux'
         run: |

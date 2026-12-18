@@ -1473,3 +1473,114 @@ fn inverse_vector_keeps_both_optional_branches_and_cancels_middle_inverse() {
         }
     }
 }
+
+#[test]
+fn native_values_preserve_lexical_identity_and_parent_visits() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        r#"
+        @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+        <urn:a> <urn:child> <urn:c> . <urn:b> <urn:child> <urn:c> .
+        <urn:c> <urn:number> "07"^^xsd:integer, 7, 11.1 .
+    "#,
+        "turtle",
+        "no-rules-v1",
+    );
+    let path = root.path().join("values.pack");
+    engine.save_pack(&path).unwrap();
+    let loaded = OntologyEngine::load_pack(&path).unwrap();
+    for instance in [&engine, &loaded] {
+        let shapes = r#"
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            <urn:outer> a sh:PropertyShape ; sh:targetNode <urn:a>, <urn:b> ;
+                sh:path <urn:child> ; sh:property <urn:n> .
+            <urn:n> sh:path <urn:number> ; sh:nodeKind sh:IRI ; sh:pattern "^0" .
+        "#;
+        let result = validate(root.path(), instance, shapes);
+        let rows = result["report"]["violations"].as_array().unwrap();
+        assert_eq!(rows.len(), 10, "{result}");
+        for origin in ["<urn:a>", "<urn:b>"] {
+            let mut observed = std::collections::BTreeSet::new();
+            for row in rows.iter().filter(|r| r["via"][0]["focus_term"] == origin) {
+                assert_eq!(row["focus_term"], "<urn:c>");
+                assert_eq!(row["source_shape"], "urn:n");
+                assert_eq!(row["path"], "<urn:number>");
+                observed.insert((
+                    row["source_constraint_component"]
+                        .as_str()
+                        .unwrap()
+                        .strip_prefix("http://www.w3.org/ns/shacl#")
+                        .unwrap(),
+                    row["value_term"].as_str().unwrap(),
+                ));
+            }
+            let seven = r#""7"^^<http://www.w3.org/2001/XMLSchema#integer>"#;
+            let decimal = r#""11.1"^^<http://www.w3.org/2001/XMLSchema#decimal>"#;
+            assert_eq!(
+                observed,
+                std::collections::BTreeSet::from([
+                    (
+                        "NodeKindConstraintComponent",
+                        r#""07"^^<http://www.w3.org/2001/XMLSchema#integer>"#
+                    ),
+                    ("NodeKindConstraintComponent", seven),
+                    ("NodeKindConstraintComponent", decimal),
+                    ("PatternConstraintComponent", seven),
+                    ("PatternConstraintComponent", decimal),
+                ])
+            );
+        }
+    }
+}
+
+#[test]
+fn closed_property_checks_each_value_and_language_ranges_use_subtags() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        r#"
+        <urn:a> <urn:child> <urn:c> .
+        <urn:c> <urn:extra> 1, 2 ; <urn:label> "ok"@en-US, "bad"@eng, "none" .
+    "#,
+        "turtle",
+        "no-rules-v1",
+    );
+    let report = validate(
+        root.path(),
+        &engine,
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:parent> a sh:PropertyShape ; sh:targetNode <urn:a> ; sh:path <urn:child> ;
+           sh:closed true ; sh:property <urn:labelShape> .
+        <urn:labelShape> sh:path <urn:label> ; sh:languageIn ( "EN" ) .
+    "#,
+    );
+    let mut pairs: Vec<_> = report["report"]["violations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["path"].as_str().unwrap(),
+                row["value_term"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    pairs.sort();
+    assert_eq!(
+        pairs,
+        [
+            (
+                "<urn:extra>",
+                r#""1"^^<http://www.w3.org/2001/XMLSchema#integer>"#
+            ),
+            (
+                "<urn:extra>",
+                r#""2"^^<http://www.w3.org/2001/XMLSchema#integer>"#
+            ),
+            ("<urn:label>", r#""bad"@eng"#),
+            ("<urn:label>", r#""none""#),
+        ]
+    );
+}
