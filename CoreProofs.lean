@@ -1,5 +1,6 @@
 import Lean
 import examples.DerivationCases
+import examples.Derivation.Indexed
 import crates.pack.src.v4.matching
 import crates.compiler.src.v4_materialize
 import crates.pack.src.v4.dataset_union
@@ -148,6 +149,7 @@ run_cmd do
   let env ← getEnv
   for (name, allowed) in [
       (`examples.Derivation, [`crates.compiler.src.v4_materialize.Datalog]),
+      (`examples.Derivation.Indexed, [`examples.Derivation]),
       (`examples.Derivation.Profiles, [`crates.compiler.src.v4_materialize.Profiles]),
       (`examples.DerivationCases, [`examples.Derivation, `examples.Derivation.Profiles]),
       (`crates.pack.src.v4.Iteration, []),
@@ -204,6 +206,8 @@ run_cmd do
   for thm in [
       ``RDF.Replay.accepted_entails, ``RDF.Replay.accepted_in_build, ``RDF.Replay.accepted_scope,
       ``RDF.Replay.accepted_trace, ``RDF.ReplayCases.indexed_trace,
+      ``RDF.Replay.indexed_entails, ``RDF.Replay.indexed_trace, ``RDF.Replay.indexed_offsets,
+      ``RDF.Replay.checkRows_exact, ``RDF.Replay.checkRows_invalid,
       ``RDF.ReplayCases.two_paths, ``RDF.ReplayCases.chained,
       ``RDF.ReplayCases.wire_templates, ``RDF.ReplayCases.mixed_profile,
       ``RDF.ReplayCases.no_shortcuts, ``RDF.ReplayCases.identities,

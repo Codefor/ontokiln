@@ -49,7 +49,7 @@ cargo test --test v4_scale --locked -- --ignored --nocapture
 ## 基线与适配
 
 - [Lean 验证路线图](docs/lean-roadmap.md)让已有证明与下一步待验证的生产路径对应起来。
-- [可验证推理示例](docs/verifiable-reasoning.md)演示如何从 Rust 快照按需生成证据，由 Lean 独立复核内置 RDFS 规则与自定义 Datalog 子集组合得出的结论。
+- [可验证推理示例](docs/verifiable-reasoning.md)演示如何从 Rust 快照按需生成证据，由 Lean 独立复核内置 RDFS 与自定义 Datalog 子集组合得出的结论。支持[同一快照批量取证与逐条复核](docs/verifiable-reasoning.md#用一份快照复核多个目标)。
 - [Lean 核心验证](docs/core-verification.md)：索引查询、默认图并集、规则闭包及生产源码证明的覆盖边界。
 - [Pack v4 索引验证](docs/pack-matching-verification.md)：逐行扫描规格、有界符号检查及反例复现。
 - [功能/性能回归基线](docs/v4-baseline.md)：冻结 golden 语料、Release 单进程常驻推理、冷热查询、编译物化、SHACL 及指标回归。

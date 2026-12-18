@@ -5,8 +5,9 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
+from wire import MAX_BYTES
+
 HERE = Path(__file__).resolve().parent
-MAX_BYTES = 65_536
 
 
 def pin(root, request):
@@ -70,10 +71,14 @@ def main():
                         default=HERE.parents[1] / "target/debug/examples/derive")
     parser.add_argument("--load-pack", type=Path)
     parser.add_argument("--limit", type=int, default=64)
+    parser.add_argument("--batch", action="store_true", help="prove a JSON Lines file of targets")
     runner = parser.add_mutually_exclusive_group()
     runner.add_argument("--direct", action="store_true", help="use lean with an existing LEAN_PATH")
     runner.add_argument("--native", action="store_true", help="use the local lake build ontokiln-replay executable")
     args = parser.parse_args()
+    if args.batch:
+        from batch import run
+        return run(args, generate_proofs=True)
     try:
         return prove(args)
     except OSError as err:

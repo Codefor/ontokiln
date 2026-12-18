@@ -7,6 +7,7 @@ name = "CoreProofs"
 roots = [
   "CoreProofs",
   "examples.Derivation",
+  "examples.Derivation.Indexed",
   "examples.DerivationCases",
   "crates.pack.src.v4.matching",
   "crates.pack.src.v4.matching_bounds.OrderSpec",

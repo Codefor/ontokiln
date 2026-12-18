@@ -1,4 +1,4 @@
-//! Request one proof from a real OntoKiln snapshot. This example is outside
+//! Request proofs from a real OntoKiln snapshot. This example is outside
 //! the engine: normal builds and reads do not record a derivation history.
 use anyhow::{Context as _, Result, ensure};
 use clap::Parser;
@@ -15,6 +15,8 @@ use std::{
 
 #[path = "replay/backchain.rs"]
 mod backchain;
+#[path = "replay/batch.rs"]
+mod batch;
 #[path = "replay/snapshot.rs"]
 mod snapshot;
 
@@ -23,11 +25,14 @@ const MAX_ITEMS: usize = 256;
 type Fact = (Option<String>, String, String, String);
 
 #[derive(Parser)]
-#[command(about = "Emit one candidate certificate for a requested Pack fact")]
+#[command(about = "Emit candidate certificates for requested Pack facts")]
 struct Request {
     context: PathBuf,
     target: PathBuf,
-    /// Save the newly built snapshot to a new path after producing the proof.
+    /// Read one target per line, sharing a snapshot across all requests.
+    #[arg(long)]
+    batch: bool,
+    /// Save a new snapshot only after every target produced a certificate.
     #[arg(long, conflicts_with = "load_pack")]
     save_pack: Option<PathBuf>,
     /// Use a trusted snapshot from a previous run instead of rebuilding.
@@ -59,8 +64,8 @@ struct CustomRule {
 }
 
 #[derive(Serialize)]
-struct Certificate {
-    sha256: String,
+struct Certificate<'a> {
+    sha256: &'a str,
     steps: Vec<Step>,
 }
 
@@ -95,14 +100,14 @@ impl From<anyhow::Error> for Failure {
     }
 }
 
-fn read(path: &Path) -> Result<Vec<u8>, Failure> {
+fn read(path: &Path, max: usize) -> Result<Vec<u8>, Failure> {
     let mut bytes = Vec::new();
     File::open(path)
         .with_context(|| format!("open {}", path.display()))?
-        .take((MAX_BYTES + 1) as u64)
+        .take((max + 1) as u64)
         .read_to_end(&mut bytes)
         .context("read request")?;
-    if bytes.len() > MAX_BYTES {
+    if bytes.len() > max {
         return Err(Failure::Exhausted);
     }
     Ok(bytes)
@@ -133,10 +138,20 @@ fn parse_context(bytes: &[u8]) -> Result<Context, Failure> {
     // Serde structs also admit positional arrays. Check the JSON object
     // boundaries (including nested rules), then decode the original bytes
     // so that duplicate fields cannot disappear into a map.
-    let json: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| Failure::Invalid)?;
-    if json.as_object().is_none_or(|o| o.len() != 4)
-        || json["rules"]
-            .as_array()
+    // Skip the potentially large source table in this structural pass.
+    #[derive(Deserialize)]
+    struct Envelope {
+        #[serde(rename = "sources")]
+        _sources: serde::de::IgnoredAny,
+        #[serde(flatten)]
+        header: BTreeMap<String, serde_json::Value>,
+    }
+    let envelope: Envelope = serde_json::from_slice(bytes).map_err(|_| Failure::Invalid)?;
+    if envelope.header.len() != 3
+        || envelope
+            .header
+            .get("rules")
+            .and_then(serde_json::Value::as_array)
             .is_some_and(|rs| rs.iter().any(|r| !r.is_object()))
     {
         return Err(Failure::Invalid);
@@ -168,9 +183,15 @@ fn valid_rule(rule: &CustomRule) -> bool {
         })
 }
 
-fn scope(ctx: &Context, target: &Fact) -> Result<(), Failure> {
+type IriCheck = fn(&str) -> bool;
+
+fn supported((g, s, p, o): &Fact, valid_iri: IriCheck) -> bool {
+    g.as_deref().is_none_or(urn) && valid_iri(s) && valid_iri(p) && valid_iri(o)
+}
+
+fn context_scope(ctx: &Context, max_sources: usize) -> Result<IriCheck, Failure> {
     let rules = ctx.rules.as_deref().unwrap_or_default();
-    if ctx.sources.len() > MAX_ITEMS
+    if ctx.sources.len() > max_sources
         || rules.len() > MAX_ITEMS
         || rules.iter().any(|r| r.body.len() > MAX_ITEMS)
     {
@@ -186,15 +207,18 @@ fn scope(ctx: &Context, target: &Fact) -> Result<(), Failure> {
         "datalog-iri-v1" if !rules.is_empty() => iri,
         _ => return Err(Failure::Unsupported),
     };
-    let supported = |(g, s, p, o): &Fact| {
-        g.as_deref().is_none_or(urn) && valid_iri(s) && valid_iri(p) && valid_iri(o)
-    };
     if rules.len() > 16
         || !rules.iter().all(|r| valid_rule(r) && names.insert(&r.id))
         || !ctx.graph.as_deref().is_none_or(urn)
-        || !supported(target)
-        || ctx.sources.iter().any(|(_, q)| !supported(q))
+        || ctx.sources.iter().any(|(_, q)| !supported(q, valid_iri))
     {
+        return Err(Failure::Unsupported);
+    }
+    Ok(valid_iri)
+}
+
+fn scope(ctx: &Context, target: &Fact) -> Result<(), Failure> {
+    if !supported(target, context_scope(ctx, MAX_ITEMS)?) {
         return Err(Failure::Unsupported);
     }
     if ctx.sources.is_empty() {
@@ -353,24 +377,62 @@ fn render(pack: &PackV4, q: Quad, rows: &[usize]) -> Result<Vec<Step>> {
     Ok(steps)
 }
 
+// Only the immutable snapshot, rule set and digest are shared. Every call
+// starts a fresh search with its own work and certificate limits.
+struct Generator<'a> {
+    pack: &'a PackV4,
+    context: &'a Context,
+    rules: &'a [ontokiln_compiler::Rule],
+    digest: String,
+    limit: usize,
+}
+
+impl Generator<'_> {
+    fn certificate(&self, target: &Fact) -> Result<Vec<u8>, Failure> {
+        let proof = Certificate {
+            sha256: &self.digest,
+            steps: explain(self.pack, self.context, self.rules, target, self.limit)?,
+        };
+        let output = serde_json::to_vec(&proof).context("encode certificate")?;
+        if output.len() > MAX_BYTES {
+            return Err(Failure::Exhausted);
+        }
+        Ok(output)
+    }
+}
+
 fn generate(request: Request) -> Result<Vec<u8>, Failure> {
     if request.limit > MAX_ITEMS {
         return Err(Failure::Exhausted);
     }
-    let bytes = read(&request.context)?;
-    let ctx = parse_context(&bytes)?;
-    let target = serde_json::from_slice(&read(&request.target)?).map_err(|_| Failure::Invalid)?;
-    scope(&ctx, &target)?;
-    let (engine, rules) = snapshot::open(&ctx, request.load_pack.as_deref())?;
-    let proof = Certificate {
-        sha256: format!("{:x}", Sha256::digest(&bytes)),
-        steps: explain(engine.pack(), &ctx, &rules, &target, request.limit)?,
+    let max = if request.batch {
+        batch::MAX_BYTES
+    } else {
+        MAX_BYTES
     };
-    let output = serde_json::to_vec(&proof).context("encode certificate")?;
-    if output.len() > MAX_BYTES {
-        return Err(Failure::Exhausted);
-    }
-    if let Some(dest) = request.save_pack {
+    let bytes = read(&request.context, max)?;
+    let ctx = parse_context(&bytes)?;
+    let targets = read(&request.target, max)?;
+    let goals = if request.batch {
+        batch::Goals::parse(&ctx, &targets)?
+    } else {
+        let target = serde_json::from_slice(&targets).map_err(|_| Failure::Invalid)?;
+        scope(&ctx, &target)?;
+        batch::Goals::One(target)
+    };
+    let (engine, rules) = snapshot::open(&ctx, request.load_pack.as_deref())?;
+    let generator = Generator {
+        pack: engine.pack(),
+        context: &ctx,
+        rules: &rules,
+        digest: format!("{:x}", Sha256::digest(&bytes)),
+        limit: request.limit,
+    };
+    let (output, complete) = match goals {
+        batch::Goals::One(target) => (generator.certificate(&target)?, true),
+        batch::Goals::Many(lines, valid_iri) => batch::generate(&generator, lines, valid_iri)?,
+    };
+    if complete && let Some(dest) = request.save_pack {
         // Save in the destination directory and publish without ever replacing
         // an existing file, even for concurrent requests or dangling symlinks.
         let parent = dest

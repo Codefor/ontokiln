@@ -70,6 +70,42 @@ python3 "$demo/prove.py" "$demo/context.json" "$tmp/other.json" --load-pack "$tm
 - [按目标反查规则](../examples/replay/backchain.rs)用于两个新配置。从目标反向匹配规则头，再按已有绑定查找满足前提的 Pack 行。尚无证明的前提等待显式事实或已证规则实例。每个结论只展开一次，只有循环而没有依据时无法生成证据。最后只输出目标依赖的步骤，共用的前提只写一次。此路径取找到的一份有效证明，不保证最短。
 - [Lean 命令行](../examples/Replay.lean)使用自己的规则定义，调用[类型化检查器](../examples/Derivation.lean)重新实例化每一步。它不读取 Rust 的闭包，也不需要相信 Rust 选择了正确的路径。
 
+### 用一份快照复核多个目标
+
+同一上下文里有多个待解释的事实时，给 [联合入口](../examples/replay/prove.py) 加 `--batch`。以下示例先查传感器的最终类型，再查其显式状态。目标文件由调用方独立编写，采用 JSON Lines，每行一个四元组。先按上文构建 Rust 示例及编译版 Lean 检查器。若设置了自定义 Cargo 输出目录，给第一条 Python 命令追加 `--binary "$CARGO_TARGET_DIR/debug/examples/derive"`。
+
+```bash
+work=$(mktemp -d)
+demo=examples/replay
+cat > "$work/goals.jsonl" <<'JSONL'
+[null,"urn:sensor","http://www.w3.org/1999/02/22-rdf-syntax-ns#type","urn:ActiveAsset"]
+[null,"urn:sensor","urn:status","urn:active"]
+JSONL
+python3 "$demo/prove.py" "$demo/mixed-context.json" "$work/goals.jsonl" \
+  --batch --native > "$work/proofs.jsonl"
+python3 "$demo/check.py" "$demo/mixed-context.json" "$work/goals.jsonl" \
+  "$work/proofs.jsonl" --batch --native
+```
+
+两次均应输出两个 `accepted`。证据文件的两行分别有 9 步和 1 步。最后一条命令可独立执行，复核方只需要可信上下文、目标和证据三个文件以及检查器。与单条模式一样，去掉 `--native` 可走 Lean 源码入口。生产加载与查询不依赖这套工具。
+
+**一次批量调用如何执行**
+
+1. Python 保存上下文和目标的原始字节，拒绝重复键。Rust 用独立副本构建一次引擎，或通过 `--load-pack` 打开一次可信快照。同批共享只读 Pack、规则和摘要，每个目标重新分配搜索预算和证明步骤。
+2. 生成结束后，[批量入口](../examples/replay/batch.py)用原始输入重新创建复核副本。单个 Lean 进程解码完整上下文，按文档与四元组建立来源索引。每条证据只取引用的来源行，重新核对出处、图、共享变量、前提次序和指定目标。前一条证据的结论不会变成下一条的事实。
+3. `prove.py` 按目标顺序将通过的原始证据写到标准输出，失败处写 `null`，每行状态写到标准错误。`check.py` 仅将每行复核状态写到标准输出，`null` 会被判为 `invalid`。全部通过时退出 0，有行失败时退出 1。调用方应检查退出码、行数和对应行的状态。
+4. 批次为空、行数不符、上下文无法解析、加载错误或整批资源超限时，入口非零退出，不发布任何行。目标未命中、单行格式错误、单条超预算等只影响本行。手工分开执行时，Rust `derive --batch` 会在失败行输出 `{"error":"not-found"}` 等标记，整批生成过程正常结束即可退出 0。候选证据仍需独立复核。`--save-pack` 只在所有目标都生成证据时创建新文件。
+
+| 限制 | 单条 | 批量 |
+|---|---:|---:|
+| 显式来源上限 | 256 条 | 100,000 条 |
+| 目标数 | 1 | 1 至 1,024，按 LF 分行，允许末尾一个 LF |
+| 上下文、目标文件、证据文件各自上限 | 64 KiB | 16 MiB |
+| 单个目标或证据上限 | 64 KiB | 64 KiB，不计 LF |
+| 每条证据默认与最大步数 | 64 / 256 | 64 / 256 |
+
+批量模式仍需将完整可信输入交给独立复核方。上限约束离线协议，不限制普通引擎的 Pack 容量。生成与复核不跨批保留状态。大于上限的真实来源交付、输入真实性和生产负载仍需单独验证。
+
 ### 一个目标需要读取多少前提
 
 设 128 个不同的 `x` 都以 `p` 指向同一个中间节点 `m`，该节点以 `q` 指向 128 个不同的 `y`。用规则 `p(x, m) ∧ q(m, y) → r(x, y)` 可推出 16,384 个结论。指定一对端点后，先由 `x` 查到唯一的 `m`，再核对 `q(m, y)`。
@@ -84,6 +120,8 @@ python3 "$demo/prove.py" "$demo/context.json" "$tmp/other.json" --load-pack "$tm
 python3 -B examples/replay/test_replay.py
 cargo test --locked --example derive
 python3 -B examples/replay/test_engine.py --binary target/debug/examples/derive
+lake build ontokiln-replay
+python3 -B examples/replay/test_batch.py --binary target/debug/examples/derive --native
 ```
 
 | 输出 | 退出码 | 调用方能得出的结论 |
@@ -93,9 +131,9 @@ python3 -B examples/replay/test_engine.py --binary target/debug/examples/derive
 | `unsupported` | 2 | 请求超出演示支持的范围，例如未知 profile |
 | `exhausted` | 3 | 超过显式资源上限，不能判断目标真假 |
 
-以上为独立复核协议。生成阶段另有 `not-found`（4，目标未命中这份快照）和 `error`（5，快照不匹配、引擎或文件错误）。未命中无法证明目标为假。启动失败或工具链故障应按执行错误处理。命令行限制每文件 64 KiB，每数组最多 256 项，默认最多 64 步，可调到 256。步数限制约束所选证据的长度。两个新配置的反查还限制每次请求最多访问 65,536 条规则体匹配行，超过时返回 `exhausted`，不会输出部分证据。该限制不约束构建和物化的耗时或内存，原单谓词传递搜索不计入此限制。四元组按图、主语、谓词、宾语排列。前提从 0 编号，必须引用之前的步骤。每步绑定表是待验证的见证，变量必须恰好各出现一次。检查器用同一组绑定重新生成全部前提和结论，逐项比较，拒绝错绑、顺序错误和前向引用。
+以上为单条独立复核协议。生成阶段另有 `not-found`（4，目标未命中这份快照）和 `error`（5，快照不匹配、引擎或文件错误）。未命中无法证明目标为假。启动失败或工具链故障应按执行错误处理。单条命令限制每文件 64 KiB，每数组最多 256 项，默认最多 64 步，可调到 256。步数限制约束所选证据的长度。两个新配置的反查还限制每次请求最多访问 65,536 条规则体匹配行，超过时返回 `exhausted`，不会输出部分证据。该限制不约束构建和物化的耗时或内存，原单谓词传递搜索不计入此限制。四元组按图、主语、谓词、宾语排列。前提从 0 编号，必须引用之前的步骤。每步绑定表是待验证的见证，变量必须恰好各出现一次。检查器用同一组绑定重新生成全部前提和结论，逐项比较，拒绝错绑、顺序错误和前向引用。
 
-[Python 入口](../examples/replay/check.py)拒绝重复 JSON 键，冻结本次读取的三个文件，并对可信上下文原始字节计算 SHA-256。即使只改变换行也要更新证据。摘要绑定字节，文档来源仍由调用方负责确认。这是小规模重放工具，还没有流式查索引、全量闭包比对或生产负载性能承诺。
+[Python 入口](../examples/replay/check.py)拒绝重复 JSON 键，冻结本次读取的三个文件，并对可信上下文原始字节计算 SHA-256。即使只改变换行也要更新证据。摘要绑定字节，文档来源仍由调用方负责确认。批量复核会在内存中建立来源索引，尚未支持流式交付或全量闭包比对。
 
 ## 两个不同的问题
 
@@ -137,6 +175,13 @@ python3 -B examples/replay/test_engine.py --binary target/debug/examples/derive
 | `accepted_in_build` | 若独立 Datalog 参考模型构建成功，则被接受的目标必在其闭包中。检查本身无需构建闭包 |
 
 这四条定理证明[实际运行的类型化检查函数](../examples/Derivation.lean)。[独立案例](../examples/DerivationCases.lean)覆盖多步推导、另一条合法依据无法挽救错误路径、空白节点作用域和文字身份。`wire_templates` 固定了六条内置规则的变量名、前提顺序和过滤条件。`mixed_profile` 检查一个混合推导在规则齐全、缺失和前提倒置时的判定。类型化模型支持的范围比命令行更宽。输入解码、摘要计算、来源真实性、编译运行环境、Rust 证据生成算法和生产闭包均在本证明边界之外。即使单条推导成立，也未检查其他规则实例是否存在非法结论。
+
+### 批量复核的证明边界
+
+[来源投影和逐行复核](../examples/Derivation/Indexed.lean)还有以下保证。它们针对解码后的输入，实际 CLI 使用相同的 `checkIndexed` 和 `checkRows`。
+
+- `indexed_entails` 与 `indexed_trace` 允许索引返回任意偏移。检查器只能从调用方提供的原始数组取行，仍要核对文档和四元组。即使索引出错，只要检查通过，目标与每一步仍在完整可信来源下成立。错误索引可能漏掉有效依据。
+- `checkRows_invalid` 排除空批和行数不匹配。`checkRows_exact` 保证成功配对时结果与两侧输入等长，第 i 行就是对第 i 个目标和第 i 份证据应用单条检查函数的结果。Python 的字节冻结、行切分和子进程通信由[跨进程用例](../examples/replay/test_batch.py)覆盖。
 
 ### 进入产品的条件
 
