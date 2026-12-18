@@ -958,7 +958,21 @@ impl Composed<'_, '_, '_> {
                 }
                 let term = native_term(focus)?;
                 let runner = runner.as_mut().expect("prepared engine");
-                let native = if let Some(cache) = self.native_cache {
+                let local = if self.native_cache.is_some_and(|cache| cache.get().is_none())
+                    && matches!(
+                        self.data,
+                        ValidationData::Pack {
+                            graph: crate::rdf_graph::GraphSource::Resident(_engine),
+                            ..
+                        }
+                    ) {
+                    count_graph(compiled, &term, path.as_deref(), &values)?
+                } else {
+                    None
+                };
+                let native = if let Some(graph) = &local {
+                    graph
+                } else if let Some(cache) = self.native_cache {
                     cache
                         .get_or_init(|| native_graph(self.data).map_err(|e| e.to_string()))
                         .as_ref()
@@ -1426,6 +1440,40 @@ fn add_native(
     };
     graph.add_triple_ref(subject, predicate, o.as_ref())?;
     Ok(())
+}
+
+// Only a direct predicate and pure cardinality components can use this
+// projection. Their full set of distinct objects has already been read from
+// the closure under the usual path budgets. Keep Rudof in charge of the
+// actual comparison and report. Never put the projection in the shared cache.
+fn count_graph(
+    shape: &shacl_ir::compiled::shape::ShapeIR,
+    focus: &oxrdf::Term,
+    path: Option<&str>,
+    values: &BTreeSet<String>,
+) -> Result<Option<InMemoryGraph>> {
+    use shacl_ir::compiled::component_ir::ComponentIR;
+    let (Some(SHACLPath::Predicate { pred }), Some(path)) = (shape.path(), path) else {
+        return Ok(None);
+    };
+    if path != iri(pred.as_str())
+        || shape.closed()
+        || shape.reifier_info().is_some()
+        || !shape.property_shapes().is_empty()
+        || shape.components().is_empty()
+        || !shape
+            .components()
+            .iter()
+            .all(|c| matches!(c, ComponentIR::MinCount(_) | ComponentIR::MaxCount(_)))
+    {
+        return Ok(None);
+    }
+    let predicate = native_term(path)?;
+    let mut graph = InMemoryGraph::new();
+    for object in values {
+        add_native(&mut graph, focus, &predicate, &native_term(object)?)?;
+    }
+    Ok(Some(graph))
 }
 
 fn native_graph(data: &ValidationData<'_>) -> Result<InMemoryGraph> {

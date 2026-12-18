@@ -1584,3 +1584,79 @@ fn closed_property_checks_each_value_and_language_ranges_use_subtags() {
         ]
     );
 }
+
+#[test]
+fn count_only_projection_matches_the_full_native_graph_at_every_focus() {
+    let root = tempdir().unwrap();
+    let data = r#"
+        @prefix : <urn:> .
+        :age <http://www.w3.org/2000/01/rdf-schema#subPropertyOf> :p .
+        :one :age 7 . :two :p "x"@fr, "x"@en . :empty :other :item .
+        :g { :one :p 7 . :blank :p _:b . }
+        :h { :two :p "x"@fr . }
+    "#;
+    let engine = build(root.path(), data, "trig", "rdfs-supported-v1");
+    let path = root.path().join("verified.pack");
+    engine.save_pack(&path).unwrap();
+    let full = OntologyEngine::load_pack(&path).unwrap();
+    // Force the independent full-graph route on just one instance.
+    assert_eq!(
+        validate(
+            root.path(),
+            &full,
+            r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:Seed> a sh:NodeShape; sh:targetNode <urn:one>; sh:nodeKind sh:IRI ."#
+        )["conforms"],
+        true
+    );
+    let roots = source(
+        root.path(),
+        "root.ttl",
+        "turtle",
+        r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:S> a sh:NodeShape; sh:targetNode <urn:one>, <urn:two>, <urn:empty>, <urn:blank>;
+        sh:property <urn:C> ."#,
+    );
+    let counts = source(
+        root.path(),
+        "constraints.ttl",
+        "turtle",
+        r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:C> sh:path <urn:p>; sh:minCount 1; sh:maxCount 1 ."#,
+    );
+    let sources = [roots, counts];
+    let selected = std::collections::BTreeSet::from(["<urn:S>".to_owned()]);
+    let check = |e: &OntologyEngine, focus: Option<&str>| {
+        e.validate_shape_sources(&sources, Some(&selected), focus, 64)
+            .unwrap()
+    };
+    let all = check(&full, None);
+    assert_eq!(all, check(&engine, None));
+    assert_eq!(all["report"]["target_count"], 4);
+    assert_eq!(all["violations"], 2, "{all}");
+    for (focus, component) in [
+        ("<urn:two>", Some("MaxCountConstraintComponent")),
+        ("<urn:empty>", Some("MinCountConstraintComponent")),
+        ("<urn:one>", None),
+        ("<urn:blank>", None),
+    ] {
+        let local = check(&engine, Some(focus));
+        assert_eq!(local, check(&full, Some(focus)));
+        let expected: Vec<_> = all["report"]["violations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["focus_term"] == focus)
+            .collect();
+        assert_eq!(local["report"]["violations"], serde_json::json!(expected));
+        assert_eq!(local["conforms"], component.is_none());
+        if let Some(component) = component {
+            assert_eq!(expected.len(), 1);
+            assert_eq!(expected[0]["source_shape"], "urn:C");
+            assert_eq!(
+                expected[0]["source_constraint_component"],
+                format!("http://www.w3.org/ns/shacl#{component}")
+            );
+        }
+    }
+}

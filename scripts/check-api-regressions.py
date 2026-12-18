@@ -78,6 +78,8 @@ EXPECTED = {
     "api-validate-sibling-scope": ("v4_shacl", "selected_property_keeps_native_sibling_constraints"),
     "api-validate-sibling": ("v4_shacl", "disjoint_siblings_exclude_the_current_value_shape_across_properties"),
     "api-validate-native-cache": NATIVE_CACHE,
+    "api-validate-count-projection": (
+        "v4_shacl", "count_only_projection_matches_the_full_native_graph_at_every_focus"),
     **{f"api-validate-native-{name}": ("v4_shacl", "native_shapes_read_distinct_pack_closure_before_and_after_reload")
        for name in ("view", "columns")},
     "api-validate-eager": DEFERRED,

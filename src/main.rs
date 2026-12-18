@@ -4,7 +4,7 @@
 //! Applications embed OntologyEngine directly and own its lifecycle.
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand, ValueEnum};
-use ontokiln::engine::OntologyEngine;
+use ontokiln::engine::{OntologyEngine, controlled};
 use ontokiln_compiler::v4::Source;
 use ontokiln_compiler::v4_materialize::Rule;
 use ontokiln_pack::v4::{PackV4, View};
@@ -47,13 +47,34 @@ enum Command {
         query: PathBuf,
         #[arg(long, value_enum, default_value_t = ViewMode::Closure)]
         view: ViewMode,
+        /// Execute with operator statistics. Diagnostic JSON goes to stderr.
+        #[arg(long)]
+        analyze: bool,
+        /// Cooperative query deadline, excluding Pack loading.
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+        /// Cap Dataset rows consumed by the evaluator.
+        #[arg(long)]
+        max_scan_rows: Option<u64>,
+        /// Reject SELECT answers larger than this limit.
+        #[arg(long)]
+        max_rows: Option<u64>,
+        /// Allow a partial SELECT on the output limit only.
+        #[arg(long, requires = "max_rows")]
+        allow_truncation: bool,
     },
-    /// Validate a Pack v4 using its own Shapes or one external Shapes document.
+    /// Validate a Pack v4 using its own Shapes or one or more external Shapes documents.
     Validate {
         #[arg(long)]
         pack: PathBuf,
         #[arg(long)]
-        shapes: Option<PathBuf>,
+        shapes: Vec<PathBuf>,
+        /// Root shape RDF term, e.g. <urn:Shape>. Repeat for multiple roots.
+        #[arg(long)]
+        shape: Vec<String>,
+        /// Restrict validation to one RDF term, e.g. <urn:node>.
+        #[arg(long)]
+        focus: Option<String>,
     },
     /// Verify a Pack v4 and print its semantic metadata.
     Inspect {
@@ -173,24 +194,62 @@ fn main() -> Result<()> {
                 })
             );
         }
-        Command::Query { pack, query, view } => {
+        Command::Query {
+            pack,
+            query,
+            view,
+            analyze,
+            timeout_ms,
+            max_scan_rows,
+            max_rows,
+            allow_truncation,
+        } => {
             let engine = OntologyEngine::load_pack(&pack)?;
             let text = fs::read_to_string(query)?;
-            io::stdout().write_all(&engine.query(&text, view.into())?)?;
+            let answer =
+                if analyze || timeout_ms.is_some() || max_scan_rows.is_some() || max_rows.is_some()
+                {
+                    let response = controlled::query(
+                        &engine,
+                        &text,
+                        view.into(),
+                        &controlled::Options {
+                            timeout: timeout_ms.map(std::time::Duration::from_millis),
+                            max_scan_rows,
+                            max_rows,
+                            allow_truncation,
+                            analyze,
+                            ..Default::default()
+                        },
+                    );
+                    eprintln!("{}", serde_json::to_string(&response.report)?);
+                    let Some(answer) = response.answer else {
+                        std::process::exit(2);
+                    };
+                    answer
+                } else {
+                    engine.query(&text, view.into())?
+                };
+            io::stdout().write_all(&answer)?;
             io::stdout().write_all(b"\n")?;
         }
-        Command::Validate { pack, shapes } => {
+        Command::Validate {
+            pack,
+            shapes,
+            shape,
+            focus,
+        } => {
             let engine = OntologyEngine::load_pack(&pack)?;
-            let report = if let Some(path) = shapes {
-                let id = path
-                    .file_name()
-                    .context("Shapes source has no filename")?
-                    .to_string_lossy()
-                    .into_owned();
-                let shape = source(path, id)?;
-                engine.validate_shape_sources(&[shape], None, None, 64)?
+            let selected = (!shape.is_empty()).then(|| shape.into_iter().collect());
+            let report = if shapes.is_empty() {
+                engine.validate(None, selected.as_ref(), focus.as_deref(), 64)?
             } else {
-                engine.validate(None, None, None, 64)?
+                let sources = shapes
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, path)| source(path, format!("shapes-{i}")))
+                    .collect::<Result<Vec<_>>>()?;
+                engine.validate_shape_sources(&sources, selected.as_ref(), focus.as_deref(), 64)?
             };
             println!("{}", serde_json::to_string(&report)?);
         }

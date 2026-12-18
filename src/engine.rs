@@ -1,6 +1,7 @@
 //! Embeddable, immutable in-memory ontology engine.
 //! Compilation returns a live Reasoner and a persistable Pack, not a service.
 //! SHACL shares a lazily built validation graph across requests.
+pub mod controlled;
 pub(crate) mod isolation;
 mod publication;
 
@@ -908,6 +909,20 @@ mod tests {
         assert_eq!(result["checked_shapes"], 1);
         assert_eq!(result["conforms"], false);
         assert!(result["violations"].as_u64().unwrap() > 0);
+        // Cardinality alone needs only the selected predicate at this focus.
+        assert!(engine.native_graph.get().is_none());
+        // An additional native component still takes the ordinary full-graph
+        // path. Its presence must not change subsequent count-only reports.
+        let mut mixed = shapes.clone();
+        mixed.triples.insert([
+            "_:p0".into(),
+            iri(&format!("{SH}nodeKind")),
+            iri(&format!("{SH}IRI")),
+        ]);
+        assert_eq!(
+            result,
+            engine.validate(Some(&mixed), None, None, 64).unwrap()
+        );
         // Rudof can consume the Pack union without materializing a second graph.
         assert!(engine.validation_graph.get().is_none());
         assert!(engine.native_graph.get().is_some());

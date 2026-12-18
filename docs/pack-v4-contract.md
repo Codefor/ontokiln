@@ -100,3 +100,23 @@ query、SHACL 和四个 CLI 命令不要求新增参数；新能力标记为 `pa
 
 [冻结合成样例](../tests/fixtures/pack-v4-contract/README.md)由变更前的原生 writer
 生成。回归核对其读取、重保存、同输入重建的字节及独立 RDF/来源结果；测试不重新生成旧字节。
+
+## 跨版本回放
+
+```bash
+python3 -B tests/pack_matrix.py \
+  --binary v0.1.0=/path/to/v0.1.0/ontokiln \
+  --binary v0.1.1=/path/to/v0.1.1/ontokiln \
+  --binary candidate=target/debug/ontokiln
+```
+
+为每个版本单独检出源码，使用独立的 Cargo target 目录执行 `cargo build --locked --bin ontokiln`。标签与提交号独立记录，不依赖二进制打印的版本。每个 Writer 构建一次，所有 Reader 重放同一文件。脚本输出每对的摘要和验收结论，有失败时退出非零。
+
+| Writer ＼ Reader | v0.1.0 | v0.1.1 | 698fd86a | 本次候选 |
+|---|---|---|---|---|
+| v0.1.0 · f1efae32 | 通过 | 通过 | 通过 | 通过 |
+| v0.1.1 · 052f0e35 | 通过 | 通过 | 通过 | 通过 |
+| 698fd86a | 通过 | 通过 | 通过 | 通过 |
+| 本次候选（基于 add04cf） | 通过 | 通过 | 通过 | 通过 |
+
+本表记录 `tests/pack_matrix.py` 单个 TriG 样本的 CLI 实测。8 条显式四元组和 1 条 RDFS 推导，核对三视图、具名图、路径、OPTIONAL、语言标签、排序、未绑定列、重复行和 SHACL 目标、违规数及焦点。四个 Pack 的 SHA-256 均为 `c1d60ad75255f8077c4bb958b94f9bad8acb1d9e9e33315dc00832cac9d124a6`。不外推到所有查询、SHACL 报告字段、旧 SDK 能力或跨版本 Manifest。新 Reader 对冻结制品、错误元数据和文件替换的检查另见 [制品回归](../tests/v4_artifact_contract.rs)。

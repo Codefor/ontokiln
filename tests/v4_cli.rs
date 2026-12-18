@@ -88,3 +88,77 @@ fn legacy_pack_format_is_rejected_without_fallback() {
     assert!(!inspect.status.success());
     assert!(String::from_utf8_lossy(&inspect.stderr).contains("unsupported Pack format v3"));
 }
+
+#[test]
+fn controlled_cli_separates_answers_from_diagnostics_and_keeps_shape_dependencies() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let rdf = root.join("rdf");
+    fs::create_dir(&rdf).unwrap();
+    fs::write(rdf.join("input.ttl"), "<urn:s> <urn:p> 1, 2 .").unwrap();
+    let pack = root.join("v4.pack");
+    let pack = pack.to_str().unwrap();
+    assert!(
+        cli(&["build", "--sources", rdf.to_str().unwrap(), "--pack", pack])
+            .status
+            .success()
+    );
+    let text = root.join("q.rq");
+    fs::write(&text, "SELECT ?o WHERE { <urn:s> <urn:p> ?o } ORDER BY ?o").unwrap();
+    let run = |extra: &[&str]| {
+        let mut args = vec!["query", "--pack", pack, "--query", text.to_str().unwrap()];
+        args.extend_from_slice(extra);
+        cli(&args)
+    };
+    let plain = run(&[]);
+    assert!(plain.status.success() && plain.stderr.is_empty());
+    let traced = run(&["--analyze"]);
+    assert_eq!(traced.stdout, plain.stdout);
+    let trace: Value = serde_json::from_slice(&traced.stderr).unwrap();
+    assert_eq!(trace["explanation"]["plan"]["number of results"], 2);
+    assert_eq!(trace["status"], "complete");
+    let stopped = run(&["--max-scan-rows", "1"]);
+    assert!(stopped.stdout.is_empty());
+    assert_eq!(stopped.status.code(), Some(2));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&stopped.stderr).unwrap()["status"],
+        "scan_budget_exceeded"
+    );
+    let limited = run(&["--max-rows", "1", "--allow-truncation"]);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&limited.stderr).unwrap()["status"],
+        "truncated"
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&limited.stdout).unwrap()["results"]["bindings"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let a = root.join("root.ttl");
+    let b = root.join("part.ttl");
+    fs::write(&a,"@prefix sh: <http://www.w3.org/ns/shacl#> . <urn:S> a sh:NodeShape; sh:targetNode <urn:s>, <urn:t>; sh:property <urn:P> .").unwrap();
+    fs::write(
+        &b,
+        "@prefix sh: <http://www.w3.org/ns/shacl#> . <urn:P> sh:path <urn:p>; sh:maxCount 1 .",
+    )
+    .unwrap();
+    let checked = cli(&[
+        "validate",
+        "--pack",
+        pack,
+        "--shapes",
+        a.to_str().unwrap(),
+        "--shapes",
+        b.to_str().unwrap(),
+        "--shape",
+        "<urn:S>",
+        "--focus",
+        "<urn:s>",
+    ]);
+    assert!(checked.status.success(), "{:?}", checked.stderr);
+    let value: Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert_eq!(value["report"]["target_count"], 1);
+    assert_eq!(value["violations"], 1);
+}

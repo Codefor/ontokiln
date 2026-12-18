@@ -1547,6 +1547,29 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             },
             caches,
         )
+    }) && route!(s, "count_graph", {
+        use shacl_ir::compiled::component_ir::ComponentIR;
+        let (Some(SHACLPath::Predicate { pred }), Some(path)) = (shape.path(), path) else {
+            return Ok(None);
+        };
+        if path != iri(pred.as_str())
+            || shape.closed()
+            || shape.reifier_info().is_some()
+            || !shape.property_shapes().is_empty()
+            || shape.components().is_empty()
+            || !shape
+                .components()
+                .iter()
+                .all(|c| matches!(c, ComponentIR::MinCount(_) | ComponentIR::MaxCount(_)))
+        {
+            return Ok(None);
+        }
+        let predicate = native_term(path)?;
+        let mut graph = InMemoryGraph::new();
+        for object in values {
+            add_native(&mut graph, focus, &predicate, &native_term(object)?)?;
+        }
+        Ok(Some(graph))
     }) && route!(s, "native_graph", {
         let mut graph = InMemoryGraph::new();
         if let ValidationData::Pack {
@@ -1660,7 +1683,21 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                 }
                 let term = native_term(focus)?;
                 let runner = runner.as_mut().expect("prepared engine");
-                let native = if let Some(cache) = self.native_cache {
+                let local = if self.native_cache.is_some_and(|cache| cache.get().is_none())
+                    && matches!(
+                        self.data,
+                        ValidationData::Pack {
+                            graph: crate::rdf_graph::GraphSource::Resident(_engine),
+                            ..
+                        }
+                    ) {
+                    count_graph(compiled, &term, path.as_deref(), &values)?
+                } else {
+                    None
+                };
+                let native = if let Some(graph) = &local {
+                    graph
+                } else if let Some(cache) = self.native_cache {
                     cache
                         .get_or_init(|| native_graph(self.data).map_err(|e| e.to_string()))
                         .as_ref()

@@ -4,6 +4,7 @@
 //! the existing Spareval engine and reads the same SPO/POS/OSP indices consumed
 //! by the public Pack API. Query semantics are protected by frozen SPARQL
 //! golden cases, explicit dataset-view tests, and independent SHACL oracles.
+pub mod controlled;
 #[path = "v4/dataset_route.rs"]
 mod dataset_route;
 mod delivery;

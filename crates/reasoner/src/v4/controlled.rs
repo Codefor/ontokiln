@@ -1,0 +1,322 @@
+//! Experimental, request-local metering adapter for the existing Pack dataset.
+use super::{Dataset, Encoded, EngineV4, delivery};
+use anyhow::{Result, ensure};
+use ontokiln_pack::v4::View;
+use oxrdf::{Term, Variable};
+use serde::Serialize;
+use serde_json::Value;
+use sparesults::{QueryResultsFormat, QueryResultsSerializer};
+pub use spareval::CancellationToken;
+use spareval::{InternalQuad, QueryEvaluator, QueryResults, QueryableDataset};
+use spargebra::Query;
+use std::cell::Cell;
+use std::io;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Default)]
+pub struct Options {
+    pub cancellation: CancellationToken,
+    pub timeout: Option<Duration>,
+    /// Dataset items yielded to the evaluator, including named graph enumeration.
+    pub max_scan_rows: Option<u64>,
+    /// SELECT solutions only. ASK has no solution sequence.
+    pub max_rows: Option<u64>,
+    pub allow_truncation: bool,
+    pub analyze: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Complete,
+    Truncated,
+    TimedOut,
+    Cancelled,
+    ScanBudgetExceeded,
+    ResultBudgetExceeded,
+    Failed,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Report {
+    pub status: Status,
+    pub elapsed_ms: f64,
+    pub scan_requests: u64,
+    pub scan_rows: u64,
+    pub solution_rows: u64,
+    pub explanation: Option<Value>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct Response {
+    /// Standard SPARQL Results JSON, only on Complete or explicit Truncated.
+    pub answer: Option<Vec<u8>>,
+    pub report: Report,
+}
+
+/// A fresh execution scope, shared only by the iterators of this request.
+pub struct Execution<'a> {
+    options: &'a Options,
+    start: Instant,
+    stop: Cell<Option<Status>>,
+    requests: Cell<u64>,
+    scanned: Cell<u64>,
+    solutions: Cell<u64>,
+    truncated: Cell<bool>,
+    explanation: Cell<Option<Value>>,
+}
+
+impl<'a> Execution<'a> {
+    pub fn run(options: &'a Options, work: impl FnOnce(&Self) -> Result<Vec<u8>>) -> Response {
+        let scope = Self {
+            options,
+            start: Instant::now(),
+            stop: Cell::new(None),
+            requests: Cell::new(0),
+            scanned: Cell::new(0),
+            solutions: Cell::new(0),
+            truncated: Cell::new(false),
+            explanation: Cell::new(None),
+        };
+        let result = scope
+            .check()
+            .map_err(anyhow::Error::from)
+            .and_then(|()| work(&scope));
+        // EXISTS, ASK or an aggregate can consume a dataset error internally.
+        // A latched stop always wins, even if the evaluator returns Ok.
+        let _ = scope.check();
+        let (status, answer, error) = match (scope.stop.get(), result) {
+            (Some(reason), _) => (reason, None, None),
+            (None, Err(e)) => (Status::Failed, None, Some(format!("{e:#}"))),
+            (None, Ok(bytes)) => (
+                if scope.truncated.get() {
+                    Status::Truncated
+                } else {
+                    Status::Complete
+                },
+                Some(bytes),
+                None,
+            ),
+        };
+        Response {
+            answer,
+            report: Report {
+                status,
+                elapsed_ms: scope.start.elapsed().as_secs_f64() * 1000.,
+                scan_requests: scope.requests.get(),
+                scan_rows: scope.scanned.get(),
+                solution_rows: scope.solutions.get(),
+                explanation: scope.explanation.take(),
+                error,
+            },
+        }
+    }
+
+    fn halt(&self, status: Status) -> io::Error {
+        if self.stop.get().is_none() {
+            self.stop.set(Some(status));
+        }
+        io::Error::other("query execution stopped")
+    }
+
+    fn check(&self) -> io::Result<()> {
+        if let Some(status) = self.stop.get() {
+            return Err(self.halt(status));
+        }
+        if self.options.cancellation.is_cancelled() {
+            return Err(self.halt(Status::Cancelled));
+        }
+        if self
+            .options
+            .timeout
+            .is_some_and(|limit| self.start.elapsed() >= limit)
+        {
+            return Err(self.halt(Status::TimedOut));
+        }
+        Ok(())
+    }
+
+    fn meter<T>(
+        &self,
+        mut rows: impl Iterator<Item = io::Result<T>>,
+    ) -> impl Iterator<Item = io::Result<T>> {
+        self.requests.set(self.requests.get().saturating_add(1));
+        let mut done = false;
+        std::iter::from_fn(move || {
+            if done {
+                return None;
+            }
+            done = true;
+            if let Err(e) = self.check() {
+                return Some(Err(e));
+            }
+            let row = rows.next()?;
+            if row.is_ok() {
+                let used = self.scanned.get();
+                if self.options.max_scan_rows.is_some_and(|n| used >= n) {
+                    return Some(Err(self.halt(Status::ScanBudgetExceeded)));
+                }
+                self.scanned.set(used.saturating_add(1));
+            }
+            done = false;
+            Some(row)
+        })
+    }
+
+    /// Input must already have passed the caller's local query admission.
+    pub fn evaluate(
+        &self,
+        engine: &EngineV4,
+        query: &Query,
+        view: View,
+        bindings: &[(Variable, Term)],
+    ) -> Result<Vec<u8>> {
+        self.check()?;
+        ensure!(
+            engine.pack.metadata().fixpoint_reached || view == View::Asserted,
+            "incomplete materialization"
+        );
+        let overlay = Default::default();
+        let graph = Metered {
+            source: Dataset {
+                pack: &engine.pack,
+                view,
+                names: delivery::names_for(
+                    view,
+                    &engine.named_asserted,
+                    &engine.named_inferred,
+                    &engine.named_closure,
+                ),
+                overlay: &overlay,
+            },
+            scope: self,
+        };
+        let mut evaluator =
+            QueryEvaluator::new().with_cancellation_token(self.options.cancellation.clone());
+        if self.options.analyze {
+            evaluator = evaluator.compute_statistics();
+        }
+        let mut prepared = evaluator.prepare(query);
+        for (variable, term) in bindings {
+            prepared = prepared.substitute_variable(variable.clone(), term.clone());
+        }
+        let (results, explanation) = prepared.explain(graph);
+        let output = results
+            .map_err(anyhow::Error::from)
+            .and_then(|rows| self.collect(rows));
+        if self.options.analyze {
+            // Read the live tree only after draining the lazy solution iterator.
+            let mut bytes = Vec::new();
+            explanation.write_in_json(&mut bytes)?;
+            let mut tree: Value = serde_json::from_slice(&bytes)?;
+            sanitize(&mut tree["plan"]);
+            self.explanation.set(Some(tree));
+        }
+        output
+    }
+
+    fn collect(&self, results: QueryResults<'_>) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        let serializer = QueryResultsSerializer::from_format(QueryResultsFormat::Json);
+        match results {
+            QueryResults::Boolean(value) => {
+                serializer.serialize_boolean_to_writer(&mut out, value)?;
+            }
+            QueryResults::Solutions(rows) => {
+                let mut writer = serializer
+                    .serialize_solutions_to_writer(&mut out, rows.variables().to_vec())?;
+                for row in rows {
+                    self.check()?;
+                    let row = row?;
+                    let n = self.solutions.get();
+                    if self.options.max_rows.is_some_and(|cap| n >= cap) {
+                        if !self.options.allow_truncation {
+                            return Err(self.halt(Status::ResultBudgetExceeded).into());
+                        }
+                        self.truncated.set(true);
+                        break;
+                    }
+                    writer.serialize(&row)?;
+                    self.solutions.set(n.saturating_add(1));
+                }
+                writer.finish()?;
+            }
+            QueryResults::Graph(_) => anyhow::bail!("expected SELECT or ASK"),
+        }
+        Ok(out)
+    }
+}
+
+// The optional allocator / candidate counters have no backing meter here.
+// Do not publish misleading zeroes or sampled answer bindings.
+fn sanitize(node: &mut Value) {
+    if let Some(object) = node.as_object_mut() {
+        for key in ["sample_bindings", "candidate_rows", "allocated_bytes"] {
+            object.remove(key);
+        }
+        if let Some(children) = object.get_mut("children").and_then(Value::as_array_mut) {
+            for child in children {
+                sanitize(child);
+            }
+        }
+    }
+}
+
+struct Metered<'a> {
+    source: Dataset<'a>,
+    scope: &'a Execution<'a>,
+}
+impl<'a> QueryableDataset<'a> for Metered<'a> {
+    type InternalTerm = Encoded;
+    type Error = io::Error;
+    fn internalize_term(&self, term: Term) -> io::Result<Encoded> {
+        self.scope.check()?;
+        self.source.internalize_term(term)
+    }
+    fn externalize_term(&self, term: Encoded) -> io::Result<Term> {
+        self.scope.check()?;
+        self.source.externalize_term(term)
+    }
+    fn internal_named_graphs(&self) -> impl Iterator<Item = io::Result<Encoded>> + use<'a> {
+        self.scope.meter(self.source.internal_named_graphs())
+    }
+    fn contains_internal_graph_name(&self, graph: &Encoded) -> io::Result<bool> {
+        self.scope.check()?;
+        self.source.contains_internal_graph_name(graph)
+    }
+    fn internal_quads_for_pattern(
+        &self,
+        subject: Option<&Encoded>,
+        predicate: Option<&Encoded>,
+        object: Option<&Encoded>,
+        graph: Option<Option<&Encoded>>,
+    ) -> impl Iterator<Item = io::Result<InternalQuad<Encoded>>> + use<'a> {
+        self.scope.meter(
+            self.source
+                .internal_quads_for_pattern(subject, predicate, object, graph),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancellation_during_a_scan_is_sticky_even_if_a_consumer_swallows_the_error() {
+        let options = Options::default();
+        let cancel = options.cancellation.clone();
+        let reply = Execution::run(&options, |scope| {
+            let mut rows = scope.meter([Ok(1), Ok(2)].into_iter());
+            assert_eq!(rows.next().unwrap()?, 1);
+            std::thread::spawn(move || cancel.cancel()).join().unwrap();
+            assert!(rows.next().unwrap().is_err());
+            assert!(rows.next().is_none());
+            Ok(vec![1])
+        });
+        assert_eq!(reply.report.status, Status::Cancelled);
+        assert_eq!(reply.report.scan_rows, 1);
+        assert!(reply.answer.is_none());
+    }
+}

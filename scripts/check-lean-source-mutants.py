@@ -867,6 +867,11 @@ cases = {
         "siblings.remove(&child);",
         "",
     ),
+    "api-validate-count-projection": (
+        "src/shacl.rs",
+        "add_native(&mut graph, focus, &predicate, &native_term(object)?)?;",
+        "add_native(&mut graph, &predicate, focus, &native_term(object)?)?;",
+    ),
     "api-validate-native-view": (
         "src/shacl.rs",
         "pack.union_triples(None, None, None, targets::data_view())",
