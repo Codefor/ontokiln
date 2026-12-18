@@ -27,6 +27,9 @@ pub struct Options {
     pub max_path_steps: Option<u64>,
     /// ORDER BY row comparisons, not individual key comparisons.
     pub max_sort_comparisons: Option<u64>,
+    /// Maximum simultaneous entries in join, ORDER BY, GROUP and DISTINCT buffers.
+    /// This is a row budget. Payload widths and allocation capacities vary.
+    pub max_buffered_rows: Option<u64>,
     /// SELECT solutions only. ASK has no solution sequence.
     pub max_rows: Option<u64>,
     pub allow_truncation: bool,
@@ -45,6 +48,7 @@ pub enum Status {
     JoinBudgetExceeded,
     PathBudgetExceeded,
     SortBudgetExceeded,
+    BufferBudgetExceeded,
     ResultBudgetExceeded,
     Failed,
 }
@@ -59,6 +63,7 @@ pub struct Report {
     pub join_candidates: u64,
     pub path_steps: u64,
     pub sort_comparisons: u64,
+    pub peak_buffered_rows: u64,
     pub solution_rows: u64,
     pub explanation: Option<Value>,
     pub error: Option<String>,
@@ -82,6 +87,8 @@ pub struct Execution<'a> {
     join_candidates: Cell<u64>,
     path_steps: Cell<u64>,
     sort_comparisons: Cell<u64>,
+    buffered: Cell<u64>,
+    peak_buffered: Cell<u64>,
     solutions: Cell<u64>,
     truncated: Cell<bool>,
     explanation: Cell<Option<Value>>,
@@ -99,6 +106,8 @@ impl<'a> Execution<'a> {
             join_candidates: Cell::new(0),
             path_steps: Cell::new(0),
             sort_comparisons: Cell::new(0),
+            buffered: Cell::new(0),
+            peak_buffered: Cell::new(0),
             solutions: Cell::new(0),
             truncated: Cell::new(false),
             explanation: Cell::new(None),
@@ -134,6 +143,7 @@ impl<'a> Execution<'a> {
                 join_candidates: scope.join_candidates.get(),
                 path_steps: scope.path_steps.get(),
                 sort_comparisons: scope.sort_comparisons.get(),
+                peak_buffered_rows: scope.peak_buffered.get(),
                 solution_rows: scope.solutions.get(),
                 explanation: scope.explanation.take(),
                 error,
@@ -319,6 +329,26 @@ impl<'a> QueryableDataset<'a> for Metered<'a> {
             }
             let (used, cap, reason) = match work {
                 Work::Poll => return true,
+                Work::Retain => {
+                    if scope
+                        .charge(
+                            &scope.buffered,
+                            limits.max_buffered_rows,
+                            Status::BufferBudgetExceeded,
+                        )
+                        .is_err()
+                    {
+                        return false;
+                    }
+                    scope
+                        .peak_buffered
+                        .set(scope.peak_buffered.get().max(scope.buffered.get()));
+                    return true;
+                }
+                Work::Release(n) => {
+                    scope.buffered.set(scope.buffered.get() - n);
+                    return true;
+                }
                 Work::PlanRow => (
                     &scope.plan_rows,
                     limits.max_plan_rows,

@@ -137,6 +137,11 @@ fn native_shapes_read_distinct_pack_closure_before_and_after_reload() {
     let wrong = shapes.replace("sh:maxCount 1", "sh:maxCount 0");
     let mut reports = Vec::new();
     for instance in [&engine, &loaded] {
+        // Exercise the complete native union even if the property checks
+        // below would have qualified for the direct-value projection.
+        let seed = r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
+            <urn:Warm> a sh:NodeShape; sh:targetNode <urn:item>; sh:nodeKind sh:IRI ."#;
+        assert_eq!(validate(root.path(), instance, seed)["conforms"], true);
         let accepted = validate(root.path(), instance, shapes);
         assert_eq!(accepted["conforms"], true, "{accepted}");
         assert_eq!(accepted["report"]["target_count"], 1);
@@ -1658,5 +1663,122 @@ fn count_only_projection_matches_the_full_native_graph_at_every_focus() {
                 format!("http://www.w3.org/ns/shacl#{component}")
             );
         }
+    }
+}
+
+#[test]
+fn mixed_value_projection_matches_native_union_and_keeps_graph_dependencies() {
+    let dir = tempdir().unwrap();
+    let data = r#"
+        @prefix : <urn:> .
+        @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+        :derived <http://www.w3.org/2000/01/rdf-schema#subPropertyOf> :number .
+        :a :derived "007"^^xsd:integer ; :link :child .
+        :g { :child a :Expected . :b :number 20 ; :link :untyped . :a :text "a"@fr . }
+        :h { :a :text "a"@fr, "x"@fr . :b :text "ab"@en . }
+    "#;
+    let engine = build(dir.path(), data, "trig", "rdfs-supported-v1");
+    let path = dir.path().join("data.pack");
+    engine.save_pack(&path).unwrap();
+    let full = OntologyEngine::load_pack(&path).unwrap();
+    let seed = r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
+         <urn:Seed> a sh:NodeShape; sh:targetNode <urn:a>; sh:nodeKind sh:IRI ."#;
+    assert_eq!(validate(dir.path(), &full, seed)["conforms"], true);
+    let roots = source(
+        dir.path(),
+        "roots.ttl",
+        "turtle",
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:R> a sh:NodeShape; sh:targetNode <urn:a>, <urn:b>, <urn:c>;
+        sh:property <urn:N>, <urn:T>, <urn:L> ."#,
+    );
+    let rules = source(
+        dir.path(),
+        "rules.ttl",
+        "turtle",
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+        <urn:N> sh:path <urn:number>; sh:minCount 1; sh:maxCount 1;
+            sh:datatype xsd:integer; sh:minInclusive 0; sh:maxExclusive 10;
+            sh:minExclusive -1; sh:maxInclusive 9 .
+        <urn:T> sh:path <urn:text>; sh:maxCount 2; sh:uniqueLang true;
+            sh:minLength 2; sh:maxLength 2; sh:pattern "^a" .
+        <urn:L> sh:path <urn:link>; sh:nodeKind sh:IRI; sh:in (<urn:child>) ."#,
+    );
+    let selected = std::collections::BTreeSet::from(["<urn:R>".to_owned()]);
+    let sources = [roots, rules];
+    let check = |engine: &OntologyEngine, focus| {
+        engine
+            .validate_shape_sources(&sources, Some(&selected), focus, 64)
+            .unwrap()
+    };
+    let all = check(&full, None);
+    assert_eq!(check(&engine, None), all);
+    assert_eq!(all["report"]["target_count"], 3);
+    let rows = all["report"]["violations"].as_array().unwrap();
+    for (focus, component) in [
+        ("<urn:a>", "PatternConstraintComponent"),
+        ("<urn:b>", "MaxExclusiveConstraintComponent"),
+        ("<urn:c>", "MinCountConstraintComponent"),
+    ] {
+        let local = check(&engine, Some(focus));
+        assert_eq!(local, check(&full, Some(focus)));
+        let expected: Vec<_> = rows
+            .iter()
+            .filter(|row| row["focus_term"] == focus)
+            .collect();
+        assert_eq!(local["report"]["violations"], serde_json::json!(expected));
+        assert!(
+            expected.iter().any(|row| row["source_constraint_component"]
+                == format!("http://www.w3.org/ns/shacl#{component}")),
+            "{local}"
+        );
+    }
+    // This constraint cannot be answered by the link triples alone.
+    let class = r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:Class> a sh:PropertyShape; sh:targetNode <urn:a>, <urn:b>;
+            sh:path <urn:link>; sh:nodeKind sh:IRI; sh:class <urn:Expected> ."#;
+    let report = validate(dir.path(), &engine, class);
+    assert_eq!(report, validate(dir.path(), &full, class));
+    assert_eq!(report["violations"], 1, "{report}");
+    assert_eq!(report["report"]["violations"][0]["focus_term"], "<urn:b>");
+    assert_eq!(
+        report["report"]["violations"][0]["value_term"],
+        "<urn:untyped>"
+    );
+    assert_eq!(check(&engine, None), all);
+}
+
+#[test]
+fn duplicate_language_diagnostics_order_whole_literals_within_each_language() {
+    let dir = tempdir().unwrap();
+    let engine = build(
+        dir.path(),
+        r#"
+        <urn:a> <urn:p> "z"@en, "a, b"@en, "x"@fr, "b"@fr, "bon"@es .
+    "#,
+        "turtle",
+        "no-rules-v1",
+    );
+    let rules = r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:U> a sh:PropertyShape; sh:path <urn:p>; sh:targetNode <urn:a>; sh:uniqueLang true ."#;
+    for _ in 0..8 {
+        let report = validate(dir.path(), &engine, rules);
+        let mut messages = report["report"]["violations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["message"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        messages.sort();
+        assert_eq!(
+            messages,
+            [
+                r#"Unique lang failed for lang en with values: "a, b"@en, "z"@en"#,
+                r#"Unique lang failed for lang fr with values: "b"@fr, "x"@fr"#,
+            ]
+        );
     }
 }

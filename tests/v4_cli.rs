@@ -156,6 +156,12 @@ fn controlled_cli_separates_answers_from_diagnostics_and_keeps_shape_dependencie
             "sort_comparisons",
         ),
         (
+            "--max-buffered-rows",
+            "SELECT ?x WHERE { VALUES ?x { 3 1 2 } } ORDER BY ?x",
+            "buffer_budget_exceeded",
+            "peak_buffered_rows",
+        ),
+        (
             "--max-path-steps",
             "ASK { <urn:s> <urn:p>+ ?x }",
             "path_budget_exceeded",

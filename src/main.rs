@@ -68,6 +68,9 @@ enum Command {
         /// Cap ORDER BY comparisons between rows.
         #[arg(long)]
         max_sort_comparisons: Option<u64>,
+        /// Limit simultaneous join, sort, group and distinct buffer entries.
+        #[arg(long)]
+        max_buffered_rows: Option<u64>,
         /// Reject SELECT answers larger than this limit.
         #[arg(long)]
         max_rows: Option<u64>,
@@ -217,6 +220,7 @@ fn main() -> Result<()> {
             max_join_candidates,
             max_path_steps,
             max_sort_comparisons,
+            max_buffered_rows,
             max_rows,
             allow_truncation,
         } => {
@@ -229,6 +233,7 @@ fn main() -> Result<()> {
                 || max_join_candidates.is_some()
                 || max_path_steps.is_some()
                 || max_sort_comparisons.is_some()
+                || max_buffered_rows.is_some()
                 || max_rows.is_some()
             {
                 let response = controlled::query(
@@ -242,6 +247,7 @@ fn main() -> Result<()> {
                         max_join_candidates,
                         max_path_steps,
                         max_sort_comparisons,
+                        max_buffered_rows,
                         max_rows,
                         allow_truncation,
                         analyze,

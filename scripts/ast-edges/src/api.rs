@@ -377,7 +377,9 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
                 let recipe = serde_json::to_vec(&(profile, &rules))?;
                 input.metadata.semantic_fingerprint = format!(
                     "{:x}",
-                    Sha256::digest([input.metadata.source_tree_digest.as_bytes(), &recipe].concat())
+                    Sha256::digest(
+                        [input.metadata.source_tree_digest.as_bytes(), &recipe].concat()
+                    )
                 );
             }
             start(BuildPhase::Pack);
@@ -1581,6 +1583,11 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
         )
     }) && route!(s, "validate_data", {
         ..;
+        let shapes = if let Some(cache) = caches.filter(|cache| cache.embedded) {
+            shapes.indexed().with_pack(cache.pack)
+        } else {
+            shapes.indexed().with_spo()
+        };
         let queries = data.prepare_queries()?;
         let graph = TargetGraph {
             shapes: &shapes,
@@ -1682,7 +1689,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             },
             caches,
         )
-    }) && route!(s, "count_graph", {
+    }) && route!(s, "value_graph", {
         use shacl_ir::compiled::component_ir::ComponentIR;
         let (Some(SHACLPath::Predicate { pred }), Some(path)) = (shape.path(), path) else {
             return Ok(None);
@@ -1692,10 +1699,24 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             || shape.reifier_info().is_some()
             || !shape.property_shapes().is_empty()
             || shape.components().is_empty()
-            || !shape
-                .components()
-                .iter()
-                .all(|c| matches!(c, ComponentIR::MinCount(_) | ComponentIR::MaxCount(_)))
+            || !shape.components().iter().all(|c| {
+                matches!(
+                    c,
+                    ComponentIR::MinCount(_)
+                        | ComponentIR::MaxCount(_)
+                        | ComponentIR::NodeKind(_)
+                        | ComponentIR::Datatype(_)
+                        | ComponentIR::MinInclusive(_)
+                        | ComponentIR::MaxInclusive(_)
+                        | ComponentIR::MinExclusive(_)
+                        | ComponentIR::MaxExclusive(_)
+                        | ComponentIR::MinLength(_)
+                        | ComponentIR::MaxLength(_)
+                        | ComponentIR::Pattern(_)
+                        | ComponentIR::UniqueLang(_)
+                        | ComponentIR::In(_)
+                )
+            })
         {
             return Ok(None);
         }
@@ -1813,11 +1834,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             !compiled.property_shapes().is_empty(),
             focus,
             |focus: &str| -> Result<Vec<Value>> {
-                if runner.is_none() {
-                    *runner = Some(NativeEngine::new());
-                }
                 let term = native_term(focus)?;
-                let runner = runner.as_mut().expect("prepared engine");
                 let local = if self.native_cache.is_some_and(|cache| cache.get().is_none())
                     && matches!(
                         self.data,
@@ -1826,7 +1843,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                             ..
                         }
                     ) {
-                    count_graph(compiled, &term, path.as_deref(), &values)?
+                    value_graph(compiled, &term, path.as_deref(), &values)?
                 } else {
                     None
                 };
@@ -1842,6 +1859,16 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                         self.native = Some(native_graph(self.data)?);
                     }
                     self.native.as_ref().expect("prepared native graph")
+                };
+                // A projected graph lives for one visit. The outer session
+                // already caches (shape, focus), so retaining Rudof's second
+                // copy of all those foci would only increase peak memory.
+                let mut transient;
+                let runner = if local.is_some() {
+                    transient = NativeEngine::new();
+                    &mut transient
+                } else {
+                    runner.get_or_insert_with(NativeEngine::new)
                 };
                 let targets = FocusNodes::single(term);
                 let report = compiled
@@ -1866,7 +1893,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
         violations.extend(self.pairs(shape, focus, &values, violation)?);
         violations.extend(self.languages(shape, &values, violation)?);
         ..;
-        for child in self.shapes.objects(shape, &iri(&format!("{SH}property"))) {
+        for child in self.shapes.objects(shape, sh_iri!("property")) {
             for node in &values {
                 let start = violations.len();
                 violations.extend(self.evaluate(&child, node)?);
@@ -1874,8 +1901,11 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                 // Annotate this visit only, leaving the cached result reusable.
                 if node != focus {
                     for row in &mut violations[start..] {
-                        let via = row.as_object_mut().expect("violation object")
-                            .entry("via").or_insert_with(|| json!([]));
+                        let via = row
+                            .as_object_mut()
+                            .expect("violation object")
+                            .entry("via")
+                            .or_insert_with(|| json!([]));
                         via.as_array_mut().expect("parent visits").push(json!({
                             "shape_term": shape, "focus_term": focus
                         }));
@@ -1890,14 +1920,14 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             row["value_term"] = json!(node);
             row
         };
-        for child in self.shapes.objects(shape, &iri(&format!("{SH}node"))) {
+        for child in self.shapes.objects(shape, sh_iri!("node")) {
             for node in &values {
                 if !self.evaluate(&child, node)?.is_empty() {
                     violations.push(value_violation("NodeConstraintComponent", node));
                 }
             }
         }
-        for child in self.shapes.objects(shape, &iri(&format!("{SH}not"))) {
+        for child in self.shapes.objects(shape, sh_iri!("not")) {
             for node in &values {
                 if self.evaluate(&child, node)?.is_empty() {
                     violations.push(value_violation("NotConstraintComponent", node));
@@ -1920,14 +1950,11 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                 }
             }
         }
-        for child in self
-            .shapes
-            .objects(shape, &iri(&format!("{SH}qualifiedValueShape")))
-        {
+        for child in self.shapes.objects(shape, sh_iri!("qualifiedValueShape")) {
             let mut siblings = BTreeSet::new();
             if self
                 .shapes
-                .objects(shape, &iri(&format!("{SH}qualifiedValueShapesDisjoint")))
+                .objects(shape, sh_iri!("qualifiedValueShapesDisjoint"))
                 .iter()
                 .any(|t| value(t) == "true")
             {

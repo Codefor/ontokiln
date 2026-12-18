@@ -911,13 +911,24 @@ mod tests {
         assert!(result["violations"].as_u64().unwrap() > 0);
         // Cardinality alone needs only the selected predicate at this focus.
         assert!(engine.native_graph.get().is_none());
-        // An additional native component still takes the ordinary full-graph
-        // path. Its presence must not change subsequent count-only reports.
+        // Value-local components must not trigger a full copy either.
         let mut mixed = shapes.clone();
         mixed.triples.insert([
             "_:p0".into(),
             iri(&format!("{SH}nodeKind")),
             iri(&format!("{SH}IRI")),
+        ]);
+        assert_eq!(
+            result,
+            engine.validate(Some(&mixed), None, None, 64).unwrap()
+        );
+        assert!(engine.native_graph.get().is_none());
+        // Class membership needs triples about the object. Even with no
+        // property values the conservative route must still be available.
+        mixed.triples.insert([
+            "_:p0".into(),
+            iri(&format!("{SH}class")),
+            "<urn:Expected>".into(),
         ]);
         assert_eq!(
             result,

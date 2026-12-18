@@ -16,6 +16,10 @@ pub enum Work {
     PathStep,
     /// Comparison of two rows, regardless of the number of keys.
     SortComparison,
+    /// One entry about to be retained across pulls.
+    Retain,
+    /// Entries no longer held by a buffer.
+    Release(u64),
 }
 
 /// A request-local callback. Once it returns false it must keep returning false.
@@ -128,5 +132,80 @@ impl Control<'_> {
             }
         }
         Ok(())
+    }
+}
+
+/// One guard per live operator, including each invocation in a correlated
+/// subplan. Dropping an iterator early (LIMIT, ASK, EXISTS) gives back all
+/// remaining entries. The budget is shared by the request's probe.
+pub(crate) struct Buffer<'a> {
+    control: Control<'a>,
+    held: u64,
+}
+
+impl<'a> Control<'a> {
+    pub(crate) fn buffer(&self) -> Buffer<'a> {
+        Buffer {
+            control: self.clone(),
+            held: 0,
+        }
+    }
+}
+
+impl Buffer<'_> {
+    #[inline]
+    pub(crate) fn retain(&mut self) -> Result<(), QueryEvaluationError> {
+        if self.control.0.is_some() {
+            self.control.step(Work::Retain)?;
+            self.held += 1;
+        }
+        Ok(())
+    }
+
+    #[inline]
+    pub(crate) fn release(&mut self, count: u64) {
+        if count > 0 && self.control.0.is_some() {
+            self.held -= count;
+            // Drop cannot propagate errors. The caller's stop stays latched.
+            drop(self.control.step(Work::Release(count)));
+        }
+    }
+
+    pub(crate) fn extend<T>(
+        &mut self,
+        target: &mut impl Extend<T>,
+        rows: impl Iterator<Item = T>,
+    ) -> Result<(), QueryEvaluationError> {
+        if self.control.0.is_none() {
+            target.extend(rows);
+            return Ok(());
+        }
+        let mut status = Ok(());
+        target.extend(rows.take_while(|_| {
+            status = self.retain();
+            status.is_ok()
+        }));
+        status
+    }
+
+    // Charge distinct keys only once and check before growing the set.
+    pub(crate) fn insert<T: Eq + std::hash::Hash>(
+        &mut self,
+        seen: &mut rustc_hash::FxHashSet<T>,
+        item: T,
+    ) -> Result<bool, QueryEvaluationError> {
+        if self.control.0.is_some() {
+            if seen.contains(&item) {
+                return Ok(false);
+            }
+            self.retain()?;
+        }
+        Ok(seen.insert(item))
+    }
+}
+
+impl Drop for Buffer<'_> {
+    fn drop(&mut self) {
+        self.release(self.held);
     }
 }

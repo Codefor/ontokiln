@@ -887,6 +887,16 @@ cases = {
         "siblings.remove(&child);",
         "",
     ),
+    "api-validate-projection-class": (
+        "src/shacl.rs",
+        "| ComponentIR::NodeKind(_)",
+        "| ComponentIR::NodeKind(_) | ComponentIR::Class(_)",
+    ),
+    "api-validate-projection-kind": (
+        "src/shacl.rs",
+        "| ComponentIR::NodeKind(_)",
+        "",
+    ),
     "api-validate-count-projection": (
         "src/shacl.rs",
         "add_native(&mut graph, focus, &predicate, &native_term(object)?)?;",

@@ -11,7 +11,7 @@
 ```bash
 ontokiln query --pack graph.pack --query task.rq --view closure \
   --analyze --timeout-ms 2000 --max-scan-rows 1000000 --max-rows 1000 \
-  --max-plan-rows 4000000 --max-join-candidates 2000000 \
+  --max-plan-rows 4000000 --max-join-candidates 2000000 --max-buffered-rows 100000 \
   --max-path-steps 500000 --max-sort-comparisons 2000000
 ontokiln validate --pack graph.pack --shapes roots.ttl --shapes constraints.ttl \
   --shape '<urn:Shape>' --focus '<urn:node>'
@@ -19,7 +19,9 @@ ontokiln validate --pack graph.pack --shapes roots.ttl --shapes constraints.ttl 
 
 不加新查询选项时沿用原调用。启用任一选项时，标准输出只交付 SPARQL Results JSON，标准错误输出一条 JSON 报告。受控请求失败退出 2，无答案。读取 Pack、RQ 文件和 CLI 解析失败仍走原错误路径。仅使用 `--max-rows N --allow-truncation` 时允许返回前 N 行和 `truncated`，退出 0。没有稳定排序时前缀可能变化。ASK 不受 SELECT 输出行上限影响。
 
-`validate` 可重复传入外部 Shapes 文件和根 Shape，先加载全部文件，再选根和焦点。文件内的匿名节点各自独立，跨文件链接应使用 IRI。省略焦点时按目标声明选取，显式焦点会覆盖目标选择。外部 Shapes 中的简单正向谓词若只有原生 minCount / maxCount 约束，可将索引已取出的当前焦点的值交给原生校验器。这个临时图不进入共享缓存。混合原生约束、复杂路径等保留原有通路。存在完整原生图时优先复用它。
+`validate` 可重复传入外部 Shapes 文件和根 Shape，先加载全部文件，再选根和焦点。文件内的匿名节点各自独立，跨文件链接应使用 IRI。省略焦点时按目标声明选取，显式焦点会覆盖目标选择。
+
+外部 Shapes 的简单正向谓词若只需读取当前焦点的属性值，可直接用 Pack 闭包索引取得的去重值构造临时原生图。支持计数、nodeKind、datatype、数值上下界、长度、pattern、uniqueLang、in 及其组合。临时图仅用于这一项原生校验，不进入共享缓存。嵌套形状仍可访问完整数据。需要其他三元组的原生约束（如 class）、复杂路径和未识别的组件走完整图。若完整原生图已缓存则复用它。uniqueLang 消息中同一语言的多个值按 RDF 词项文本排序，便于比对局部与全量结果。
 
 ## Rust
 
@@ -33,6 +35,7 @@ let limits = Options {
     max_scan_rows: Some(1_000_000),
     max_join_candidates: Some(2_000_000),
     max_path_steps: Some(500_000),
+    max_buffered_rows: Some(100_000),
     max_rows: Some(1000),
     analyze: true,
     ..Options::default()
@@ -48,13 +51,14 @@ if response.report.status == Status::Complete {
 
 | 字段 | 口径 |
 |---|---|
-| status | complete、truncated、timed_out、cancelled、scan_budget_exceeded、plan_budget_exceeded、join_budget_exceeded、path_budget_exceeded、sort_budget_exceeded、result_budget_exceeded、failed |
+| status | complete、truncated、timed_out、cancelled、scan_budget_exceeded、plan_budget_exceeded、join_budget_exceeded、path_budget_exceeded、sort_budget_exceeded、buffer_budget_exceeded、result_budget_exceeded、failed |
 | elapsed_ms | 从参数和查询准入到投影、可选诊断结束，排除 Pack 加载 |
 | scan_requests / scan_rows | Dataset 的模式扫描和具名图枚举次数、实际交付的行数。不同扫描重复计费。拒绝超限行前会多探测一行。底层索引跳过或合并的物理行不计入 |
 | plan_rows | 每个执行计划节点成功交付的元组数之和，同一行经过多层分别计量。包含聚合输入和根节点 |
 | join_candidates | 笛卡尔积、哈希连接、可选连接和 MINUS 检查的候选对，含不匹配的候选。索引绑定、循环左连接和 LATERAL 按启动的关联探测计量 |
 | path_steps | `*` 和 `+` 传递闭包产生的初始项和后继项，在去重前计量。可含零长度起点。普通谓词、固定长度序列及无需展开的短路分支由扫描和计划行反映 |
 | sort_comparisons | ORDER BY 比较两行算一次，与排序键个数无关。排序键的求值、收集行和移动行不计入比较次数 |
+| peak_buffered_rows | 同一请求中同时保留的算子缓冲条目峰值。消费或提前丢弃迭代器时释放额度 |
 | solution_rows | 已序列化的 SELECT 行数，失败时仅用于诊断，答案已丢弃 |
 | explanation | 仅 analyze 开启。执行后的优化计划树、各节点结果数和包含子节点的时间，不能相加。中止时为部分统计。移除绑定样本和没有计量来源的字段，计划文本仍可能包含输入常量 |
 | error | 普通执行失败的错误信息 |
@@ -72,7 +76,12 @@ SELECT (COUNT(*) AS ?n) WHERE {
 }
 ```
 
-取消和超时为协作式。检查点覆盖准入前、求值准备、Dataset 取行和词项转换、计划节点、连接候选、传递路径、排序比较与分批移动、结果消费和交付前。解析和优化、单次表达式或索引调用、分配和释放仍可能延迟返回。哈希桶、聚合状态、路径去重集合和排序输入仍可能驻留内存，工作量上限不保证峰值字节数。
+`--max-buffered-rows` 限制同时保留的条目数。`--max-plan-rows` 限制经过计划节点的累计行数。例如 `SELECT ?x WHERE { VALUES ?x { 3 1 2 } } ORDER BY ?x` 在当前计划下需要同时保留三行。上限设为 3 时返回 1、2、3，设为 2 时返回 `buffer_budget_exceeded`，没有答案。即使允许输出截断，这一限制也不允许返回未完成排序的前缀。
+
+- 计入连接和 MINUS 的构建行、哈希连接及可选连接暂存的匹配行、等待消费的排序行、分组键（含隐式组）、DISTINCT 和去重聚合保留的不同键。嵌套算子共享同一额度。笛卡尔积每次只生成下一行，LIMIT 提前结束后释放构建侧。
+- 行宽、哈希表和向量预留空间、排序索引、静态 VALUES、当前探测行、错误对象、聚合字符串、路径去重集合和序列化结果均不按字节计量。路径展开可另设 `--max-path-steps`。使用[同机实验](../benchmarks/v4_operator_memory.py)单独采集进程峰值。
+
+取消和超时为协作式。检查点覆盖准入前、求值准备、Dataset 取行和词项转换、计划节点、连接候选、传递路径、排序比较与分批移动、结果消费和交付前。解析和优化、单次表达式或索引调用、分配和释放仍可能延迟返回。上述上限均不保证进程峰值字节数。
 
 受控排序对已有序或严格逆序的输入只比较相邻行，其他输入使用两个行索引数组，额外空间约为每行两个 `usize`。比较时可直接退出，等键保留输入顺序。普通入口保留原排序实现。需要按序比对、分页或稳定前缀时，查询应包含能消除并列的排序键。开启诊断还会执行逐节点统计。原生平台使用单调时钟记录执行时长，不改变 SPARQL NOW()。
 

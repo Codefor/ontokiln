@@ -86,16 +86,17 @@ def replay(root, writer, reader):
         if report["status"] != "complete":
             raise AssertionError(report)
         for meter, op in [("path_steps", "path"), ("sort_comparisons", "sort"),
-                          ("plan_rows", "plan"), ("join_candidates", "join")]:
+                          ("plan_rows", "plan"), ("join_candidates", "join"),
+                          ("peak_buffered_rows", "buffer")]:
             if n := report[meter]:
-                flag = "--max-" + meter.replace("_", "-")
+                flag = "--max-" + meter.removeprefix("peak_").replace("_", "-")
                 stopped = run(reader, *args, flag, str(n - 1), code=2)
                 detail = json.loads(stopped.stderr)
                 if (stopped.stdout or detail["status"] != op + "_budget_exceeded"
                         or detail[meter] != n - 1):
                     raise AssertionError((text, meter, detail, stopped.stdout))
                 counts[op + "_stopped"] += 1
-    if not all(counts[op + "_stopped"] for op in ("path", "plan", "join", "sort")):
+    if not all(counts[op + "_stopped"] for op in ("path", "plan", "join", "sort", "buffer")):
         raise AssertionError(counts)
     return {"pack_sha256": hashlib.sha256(pack.read_bytes()).hexdigest(), "counts": counts}
 

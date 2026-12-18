@@ -18,6 +18,18 @@ python3 -B benchmarks/v4_resident_baseline.py \
 
 基线使用 `kernel_baseline.py` 中冻结的 `kernel-baseline-orders/v1` **输入生成器与独立正确性预期**。此历史脚本保留原生 Full/API 部分仅供审计；其旧执行入口不能用于现行 Pack v4。功能结果错误立即阻断性能发布；常驻热查询与每请求 CLI 加载不能混测。公共 CI 虚拟机仅报告，不设置不合理的延迟绝对门槛。
 
+## 同一 Pack 上的校验与排序峰值
+
+用 Linux、Python 3.11+ 和两个 Release CLI。基线需支持受控查询。候选版还需支持 `--max-buffered-rows`。
+
+```bash
+RAYON_NUM_THREADS=1 python3 -B benchmarks/v4_operator_memory.py \
+  --before /tmp/ontokiln-before --after target/release/ontokiln \
+  --nodes 50000 --width 1000 --limit 4096 --samples 5
+```
+
+基线只写一次 Pack。跨文件 Shapes 校验单焦点和全部目标，核对目标数、指定违规及去除内核身份后的完整报告。无扫描查询对两个 VALUES 的乘积排序，核对首行。候选版另测在开始排序前耗尽缓冲额度的情况，要求退出 2 且无答案，单列统计。各项预热一次后交替测量，记录每次独立进程的墙钟时间和 wait4 峰值 RSS（KiB），含启动及加载。小进程的读数可能受启动时继承的内存影响。缓冲条目数和进程 RSS 应分别解读，常驻校验另用上面的基准。
+
 ## 历史研究档案（不支持当前 CLI）
 
 以下文件是特定版本与特定主机的原始实验资料，保留供横向分析，不属于 Pack v4 的可执行测试合同，也不代表当前性能：`kernel-baseline/`、`kernel-20261113.md`、`shacl-sqlite-20261113.md`、`shacl-query-sqlite-20261113.md`、`shacl-bind-joins-20261113.md`、`indexed-queries-v3.md` 以及历史 `business_baseline.py` 和相关 Python 测试。不得重建 Full、SQLite、Pack v3 或旧 HTTP 服务来运行这些档案。

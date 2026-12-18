@@ -536,3 +536,152 @@ fn monotone_order_uses_one_comparison_per_adjacent_pair() {
         assert_eq!(got, expected);
     }
 }
+
+#[test]
+fn buffered_rows_are_live_across_nested_operators_and_released_on_early_drop() {
+    let engine = engine();
+    for (text, peak) in [
+        // Three retained rows, then an unbounded stream of probes. The
+        // aggregate adds a single group, independent of input cardinality.
+        (CROSS_COUNT, 4),
+        (
+            "SELECT ?a ?b WHERE { VALUES ?a { 1 2 3 4 } VALUES ?b { 5 6 7 } } ORDER BY ?b ?a",
+            15,
+        ),
+        ("SELECT ?x WHERE { VALUES ?x { 3 1 2 } } ORDER BY ?x", 3),
+        ("SELECT DISTINCT ?x WHERE { VALUES ?x { 3 1 2 1 3 } }", 3),
+        (
+            "SELECT ?x (COUNT(*) AS ?n) WHERE { VALUES ?x { 3 1 2 1 3 } } GROUP BY ?x",
+            3,
+        ),
+        (
+            "SELECT (COUNT(DISTINCT ?x) AS ?n) WHERE { VALUES ?x { 3 1 2 1 3 } }",
+            4,
+        ),
+        (
+            "SELECT (COUNT(DISTINCT *) AS ?n) WHERE { VALUES ?x { 3 1 2 1 3 } }",
+            4,
+        ),
+        (
+            "SELECT (SUM(DISTINCT ?x) AS ?n) WHERE { VALUES ?x { 3 1 2 1 3 } }",
+            4,
+        ),
+        // Three right rows plus the two matching rows in one hash bucket.
+        (
+            "SELECT ?a ?b WHERE { VALUES ?a { 1 2 3 } OPTIONAL {
+            VALUES (?a ?b) { (1 8) (1 9) (3 4) } } }",
+            5,
+        ),
+        (
+            "SELECT ?a ?b WHERE {
+            { SELECT ?a WHERE { VALUES ?a { 1 1 3 5 } } LIMIT 100 }
+            { SELECT ?a ?b WHERE { VALUES (?a ?b) { (1 8) (1 9) (3 4) } } LIMIT 100 }
+        }",
+            5,
+        ),
+        (
+            "SELECT ?a WHERE { VALUES ?a { 1 2 3 } MINUS { VALUES ?a { 1 3 } } }",
+            2,
+        ),
+        (
+            "SELECT ?a WHERE { VALUES ?a { 1 2 3 } MINUS { VALUES ?a { 1 2 UNDEF } } }",
+            3,
+        ),
+        (
+            "ASK { FILTER NOT EXISTS { VALUES ?a { 1 2 } VALUES ?b { 3 4 } } }",
+            2,
+        ),
+        // LIMIT abandons two sorted rows on every iteration. All reservations
+        // must be returned before the next LATERAL invocation.
+        (
+            "SELECT ?x ?y WHERE { VALUES ?x { 1 2 3 4 5 } LATERAL {
+            SELECT ?y WHERE { VALUES ?y { 8 2 5 } } ORDER BY ?y LIMIT 1 } }",
+            3,
+        ),
+        (
+            "SELECT ?x ?n WHERE { VALUES ?x { 1 2 3 4 } LATERAL {
+            SELECT (COUNT(DISTINCT ?z) AS ?n) WHERE { VALUES ?z { 2 3 2 4 } } } } ORDER BY ?x",
+            7,
+        ),
+    ] {
+        let execute = |limit, analyze| {
+            query(
+                &engine,
+                text,
+                View::Closure,
+                &Options {
+                    max_buffered_rows: Some(limit),
+                    allow_truncation: true,
+                    analyze,
+                    ..Default::default()
+                },
+            )
+        };
+        for (cut, analyze) in [(0, false), (peak - 1, true)] {
+            let reply = execute(cut, analyze);
+            assert_eq!(
+                reply.report.status,
+                Status::BufferBudgetExceeded,
+                "{text}: {:?}",
+                reply.report
+            );
+            assert_eq!(reply.report.peak_buffered_rows, cut);
+            assert!(reply.answer.is_none());
+        }
+        let exact = execute(peak, true);
+        assert_eq!(exact.report.status, Status::Complete, "{text}");
+        assert_eq!(exact.report.peak_buffered_rows, peak, "{text}");
+        // GROUP BY without ORDER BY may enumerate hash keys in either order.
+        let mut expected: Value =
+            serde_json::from_slice(&engine.query(text, View::Closure).unwrap()).unwrap();
+        let mut actual: Value = serde_json::from_slice(&exact.answer.unwrap()).unwrap();
+        if !text.contains("ORDER BY") {
+            for answer in [&mut expected, &mut actual] {
+                if let Some(rows) = answer
+                    .pointer_mut("/results/bindings")
+                    .and_then(Value::as_array_mut)
+                {
+                    rows.sort_by_key(Value::to_string);
+                }
+            }
+        }
+        assert_eq!(actual, expected, "{text}");
+    }
+}
+
+#[test]
+fn zero_buffer_allows_streaming_and_slice_pulls_one_product_candidate() {
+    let engine = engine();
+    let streaming = query(
+        &engine,
+        "SELECT ?x WHERE { VALUES ?x { 3 1 2 } }",
+        View::Closure,
+        &Options {
+            max_buffered_rows: Some(0),
+            ..Default::default()
+        },
+    );
+    assert_eq!(streaming.report.status, Status::Complete);
+    assert_eq!(streaming.report.peak_buffered_rows, 0);
+    assert_eq!(streaming.report.solution_rows, 3);
+
+    let text = "SELECT ?a ?b WHERE { VALUES ?a { 1 2 3 4 } VALUES ?b { 5 6 7 } } LIMIT 1";
+    let first = query(
+        &engine,
+        text,
+        View::Closure,
+        &Options {
+            max_buffered_rows: Some(3),
+            max_join_candidates: Some(1),
+            ..Default::default()
+        },
+    );
+    assert_eq!(first.report.status, Status::Complete);
+    assert_eq!(first.report.join_candidates, 1);
+    assert_eq!(first.report.solution_rows, 1);
+    assert_eq!(first.report.peak_buffered_rows, 3);
+    assert_eq!(
+        first.answer.unwrap(),
+        engine.query(text, View::Closure).unwrap()
+    );
+}

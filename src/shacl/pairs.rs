@@ -14,24 +14,33 @@ impl Composed<'_, '_, '_> {
         let mut rows = Vec::new();
         let mut count = 0;
         let mut bytes = 0usize;
-        for (name, component, query) in [
-            ("equals", "EqualsConstraintComponent", None),
-            ("disjoint", "DisjointConstraintComponent", None),
+        for (name, key, component, query) in [
+            (
+                "equals",
+                sh_iri!("equals"),
+                "EqualsConstraintComponent",
+                None,
+            ),
+            (
+                "disjoint",
+                sh_iri!("disjoint"),
+                "DisjointConstraintComponent",
+                None,
+            ),
             (
                 "lessThan",
+                sh_iri!("lessThan"),
                 "LessThanConstraintComponent",
                 Some("ASK { FILTER (isLiteral(?left) && isLiteral(?right) && ?left < ?right) }"),
             ),
             (
                 "lessThanOrEquals",
+                sh_iri!("lessThanOrEquals"),
                 "LessThanOrEqualsConstraintComponent",
                 Some("ASK { FILTER (isLiteral(?left) && isLiteral(?right) && ?left <= ?right) }"),
             ),
         ] {
-            for predicate in self
-                .shapes
-                .object_terms(shape, &iri(&format!("{SH}{name}")))
-            {
+            for predicate in self.shapes.object_terms(shape, key) {
                 ensure!(
                     predicate.parse::<oxrdf::NamedNode>().is_ok(),
                     "sh:{name} requires an IRI"
@@ -62,7 +71,7 @@ impl Composed<'_, '_, '_> {
                 if query.is_some() {
                     ensure!(
                         self.shapes
-                            .object_terms(shape, &iri(&format!("{SH}path")))
+                            .object_terms(shape, sh_iri!("path"))
                             .next()
                             .is_some(),
                         "sh:{name} requires a property shape"
