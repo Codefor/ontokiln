@@ -76,9 +76,18 @@ SELECT (COUNT(*) AS ?n) WHERE {
 
 受控排序对已有序或严格逆序的输入只比较相邻行，其他输入使用两个行索引数组，额外空间约为每行两个 `usize`。比较时可直接退出，等键保留输入顺序。普通入口保留原排序实现。需要按序比对、分页或稳定前缀时，查询应包含能消除并列的排序键。开启诊断还会执行逐节点统计。原生平台使用单调时钟记录执行时长，不改变 SPARQL NOW()。
 
-[回归用例](../tests/v4_controlled.rs)覆盖预算边界和答案。[同机对照脚本](../benchmarks/v4_query_control.py)接受两个支持受控查询的 Release CLI。共用一个 Pack，先核对完整结果、超限退出码和空输出，再交替测量超时、只计量、计量加诊断。脚本保留每次实际状态及查询耗时，快速机器可能在截止前完成。比较停止延迟时只使用确实超时的样本，并用候选版的比较数判断是否已进入排序。
+[回归用例](../tests/v4_controlled.rs)覆盖预算边界和答案。[同机对照脚本](../benchmarks/v4_query_control.py)接受两个支持受控查询的 Release CLI。共用一个 Pack，先核对完整结果、超限退出码和空输出，再交替测量超时、只计量、计量加诊断。脚本保留每次实际状态及查询耗时，按状态分开统计中位数，快速机器可能在截止前完成。可加 `--stress 80` 交替尝试 30 到 120 ms 的截止时间。旧版比较器在超时后读取不到词项，可能触发标准排序的全序断言。脚本只在基线侧把该特定崩溃记为 `baseline_sort_panic`，候选侧任何崩溃直接判失败。比较停止延迟时只使用确实超时的样本，并用候选版的比较数判断是否已进入排序。
 
 ```bash
 python3 -B benchmarks/v4_query_control.py --before /tmp/ontokiln-before \
   --after target/release/ontokiln --samples 5 --timeout-ms 80
+```
+
+## 旧版 Pack 重放
+
+[重放脚本](../tests/controlled_pack_replay.py)用指定 Writer 写入一份含五个具名图的 Pack，随后只读。Writer 自带的普通查询和待验 Reader 的普通、受控查询都与独立遍历结果核对。80 个用例包含环路、正反向路径、重复行、语言标签、关联可选列及空解。对于每个有消耗的算子，把上限调低一个单位，要求指定的停止原因、退出码 2，且标准输出为空。此处使用通用合成图，三视图及 SHACL 另见 [Writer/Reader 矩阵](../tests/pack_matrix.py)。
+
+```bash
+python3 -B tests/controlled_pack_replay.py --writer /tmp/ontokiln-before \
+  --reader target/release/ontokiln
 ```

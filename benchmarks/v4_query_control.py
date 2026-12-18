@@ -18,9 +18,17 @@ def integer(value):
             "value": str(value)}
 
 
-def run(binary, pack, query, expected, flags, statuses):
+def run(binary, pack, query, expected, flags, statuses, *, baseline=False):
     cmd = [binary, "query", "--pack", pack, "--query", query, *flags]
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    # Older ORDER BY can lose comparator consistency as its deadline expires.
+    # Report this distinct failure only on the old side. Never count it as a
+    # timeout, retry until green, or admit a crash on the candidate side.
+    if (baseline and "--timeout-ms" in flags and result.returncode == 101 and not result.stdout
+            and "comparison function does not correctly implement a total order" in result.stderr):
+        return {"status": "baseline_sort_panic", "exit_code": 101, "elapsed_ms": None}
+    if result.returncode not in (0, 2):
+        raise AssertionError((cmd, result.returncode, result.stderr[:500]))
     report = json.loads(result.stderr)
     status = report["status"]
     if status not in statuses or report["scan_rows"] != 0:
@@ -33,6 +41,14 @@ def run(binary, pack, query, expected, flags, statuses):
     if ("--analyze" in flags) != (report.pop("explanation") is not None):
         raise AssertionError("unexpected explanation state")
     return report
+
+
+def summary(values):
+    groups = {}
+    for row in values:
+        groups.setdefault(row["status"], []).append(row["elapsed_ms"])
+    return {"samples": values, "counts": {k: len(v) for k, v in groups.items()},
+            "median_ms": {k: median(v) for k, v in groups.items() if None not in v}}
 
 
 def compare(root, args):
@@ -77,9 +93,18 @@ def compare(root, args):
             rows = {key: [] for key in binaries}
             for i in range(args.samples):
                 for key in (reversed(binaries) if i % 2 else binaries):
-                    rows[key].append(run(binaries[key], pack, query, expected, flags, statuses))
-            cases[mode] = {key: {"samples": values, "median_ms": median(
-                r["elapsed_ms"] for r in values)} for key, values in rows.items()}
+                    rows[key].append(run(binaries[key], pack, query, expected, flags, statuses,
+                                         baseline=key == "before"))
+            cases[mode] = {key: summary(values) for key, values in rows.items()}
+        if name == "sort" and args.stress:
+            rows = {key: [] for key in binaries}
+            for i in range(args.stress):
+                ms = (80, 40, 50, 60, 70, 90, 100, 110, 120, 30)[i % 10]
+                for key in (reversed(binaries) if i % 2 else binaries):
+                    sample = run(binaries[key], pack, query, expected, ["--timeout-ms", str(ms)],
+                                 {"complete", "timed_out"}, baseline=key == "before")
+                    rows[key].append(dict(sample, timeout_ms=ms))
+            cases["stress"] = rows
     return result
 
 
@@ -89,8 +114,10 @@ if __name__ == "__main__":
     parser.add_argument("--after", type=Path, required=True)
     parser.add_argument("--samples", type=int, default=5)
     parser.add_argument("--timeout-ms", type=int, default=80)
+    parser.add_argument("--stress", type=int, default=0,
+                        help="additional mixed-sort runs per binary at 30-120 ms deadlines")
     options = parser.parse_args()
-    if options.samples < 3 or options.timeout_ms <= 0:
-        parser.error("need >= 3 samples and a positive timeout")
+    if options.samples < 3 or options.timeout_ms <= 0 or options.stress < 0:
+        parser.error("need >= 3 samples, a positive timeout and nonnegative stress count")
     with tempfile.TemporaryDirectory() as directory:
         print(json.dumps(compare(Path(directory), options), indent=2))
