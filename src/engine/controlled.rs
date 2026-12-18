@@ -1,4 +1,4 @@
-//! Experimental SELECT/ASK execution with request budgets and optional analysis.
+//! SELECT/ASK execution with request budgets and optional analysis.
 use super::{BoundRequest, InitialTerms, OntologyEngine};
 use crate::query::request::{self, Execution};
 use anyhow::Result;
@@ -94,10 +94,23 @@ pub fn query_with_derived(
     request: DerivedRequest<'_>,
     options: &Options,
 ) -> DerivedResponse {
+    execute_chain(engine, request, options, None)
+}
+
+/// Capture the ordered, distinct request facts only for analysis callers.
+/// Stage boundaries follow DerivedStage::distinct_facts. Never publish an
+/// overlay from a failed, cancelled or truncated execution.
+pub(crate) fn execute_chain(
+    engine: &OntologyEngine,
+    request: DerivedRequest<'_>,
+    options: &Options,
+    captured: Option<&mut Vec<[oxrdf::Term; 3]>>,
+) -> DerivedResponse {
+    let mut overlay = Vec::new();
     let mut stages = Vec::new();
     let mut final_started = false;
     let response = Scope::run(options, |scope| {
-        let overlay = engine.derive_overlay(
+        overlay = engine.derive_overlay(
             request.view,
             request.parameters,
             request.rdf_bindings,
@@ -122,6 +135,11 @@ pub fn query_with_derived(
             scope,
         })
     });
+    if let Some(output) = captured
+        && response.report.status == Status::Complete
+    {
+        *output = overlay;
+    }
     DerivedResponse {
         answer: response.answer,
         report: DerivedReport {

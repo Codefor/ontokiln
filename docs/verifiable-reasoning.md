@@ -2,7 +2,7 @@
 
 ## 解释已交付 Pack 中的一条事实
 
-实验入口 `inspect --explain` 在已经物化的 Pack 上按需查找一条有显式依据的推导。普通构建、存储和查询不用记录推导历史。以下用仓库的[字段样例](../examples/scenarios/ontology/lineage.ttl)回答 `Summary.address` 为什么依赖 `Order.city`。
+`inspect --explain` 在已经物化的 Pack 上按需查找一条有显式依据的推导。普通构建、存储和查询不用记录推导历史。以下用仓库的[字段样例](../examples/scenarios/ontology/lineage.ttl)回答 `Summary.address` 为什么依赖 `Order.city`。
 
 ```bash
 cargo build --locked --bin ontokiln
@@ -29,7 +29,7 @@ r=examples/replay
 ### 输入、快照与限制
 
 - [目标](../examples/replay/field-goal.json)由调用方独立指定，顺序为图、主语、谓词、宾语。词项使用 Pack 规范拼写，IRI 带尖括号，字面量保留词法形式，空白节点用快照内标识。图为 `null` 时只查物理默认图。SPARQL 默认并集中的事实要先指定所在图。
-- 支持完整的 `no-rules-v1`、`rdfs-supported-v1`、`datalog-v1` 快照。Pack v4 没有自定义规则正文，需按构建顺序另交[用户规则](../examples/replay/field-rules.json)。先重算文档清单摘要，再用同一套内置规则和规范化 Rule IR 核对语义指纹。暂不覆盖从数据生成规则的属性链配置或请求级 Overlay。
+- 支持完整的 `no-rules-v1`、`rdfs-supported-v1`、`datalog-v1`、`rdfs-property-chain-v1` 快照。Pack v4 没有自定义规则正文，可使用 [构建回执](analysis-v1.md) 或按构建顺序另交[用户规则](../examples/replay/field-rules.json)。先重算文档清单摘要，再用同一套内置规则和规范化 Rule IR 核对语义指纹。属性链配置从显式图重构规则，拒绝不一致的语义指纹。请求级 Overlay 使用独立的场景重放。
 - CLI 在同一次读取的 Pack 字节上计算或核对 `pack_sha256`。有可信交付清单时，生成和复核都可传 `--manifest PATH` 进行联验。SDK 的 `ontokiln::engine::explain::Explainer::new(engine.pack(), &rules)` 可复用，绑定配置、来源树摘要和语义指纹。SDK 调用方负责在加载时核对原始字节与可信生产者。摘要不证明文档真实性。
 - `explain(&goal, Limits::default())` 反查规则体，只把显式行作为叶子。每个叶子带一个来源文档标识和 SHA-256。推导步带全部变量绑定和按规则体排序、从 0 开始的前提引用。多个来源或多条推导时只选一条，不保证最短。图变量绑定物理默认图时为 `null`。
 - `verify(&goal, &proof, 64)` 顺序重放提交的步骤，从实际前提重新绑定变量并检查过滤器、结论和最终目标。拒绝前向引用、未使用或重复步骤、伪造的来源和绑定。它和生成器共用 Rust 编译与原子绑定实现，信任加载后的 Pack。该检查不能发现整个闭包的漏推。

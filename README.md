@@ -24,6 +24,8 @@ cargo build --release --bin ontokiln
 ./target/release/ontokiln inspect --pack ./ontology.pack
 ```
 
+[可重放分析 v1](docs/analysis-v1.md)提供规则交付、逐条解释、有限域条件推演和两版快照对比的完整命令及 Rust 调用示例。
+
 需要先注入临时条件再追溯生效分支时，可重复传入 `query --derived`。详见[整条链的预算和执行计划](docs/query-control.md#给整条派生链设置预算)。
 
 应用嵌入时直接使用 Rust API：

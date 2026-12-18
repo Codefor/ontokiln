@@ -1,10 +1,10 @@
-# 受控查询（实验性 SDK 适配器）
+# 受控查询与校验诊断 v1
 
 针对已完成物化的 Pack v4，在本地 SELECT / ASK 上选择开启。沿用现有准入、参数、VALUES、初始 RDF 绑定、列投影、图和视图语义。每次调用有独立的统计与停止状态。既有 API 和 Pack 格式不变。
 
 - 正例：三行 SELECT 恰好允许三行时返回完整三行，包括重复行。只允许两行时，确认存在第三行才算超限。仅当调用方显式允许时交付标为 Truncated 的前缀。
 - 反例：COUNT 虽只输出一行，扫描超过预算时也不能交付计数。取消、超时、超预算和求值失败不交付答案。空 SELECT 和 ASK false 是完整答案。
-- 这是新的接入实验。已有 Q1–Q4 证明不覆盖计时器、计数器、取消信号、优化器或统计树。用原生入口回归核对这些适配行为。
+- 已有 Q1–Q4 证明不覆盖计时器、计数器、取消信号、优化器或统计树。用原生入口回归核对这些适配行为。
 
 ## CLI
 
@@ -71,7 +71,7 @@ ontokiln validate --pack graph.pack --shapes roots.ttl --shapes constraints.ttl 
   --shape '<urn:Shape>' --focus '<urn:node>' --provenance
 ```
 
-Rust 可调用 `engine::provenance::validate(&engine, Some(&sources), selected, focus, 64)`。传入 `None` 使用 Pack 内嵌 Shapes。此实验入口在常规校验完成并去重后附加诊断，不改变覆盖范围、结果顺序或违规数。默认入口不建立来源表。外部 Shapes 只读一次，摘要不符直接失败。
+Rust 可调用 `engine::provenance::validate(&engine, Some(&sources), selected, focus, 64)`。传入 `None` 使用 Pack 内嵌 Shapes。此入口在常规校验完成并去重后附加诊断，不改变覆盖范围、结果顺序或违规数。默认入口不建立来源表。外部 Shapes 只读一次，摘要不符直接失败。
 
 - `report.provenance.documents` 只列被引用的文档，包含 document_id、sha256、format 和可选 base_iri。`pack:N` 是 Pack 元数据中的文档位置，`shapes:N` 是外部来源的位置，均从 0 开始。CLI 按 `--shapes` 参数顺序分配 `shapes-N`。源树摘要与语义指纹来自当前 Pack 的元数据。校验具体制品身份仍应使用可信 Manifest。
 - 每条违规的 `provenance.shape_documents` 列出以该 Shape 为主语的定义文档。单独报告的 SPARQL 约束还提供 `constraint_documents`。跨文件定义全部保留，空白节点按文档隔离。文档定位粒度为主语，不承诺具体行号。

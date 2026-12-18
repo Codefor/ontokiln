@@ -1,4 +1,4 @@
-//! Experimental on-demand explanation of one physical Pack fact.
+//! On-demand explanation of one physical Pack fact.
 //!
 //! Prepare once per immutable Pack and ordered user rule list. No trace store,
 //! materialization or full dictionary copy. An inferred row is a search hint,
@@ -221,7 +221,10 @@ impl<'a> Explainer<'a> {
     pub fn new(pack: &'a PackV4, user_rules: &[Rule]) -> Result<Self> {
         let meta = pack.metadata();
         let profile = meta.profile_id.as_str();
-        if !matches!(profile, "no-rules-v1" | "rdfs-supported-v1" | "datalog-v1") {
+        if !matches!(
+            profile,
+            "no-rules-v1" | "rdfs-supported-v1" | "datalog-v1" | "rdfs-property-chain-v1"
+        ) {
             return Err(Error::Unsupported);
         }
         let tree = format!(
@@ -235,6 +238,25 @@ impl<'a> Explainer<'a> {
             return Err(Error::SnapshotMismatch);
         }
         let mut recipe = profile_rules(profile).map_err(|_| Error::Unsupported)?;
+        if profile == "rdfs-property-chain-v1" {
+            // The compiler reads property lists before any rules run. A
+            // derived first/rest or inverse edge must not alter the recipe.
+            let quads: Vec<_> = [
+                "<http://www.w3.org/2002/07/owl#propertyChainAxiom>",
+                "<http://www.w3.org/1999/02/22-rdf-syntax-ns#first>",
+                "<http://www.w3.org/1999/02/22-rdf-syntax-ns#rest>",
+                "<http://www.w3.org/2002/07/owl#inverseOf>",
+            ]
+            .iter()
+            .filter_map(|p| pack.term_id(p))
+            .flat_map(|p| pack.matching(None, Some(p), None, None, View::Asserted))
+            .map(|(_, q)| q)
+            .collect();
+            recipe.extend(
+                super::property_chain_rules(pack.terms(), &quads)
+                    .map_err(|_| Error::SnapshotMismatch)?,
+            );
+        }
         recipe.extend_from_slice(user_rules);
         let normalized = normalize_rules(&recipe).map_err(|_| Error::SnapshotMismatch)?;
         let encoded = serde_json::to_vec(&(profile, &normalized)).expect("serializable rules");

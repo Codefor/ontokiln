@@ -5,6 +5,10 @@
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand, ValueEnum};
 use ontokiln::engine::{OntologyEngine, controlled, explain};
+use ontokiln::{
+    delivery::{self, Phase, Recipe},
+    diff, scenario,
+};
 use ontokiln_compiler::v4::Source;
 use ontokiln_compiler::v4_materialize::Rule;
 use ontokiln_pack::v4::{PackV4, View};
@@ -12,6 +16,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 use std::{fs, io};
 
 #[derive(Parser)]
@@ -38,23 +43,42 @@ enum Command {
         /// Optional ontology-rule-ir/v1 JSON file or JSON Rule array.
         #[arg(long)]
         rules: Option<PathBuf>,
+        /// Emit stage measurements on stderr.
+        #[arg(long)]
+        analyze: bool,
+        /// Include the ordered user rules in the JSON build receipt.
+        #[arg(long)]
+        include_recipe: bool,
     },
     /// Execute local SELECT / ASK against an immutable Pack v4.
     Query {
         #[arg(long)]
         pack: PathBuf,
-        #[arg(long)]
-        query: PathBuf,
+        #[arg(
+            long,
+            required_unless_present = "scenario",
+            conflicts_with = "scenario"
+        )]
+        query: Option<PathBuf>,
+        /// Evaluate a finite RDF input program with ordered temporary facts.
+        #[arg(long,conflicts_with_all=["derived","allow_truncation"])]
+        scenario: Option<PathBuf>,
+        /// Re-run and check the complete scenario report.
+        #[arg(long, requires = "scenario")]
+        verify_scenario: Option<PathBuf>,
+        /// Maximum number of complete input assignments (default 256).
+        #[arg(long, requires = "scenario")]
+        max_worlds: Option<usize>,
         #[arg(long, value_enum, default_value_t = ViewMode::Closure)]
         view: ViewMode,
         /// Ordered request-local CONSTRUCT or SELECT s/p/o file. Repeat up to 32 times.
         #[arg(long)]
         derived: Vec<PathBuf>,
         /// Limit distinct temporary facts across all derived queries (default 100000).
-        #[arg(long, requires = "derived")]
+        #[arg(long)]
         max_derived_facts: Option<u64>,
         /// Limit accepted intermediate triples including duplicates (default 1000000).
-        #[arg(long, requires = "derived")]
+        #[arg(long)]
         max_intermediate_rows: Option<u64>,
         /// Execute with operator statistics. Diagnostic JSON goes to stderr.
         #[arg(long)]
@@ -102,6 +126,9 @@ enum Command {
         /// Link violations to Shape definitions and exact physical Pack matches.
         #[arg(long)]
         provenance: bool,
+        /// Emit validation time and process memory sample on stderr.
+        #[arg(long)]
+        analyze: bool,
     },
     /// Verify a Pack v4 and print its semantic metadata.
     Inspect {
@@ -109,6 +136,11 @@ enum Command {
         pack: PathBuf,
         #[command(flatten)]
         evidence: EvidenceArgs,
+        /// Compare this Pack to a second trusted Pack.
+        #[arg(long, conflicts_with = "explain")]
+        compare: Option<PathBuf>,
+        #[command(flatten)]
+        files: diff::Files,
     },
 }
 
@@ -120,6 +152,9 @@ struct EvidenceArgs {
     /// Original ordered user Rule IR, as supplied to build.
     #[arg(long, requires = "explain")]
     rules: Option<PathBuf>,
+    /// Build response or recipe matching the current Pack.
+    #[arg(long, requires = "explain", conflicts_with = "rules")]
+    recipe: Option<PathBuf>,
     /// Check the Pack against a trusted manifest before explanation or replay.
     #[arg(long, requires = "explain")]
     manifest: Option<PathBuf>,
@@ -172,7 +207,11 @@ fn explain_pack(path: &Path, goal: &Path, args: &EvidenceArgs) -> Result<()> {
             format!("{:x}", Sha256::digest(&bytes)),
         )
     };
-    let engine = explain::Explainer::new(&pack, &rules)?;
+    let engine = if let Some(path) = &args.recipe {
+        Recipe::read(path)?.explainer(&pack)?
+    } else {
+        explain::Explainer::new(&pack, &rules)?
+    };
     if let Some(input) = &args.verify {
         let saved: Evidence = bounded_json(input, MAX_EVIDENCE)?;
         ensure!(
@@ -290,6 +329,8 @@ fn main() -> Result<()> {
             pack,
             profile,
             rules: rules_file,
+            analyze,
+            include_recipe,
         } => {
             ensure!(
                 !pack.exists(),
@@ -298,22 +339,39 @@ fn main() -> Result<()> {
             );
             let sources = sources(&input)?;
             let rules = rules(rules_file.as_deref())?;
-            let (engine, stats) = OntologyEngine::build(&sources, &profile, &rules)?;
+            let (engine, stats, mut phases) = if analyze {
+                delivery::build(&sources, &profile, &rules)?
+            } else {
+                let (engine, stats) = OntologyEngine::build(&sources, &profile, &rules)?;
+                (engine, stats, vec![])
+            };
+            let mut response = json!({
+                "pack":pack,"format":"ontokiln-pack/v4","profile":profile,
+                "fixpoint_reached":engine.pack().metadata().fixpoint_reached,
+                "explicit_facts":stats.explicit_facts,"inferred_facts":stats.inferred_facts,
+                "quads":engine.pack().quad_count()
+            });
+            if include_recipe {
+                response["recipe"] = serde_json::to_value(Recipe::new(engine.pack(), &rules)?)?;
+            }
+            let start = Instant::now();
             engine.save_pack(&pack)?;
-            println!(
-                "{}",
-                json!({
-                    "pack": pack, "format":"ontokiln-pack/v4",
-                    "profile":profile, "fixpoint_reached":engine.pack().metadata().fixpoint_reached,
-                    "explicit_facts":stats.explicit_facts,
-                    "inferred_facts":stats.inferred_facts,
-                    "quads":engine.pack().quad_count()
-                })
-            );
+            if analyze {
+                phases.push(Phase::finish("save", start));
+                eprintln!(
+                    "{}",
+                    json!({"phases":phases,"fixpoint_iterations":stats.fixpoint_iterations,
+                    "rule_evaluations":stats.executed_rule_evaluations})
+                );
+            }
+            println!("{response}");
         }
         Command::Query {
             pack,
             query,
+            scenario,
+            verify_scenario,
+            max_worlds,
             view,
             derived,
             max_derived_facts,
@@ -330,7 +388,52 @@ fn main() -> Result<()> {
             allow_truncation,
         } => {
             let engine = OntologyEngine::load_pack(&pack)?;
-            let text = fs::read_to_string(query)?;
+            ensure!(
+                scenario.is_some()
+                    || !derived.is_empty()
+                    || (max_intermediate_rows.is_none() && max_derived_facts.is_none()),
+                "derived limits require --derived or --scenario"
+            );
+            let options = controlled::Options {
+                timeout: timeout_ms.map(std::time::Duration::from_millis),
+                max_scan_rows,
+                max_plan_rows,
+                max_join_candidates,
+                max_path_steps,
+                max_sort_comparisons,
+                max_buffered_rows,
+                max_rows,
+                allow_truncation,
+                analyze,
+                ..Default::default()
+            };
+            if let Some(path) = scenario {
+                let req: scenario::Request = serde_json::from_slice(&fs::read(path)?)?;
+                let limits = scenario::Limits {
+                    max_worlds: max_worlds.unwrap_or(256),
+                    query: controlled::Options {
+                        max_rows: Some(max_rows.unwrap_or(100_000)),
+                        ..options
+                    },
+                    max_derived_facts: max_derived_facts.unwrap_or(100_000),
+                    max_intermediate_rows: max_intermediate_rows.unwrap_or(1_000_000),
+                };
+                if let Some(saved) = verify_scenario {
+                    let previous = serde_json::from_slice(&fs::read(saved)?)?;
+                    scenario::verify(&engine, &req, view.into(), &limits, &previous)?;
+                    println!(
+                        "{}",
+                        json!({"status":"verified","version":previous["version"]})
+                    );
+                } else {
+                    println!(
+                        "{}",
+                        scenario::evaluate(&engine, &req, view.into(), &limits)?
+                    );
+                }
+                return Ok(());
+            }
+            let text = fs::read_to_string(query.context("missing query")?)?;
             let answer = if !derived.is_empty()
                 || analyze
                 || timeout_ms.is_some()
@@ -342,19 +445,6 @@ fn main() -> Result<()> {
                 || max_buffered_rows.is_some()
                 || max_rows.is_some()
             {
-                let options = controlled::Options {
-                    timeout: timeout_ms.map(std::time::Duration::from_millis),
-                    max_scan_rows,
-                    max_plan_rows,
-                    max_join_candidates,
-                    max_path_steps,
-                    max_sort_comparisons,
-                    max_buffered_rows,
-                    max_rows,
-                    allow_truncation,
-                    analyze,
-                    ..Default::default()
-                };
                 let answer = if derived.is_empty() {
                     let response = controlled::query(&engine, &text, view.into(), &options);
                     eprintln!("{}", serde_json::to_string(&response.report)?);
@@ -403,6 +493,7 @@ fn main() -> Result<()> {
             shape,
             focus,
             provenance,
+            analyze,
         } => {
             let engine = OntologyEngine::load_pack(&pack)?;
             let selected = (!shape.is_empty()).then(|| shape.into_iter().collect());
@@ -411,6 +502,7 @@ fn main() -> Result<()> {
                 .enumerate()
                 .map(|(i, path)| source(path, format!("shapes-{i}")))
                 .collect::<Result<Vec<_>>>()?;
+            let start = Instant::now();
             let report = if provenance {
                 ontokiln::engine::provenance::validate(
                     &engine,
@@ -424,9 +516,36 @@ fn main() -> Result<()> {
             } else {
                 engine.validate_shape_sources(&sources, selected.as_ref(), focus.as_deref(), 64)?
             };
+            if analyze {
+                eprintln!(
+                    "{}",
+                    json!({"phase":Phase::finish("validate",start),"focus":focus,
+                "targets":report["report"]["target_count"],"violations":report["violations"]})
+                );
+            }
             println!("{}", serde_json::to_string(&report)?);
         }
-        Command::Inspect { pack, evidence } => {
+        Command::Inspect {
+            pack,
+            evidence,
+            compare,
+            files,
+        } => {
+            if let Some(after) = compare {
+                println!("{}", diff::compare_files(&pack, &after, &files)?);
+                return Ok(());
+            }
+            ensure!(
+                files.query.is_empty()
+                    && files.before_shapes.is_empty()
+                    && files.after_shapes.is_empty()
+                    && !files.embedded
+                    && files.before_recipe.is_none()
+                    && files.after_recipe.is_none()
+                    && files.samples == 20
+                    && files.max_rows == 100_000,
+                "comparison options require --compare"
+            );
             if let Some(goal) = &evidence.explain {
                 return explain_pack(&pack, goal, &evidence);
             }

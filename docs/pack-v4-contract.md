@@ -120,3 +120,19 @@ python3 -B tests/pack_matrix.py \
 | 本次候选（基于 add04cf） | 通过 | 通过 | 通过 | 通过 |
 
 本表记录 `tests/pack_matrix.py` 单个 TriG 样本的 CLI 实测。8 条显式四元组和 1 条 RDFS 推导，核对三视图、具名图、路径、OPTIONAL、语言标签、排序、未绑定列、重复行和 SHACL 目标、违规数及焦点。四个 Pack 的 SHA-256 均为 `c1d60ad75255f8077c4bb958b94f9bad8acb1d9e9e33315dc00832cac9d124a6`。不外推到所有查询、SHACL 报告字段、旧 SDK 能力或跨版本 Manifest。新 Reader 对冻结制品、错误元数据和文件替换的检查另见 [制品回归](../tests/v4_artifact_contract.rs)。
+
+### 同一份 Rust 消费代码跨版本回放
+
+将 [sdk_replay.rs](../examples/sdk_replay.rs) 原样放到两版源码的 examples 下。分别运行 `cargo build --locked --example sdk_replay`，保留各自的 target 目录。下例把两份二进制分别记为 old 和 new。
+
+```bash
+set -eu
+d=$(mktemp -d)
+"$old" write "$d/old.pack"
+"$new" write "$d/new.pack"
+"$old" read "$d/new.pack"
+"$new" read "$d/old.pack"
+cmp "$d/old.pack" "$d/new.pack"
+```
+
+写入方同时检查构建后的常驻引擎和保存后重载的引擎。读取方用固定答案检查初始绑定、LATERAL、OPTIONAL、属性路径、具名图、语言标签、重复行、排序、三视图、请求隔离和 SHACL。两份快照相同的前提是本样例输入和规则一致。此检查针对 Rust 源码与 Pack 互操作，不承诺 Rust 二进制 ABI 兼容。

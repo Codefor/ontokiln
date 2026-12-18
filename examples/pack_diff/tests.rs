@@ -1,4 +1,12 @@
 use super::*;
+use ontokiln::{diff::compare_answers, engine::OntologyEngine};
+use ontokiln_compiler::Source;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{fs, path::Path};
+fn sha(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
 use ontokiln_compiler::Rule;
 use tempfile::tempdir;
 
@@ -50,7 +58,7 @@ fn graph_moves_are_visible_even_when_union_and_ask_are_unchanged() -> Result<()>
     let mut args = options(build_side("a", "a")?, build_side("b", "z")?);
     let ask = tmp.path().join("has.rq");
     fs::write(&ask, "ASK { <urn:s> <urn:p> \"01\" }")?;
-    args.query.push(ask);
+    args.files.query.push(ask);
     let diff = compare(&args)?;
     assert_eq!(counts(&diff["facts"]["closure"]), (1, 1));
     assert_eq!(
@@ -90,8 +98,8 @@ fn promotion_and_rule_removal_have_different_closure_deltas() -> Result<()> {
         "SELECT ?x ?missing WHERE { VALUES ?n { 1 1 } ?x <urn:q> ?v }",
     )?;
     let mut args = options(old, explicit);
-    args.query.push(query);
-    args.samples = 1;
+    args.files.query.push(query);
+    args.files.samples = 1;
     let promoted = compare(&args)?;
     assert_eq!(counts(&promoted["facts"]["asserted"]), (0, 1));
     assert_eq!(counts(&promoted["facts"]["inferred"]), (1, 0));
@@ -107,7 +115,7 @@ fn promotion_and_rule_removal_have_different_closure_deltas() -> Result<()> {
         rows["removed"]["samples"],
         json!([{"x":{"type":"uri","value":"urn:s"}}])
     );
-    args.max_rows = 1;
+    args.files.max_rows = 1;
     let error = format!("{:#}", compare(&args).unwrap_err());
     assert!(error.contains("ResultBudgetExceeded"), "{error}");
     Ok(())
@@ -130,8 +138,8 @@ fn external_shape_change_can_fail_the_same_pack() -> Result<()> {
         )?;
         Ok(path)
     };
-    args.before_shapes.push(shape(1)?);
-    args.after_shapes.push(shape(2)?);
+    args.files.before_shapes.push(shape(1)?);
+    args.files.after_shapes.push(shape(2)?);
     let result = compare(&args)?;
     assert_eq!(result["before"], result["after"]);
     assert_eq!(counts(&result["shacl"]["violations"]), (0, 1));
@@ -143,7 +151,7 @@ fn external_shape_change_can_fail_the_same_pack() -> Result<()> {
         result["shacl"]["before"]["shape_sha256"],
         result["shacl"]["after"]["shape_sha256"]
     );
-    fs::write(&args.after_shapes[0], "invalid turtle")?;
+    fs::write(&args.files.after_shapes[0], "invalid turtle")?;
     assert!(compare(&args).is_err());
     Ok(())
 }
