@@ -339,7 +339,7 @@ impl OntologyEngine {
         self.reasoner.execute(&parsed, view)
     }
 
-    fn data_graph(&self) -> &Graph {
+    pub(crate) fn data_graph(&self) -> &Graph {
         self.validation_graph.get_or_init(|| {
             let pack = self.pack();
             Graph {
@@ -430,9 +430,8 @@ impl OntologyEngine {
         focus_node: Option<&str>,
         max_depth: usize,
     ) -> Result<Value> {
-        let data = self.data_graph();
         let embedded = shapes.is_none();
-        let shapes = shapes.unwrap_or(data);
+        let shapes = shapes.unwrap_or_else(|| self.data_graph());
         let selected = selected_shapes.cloned().unwrap_or_else(|| {
             let indexed = if embedded {
                 shapes.indexed().with_pack(self.pack())
@@ -442,7 +441,11 @@ impl OntologyEngine {
             crate::shacl::targets::discover(&indexed)
         });
         let report = crate::shacl::validate_with_native_cache(
-            data,
+            if embedded {
+                crate::rdf_graph::GraphSource::Ready(shapes)
+            } else {
+                crate::rdf_graph::GraphSource::Resident(self)
+            },
             shapes,
             &selected,
             focus_node,
@@ -783,6 +786,81 @@ mod tests {
     }
 
     #[test]
+    fn external_pack_validation_defers_graph_until_sparql() {
+        let dir = tempdir().unwrap();
+        let data = r#"<urn:s> a <urn:Child> .
+            <urn:Child> <http://www.w3.org/2000/01/rdf-schema#subClassOf> <urn:Parent> ."#;
+        let (engine, _) = OntologyEngine::build(
+            &[source(dir.path(), "data.ttl", data)],
+            "rdfs-supported-v1",
+            &[],
+        )
+        .unwrap();
+        // Only the inferred type satisfies the local path and the SELECT.
+        let local = source(
+            dir.path(),
+            "local.ttl",
+            &format!(
+                r#"@prefix sh: <{SH}> .
+                <urn:Shape> a sh:NodeShape ; sh:targetClass <urn:Parent> ;
+                  sh:property [ sh:path <{RDF}type> ; sh:hasValue <urn:Parent> ] ."#
+            ),
+        );
+        let check = |focus| {
+            engine
+                .validate_shape_sources(std::slice::from_ref(&local), None, focus, 64)
+                .unwrap()
+        };
+        let cold = check(Some("<urn:s>"));
+        assert_eq!(cold["conforms"], true);
+        assert_eq!(cold["report"]["target_count"], 1);
+        assert_eq!(check(None), cold);
+        assert!(engine.validation_graph.get().is_none());
+        assert!(engine.native_graph.get().is_none());
+
+        let query = source(
+            dir.path(),
+            "query.ttl",
+            &format!(
+                r#"@prefix sh: <{SH}> .
+                <urn:QueryShape> a sh:NodeShape ; sh:targetNode <urn:s> ;
+                  sh:sparql [ sh:select "SELECT $this WHERE {{ $this a <urn:Parent> }}" ] ."#
+            ),
+        );
+        let validate_query = || {
+            engine
+                .validate_shape_sources(std::slice::from_ref(&query), None, None, 64)
+                .unwrap()
+        };
+        let report = validate_query();
+        assert_eq!(report["conforms"], false);
+        assert_eq!(report["violations"], 1);
+        let cached = engine.validation_graph.get().unwrap();
+        assert!(engine.native_graph.get().is_none());
+        assert_eq!(check(Some("<urn:s>")), cold);
+        assert_eq!(validate_query(), report);
+        assert!(std::ptr::eq(cached, engine.validation_graph.get().unwrap()));
+    }
+
+    #[test]
+    fn embedded_shapes_materialize_the_data_graph_on_first_validation() {
+        let dir = tempdir().unwrap();
+        let data = format!(
+            r#"@prefix sh: <{SH}> .
+            <urn:Shape> a sh:NodeShape ; sh:targetNode <urn:s> ;
+              sh:property [ sh:path <urn:p> ; sh:hasValue <urn:missing> ] ."#
+        );
+        let (engine, _) =
+            OntologyEngine::build(&[source(dir.path(), "data.ttl", &data)], "no-rules-v1", &[])
+                .unwrap();
+        assert!(engine.validation_graph.get().is_none());
+        let report = engine.validate(None, None, None, 64).unwrap();
+        assert_eq!(report["violations"], 1);
+        assert!(engine.validation_graph.get().is_some());
+        assert_eq!(engine.validate(None, None, None, 64).unwrap(), report);
+    }
+
+    #[test]
     fn full_shacl_core_runs_on_memory_pack() {
         let dir = tempdir().unwrap();
         let (engine, _) = OntologyEngine::build(
@@ -830,7 +908,8 @@ mod tests {
         assert_eq!(result["checked_shapes"], 1);
         assert_eq!(result["conforms"], false);
         assert!(result["violations"].as_u64().unwrap() > 0);
-        assert!(engine.validation_graph.get().is_some());
+        // Rudof can consume the Pack union without materializing a second graph.
+        assert!(engine.validation_graph.get().is_none());
         assert!(engine.native_graph.get().is_some());
         let native_ptr = engine.native_graph.get().unwrap() as *const _;
         assert_eq!(

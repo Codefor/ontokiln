@@ -25,6 +25,7 @@ BOUNDARIES = {
     # Adapters spanning multiple entries. The inventory does not certify whole files.
     "crates/pack/src/v4.rs", "crates/reasoner/src/v4.rs", "src/artifact.rs",
     "src/rdf_graph.rs", "src/query.rs", "src/shacl.rs",
+    "src/shacl/pairs.rs",  # S3 adapter over RDF term sets and external SPARQL comparisons
 }
 ANNEAL = {"crates/pack/src/v4/index_selection/Proof", "crates/pack/src/v4/matching_bounds/Proof"}
 

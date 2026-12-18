@@ -14,6 +14,8 @@ VIEWS = "v4_api_composition", "public_views_match_reachability_before_and_after_
 PATH_CASE = "v4_shacl", "compact_property_path_never_becomes_a_wildcard"
 ADAPTER = "ontokiln-reasoner", "v4::tests::dataset_bound_rows_match_direct_filtering"
 PULL = "ontokiln-reasoner", "v4::tests::lazy_streams_stop_at_each_visible_row"
+NATIVE_CACHE = "ontokiln", "engine::tests::full_shacl_core_runs_on_memory_pack"
+DEFERRED = "ontokiln", "engine::tests::external_pack_validation_defers_graph_until_sparql"
 OVERLAY = {"overlay-skip", "overlay-match", "overlay-overlap", "overlay-external-identity",
            "overlay-build-object", "dataset-overlay-only"}
 EXPECTED = {
@@ -67,9 +69,19 @@ EXPECTED = {
     "api-validate-nullable": ("v4_shacl", "explicit_focus_can_take_zero_steps_outside_the_graph"),
     "api-validate-inverse": ("v4_shacl", "native_inverse_sequences_reverse_every_step"),
     "constraint-sibling-stop": ("v4_shacl", "qualified_sibling_failure_survives_an_earlier_match"),
+    "api-validate-qualified-prefix": ("v4_shacl", "qualified_count_propagates_failure_after_a_valid_value"),
+    "api-validate-qualified-limit": ("v4_shacl", "qualified_bounds_report_each_property_violation_once"),
+    "api-validate-qualified-row": ("v4_shacl", "qualified_bounds_report_each_property_violation_once"),
+    "api-validate-qualified-parents": ("v4_shacl", "qualified_siblings_from_all_parents_can_abort_a_later_target"),
+    "api-validate-qualified-order": ("v4_shacl", "qualified_sibling_order_selects_the_first_error"),
     "api-validate-sibling-child": ("v4_shacl", "qualified_sibling_failure_survives_an_earlier_match"),
     "api-validate-sibling-scope": ("v4_shacl", "selected_property_keeps_native_sibling_constraints"),
     "api-validate-sibling": ("v4_shacl", "disjoint_siblings_exclude_the_current_value_shape_across_properties"),
+    "api-validate-native-cache": NATIVE_CACHE,
+    **{f"api-validate-native-{name}": ("v4_shacl", "native_shapes_read_distinct_pack_closure_before_and_after_reload")
+       for name in ("view", "columns")},
+    "api-validate-eager": DEFERRED,
+    "api-validate-empty-dataset": DEFERRED,
     "api-validate-external": ("v4_shacl", "shacl_sparql_constraint_and_sequence_path_consume_closure"),
     **{f"api-prepare-{name}": ("v4_api_composition", "empty_document_keeps_its_slot_across_preparation_and_rule_remapping")
        for name in ("documents", "repeat", "pairing", "local-id")},
@@ -99,7 +111,7 @@ EXPECTED = {
 
 def run(root, env, case, expected):
     suite, name = case
-    target = ["-p", suite, "--lib"] if case in (ADAPTER, PULL) else ["--test", suite]
+    target = ["-p", suite, "--lib"] if case in (ADAPTER, PULL, DEFERRED, NATIVE_CACHE) else ["--test", suite]
     result = subprocess.run(
         ["cargo", "test", "--locked", *target, "--", "--exact", name],
         cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,

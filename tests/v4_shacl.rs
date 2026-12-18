@@ -108,6 +108,47 @@ fn shacl_data_graph_includes_named_graph_facts() {
 }
 
 #[test]
+fn native_shapes_read_distinct_pack_closure_before_and_after_reload() {
+    let root = tempdir().unwrap();
+    let data = r#"
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+        @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+        <urn:item> <urn:age> "007"^^xsd:integer .
+        <urn:age> rdfs:subPropertyOf <urn:value> .
+        <urn:a> { <urn:item> <urn:label> "nom"@fr ; <urn:details> _:record . }
+        <urn:b> { <urn:item> <urn:label> "nom"@fr . }
+    "#;
+    let engine = build(root.path(), data, "trig", "rdfs-supported-v1");
+    let path = root.path().join("native.pack");
+    engine.save_pack(&path).unwrap();
+    let loaded = OntologyEngine::load_pack(&path).unwrap();
+    // The typed value only occurs by inference, the language-tagged string
+    // twice across named graphs, and the blank node only in one named graph.
+    let shapes = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+        @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+        <urn:Shape> a sh:NodeShape ; sh:targetNode <urn:item> ;
+            sh:property <urn:Number>, <urn:Label>, <urn:Details> .
+        <urn:Number> sh:path <urn:value> ; sh:minCount 1 ; sh:datatype xsd:integer .
+        <urn:Label> sh:path <urn:label> ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype rdf:langString .
+        <urn:Details> sh:path <urn:details> ; sh:minCount 1 ; sh:nodeKind sh:BlankNode .
+    "#;
+    let wrong = shapes.replace("sh:maxCount 1", "sh:maxCount 0");
+    let mut reports = Vec::new();
+    for instance in [&engine, &loaded] {
+        let accepted = validate(root.path(), instance, shapes);
+        assert_eq!(accepted["conforms"], true, "{accepted}");
+        assert_eq!(accepted["report"]["target_count"], 1);
+        let rejected = validate(root.path(), instance, &wrong);
+        assert_eq!(rejected["violations"], 1, "{rejected}");
+        assert_eq!(validate(root.path(), instance, shapes), accepted);
+        reports.push((accepted, rejected));
+    }
+    assert_eq!(reports[0], reports[1]);
+}
+
+#[test]
 fn alternative_inverse_and_repeated_paths_use_the_same_focus() {
     let root = tempdir().unwrap();
     let engine = build(
@@ -722,6 +763,205 @@ fn qualified_sibling_failure_survives_an_earlier_match() {
 }
 
 #[test]
+fn qualified_sibling_order_selects_the_first_error() {
+    let dir = tempdir().unwrap();
+    let engine = build(
+        dir.path(),
+        "<urn:s> <urn:p> <urn:x> .",
+        "turtle",
+        "no-rules-v1",
+    );
+    let pack = dir.path().join("order.pack");
+    engine.save_pack(&pack).unwrap();
+    let restored = OntologyEngine::load_pack(&pack).unwrap();
+    // Each sibling fails differently. Only the sibling name controls
+    // which error reaches the caller, even if the parents are reordered.
+    for (cycle, fail, reason) in [("A", "Z", "recursive SHACL"), ("Z", "A", "failure=true")] {
+        for (left, right) in [("Q", "R"), ("R", "Q")] {
+            let ttl = format!(
+                r#"
+                @prefix sh: <http://www.w3.org/ns/shacl#> .
+                <urn:P> a sh:PropertyShape; sh:targetNode <urn:s>; sh:path <urn:p>;
+                    sh:qualifiedValueShape <urn:Child>; sh:qualifiedMinCount 1;
+                    sh:qualifiedValueShapesDisjoint true .
+                <urn:Child> sh:nodeKind sh:IRI .
+                <urn:Left> sh:property <urn:P>, <urn:{left}> .
+                <urn:Right> sh:property <urn:P>, <urn:{right}> .
+                <urn:Q> sh:path <urn:q>; sh:qualifiedValueShape <urn:{cycle}>; sh:qualifiedMinCount 0 .
+                <urn:R> sh:path <urn:r>; sh:qualifiedValueShape <urn:{fail}>; sh:qualifiedMinCount 0 .
+                <urn:{cycle}> sh:node <urn:{cycle}> .
+                <urn:{fail}> sh:sparql [ sh:select "SELECT $this (true AS ?failure) WHERE {{ }}" ] .
+            "#
+            );
+            let input = [source(dir.path(), "order.ttl", "turtle", &ttl)];
+            for e in [&engine, &restored] {
+                let err = e
+                    .validate_shape_sources(&input, None, None, 64)
+                    .unwrap_err();
+                assert!(err.to_string().contains(reason), "{cycle} {left} {err}");
+            }
+        }
+    }
+}
+
+#[test]
+fn qualified_count_propagates_failure_after_a_valid_value() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        "<urn:s> <urn:p> <urn:b>, <urn:a> .",
+        "turtle",
+        "no-rules-v1",
+    );
+    let pack = root.path().join("count.pack");
+    engine.save_pack(&pack).unwrap();
+    let restored = OntologyEngine::load_pack(&pack).unwrap();
+    // Values are visited in term order. The first counts. At b the A
+    // sibling matches, but Z must still be checked for a validation failure.
+    for (excluded, failure_at, exact, expected) in [
+        ("b", "c", 1, Some(true)),
+        ("b", "c", 2, Some(false)),
+        ("b", "b", 1, None),
+        ("c", "c", 2, Some(true)),
+    ] {
+        let shapes = format!(
+            r#"
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            <urn:Parent> a sh:NodeShape; sh:targetNode <urn:s>; sh:property <urn:P>, <urn:Q>, <urn:R> .
+            <urn:P> sh:path <urn:p>; sh:qualifiedValueShape <urn:Child>;
+                sh:qualifiedMinCount {exact}; sh:qualifiedMaxCount {exact}; sh:qualifiedValueShapesDisjoint true .
+            <urn:Child> sh:nodeKind sh:IRI .
+            <urn:Q> sh:path <urn:q>; sh:qualifiedValueShape <urn:A>; sh:qualifiedMinCount 0 .
+            <urn:R> sh:path <urn:r>; sh:qualifiedValueShape <urn:Z>; sh:qualifiedMinCount 0 .
+            <urn:A> sh:hasValue <urn:{excluded}> .
+            <urn:Z> sh:sparql [ sh:select "SELECT $this ($this = <urn:{failure_at}> AS ?failure) WHERE {{ }}" ] .
+        "#
+        );
+        let input = source(root.path(), "count.ttl", "turtle", &shapes);
+        for e in [&engine, &restored] {
+            let result = e.validate_shape_sources(std::slice::from_ref(&input), None, None, 64);
+            match expected {
+                None => assert!(result.unwrap_err().to_string().contains("failure=true")),
+                Some(pass) => assert_eq!(result.unwrap()["conforms"], pass),
+            }
+        }
+    }
+}
+
+#[test]
+fn qualified_bounds_report_each_property_violation_once() {
+    let dir = tempdir().unwrap();
+    let engine = build(
+        dir.path(),
+        r#"<urn:one> <urn:p> <urn:x>, "skip" . <urn:two> <urn:p> <urn:x>, <urn:y> ."#,
+        "turtle",
+        "no-rules-v1",
+    );
+    let pack = dir.path().join("bounds.pack");
+    engine.save_pack(&pack).unwrap();
+    let loaded = OntologyEngine::load_pack(&pack).unwrap();
+    // Both roots forward the same property rows. The three distinct
+    // focus nodes have zero, one and two qualifying values respectively.
+    let shapes = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:A> a sh:NodeShape; sh:targetNode <urn:zero>, <urn:one>, <urn:two>; sh:property <urn:P> .
+        <urn:B> a sh:NodeShape; sh:targetNode <urn:zero>, <urn:one>, <urn:two>; sh:property <urn:P> .
+        <urn:P> sh:path <urn:p>; sh:message "wrong count"; sh:qualifiedValueShape <urn:Child>;
+            sh:qualifiedMinCount 1; sh:qualifiedMaxCount 1 .
+        <urn:Child> sh:nodeKind sh:IRI .
+    "#;
+    let inclusive = shapes
+        .replace("qualifiedMinCount 1", "qualifiedMinCount 0")
+        .replace("qualifiedMaxCount 1", "qualifiedMaxCount 2");
+    for e in [&engine, &loaded] {
+        let report = validate(dir.path(), e, shapes);
+        assert_eq!(report["checked_shapes"], 2);
+        assert_eq!(report["report"]["target_count"], 6);
+        assert_eq!(report["conforms"], false);
+        assert_eq!(report["violations"], 2);
+        let rows = report["report"]["violations"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        for (focus, bound) in [("zero", "Min"), ("two", "Max")] {
+            let expected = serde_json::json!({
+                "focus_node": format!("urn:{focus}"),
+                "focus_term": format!("<urn:{focus}>"),
+                "path": "<urn:p>",
+                "message": "wrong count",
+                "source_shape": "urn:P",
+                "source_constraint_component": format!("http://www.w3.org/ns/shacl#Qualified{bound}CountConstraintComponent"),
+                "shape_ref": "urn:P",
+            });
+            assert!(rows.contains(&expected), "{report}");
+        }
+        let pass = validate(dir.path(), e, &inclusive);
+        assert_eq!(pass["conforms"], true, "{pass}");
+        assert_eq!(pass["violations"], 0);
+    }
+}
+
+#[test]
+fn qualified_siblings_from_all_parents_can_abort_a_later_target() {
+    let dir = tempdir().unwrap();
+    let engine = build(
+        dir.path(),
+        "<urn:z> <urn:p> <urn:b> .",
+        "turtle",
+        "no-rules-v1",
+    );
+    let pack = dir.path().join("parents.pack");
+    engine.save_pack(&pack).unwrap();
+    let loaded = OntologyEngine::load_pack(&pack).unwrap();
+    // The first focus has no values and always violates the minimum.
+    // At z, either parent can supply a matching sibling on a different
+    // path. A later failure must invalidate the entire two-focus report.
+    let both: &[&str] = &["<urn:a>", "<urn:z>"];
+    for (first, second, failure, expected) in [
+        ("Child", "other", false, Some(&both[..1])),
+        ("First", "other", false, Some(both)),
+        ("Child", "b", false, Some(both)),
+        ("First", "b", false, Some(both)),
+        ("First", "b", true, None),
+    ] {
+        let ttl = format!(
+            r#"
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            <urn:P> a sh:PropertyShape; sh:targetNode <urn:a>, <urn:z>; sh:path <urn:p>;
+                sh:qualifiedValueShape <urn:Child>; sh:qualifiedMinCount 1; sh:qualifiedValueShapesDisjoint true .
+            <urn:Child> sh:nodeKind sh:IRI .
+            <urn:ParentA> sh:property <urn:P>, <urn:Q> .
+            <urn:Q> sh:path <urn:q>; sh:qualifiedValueShape <urn:{first}>; sh:qualifiedMinCount 0 .
+            <urn:First> sh:hasValue <urn:b> .
+            <urn:ParentZ> sh:property <urn:P>, <urn:R>, <urn:Repeat> .
+            <urn:R> sh:path <urn:r>; sh:qualifiedValueShape <urn:Last>; sh:qualifiedMinCount 0 .
+            <urn:Repeat> sh:path <urn:s>; sh:qualifiedValueShape <urn:Last>; sh:qualifiedMinCount 0 .
+            <urn:Last> sh:hasValue <urn:{second}>;
+                sh:sparql [ sh:select "SELECT $this (true AS ?failure) WHERE {{ FILTER({failure}) }}" ] .
+            <urn:Unrelated> sh:property <urn:Other> .
+            <urn:Other> sh:path <urn:p>; sh:qualifiedValueShape <urn:First>; sh:qualifiedMinCount 0 .
+        "#
+        );
+        let shapes = [source(dir.path(), "parents.ttl", "turtle", &ttl)];
+        for e in [&engine, &loaded] {
+            let result = e.validate_shape_sources(&shapes, None, None, 64);
+            match expected {
+                None => assert!(result.unwrap_err().to_string().contains("failure=true")),
+                Some(foci) => {
+                    let report = result.unwrap();
+                    assert_eq!(report["report"]["target_count"], 2);
+                    assert_eq!(report["violations"], foci.len(), "{report}");
+                    let rows = report["report"]["violations"].as_array().unwrap();
+                    let actual: Vec<_> = rows
+                        .iter()
+                        .map(|r| r["focus_term"].as_str().unwrap())
+                        .collect();
+                    assert_eq!(actual, foci);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn composed_reports_keep_focus_and_custom_value_identity() {
     let root = tempdir().unwrap();
     let engine = build(
@@ -1195,4 +1435,152 @@ fn selected_property_keeps_native_sibling_constraints() {
             }
         }
     }
+}
+
+#[test]
+fn inverse_vector_keeps_both_optional_branches_and_cancels_middle_inverse() {
+    let dir = tempdir().unwrap();
+    let engine = build(
+        dir.path(),
+        "<urn:a> <urn:p> <urn:b> . <urn:c> <urn:q> <urn:b> ; <urn:r> <urn:d> .
+         <urn:z> <urn:p> <urn:e> . <urn:d> <urn:q> <urn:e> .",
+        "turtle",
+        "no-rules-v1",
+    );
+    let saved = dir.path().join("path.pack");
+    engine.save_pack(&saved).unwrap();
+    let loaded = OntologyEngine::load_pack(&saved).unwrap();
+    // d --^r--> c --q--> b --^p--> a. Skipping ^r gives d --q--> e --^p--> z.
+    for path in [
+        "[ sh:inversePath ( <urn:p> [ sh:inversePath <urn:q> ] [ sh:zeroOrOnePath <urn:r> ] ) ]",
+        "( [ sh:zeroOrOnePath [ sh:inversePath <urn:r> ] ] <urn:q> [ sh:inversePath <urn:p> ] )",
+    ] {
+        let shapes = format!(
+            "@prefix sh: <http://www.w3.org/ns/shacl#> .
+            <urn:S> a sh:PropertyShape; sh:targetNode <urn:d>; sh:path {path};
+                sh:minCount 2; sh:maxCount 2; sh:in ( <urn:a> <urn:z> ) ."
+        );
+        for e in [&engine, &loaded] {
+            assert_eq!(validate(dir.path(), e, &shapes)["conforms"], true, "{path}");
+            for missing in ["<urn:a>", "<urn:z>"] {
+                let wrong = shapes.replace(missing, "<urn:wrong>");
+                assert_eq!(
+                    validate(dir.path(), e, &wrong)["conforms"],
+                    false,
+                    "{wrong}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn native_values_preserve_lexical_identity_and_parent_visits() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        r#"
+        @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+        <urn:a> <urn:child> <urn:c> . <urn:b> <urn:child> <urn:c> .
+        <urn:c> <urn:number> "07"^^xsd:integer, 7, 11.1 .
+    "#,
+        "turtle",
+        "no-rules-v1",
+    );
+    let path = root.path().join("values.pack");
+    engine.save_pack(&path).unwrap();
+    let loaded = OntologyEngine::load_pack(&path).unwrap();
+    for instance in [&engine, &loaded] {
+        let shapes = r#"
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            <urn:outer> a sh:PropertyShape ; sh:targetNode <urn:a>, <urn:b> ;
+                sh:path <urn:child> ; sh:property <urn:n> .
+            <urn:n> sh:path <urn:number> ; sh:nodeKind sh:IRI ; sh:pattern "^0" .
+        "#;
+        let result = validate(root.path(), instance, shapes);
+        let rows = result["report"]["violations"].as_array().unwrap();
+        assert_eq!(rows.len(), 10, "{result}");
+        for origin in ["<urn:a>", "<urn:b>"] {
+            let mut observed = std::collections::BTreeSet::new();
+            for row in rows.iter().filter(|r| r["via"][0]["focus_term"] == origin) {
+                assert_eq!(row["focus_term"], "<urn:c>");
+                assert_eq!(row["source_shape"], "urn:n");
+                assert_eq!(row["path"], "<urn:number>");
+                observed.insert((
+                    row["source_constraint_component"]
+                        .as_str()
+                        .unwrap()
+                        .strip_prefix("http://www.w3.org/ns/shacl#")
+                        .unwrap(),
+                    row["value_term"].as_str().unwrap(),
+                ));
+            }
+            let seven = r#""7"^^<http://www.w3.org/2001/XMLSchema#integer>"#;
+            let decimal = r#""11.1"^^<http://www.w3.org/2001/XMLSchema#decimal>"#;
+            assert_eq!(
+                observed,
+                std::collections::BTreeSet::from([
+                    (
+                        "NodeKindConstraintComponent",
+                        r#""07"^^<http://www.w3.org/2001/XMLSchema#integer>"#
+                    ),
+                    ("NodeKindConstraintComponent", seven),
+                    ("NodeKindConstraintComponent", decimal),
+                    ("PatternConstraintComponent", seven),
+                    ("PatternConstraintComponent", decimal),
+                ])
+            );
+        }
+    }
+}
+
+#[test]
+fn closed_property_checks_each_value_and_language_ranges_use_subtags() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        r#"
+        <urn:a> <urn:child> <urn:c> .
+        <urn:c> <urn:extra> 1, 2 ; <urn:label> "ok"@en-US, "bad"@eng, "none" .
+    "#,
+        "turtle",
+        "no-rules-v1",
+    );
+    let report = validate(
+        root.path(),
+        &engine,
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:parent> a sh:PropertyShape ; sh:targetNode <urn:a> ; sh:path <urn:child> ;
+           sh:closed true ; sh:property <urn:labelShape> .
+        <urn:labelShape> sh:path <urn:label> ; sh:languageIn ( "EN" ) .
+    "#,
+    );
+    let mut pairs: Vec<_> = report["report"]["violations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["path"].as_str().unwrap(),
+                row["value_term"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    pairs.sort();
+    assert_eq!(
+        pairs,
+        [
+            (
+                "<urn:extra>",
+                r#""1"^^<http://www.w3.org/2001/XMLSchema#integer>"#
+            ),
+            (
+                "<urn:extra>",
+                r#""2"^^<http://www.w3.org/2001/XMLSchema#integer>"#
+            ),
+            ("<urn:label>", r#""bad"@eng"#),
+            ("<urn:label>", r#""none""#),
+        ]
+    );
 }

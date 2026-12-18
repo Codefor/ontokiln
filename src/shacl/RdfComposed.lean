@@ -72,6 +72,56 @@ def plain (work : Nat) : Codec Rows work := ⟨fun xs _ => xs,id,fun _ _ => rfl�
 def validate (program : Program) (depth work : Nat) (key : Key) :=
   run errors depth work (layer (plain work) program depth depth) empty key
 
+/- SHACL §4.7.3. A count violation describes the property shape and focus.
+No particular value is the offender. The engine evaluates the ordinary
+actions before the ordered blocks, then checks the combined row budget. -/
+namespace Qualified
+
+structure Block where
+  child : Term
+  others : List Term
+  values : List Term
+  lower : List Nat
+  upper : List Nat
+  path : Option Paths.Path
+  message : String
+
+abbrev Plan := Key → Option (Rows × List Action × List Block)
+
+def bounds (b : Block) := b.lower.map (true, ·) ++ b.upper.map (false, ·)
+
+def boundRows (k : Key) (b : Block) (n : Nat) (limits : List (Bool × Nat)) : Rows :=
+  limits.filterMap fun (minimum, threshold) =>
+    if (if minimum then n < threshold else threshold < n) then
+      let iri := if minimum then "http://www.w3.org/ns/shacl#QualifiedMinCountConstraintComponent"
+        else "http://www.w3.org/ns/shacl#QualifiedMaxCountConstraintComponent"
+      some ⟨k.1,k.2,.resource (.iri iri),b.path,none,b.message⟩
+    else none
+
+def blocks (read : R → Rows) (visit : BodyFn R) (k : Key) (s : Store R) :
+    List Block → Outcome R Rows
+  | [] => (.ok [],s)
+  | b :: bs =>
+    bind (qualifiedCount (conformsAt read visit) b.child b.others s b.values) fun n t =>
+      bind (blocks read visit k t bs) fun more u =>
+        (.ok (boundRows k b n (bounds b) ++ more),u)
+
+def layer (c : Codec R w) (plan : Plan) (d : Nat) : Nat → BodyFn R
+  | 0 => fun s _ => (.error .exhausted,s)
+  | fuel+1 => fun s k =>
+    match plan k with
+    | none => (.error .failed,s)
+    | some (initial,actions,checks) =>
+      let visit := call d w (layer c plan d fuel)
+      bind (sequenceRows c.read visit k.2 s actions) fun rows t =>
+        bind (blocks c.read visit k t checks) fun extra u =>
+          (limit c (initial ++ rows ++ extra),u)
+
+def validate (plan : Plan) (depth work : Nat) (key : Key) :=
+  run errors depth work (layer (plain work) plan depth depth) empty key
+
+end Qualified
+
 -- Refinement
 
 variable {A B : Type} {s : Store R} {d fuel : Nat}
@@ -212,5 +262,81 @@ theorem safe (c : Codec R w) (prog : Program) (d : Nat) (s : Store R) (k : Key)
   unfold call at h
   rw [ite_eq_left (And.intro level fits)] at h
   exact ⟨h.2 ⟨level,by omega⟩,h.1⟩
+
+namespace Qualified
+
+private theorem countGood {P : Nat → Prop} (read : R → Rows) (visit : BodyFn R)
+    (step : ∀ t k, t.spent ≤ w → Good w P t (visit t k)) (b : Block) (fits : s.spent ≤ w) :
+    Good w P s (qualifiedCount (conformsAt read visit) b.child b.others s b.values) := by
+  have test (v t k) (h : t.spent ≤ w) : Good w P t (conformsAt read visit v t k) :=
+    liftGood (step t (k,v) h) rfl (mapped _)
+  have single (t v) (h : t.spent ≤ w) :
+      Good w P t (qualifiedValue (conformsAt read visit v) b.child b.others t) := by
+    have ok := test v t b.child h
+    unfold qualifiedValue
+    cases e : conformsAt read visit v t b.child with
+    | mk out u =>
+      rw [e] at ok
+      cases out with
+      | error => exact ok
+      | ok passed =>
+        have scan := collectGood (conformsAt read visit v) (test v) b.others ok.1.limit
+        refine ⟨compose ok.1 scan.1,fun level => ?_⟩
+        exact mapped (fun bs => passed && !(bs.any id)) (scan.2 (ok.1.level.symm ▸ level))
+  exact liftGood (collectGood _ single b.values fits) rfl (mapped (fun bs : List Bool => bs.count true))
+
+private theorem blocksGood {P : Nat → Prop} (read : R → Rows) (visit : BodyFn R)
+    (step : ∀ t k, t.spent ≤ w → Good w P t (visit t k)) (k : Key)
+    (checks : List Block) (fits : s.spent ≤ w) :
+    Good w P s (blocks read visit k s checks) := by
+  induction checks generalizing s with
+  | nil => exact ⟨unchanged _ _ fits,fun _ => trivial⟩
+  | cons b bs ih =>
+    rw [blocks]
+    apply bindGood (countGood read visit step b fits)
+    intro _ t h
+    exact bindGood (ih h) fun _ _ le => ⟨unchanged _ _ le,fun _ => trivial⟩
+
+private theorem layerGood (c : Codec R w) (plan : Plan) (d n : Nat) :
+    ∀ t k, t.spent ≤ w → Good w (fun level => level ≤ d ∧ d < level + n) t
+      (layer c plan d n t k) := by
+  induction n with
+  | zero => exact fun t _ fits => ⟨unchanged _ _ fits,fun h => by omega⟩
+  | succ n ih =>
+    intro t k fits
+    rw [layer]
+    dsimp only
+    cases plan k with
+    | none => exact ⟨unchanged _ _ fits,fun _ => trivial⟩
+    | some p =>
+      obtain ⟨initial,actions,checks⟩ := p
+      have step := visitGood (d := d) (fuel := n) (w := w) (layer c plan d n) ih
+      have a := actionsGood c.read _ step k.2 actions fits
+      apply bindGood (p := sequenceRows c.read (call d w (layer c plan d n)) k.2 t actions)
+        ⟨a.1,fun h => a.2 (by unfold enough; omega)⟩
+      intro rows u h
+      have b := blocksGood c.read _ step k checks h
+      apply bindGood (p := blocks c.read (call d w (layer c plan d n)) k u checks)
+        ⟨b.1,fun level => b.2 (by unfold enough; omega)⟩
+      intro extra v hv
+      refine ⟨unchanged _ _ hv,fun _ => ?_⟩
+      change Valid (limit c (initial ++ rows ++ extra))
+      unfold limit
+      split <;> trivial
+
+theorem framed (c : Codec R w) (plan : Plan) (d n : Nat) :
+    Framed (layer c plan d n) w := fun t k h => (layerGood c plan d n t k h).1
+
+theorem safe (c : Codec R w) (plan : Plan) (d : Nat) (s : Store R) (k : Key)
+    (level : s.depth ≤ d) (fits : s.spent ≤ w) :
+    Valid (run errors d w (layer c plan d d) s k).1 ∧
+    Restored s (run errors d w (layer c plan d d) s k).2 w := by
+  have h := visitGood (d := d) (fuel := d) (layer c plan d d)
+    (layerGood c plan d d) s k fits
+  unfold call at h
+  rw [ite_eq_left (And.intro level fits)] at h
+  exact ⟨h.2 ⟨level,by omega⟩,h.1⟩
+
+end Qualified
 
 end RDF.Validation.Composed

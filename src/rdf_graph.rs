@@ -111,11 +111,7 @@ impl Graph {
         self.prepare_queries()?.query_bindings(text, bindings)
     }
     pub fn prepare_queries(&self) -> Result<PreparedQueries<'_>> {
-        Ok(PreparedQueries {
-            source: self,
-            dataset: RefCell::new(None),
-            queries: RefCell::new(BTreeMap::new()),
-        })
+        Ok(PreparedQueries::new(GraphSource::Ready(self)))
     }
     fn query_dataset(&self) -> Result<oxrdf::Dataset> {
         struct TripleReader<I>(I);
@@ -226,7 +222,7 @@ impl crate::shacl::targets::Inventory<BTreeSet<String>> for IndexedGraph<'_> {
         match self.pack {
             Some(pack) => ValidationData::Pack {
                 pack,
-                graph: self.graph,
+                graph: GraphSource::Ready(self.graph),
             }
             .predicate_terms(&predicate, None, 0),
             None => self
@@ -241,12 +237,28 @@ impl crate::shacl::targets::Inventory<BTreeSet<String>> for IndexedGraph<'_> {
     }
 }
 
-/// SHACL consumes only the immutable in-memory graph.
+/// Keep the immutable closure behind the Engine's OnceLock until a consumer
+/// actually requests triples. Planning a SELECT does not require a dataset.
+#[derive(Clone, Copy)]
+pub(crate) enum GraphSource<'a> {
+    Ready(&'a Graph),
+    Resident(&'a crate::engine::OntologyEngine),
+}
+impl<'a> GraphSource<'a> {
+    fn get(self) -> &'a Graph {
+        match self {
+            Self::Ready(g) => g,
+            Self::Resident(engine) => engine.data_graph(),
+        }
+    }
+}
+
+/// Indexed access and the graph, when needed, share the same data source.
 pub(crate) enum ValidationData<'a> {
     Memory(IndexedGraph<'a>),
     Pack {
         pack: &'a ontokiln_pack::v4::PackV4,
-        graph: &'a Graph,
+        graph: GraphSource<'a>,
     },
 }
 
@@ -254,12 +266,42 @@ impl ValidationData<'_> {
     pub(crate) fn graph(&self) -> &Graph {
         match self {
             Self::Memory(graph) => graph.graph,
-            Self::Pack { graph, .. } => graph,
+            Self::Pack { graph, .. } => graph.get(),
         }
     }
 
     pub(crate) fn prepare_queries(&self) -> Result<PreparedQueries<'_>> {
-        self.graph().prepare_queries()
+        match self {
+            Self::Memory(g) => g.graph.prepare_queries(),
+            Self::Pack { graph, .. } => Ok(PreparedQueries::new(*graph)),
+        }
+    }
+
+    pub(crate) fn visit_outgoing(
+        &self,
+        subject: &str,
+        mut visit: impl FnMut(&str, &str) -> Result<()>,
+    ) -> Result<()> {
+        match self {
+            Self::Memory(graph) => {
+                for [_, predicate, object] in graph.outgoing(subject) {
+                    visit(predicate, object)?;
+                }
+            }
+            Self::Pack { pack, .. } => {
+                if let Some(s) = pack.term_id(subject) {
+                    for [_, p, o] in
+                        pack.union_triples(Some(s), None, None, crate::shacl::targets::data_view())
+                    {
+                        visit(
+                            pack.term(p).expect("validated Pack term"),
+                            pack.term(o).expect("validated Pack term"),
+                        )?;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn visit_objects(
@@ -358,9 +400,18 @@ struct QueryPlan {
 
 /// One immutable in-memory SHACL data graph and per-validation query plans.
 pub struct PreparedQueries<'a> {
-    source: &'a Graph,
+    source: GraphSource<'a>,
     dataset: RefCell<Option<oxrdf::Dataset>>,
     queries: RefCell<BTreeMap<String, QueryPlan>>,
+}
+impl<'a> PreparedQueries<'a> {
+    fn new(source: GraphSource<'a>) -> Self {
+        Self {
+            source,
+            dataset: RefCell::new(None),
+            queries: RefCell::new(BTreeMap::new()),
+        }
+    }
 }
 impl PreparedQueries<'_> {
     pub fn select_focus(&self, text: &str, focus: &str) -> Result<Vec<BTreeMap<String, Term>>> {
@@ -493,7 +544,7 @@ impl PreparedQueries<'_> {
 
         let mut dataset = self.dataset.borrow_mut();
         if dataset.is_none() {
-            *dataset = Some(self.source.query_dataset()?);
+            *dataset = Some(self.source.get().query_dataset()?);
         }
         Self::collect_query_results(
             query

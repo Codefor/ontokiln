@@ -1,6 +1,6 @@
 //! Reproducible resident-engine benchmark. Not a production service or API.
 //! The Python harness owns the independent expected answers and frozen corpus.
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use clap::Parser;
 use ontokiln::engine::OntologyEngine;
 use ontokiln::rdf_graph::Graph;
@@ -89,30 +89,22 @@ fn median(values: &[f64]) -> f64 {
     }
 }
 
-fn sample<F>(warmups: usize, samples: usize, mut run: F) -> Result<(Value, Value)>
+fn sample<F>(warmups: usize, samples: usize, first: &Value, mut run: F) -> Result<Value>
 where
     F: FnMut() -> Result<Value>,
 {
     for _ in 0..warmups {
-        run()?;
+        ensure!(&run()? == first, "benchmark warmup changed the answer");
     }
     let mut times_ms = Vec::with_capacity(samples);
-    let mut reference = None;
     for _ in 0..samples {
         let started = Instant::now();
         let result = run()?;
         let elapsed = started.elapsed().as_secs_f64() * 1_000.0;
-        if let Some(previous) = &reference {
-            ensure!(previous == &result, "nondeterministic benchmark response");
-        } else {
-            reference = Some(result);
-        }
+        ensure!(&result == first, "benchmark sample changed the answer");
         times_ms.push(elapsed);
     }
-    Ok((
-        reference.context("sample result missing")?,
-        json!({"samples_ms":times_ms, "median_ms":median(&times_ms)}),
-    ))
+    Ok(json!({"samples_ms":times_ms, "median_ms":median(&times_ms)}))
 }
 
 fn shapes_graph(path: &Path) -> Result<Graph> {
@@ -212,10 +204,9 @@ fn main() -> Result<()> {
             "Pack save/reload changed query {}",
             case.name
         );
-        let (result, timings) = sample(args.warmups, args.samples, || {
+        let timings = sample(args.warmups, args.samples, &first, || {
             Ok(serde_json::from_slice(&case.execute(&loaded, view)?)?)
         })?;
-        ensure!(first == result, "cold/warm query result mismatch");
         measured_queries.insert(
             case.name,
             json!({
@@ -223,10 +214,15 @@ fn main() -> Result<()> {
                 "cold_after_load_ms":first_ms,
                 "median_ms":timings["median_ms"],
                 "samples_ms":timings["samples_ms"],
-                "result":result
+                "result":first
             }),
         );
     }
+    // The build-side engine is needed only for the query comparison. Do not
+    // retain it while measuring the loaded engine's validation caches.
+    drop(engine);
+    let quads = loaded.pack().quad_count();
+    let before_validation = memory_stats();
     // Full validator produces a rich report; record its counts + coverage
     // rather than allocating a huge second serialized JSON answer per sample.
     let summary = |result: Value| {
@@ -239,34 +235,52 @@ fn main() -> Result<()> {
         })
     };
     let first_started = Instant::now();
-    let first = summary(loaded.validate(Some(&shapes), None, None, 64)?);
+    let validation = summary(loaded.validate(Some(&shapes), None, None, 64)?);
     let cold_validation_ms = first_started.elapsed().as_secs_f64() * 1e3;
-    let (validation, timing) = sample(args.warmups, args.samples, || {
+    let after_first_full = memory_stats();
+    let timing = sample(args.warmups, args.samples, &validation, || {
         Ok(summary(loaded.validate(Some(&shapes), None, None, 64)?))
     })?;
-    ensure!(validation == first, "cold/warm SHACL result changed");
-    // Fixed-focus SHACL distinguishes local neighborhood validation from
-    // intentionally full-target work (which scales with all order records).
+
     let focus = "<urn:ontokiln:kernel-bench:order/000000000>";
     let chosen = BTreeSet::from(["<urn:ontokiln:kernel-bench:ProbeShape>".to_owned()]);
-    let focused_started = Instant::now();
-    let focus_first = summary(loaded.validate(Some(&shapes), Some(&chosen), Some(focus), 64)?);
-    let focused_cold_ms = focused_started.elapsed().as_secs_f64() * 1e3;
-    let (focused, focused_timing) = sample(args.warmups, args.samples, || {
-        Ok(summary(loaded.validate(
+    let probe = |engine: &OntologyEngine| -> Result<Value> {
+        Ok(summary(engine.validate(
             Some(&shapes),
             Some(&chosen),
             Some(focus),
             64,
         )?))
-    })?;
+    };
+    // Preserve the old scenario as an explicit control. The first focused
+    // request here can reuse graphs initialized by full validation.
+    let now = Instant::now();
+    let after_full = probe(&loaded)?;
+    let after_full_ms = now.elapsed().as_secs_f64() * 1e3;
+    drop(loaded);
+
+    // A separate load gives the focus probe its own empty validation caches.
+    // Loading, checking the Pack and reading RSS are outside the request timer.
+    let now = Instant::now();
+    let fresh = OntologyEngine::load_pack(&args.pack)?;
+    let focused_load_ms = now.elapsed().as_secs_f64() * 1e3;
     ensure!(
-        focused == focus_first,
-        "focused SHACL changed between samples"
+        fresh.pack().quad_count() == quads,
+        "focused Pack quad mismatch"
     );
+    let before_focused = memory_stats();
+    let now = Instant::now();
+    let focused = probe(&fresh)?;
+    let focused_cold_ms = now.elapsed().as_secs_f64() * 1e3;
+    let after_first_focused = memory_stats();
+    ensure!(
+        focused == after_full,
+        "prior full validation changed the focused result"
+    );
+    let focused_timing = sample(args.warmups, args.samples, &focused, || probe(&fresh))?;
     let after_validation = memory_stats();
     let report = json!({
-        "schema_version":"ontokiln-v4-resident-benchmark/v1",
+        "schema_version":"ontokiln-v4-resident-benchmark/v2",
         "build_identity":{"mode":env!("ONTOKILN_BUILD_PROFILE"),
             "profile":env!("ONTOKILN_BUILD_PROFILE"),
             "opt_level":env!("ONTOKILN_OPT_LEVEL"),
@@ -276,19 +290,22 @@ fn main() -> Result<()> {
             "rule_count":rules.len(), "query_count":measured_queries.len()},
         "facts":{"asserted":stats.explicit_facts,
             "inferred":stats.inferred_facts,
-            "quads":loaded.pack().quad_count()},
+            "quads":quads},
         "pack_bytes":pack_bytes,
         "build_ms":{"compile":compile_ms,"materialize":materialize_ms,
             "reasoner_init":reasoner_ms,"save":save_ms,"load":load_ms},
         "memory":{"before":before,"after_build":after_build,
-            "after_load":after_load,"after_validation":after_validation},
+            "after_load":after_load,"before_validation":before_validation,
+            "after_first_full":after_first_full,"before_focused":before_focused,
+            "after_first_focused":after_first_focused,"after_validation":after_validation},
         "samples":args.samples,"warmups":args.warmups,
         "queries":measured_queries,
         "shacl":{"cold_after_load_ms":cold_validation_ms,
             "median_ms":timing["median_ms"],
             "samples_ms":timing["samples_ms"],
             "result":validation},
-        "shacl_focused":{"first_ms":focused_cold_ms,
+        "shacl_focused":{"load_ms":focused_load_ms, "cold_after_load_ms":focused_cold_ms,
+            "after_full_ms":after_full_ms,
             "median_ms":focused_timing["median_ms"],
             "samples_ms":focused_timing["samples_ms"],
             "result":focused}
@@ -305,6 +322,10 @@ fn main() -> Result<()> {
             .map(|(key,value)|(key.clone(),value["median_ms"].clone()))
             .collect::<BTreeMap<_,_>>(),
         "resident_shacl_median_ms":report["shacl"]["median_ms"],
+        "first_shacl_ms":cold_validation_ms,
+        "first_shacl_focused_ms":focused_cold_ms,
+        "after_full_shacl_focused_ms":after_full_ms,
+        "focused_load_ms":focused_load_ms,
         "resident_shacl_focused_median_ms":report["shacl_focused"]["median_ms"],
         "peak_rss_kib":report["memory"]["after_validation"]["peak_rss_kib"]})
     );

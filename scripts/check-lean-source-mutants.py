@@ -827,6 +827,31 @@ cases = {
         "match tally(siblings, false, check)",
         "match tally(siblings, true, check)",
     ),
+    "api-validate-qualified-prefix": (
+        "src/shacl.rs",
+        "count += 1u64;",
+        "count += 1u64; break;",
+    ),
+    "api-validate-qualified-limit": (
+        "src/shacl.rs",
+        'constraints::outside(local == "qualifiedMinCount", count, bound)',
+        'constraints::outside(true, count, bound)',
+    ),
+    "api-validate-qualified-row": (
+        "src/shacl.rs",
+        '("qualifiedMaxCount", "QualifiedMaxCountConstraintComponent")',
+        '("qualifiedMaxCount", "QualifiedMinCountConstraintComponent")',
+    ),
+    "api-validate-qualified-parents": (
+        "src/shacl.rs",
+        'for parent in self.shapes.subjects(&iri(&format!("{SH}property")), shape) {',
+        'for parent in self.shapes.subjects(&iri(&format!("{SH}property")), shape).into_iter().take(1) {',
+    ),
+    "api-validate-qualified-order": (
+        "src/shacl.rs",
+        "let siblings: Vec<_> = siblings.into_iter().collect();",
+        "let siblings: Vec<_> = siblings.into_iter().rev().collect();",
+    ),
     "api-validate-sibling-child": (
         "src/shacl.rs",
         "constraints::qualifies(passed, &siblings,",
@@ -841,6 +866,31 @@ cases = {
         "src/shacl.rs",
         "siblings.remove(&child);",
         "",
+    ),
+    "api-validate-native-view": (
+        "src/shacl.rs",
+        "pack.union_triples(None, None, None, targets::data_view())",
+        "pack.union_triples(None, None, None, ontokiln_pack::v4::View::Asserted)",
+    ),
+    "api-validate-native-columns": (
+        "src/shacl.rs",
+        "add_native(&mut graph, s, p, o)?;",
+        "add_native(&mut graph, p, s, o)?;",
+    ),
+    "api-validate-native-cache": (
+        "src/shacl.rs",
+        "graph: crate::rdf_graph::GraphSource::Resident(_),",
+        "graph: crate::rdf_graph::GraphSource::Ready(_),",
+    ),
+    "api-validate-eager": (
+        "src/engine.rs",
+        "shapes.unwrap_or_else(|| self.data_graph())",
+        "shapes.unwrap_or(self.data_graph())",
+    ),
+    "api-validate-empty-dataset": (
+        "src/rdf_graph.rs",
+        "Some(self.source.get().query_dataset()?)",
+        "Some(oxrdf::Dataset::new())",
     ),
     "api-validate-external": (
         "src/engine.rs",

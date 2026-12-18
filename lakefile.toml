@@ -6,6 +6,9 @@ moreLeanArgs = ["-DwarningAsError=true"]
 name = "CoreProofs"
 roots = [
   "CoreProofs",
+  "examples.Derivation",
+  "examples.Derivation.Indexed",
+  "examples.DerivationCases",
   "crates.pack.src.v4.matching",
   "crates.pack.src.v4.matching_bounds.OrderSpec",
   "crates.pack.src.v4.dataset_union",
@@ -78,6 +81,7 @@ roots = [
   "src.shacl.BudgetCases",
   "src.shacl.ConstraintCases",
   "src.shacl.ReportCases",
+  "src.shacl.PairReport",
   "src.query.DerivedCases",
   "src.query.Construct",
   "src.query.ConstructCases",
@@ -99,6 +103,7 @@ roots = [
   "crates.compiler.src.v4_materialize.DatalogCases",
   "tests.KernelVectors",
   "src.engine.Reference",
+  "src.engine.ManifestDelivery",
   "crates.pack.src.v4.RdfWire",
   "crates.pack.src.v4.RdfIdentity",
   "crates.pack.src.v4.IdentityCases",
@@ -123,3 +128,7 @@ roots = [
   "crates.compiler.src.v4_materialize.RdfRules",
   "crates.pack.src.v4.RdfCases",
 ]
+
+[[lean_exe]]
+name = "ontokiln-replay"
+root = "examples.Replay"

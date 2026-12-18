@@ -1335,11 +1335,50 @@ fn request_visits(s: &Bodies) -> bool {
     )
 }
 
+// External Shapes can use the Pack indexes without constructing an RDF
+// graph. Check the deferred source, including its use on first SPARQL
+// execution. The query parser and the conversion to oxrdf remain adapters.
+fn validation_graph(g: &Bodies) -> bool {
+    route!(g, "GraphSource::get", {
+        match self {
+            Self::Ready(g) => g,
+            Self::Resident(engine) => engine.data_graph(),
+        }
+    }) && route!(g, "ValidationData::graph", {
+        match self {
+            Self::Memory(graph) => graph.graph,
+            Self::Pack { graph, .. } => graph.get(),
+        }
+    }) && route!(g, "ValidationData::prepare_queries", {
+        match self {
+            Self::Memory(g) => g.graph.prepare_queries(),
+            Self::Pack { graph, .. } => Ok(PreparedQueries::new(*graph)),
+        }
+    }) && route!(g, "PreparedQueries::new", {
+        Self {
+            source,
+            dataset: RefCell::new(None),
+            queries: RefCell::new(BTreeMap::new()),
+        }
+    }) && route!(g, "PreparedQueries::query_bindings", {
+        ..;
+        let mut dataset = self.dataset.borrow_mut();
+        if dataset.is_none() {
+            *dataset = Some(self.source.get().query_dataset()?);
+        }
+        Self::collect_query_results(
+            query
+                .on_queryable_dataset(dataset.as_ref().expect("SHACL dataset"))
+                .execute()?,
+            was_ask,
+        )
+    })
+}
+
 fn validate(e: &Bodies, s: &Bodies) -> bool {
     route!(e, "OntologyEngine::validate", {
-        let data = self.data_graph();
         let embedded = shapes.is_none();
-        let shapes = shapes.unwrap_or(data);
+        let shapes = shapes.unwrap_or_else(|| self.data_graph());
         let selected = selected_shapes.cloned().unwrap_or_else(|| {
             let indexed = if embedded {
                 shapes.indexed().with_pack(self.pack())
@@ -1349,7 +1388,11 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             crate::shacl::targets::discover(&indexed)
         });
         let report = crate::shacl::validate_with_native_cache(
-            data,
+            if embedded {
+                crate::rdf_graph::GraphSource::Ready(shapes)
+            } else {
+                crate::rdf_graph::GraphSource::Resident(self)
+            },
             shapes,
             &selected,
             focus_node,
@@ -1403,6 +1446,12 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
         )
     }) && route!(s, "validate_data", {
         ..;
+        let queries = data.prepare_queries()?;
+        let graph = TargetGraph {
+            shapes: &shapes,
+            data: &data,
+            queries: &queries,
+        };
         let focus = focus.map(str::to_owned);
         let mut foci = Vec::with_capacity(selected.len());
         for shape in selected {
@@ -1498,6 +1547,42 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             },
             caches,
         )
+    }) && route!(s, "native_graph", {
+        let mut graph = InMemoryGraph::new();
+        if let ValidationData::Pack {
+            pack,
+            graph: crate::rdf_graph::GraphSource::Resident(_),
+        } = data
+        {
+            let mut terms = vec![None; pack.term_count()];
+            for ids in pack.union_triples(None, None, None, targets::data_view()) {
+                for id in ids {
+                    let slot = &mut terms[id as usize];
+                    if slot.is_none() {
+                        *slot = Some(native_term(pack.term(id).expect("validated Pack term"))?);
+                    }
+                }
+                let [s, p, o] =
+                    ids.map(|id| terms[id as usize].as_ref().expect("decoded Pack term"));
+                add_native(&mut graph, s, p, o)?;
+            }
+            return Ok(graph);
+        }
+        let triples = &data.graph().triples;
+        ..;
+        Ok(graph)
+    }) && route!(s, "add_native", {
+        let subject: oxrdf::NamedOrBlankNodeRef<'_> = match s {
+            oxrdf::Term::NamedNode(node) => node.as_ref().into(),
+            oxrdf::Term::BlankNode(node) => node.as_ref().into(),
+            _ => anyhow::bail!("SHACL input failed: subject must be an IRI or blank node"),
+        };
+        let predicate = match p {
+            oxrdf::Term::NamedNode(node) => node.as_ref(),
+            _ => anyhow::bail!("SHACL input failed: predicate must be an IRI"),
+        };
+        graph.add_triple_ref(subject, predicate, o.as_ref())?;
+        Ok(())
     }) && route!(s, "native_path", {
         use SHACLPath::*;
         match path {
@@ -1564,6 +1649,36 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             values.insert(focus.to_owned());
         }
         ..;
+        let mut violations = evaluation::native(
+            compiled.closed(),
+            !compiled.components().is_empty(),
+            !compiled.property_shapes().is_empty(),
+            focus,
+            |focus: &str| -> Result<Vec<Value>> {
+                if runner.is_none() {
+                    *runner = Some(NativeEngine::new());
+                }
+                let term = native_term(focus)?;
+                let runner = runner.as_mut().expect("prepared engine");
+                let native = if let Some(cache) = self.native_cache {
+                    cache
+                        .get_or_init(|| native_graph(self.data).map_err(|e| e.to_string()))
+                        .as_ref()
+                        .map_err(|message| anyhow::anyhow!("SHACL input failed: {message}"))?
+                } else {
+                    if self.native.is_none() {
+                        self.native = Some(native_graph(self.data)?);
+                    }
+                    self.native.as_ref().expect("prepared native graph")
+                };
+                let targets = FocusNodes::single(term);
+                let report = compiled
+                    .validate(native, runner, Some(&targets), Some(compiled), schema)
+                    .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?;
+                native_rows(shape, focus, path.as_deref(), &values, &report)
+            },
+        )?;
+        ..;
         let violation = |component: &str| {
             json!({
                 "focus_node": value(focus),
@@ -1575,10 +1690,25 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                 "shape_ref": value(shape)
             })
         };
+        violations.extend(original_values(self.data, compiled, &values, violation)?);
+        violations.extend(self.pairs(shape, focus, &values, violation)?);
+        violations.extend(self.languages(shape, &values, violation)?);
         ..;
         for child in self.shapes.objects(shape, &iri(&format!("{SH}property"))) {
             for node in &values {
+                let start = violations.len();
                 violations.extend(self.evaluate(&child, node)?);
+                // A cached child can be reached from different target nodes.
+                // Annotate this visit only, leaving the cached result reusable.
+                if node != focus {
+                    for row in &mut violations[start..] {
+                        let via = row.as_object_mut().expect("violation object")
+                            .entry("via").or_insert_with(|| json!([]));
+                        via.as_array_mut().expect("parent visits").push(json!({
+                            "shape_term": shape, "focus_term": focus
+                        }));
+                    }
+                }
             }
         }
         // Keep the parent focus and the actual value separate through report deduplication.
@@ -1712,7 +1842,8 @@ pub fn extract() {
     let dataset = dataset(&e, &r);
     let query = query(&e, &q, &r);
     let derived = derived_pass() && derived(&e, &q);
-    let validate = validate(&e, &s) && request_visits(&s);
+    let validate =
+        validate(&e, &s) && validation_graph(&read("src/rdf_graph.rs")) && request_visits(&s);
     println!("import src.engine.routes\nnamespace Api\ndef extracted : Routes := {{
         prepare := {prepare}, materialize := {materialize}, save := {save}, load := {load},
         query := {query}, dataset := {dataset}, derived := {derived}, validate := {validate} }}\nend Api");

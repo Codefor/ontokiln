@@ -307,9 +307,47 @@ def inspect_nested(lean, paths, specs, group, boundaries):
     model = "src/shacl/RdfNested"
     nested = {(model, "RDF.Validation.Nested." + name) for name in
               ("collect", "combine", "decideList", "invoke", "layer", "validate", "Valid")}
+    bounds = ("src/shacl/RdfComposed", "RDF.Validation.Composed.Qualified.boundRows")
+    qualified = {
+        bounds,
+        ("src/shacl/RdfComposed", "RDF.Validation.Composed.Qualified.layer"),
+        (model, "RDF.Validation.Nested.qualifiedCount"),
+        ("src/shacl/ComposedProof", "ComposedSource.Qualified.handler"),
+        ("src/shacl/budget", "ShaclBudget.Memo.run"),
+    }
+    qualified_calls = ("constraints.outside", "constraints.qualifies", "constraints.scan",
+                       "constraints.combine", "budget.evaluate")
     requirements = [
         (("src/shacl/ConstraintsProof", "scan_correct"),
          {(model, "RDF.Validation.Nested.collect")}, ("constraints.scan",)),
+        (("src/shacl/LogicalProof", "qualifies_state"), {
+            (model, "RDF.Validation.Nested.siblingDecision"),
+            (model, "RDF.Validation.Nested.collect"),
+        }, ("constraints.qualifies", "constraints.scan")),
+        (("src/shacl/ComposedProof", "qualified_step_exact"), {
+            ("src/shacl/ComposedProof", "ComposedSource.qualifiedStep"),
+            ("src/shacl/RdfComposed", "RDF.Validation.Composed.conformsAt"),
+            (model, "RDF.Validation.Nested.qualifiedValue"),
+            (model, "RDF.Validation.Nested.siblingDecision"),
+        }, ("budget.evaluate", "constraints.qualifies", "constraints.scan")),
+        (("src/shacl/ComposedProof", "qualified_count_exact"), {
+            (model, "RDF.Validation.Nested.qualifiedCount"),
+            (model, "RDF.Validation.Nested.qualifiedValue"),
+            ("src/shacl/ComposedProof", "ComposedSource.countVisits"),
+            ("src/shacl/ComposedProof", "ComposedSource.handler"),
+            ("src/shacl/RdfComposed", "RDF.Validation.Composed.layer"),
+            ("src/shacl/budget", "ShaclBudget.Memo.run"),
+        }, ("budget.evaluate", "constraints.qualifies", "constraints.scan")),
+        (("src/shacl/ComposedProof", "bounds_exact"), {bounds}, ("constraints.outside",)),
+        (("src/shacl/ComposedProof", "ordered_block_exact"), qualified | {
+            ("src/shacl/RdfValidation", "RDF.Validation.graphSiblings"),
+            ("src/shacl/RdfValidation", "RDF.Validation.orderedSiblings"),
+            ("src/shacl/ComposedProof", "ComposedSource.Qualified.runBlocks"),
+        }, qualified_calls),
+        (("src/shacl/ComposedProof", "qualified_root_exact"), qualified, qualified_calls),
+        (("src/shacl/ComposedProof", "qualified_batch_exact"),
+         qualified | {("src/shacl/report", "ShaclReport.expected")},
+         (*qualified_calls, "report.aggregate")),
         (("src/shacl/LogicalProof", "combine_semantics"),
          {("src/shacl/RdfValidation", "RDF.Validation.logical")}, ("constraints.combine",)),
         (("src/shacl/ValueReportProof", "aggregate_values_exact"), {

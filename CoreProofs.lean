@@ -1,4 +1,6 @@
 import Lean
+import examples.DerivationCases
+import examples.Derivation.Indexed
 import crates.pack.src.v4.matching
 import crates.compiler.src.v4_materialize
 import crates.pack.src.v4.dataset_union
@@ -65,6 +67,7 @@ import src.engine.PublicationCases
 import src.shacl.BudgetCases
 import src.shacl.ConstraintCases
 import src.shacl.ReportCases
+import src.shacl.PairReport
 import src.query.DerivedCases
 import src.query.ConstructCases
 import src.query.ConstructReadCases
@@ -86,6 +89,7 @@ import crates.reasoner.src.v4.ProbeCases
 import crates.compiler.src.v4_materialize.DatalogCases
 import tests.KernelVectors
 import src.engine.Reference
+import src.engine.ManifestDelivery
 import crates.pack.src.v4.RdfWire
 import crates.pack.src.v4.RdfImage
 import src.shacl.RdfValidation
@@ -146,6 +150,10 @@ open Lean in
 run_cmd do
   let env ← getEnv
   for (name, allowed) in [
+      (`examples.Derivation, [`crates.compiler.src.v4_materialize.Datalog]),
+      (`examples.Derivation.Indexed, [`examples.Derivation]),
+      (`examples.Derivation.Profiles, [`crates.compiler.src.v4_materialize.Profiles]),
+      (`examples.DerivationCases, [`examples.Derivation, `examples.Derivation.Profiles]),
       (`crates.pack.src.v4.Iteration, []),
       (`crates.pack.src.v4.IterationCases, [`crates.pack.src.v4.Iteration]),
       (`crates.pack.src.v4.Rdf, []),
@@ -170,6 +178,9 @@ run_cmd do
       (`src.query.MixedCases, [`src.query.Mixed]),
       (`src.shacl.RdfPath, [`crates.compiler.src.v4_materialize.RdfRules]),
       (`src.shacl.RdfValidation, [`src.shacl.RdfPath, `crates.reasoner.src.v4.Algebra]),
+      (`src.engine.ManifestDelivery, [`src.engine.Reference, `src.engine.publication,
+         `src.artifact.binding, `crates.pack.src.v4.RdfIdentity, `crates.pack.src.v4.body,
+         `crates.pack.src.v4.wire_layout.Spec]),
       (`src.engine.Reference, [`crates.compiler.src.v4_materialize.Datalog, `crates.pack.src.v4.RdfImage, `src.query.Derived, `src.shacl.RdfValidation]),
       (`crates.pack.src.v4.RdfImage, [`crates.pack.src.v4.Rdf]),
       (`crates.pack.src.v4.RdfWire, [`crates.pack.src.v4.RdfImage]),
@@ -179,6 +190,7 @@ run_cmd do
       (`crates.reasoner.src.v4.AlgebraCases, [`crates.reasoner.src.v4.Algebra]),
       (`src.shacl.ValidationCases, [`src.shacl.RdfValidation]),
       (`src.shacl.ResultCases, [`src.shacl.RdfValidation]),
+      (`src.shacl.PairReport, [`src.shacl.RdfBatch, `src.shacl.report]),
       (`src.shacl.RdfBatch, [`src.shacl.RdfValidation]),
       (`src.shacl.BatchCases, [`src.shacl.RdfBatch]),
       (`src.shacl.RdfNested, [`src.shacl.RdfValidation, `src.shacl.budget]),
@@ -198,6 +210,13 @@ run_cmd do
       unless dep.module == `Init || dep.module == `Std || allowed.contains dep.module do
         throwError "Unexpected reference dependency {name} → {dep.module}"
   for thm in [
+      ``RDF.Replay.accepted_entails, ``RDF.Replay.accepted_in_build, ``RDF.Replay.accepted_scope,
+      ``RDF.Replay.accepted_trace, ``RDF.ReplayCases.indexed_trace,
+      ``RDF.Replay.indexed_entails, ``RDF.Replay.indexed_trace, ``RDF.Replay.indexed_offsets,
+      ``RDF.Replay.checkRows_exact, ``RDF.Replay.checkRows_invalid,
+      ``RDF.ReplayCases.two_paths, ``RDF.ReplayCases.chained,
+      ``RDF.ReplayCases.wire_templates, ``RDF.ReplayCases.mixed_profile,
+      ``RDF.ReplayCases.no_shortcuts, ``RDF.ReplayCases.identities,
       ``RDF.check_exact, ``RDF.language_identity,
       ``RDF.views_partition, ``RDF.closure_union,
       ``RDF.mem_distinct, ``RDF.distinct_nodup, ``RDF.quads_exact,
@@ -242,10 +261,21 @@ run_cmd do
       ``RDF.Paths.reachable_exact, ``RDF.Paths.compose_exact,
       ``RDF.Paths.values_exact, ``RDF.Paths.star_exact,
       ``RDF.Paths.zero_step, ``RDF.Paths.orient_exact,
+      ``RDF.Paths.orient_ready, ``RDF.Paths.nativeSteps_exact, ``RDF.PathValueCases.mixed_vector,
+      ``RDF.Validation.graphSiblings_exact, ``RDF.Validation.graphSiblings_off,
+      ``RDF.Validation.orderedSiblings_exact, ``RDF.Validation.orderedSiblings_unique,
+      ``RDF.ValidationCases.sibling_parents, ``RDF.ValidationCases.sibling_order,
       ``RDF.Paths.edges_exact, ``RDF.Paths.orient_values,
       ``RDF.Validation.qualifies_failure, ``RDF.Validation.siblings_exact, ``RDF.Validation.failure_aborts,
       ``RDF.Validation.disabled, ``RDF.Validation.focus_override,
       ``RDF.Validation.cardinality_exact,
+      ``RDF.Validation.PairReport.ordered_exact, ``RDF.Validation.PairReport.unequal_exact,
+      ``RDF.Validation.PairReport.projection_loses_pair,
+      ``RDF.Delivery.layout_valid, ``RDF.Delivery.layout_bytes, ``RDF.Delivery.layout_size,
+      ``RDF.Delivery.load_iff, ``RDF.Delivery.IntegerCase.materialized,
+      ``RDF.Delivery.IntegerCase.built, ``RDF.Delivery.IntegerCase.decoded,
+      ``RDF.Delivery.IntegerCase.answers, ``RDF.Delivery.IntegerCase.delivery,
+      ``RDF.Delivery.IntegerCase.replacement,
       ``RDF.Reference.delivered_views, ``RDF.Reference.delivered_sources,
       ``RDF.Reference.delivered_quads, ``RDF.Reference.delivered_answers,
       ``SourceIds.Cases.empty_slot, ``later_shared_spelling,

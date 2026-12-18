@@ -13,4 +13,14 @@ theorem inverse_order :
     orient (.inverse (.seq p (.pred "q"))) false =
       .seq (.inverse (.pred "q")) (.inverse p) := by decide
 
+/-- The inverse in the middle cancels. The outer inverse reverses the
+whole vector, including the optional step. -/
+theorem mixed_vector :
+    let q := Path.pred "q"
+    let r := Path.pred "r"
+    nativeSteps [p,.inverse q,.optional r] true =
+      [.optional (.inverse r),q,.inverse p] ∧
+    nativeReady (.inverse (.seq p q)) = false ∧
+    nativeReady (.seq (.optional (.inverse r)) (.seq q (.inverse p))) = true := by decide
+
 end RDF.PathValueCases

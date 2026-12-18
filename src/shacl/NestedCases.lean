@@ -62,4 +62,30 @@ theorem property_rows :
 theorem property_error :
     valueRows base root test 0 [focus,dead,text] = (.error .failed,2) := by rfl
 
+/-- The callback records visits, including the failing one. The same
+shape may therefore fail on a later call when the budget is spent. -/
+private def charged (s : List Nat) (t : Nat) : Except Issue Bool × List Nat :=
+  (if s.length ≥ 3 then .error .work else
+    if t == 3 then .error .failed else .ok (t != 2), t :: s)
+
+theorem sibling_trace :
+    qualifiedValue charged 0 [2] [] = (.ok true,[2,0]) ∧
+    qualifiedValue charged 0 [1,2] [] = (.ok false,[2,1,0]) ∧
+    qualifiedValue charged 0 [1,3,2] [] = (.error .failed,[3,1,0]) ∧
+    qualifiedValue charged 2 [1,3] [] = (.error .failed,[3,1,2]) ∧
+    qualifiedValue charged 3 [1] [] = (.error .failed,[3]) ∧
+    qualifiedValue charged 0 [1,2] [8] = (.error .work,[2,1,0,8]) := by
+  repeat' apply And.intro
+  all_goals rfl
+
+theorem qualified_prefix :
+    qualifiedCount (fun _ : Nat => charged) 0 [2] [] [] = (.ok 0,[]) ∧
+    qualifiedCount (fun _ : Nat => charged) 0 [2] [] [4] = (.ok 1,[2,0]) ∧
+    qualifiedCount (fun _ : Nat => charged) 0 [2] [] [4,5] =
+      (.error .work,[2,0,2,0]) ∧
+    qualifiedCount (fun v s t => charged s (t + v)) 0 [] [] [0,1,2] =
+      (.ok 2,[2,1,0]) := by
+  repeat' apply And.intro
+  all_goals rfl
+
 end RDF.NestedCases
