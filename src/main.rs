@@ -4,13 +4,13 @@
 //! Applications embed OntologyEngine directly and own its lifecycle.
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand, ValueEnum};
-use ontokiln::engine::{OntologyEngine, controlled};
+use ontokiln::engine::{OntologyEngine, controlled, explain};
 use ontokiln_compiler::v4::Source;
 use ontokiln_compiler::v4_materialize::Rule;
 use ontokiln_pack::v4::{PackV4, View};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
@@ -98,7 +98,97 @@ enum Command {
     Inspect {
         #[arg(long)]
         pack: PathBuf,
+        #[command(flatten)]
+        evidence: EvidenceArgs,
     },
+}
+
+#[derive(clap::Args)]
+struct EvidenceArgs {
+    /// Explain a physical [graph-or-null, subject, predicate, object] JSON fact.
+    #[arg(long)]
+    explain: Option<PathBuf>,
+    /// Original ordered user Rule IR, as supplied to build.
+    #[arg(long, requires = "explain")]
+    rules: Option<PathBuf>,
+    /// Check the Pack against a trusted manifest before explanation or replay.
+    #[arg(long, requires = "explain")]
+    manifest: Option<PathBuf>,
+    /// Check a saved explanation against the supplied goal instead of searching.
+    #[arg(long, requires = "explain")]
+    verify: Option<PathBuf>,
+    /// Maximum proof steps (default 64).
+    #[arg(long, requires = "explain")]
+    max_steps: Option<usize>,
+    /// Maximum candidate rows in proof search (default 65536).
+    #[arg(long, requires = "explain", conflicts_with = "verify")]
+    max_visits: Option<usize>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Evidence {
+    pack_sha256: String,
+    proof: explain::Proof,
+}
+
+const MAX_EVIDENCE: usize = 16 * 1024 * 1024;
+
+fn bounded_json<T: serde::de::DeserializeOwned>(path: &Path, max: usize) -> Result<T> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take((max + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= max, explain::Error::Exhausted);
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+fn explain_pack(path: &Path, goal: &Path, args: &EvidenceArgs) -> Result<()> {
+    let target = bounded_json(goal, 1024 * 1024)?;
+    let limits = explain::Limits::default();
+    let max_steps = args.max_steps.unwrap_or(limits.max_steps);
+    let rules = rules(args.rules.as_deref())?;
+    // Bind the digest and the decoder to one read, including on replacement.
+    let (pack, pack_sha256) = if let Some(path_manifest) = &args.manifest {
+        let manifest: Value = serde_json::from_slice(&fs::read(path_manifest)?)?;
+        let pack = ontokiln::artifact::load_pack(path, &manifest)?;
+        let digest = manifest["pack"]["sha256"]
+            .as_str()
+            .context("missing verified Pack digest")?;
+        (pack, digest.to_owned())
+    } else {
+        let bytes = fs::read(path)?;
+        (
+            PackV4::from_bytes(&bytes)?,
+            format!("{:x}", Sha256::digest(&bytes)),
+        )
+    };
+    let engine = explain::Explainer::new(&pack, &rules)?;
+    if let Some(input) = &args.verify {
+        let saved: Evidence = bounded_json(input, MAX_EVIDENCE)?;
+        ensure!(
+            saved.pack_sha256 == pack_sha256,
+            explain::Error::SnapshotMismatch
+        );
+        engine.verify(&target, &saved.proof, max_steps)?;
+        println!(
+            "{}",
+            json!({"status":"verified","steps":saved.proof.steps.len(),"pack_sha256":pack_sha256})
+        );
+    } else {
+        let proof = engine.explain(
+            &target,
+            explain::Limits {
+                max_steps,
+                max_visits: args.max_visits.unwrap_or(limits.max_visits),
+            },
+        )?;
+        let mut bytes = serde_json::to_vec(&Evidence { pack_sha256, proof })?;
+        bytes.push(b'\n');
+        ensure!(bytes.len() <= MAX_EVIDENCE, explain::Error::Exhausted);
+        io::stdout().lock().write_all(&bytes)?;
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -297,7 +387,10 @@ fn main() -> Result<()> {
             };
             println!("{}", serde_json::to_string(&report)?);
         }
-        Command::Inspect { pack } => {
+        Command::Inspect { pack, evidence } => {
+            if let Some(goal) = &evidence.explain {
+                return explain_pack(&pack, goal, &evidence);
+            }
             let pack = PackV4::load(&pack)?;
             println!(
                 "{}",

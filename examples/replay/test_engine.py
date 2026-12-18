@@ -24,6 +24,7 @@ def edge(x, y, graph=None):
 class EngineReplay(unittest.TestCase):
     binary = HERE.parents[1] / "target" / "debug" / "examples" / "derive"
     runner = []
+    cli = None
 
     def setUp(self):
         tmp = TemporaryDirectory()
@@ -99,6 +100,34 @@ class EngineReplay(unittest.TestCase):
         long = self.derive(edge("0", "128"), *reload, limit=256)
         self.assertEqual(len(long["steps"]), 255)
         self.derive(edge("0", "129"), *reload, limit=256, failure="exhausted")
+
+    def test_replay_the_saved_pack_witness_against_separate_field_sources(self):
+        if self.cli is None:
+            self.skipTest("pass --cli to test the Pack CLI")
+        sources = HERE.parent / "scenarios" / "ontology"
+        rules, goal = HERE / "field-rules.json", HERE / "field-goal.json"
+        subprocess.run([self.cli, "build", "--pack", self.pack, "--sources", sources,
+                        "--rules", rules], check=True, capture_output=True, timeout=60)
+        saved = subprocess.check_output([self.cli, "inspect", "--pack", self.pack,
+                                         "--rules", rules, "--explain", goal], timeout=60)
+        self.proof.write_bytes(saved)
+        self.ctx.write_bytes((HERE / "field-context.json").read_bytes())
+        cmd = [sys.executable, HERE / "check_pack.py", self.ctx, goal, self.proof,
+               "--binary", self.cli, "--pack", self.pack, "--rules", rules, *self.runner]
+        def expect(status, code):
+            got = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            self.assertEqual((got.stdout.strip(), got.returncode), (status, code), got.stderr)
+        expect("accepted", 0)
+        # The Pack and the Rust check are still valid. Only the independent
+        # context changed, so the Lean replay must reject the missing premise.
+        ctx = json.loads(self.ctx.read_bytes())
+        ctx["sources"].pop()
+        self.ctx.write_text(json.dumps(ctx))
+        expect("invalid", 1)
+        forged = json.loads(saved)
+        forged["proof"]["steps"][0]["sha256"] = "0" * 64
+        self.proof.write_text(json.dumps(forged))
+        expect("pack-check-failed", 5)
 
     def test_rdfs_and_custom_rule_share_one_witness(self):
         self.ctx.write_bytes((HERE / "mixed-context.json").read_bytes())
@@ -358,10 +387,12 @@ class EngineReplay(unittest.TestCase):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--cli", type=Path)
     runner = parser.add_mutually_exclusive_group()
     runner.add_argument("--direct", action="store_true", help="use lean with an existing LEAN_PATH")
     runner.add_argument("--native", action="store_true", help="use the local lake build ontokiln-replay executable")
     args, rest = parser.parse_known_args()
     EngineReplay.binary = args.binary.resolve()
+    EngineReplay.cli = args.cli
     EngineReplay.runner = ["--direct"] if args.direct else ["--native"] if args.native else []
     unittest.main(argv=[sys.argv[0], *rest])

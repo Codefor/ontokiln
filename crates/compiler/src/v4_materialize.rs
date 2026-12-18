@@ -70,6 +70,7 @@ mod rule_text;
 mod saturation;
 #[path = "v4_materialize/slot_plan.rs"]
 mod slot_plan;
+pub mod witness;
 
 struct Program {
     head: [Cell; 4],

@@ -1,250 +1,119 @@
-//! Demand-driven reconstruction for positive one- and two-premise rules.
-//! A closure row is a search hint. Only explicit rows and applications
-//! whose premises already have proofs can establish a new result.
-use super::{Failure, Step, fact, leaf, word};
-use anyhow::{Context, Result, anyhow, ensure};
+//! Project the Pack explainer's certificate into the smaller independent
+//! IRI-only Lean checker format. The transitive shortest-path mode is separate.
+use super::{Fact, Failure, Step, iri};
+use anyhow::{Context, Result};
+use ontokiln::engine::explain::{self, Explainer};
 use ontokiln_compiler::Rule;
-use ontokiln_pack::v4::{DEFAULT_GRAPH, PackV4, Quad, View};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use ontokiln_pack::v4::PackV4;
+#[cfg(test)]
+use ontokiln_pack::v4::View;
 
-// Separate from the caller's output limit. Bound work and the number of
-// pending applications even for highly ambiguous joins or cyclic rules.
 pub(super) const MAX_VISITS: usize = 65_536;
 
-type Bindings<'a> = BTreeMap<&'a str, u32>;
-
-#[derive(Clone, Copy)]
-enum Cell<'a> {
-    Fixed(u32),
-    Var(&'a str),
-}
-type Atom<'a> = [Cell<'a>; 4];
-
-fn atom<'a>(pack: &PackV4, row: &'a [String]) -> Result<Atom<'a>> {
-    let mut cells = [Cell::Fixed(DEFAULT_GRAPH); 4];
-    ensure!(row.len() == 4, "expected a normalized rule atom");
-    for (slot, token) in cells.iter_mut().zip(row) {
-        *slot = match token.strip_prefix('?') {
-            Some(name) => Cell::Var(name),
-            None if token == "DEFAULT" => Cell::Fixed(DEFAULT_GRAPH),
-            None => Cell::Fixed(pack.term_id(token).context("missing rule constant")?),
+impl From<explain::Error> for Failure {
+    fn from(error: explain::Error) -> Self {
+        match error {
+            explain::Error::NotFound => Self::NotFound,
+            explain::Error::Unsupported => Self::Unsupported,
+            explain::Error::Exhausted => Self::Exhausted,
+            explain::Error::InvalidTarget => Self::Invalid,
+            other => Self::Engine(other.into()),
         }
     }
-    Ok(cells)
 }
 
-fn pattern(atom: Atom<'_>, env: &Bindings<'_>) -> [Option<u32>; 4] {
-    atom.map(|cell| match cell {
-        Cell::Fixed(id) => Some(id),
-        Cell::Var(x) => env.get(x).copied(),
+pub(super) fn prepare<'a>(pack: &'a PackV4, rules: &[Rule]) -> Result<Explainer<'a>, Failure> {
+    let builtins = ontokiln_compiler::v4_materialize::profile_rules(&pack.metadata().profile_id)?;
+    let user = rules.get(builtins.len()..).context("incomplete recipe")?;
+    Ok(Explainer::new(pack, user)?)
+}
+
+fn name(term: String) -> Result<String> {
+    term.strip_prefix('<')
+        .and_then(|s| s.strip_suffix('>'))
+        .filter(|s| iri(s))
+        .map(str::to_owned)
+        .context("unexpected non-IRI in certificate")
+}
+
+fn fact(explain::Fact(g, s, p, o): explain::Fact) -> Result<Fact> {
+    Ok((g.map(name).transpose()?, name(s)?, name(p)?, name(o)?))
+}
+
+fn convert(step: explain::Step) -> Result<Step> {
+    Ok(match step {
+        explain::Step::Asserted {
+            document_id,
+            fact: row,
+            ..
+        } => Step::Leaf {
+            document: document_id,
+            fact: fact(row)?,
+        },
+        explain::Step::Apply {
+            rule,
+            refs,
+            bindings,
+            fact: row,
+        } => {
+            let mut bindings = bindings
+                .into_iter()
+                .map(|(slot, value)| {
+                    let key = slot.strip_prefix('?').context("invalid slot")?;
+                    Ok((
+                        key.to_owned(),
+                        name(value.context("unexpected default graph slot")?)?,
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            bindings.sort_unstable();
+            Step::Apply {
+                rule,
+                refs,
+                bindings,
+                fact: fact(row)?,
+            }
+        }
     })
 }
 
-// Each candidate has its own environment. Check repeated variables even
-// when their first occurrence was unbound in the index lookup.
-fn unify<'a>(atom: Atom<'a>, row: Quad, mut env: Bindings<'a>) -> Option<Bindings<'a>> {
-    for (cell, value) in atom.into_iter().zip(row) {
-        let expected = match cell {
-            Cell::Fixed(id) => id,
-            Cell::Var(x) => *env.entry(x).or_insert(value),
-        };
-        if value != expected {
-            return None;
-        }
-    }
-    Some(env)
+pub(super) fn derive(
+    engine: &Explainer<'_>,
+    (g, s, p, o): &Fact,
+    max_steps: usize,
+    max_visits: usize,
+) -> Result<Vec<Step>, Failure> {
+    let target = explain::Fact(
+        g.as_ref().map(|v| format!("<{v}>")),
+        format!("<{s}>"),
+        format!("<{p}>"),
+        format!("<{o}>"),
+    );
+    let proof = engine.explain(
+        &target,
+        explain::Limits {
+            max_steps,
+            max_visits,
+        },
+    )?;
+    engine.verify(&target, &proof, max_steps)?;
+    Ok(proof
+        .steps
+        .into_iter()
+        .map(convert)
+        .collect::<Result<Vec<_>>>()?)
 }
 
-struct Application<'a> {
-    head: usize,
-    rule: &'a str,
-    premises: Vec<usize>,
-    env: Bindings<'a>,
-}
-
-struct Search<'a> {
-    pack: &'a PackV4,
-    visits_left: usize,
-    expand: VecDeque<usize>,
-    seen: BTreeSet<usize>,
-    waiting: BTreeMap<usize, Vec<Application<'a>>>,
-    proved: BTreeMap<usize, Application<'a>>,
-}
-
-impl<'a> Search<'a> {
-    // Suspend on one missing premise. When it is proved, retry the entire
-    // application. Cycles without a grounded alternative never wake up.
-    fn submit(&mut self, candidate: Application<'a>) {
-        let mut ready = vec![candidate];
-        while let Some(app) = ready.pop() {
-            let head = app.head;
-            if self.proved.contains_key(&head) || app.premises.contains(&head) {
-                continue;
-            }
-            let mut missing = None;
-            for &row in &app.premises {
-                if !self.pack.is_asserted(row) && !self.proved.contains_key(&row) {
-                    if self.seen.insert(row) {
-                        self.expand.push_back(row);
-                    }
-                    missing.get_or_insert(row);
-                }
-            }
-            if let Some(row) = missing {
-                self.waiting.entry(row).or_default().push(app);
-            } else {
-                self.proved.insert(head, app);
-                if let Some(more) = self.waiting.remove(&head) {
-                    ready.extend(more);
-                }
-            }
-        }
-    }
-
-    // Recursion is only over the (at most two) body atoms, never over
-    // derivation depth. Preserve rule order in the certificate.
-    fn join(&mut self, body: &[Atom<'a>], app: Application<'a>) -> Result<(), Failure> {
-        let Some((&first, rest)) = body.split_first() else {
-            self.submit(app);
-            return Ok(());
-        };
-        let [g, s, p, o] = pattern(first, &app.env);
-        for (row, q) in self.pack.matching(s, p, o, g, View::Closure) {
-            self.visits_left = self.visits_left.checked_sub(1).ok_or(Failure::Exhausted)?;
-            if let Some(env) = unify(first, q, app.env.clone()) {
-                let mut premises = app.premises.clone();
-                premises.push(row);
-                self.join(
-                    rest,
-                    Application {
-                        head: app.head,
-                        rule: app.rule,
-                        premises,
-                        env,
-                    },
-                )?;
-                if self.proved.contains_key(&app.head) {
-                    break;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    // Postorder emits only the requested proof, sharing repeated premises.
-    fn render(&self, root: usize, limit: usize) -> Result<Vec<Step>, Failure> {
-        let mut stack = vec![root];
-        let mut indices = BTreeMap::new();
-        let mut steps = Vec::new();
-        while let Some(row) = stack.pop() {
-            if indices.contains_key(&row) {
-                continue;
-            }
-            if steps.len() >= limit {
-                return Err(Failure::Exhausted);
-            }
-            let step = if self.pack.is_asserted(row) {
-                leaf(self.pack, row)?.1
-            } else {
-                let app = self
-                    .proved
-                    .get(&row)
-                    .context("missing grounded application")?;
-                let refs: Option<Vec<usize>> = app
-                    .premises
-                    .iter()
-                    .map(|r| indices.get(r).copied())
-                    .collect();
-                let Some(refs) = refs else {
-                    stack.push(row);
-                    stack.extend(app.premises.iter().rev());
-                    continue;
-                };
-                let bindings = app
-                    .env
-                    .iter()
-                    .map(|(&key, &value)| Ok((key.to_owned(), word(self.pack, value)?)))
-                    .collect::<Result<_>>()?;
-                Step::Apply {
-                    rule: app.rule.to_owned(),
-                    refs,
-                    bindings,
-                    fact: fact(
-                        self.pack,
-                        self.pack.quad(row).context("missing conclusion")?,
-                    )?,
-                }
-            };
-            indices.insert(row, steps.len());
-            steps.push(step);
-        }
-        Ok(steps)
-    }
-}
-
-pub(super) fn explain(
+#[cfg(test)]
+fn explain(
     pack: &PackV4,
     rules: &[Rule],
     root: usize,
     limit: usize,
-    visits_left: usize,
+    visits: usize,
 ) -> Result<Vec<Step>, Failure> {
-    if limit < 2 {
-        return Err(Failure::Exhausted);
-    }
-    // This profile admits only IRIs, so the built-in range rule's
-    // isResource(?y) guard always holds. Reject any other guard.
-    let mut program = Vec::new();
-    for rule in rules {
-        if !(1..=2).contains(&rule.body.len())
-            || !rule
-                .filters
-                .iter()
-                .all(|f| rule.rule_id == "rdfs-v1:range" && f.op == "isResource" && f.var == "?y")
-        {
-            return Err(Failure::Unsupported);
-        }
-        let body = rule
-            .body
-            .iter()
-            .map(|r| atom(pack, r))
-            .collect::<Result<Vec<_>>>()?;
-        program.push((rule.rule_id.as_str(), atom(pack, &rule.head)?, body));
-    }
-    let mut search = Search {
-        pack,
-        visits_left,
-        expand: VecDeque::from([root]),
-        seen: BTreeSet::from([root]),
-        waiting: BTreeMap::new(),
-        proved: BTreeMap::new(),
-    };
-    while let Some(head) = search.expand.pop_front() {
-        if search.proved.contains_key(&head) {
-            continue;
-        }
-        let goal = pack.quad(head).context("missing goal")?;
-        for (rule, template, body) in &program {
-            if let Some(env) = unify(*template, goal, Bindings::new()) {
-                search.join(
-                    body,
-                    Application {
-                        head,
-                        rule,
-                        premises: Vec::new(),
-                        env,
-                    },
-                )?;
-                if search.proved.contains_key(&root) {
-                    return search.render(root, limit);
-                }
-                if search.proved.contains_key(&head) {
-                    break;
-                }
-            }
-        }
-    }
-    Err(anyhow!("snapshot conclusion has no grounded proof under these rules").into())
+    let goal = super::fact(pack, pack.quad(root).context("invalid root")?)?;
+    derive(&prepare(pack, rules)?, &goal, limit, visits)
 }
 
 #[test]
@@ -266,8 +135,7 @@ fn a_cycle_in_the_closure_is_not_a_source() -> Result<()> {
     let (engine, rules) = snapshot::open(&context, None)?;
     let pack = engine.pack();
     let root = lookup(pack, ids(pack, &target).unwrap()).unwrap();
-    // Simulate a Pack with an extra row by taking away the only
-    // grounding rule *after* building. Neither cyclic premise is a leaf.
+    // Removing the grounding rule after building changes the pinned recipe.
     assert!(matches!(
         explain(pack, &rules[..2], root, 64, MAX_VISITS),
         Err(Failure::Engine(_))

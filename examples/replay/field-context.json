@@ -1,0 +1,29 @@
+{
+  "profile": "rdfs-supported-v1",
+  "graph": null,
+  "rules": [
+    {
+      "id": "field-direct",
+      "head": ["?node", "urn:ontokiln:lab:dependsOn", "?field"],
+      "body": [
+        ["?node", "urn:ontokiln:lab:input", "?field"],
+        ["?field", "http://www.w3.org/1999/02/22-rdf-syntax-ns#type", "urn:ontokiln:lab:GoField"]
+      ]
+    },
+    {
+      "id": "field-upstream",
+      "head": ["?node", "urn:ontokiln:lab:dependsOn", "?field"],
+      "body": [
+        ["?node", "urn:ontokiln:lab:input", "?intermediate"],
+        ["?intermediate", "urn:ontokiln:lab:dependsOn", "?field"]
+      ]
+    }
+  ],
+  "sources": [
+    ["vocabulary.ttl", [null, "urn:ontokiln:lab:arg0", "http://www.w3.org/2000/01/rdf-schema#subPropertyOf", "urn:ontokiln:lab:input"]],
+    ["lineage.ttl", [null, "urn:ontokiln:lab:Summary.address", "urn:ontokiln:lab:arg0", "urn:ontokiln:lab:AddressVM.text"]],
+    ["lineage.ttl", [null, "urn:ontokiln:lab:AddressVM.text", "urn:ontokiln:lab:arg0", "urn:ontokiln:lab:FormatAddress"]],
+    ["lineage.ttl", [null, "urn:ontokiln:lab:FormatAddress", "urn:ontokiln:lab:arg0", "urn:ontokiln:lab:Order.city"]],
+    ["lineage.ttl", [null, "urn:ontokiln:lab:Order.city", "http://www.w3.org/1999/02/22-rdf-syntax-ns#type", "urn:ontokiln:lab:GoField"]]
+  ]
+}

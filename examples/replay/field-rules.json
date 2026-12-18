@@ -1,0 +1,18 @@
+[
+  {
+    "rule_id": "field-direct",
+    "head": ["?node", "<urn:ontokiln:lab:dependsOn>", "?field"],
+    "body": [
+      ["?node", "<urn:ontokiln:lab:input>", "?field"],
+      ["?field", "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>", "<urn:ontokiln:lab:GoField>"]
+    ]
+  },
+  {
+    "rule_id": "field-upstream",
+    "head": ["?node", "<urn:ontokiln:lab:dependsOn>", "?field"],
+    "body": [
+      ["?node", "<urn:ontokiln:lab:input>", "?intermediate"],
+      ["?intermediate", "<urn:ontokiln:lab:dependsOn>", "?field"]
+    ]
+  }
+]

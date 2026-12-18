@@ -131,6 +131,86 @@ fn probe(engine: &OntologyEngine) -> Result<()> {
     Ok(())
 }
 
+// One nine-edge target per sampled chain. Check the complete set of
+// asserted edges and its source against the generator, independently of replay.
+fn explanations(
+    engine: &OntologyEngine,
+    nodes: usize,
+    rules: &[Rule],
+    sources: &[Source],
+) -> Result<()> {
+    use ontokiln::engine::explain::{Explainer, Fact, Limits, Step};
+    let prepared = stage("explain_prepare", || {
+        Ok(Explainer::new(engine.pack(), rules)?)
+    })?;
+    let limits = Limits {
+        max_steps: 18,
+        max_visits: 100,
+    };
+    let fact = |from: usize, p: &str, to: usize| {
+        Fact(
+            None,
+            format!("<urn:scale:n{from}>"),
+            format!("<urn:scale:{p}>"),
+            format!("<urn:scale:n{to}>"),
+        )
+    };
+    let mut search = Vec::new();
+    let mut replay = Vec::new();
+    let count = (nodes / 10).min(101);
+    for sample in 0..count {
+        let start = 10 * (sample * (nodes / 10 - 1) / (count - 1));
+        let goal = fact(start, "reach", start + 9);
+        let proof = if sample == 0 {
+            stage("explain_first", || Ok(prepared.explain(&goal, limits)?))?
+        } else {
+            let now = Instant::now();
+            let proof = prepared.explain(&goal, limits)?;
+            search.push(now.elapsed().as_nanos() as u64);
+            proof
+        };
+        if sample == 0 {
+            stage("replay_first", || {
+                Ok(prepared.verify(&goal, &proof, limits.max_steps)?)
+            })?;
+        } else {
+            let now = Instant::now();
+            prepared.verify(&goal, &proof, limits.max_steps)?;
+            replay.push(now.elapsed().as_nanos() as u64);
+        }
+        let src = &sources[start / 10_000];
+        let mut expected: Vec<_> = (start..start + 9).map(|n| fact(n, "next", n + 1)).collect();
+        for step in &proof.steps {
+            if let Step::Asserted {
+                fact,
+                document_id,
+                sha256,
+            } = step
+            {
+                ensure!(
+                    document_id == &src.document_id && sha256 == &src.expected_sha256,
+                    "wrong leaf document"
+                );
+                let Some(index) = expected.iter().position(|f| f == fact) else {
+                    anyhow::bail!("unrelated or duplicate leaf")
+                };
+                expected.swap_remove(index);
+            }
+        }
+        ensure!(
+            proof.steps.len() == 18 && expected.is_empty(),
+            "incomplete nine-edge witness"
+        );
+    }
+    let summarize = |mut ns: Vec<u64>| {
+        ns.sort_unstable();
+        json!({"p50":ns[(ns.len()-1)/2],"p95":ns[(ns.len()*95).div_ceil(100)-1]})
+    };
+    emit(
+        json!({"witness_steps":18,"leaves":9,"warm_targets":count-1,"search_ns":summarize(search),"replay_ns":summarize(replay)}),
+    )
+}
+
 fn main() -> Result<()> {
     ensure!(
         env!("ONTOKILN_BUILD_PROFILE") == "release"
@@ -242,6 +322,9 @@ fn main() -> Result<()> {
     if args.resident_only {
         stage("first_query", || probe(&engine))?;
         exercise(&engine, &args, root.path(), nodes, inferred)?;
+        if !args.plain {
+            explanations(&engine, nodes, &rules, &sources)?;
+        }
         return emit(json!({"status":"pass","scope":"resident_only"}));
     }
     stage("before_save", || probe(&engine))?;
@@ -270,6 +353,9 @@ fn main() -> Result<()> {
         stage("old_engine_after_reload", || probe(&engine))?;
     }
     exercise(&loaded, &args, root.path(), nodes, inferred)?;
+    if !args.plain {
+        explanations(&loaded, nodes, &rules, &sources)?;
+    }
     emit(
         json!({"status":"pass","scope":if args.serial_reload { "serial_reload" } else { "overlapping_reload" }}),
     )
