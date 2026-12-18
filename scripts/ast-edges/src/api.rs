@@ -1548,8 +1548,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             "report":report.report
         }))
     }) && route!(e, "OntologyEngine::validate_shape_sources", {
-        let mut shapes = Graph::default();
-        ..;
+        let shapes = read_shape_sources(sources, |_, _| {})?;
         self.validate(Some(&shapes), selected_shapes, focus_node, max_depth)
     }) && route!(e, "OntologyEngine::data_graph", {
         self.validation_graph.get_or_init(|| {

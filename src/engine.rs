@@ -3,6 +3,7 @@
 //! SHACL shares a lazily built validation graph across requests.
 pub mod controlled;
 pub(crate) mod isolation;
+pub mod provenance;
 mod publication;
 
 use crate::rdf_graph::Graph;
@@ -370,54 +371,7 @@ impl OntologyEngine {
         focus_node: Option<&str>,
         max_depth: usize,
     ) -> Result<Value> {
-        let mut shapes = Graph::default();
-        for (document, source) in sources.iter().enumerate() {
-            let meta = fs::symlink_metadata(&source.path)?;
-            ensure!(
-                meta.file_type().is_file(),
-                "SHACL source must be a regular non-symlink file"
-            );
-            let bytes = fs::read(&source.path)?;
-            ensure!(
-                format!("{:x}", Sha256::digest(&bytes)) == source.expected_sha256,
-                "SHACL source digest mismatch: {}",
-                source.document_id
-            );
-            let format = match source.format.as_str() {
-                "turtle" => RdfFormat::Turtle,
-                "ntriples" => RdfFormat::NTriples,
-                "trig" => RdfFormat::TriG,
-                "nquads" => RdfFormat::NQuads,
-                _ => anyhow::bail!("unsupported SHACL RDF source format"),
-            };
-            let mut parser = RdfParser::from_format(format);
-            let mut blanks = std::collections::HashMap::new();
-            let mut scope = |blank: oxrdf::BlankNode| {
-                let next = blanks.len();
-                blanks
-                    .entry(blank)
-                    .or_insert_with(|| {
-                        oxrdf::BlankNode::new_unchecked(format!("shape{document}n{next}"))
-                    })
-                    .clone()
-            };
-            if let Some(base) = source.base_iri.as_deref() {
-                parser = parser.with_base_iri(base)?;
-            }
-            for quad in parser.for_reader(bytes.as_slice()) {
-                let quad = quad.with_context(|| {
-                    format!("SHACL source parse failed: {}", source.document_id)
-                })?;
-                shapes.triples.insert([
-                    match quad.subject {
-                        oxrdf::NamedOrBlankNode::BlankNode(blank) => scope(blank).to_string(),
-                        term => term.to_string(),
-                    },
-                    quad.predicate.to_string(),
-                    ontokiln_compiler::v4::scope_object(quad.object, &mut scope).to_string(),
-                ]);
-            }
-        }
+        let shapes = read_shape_sources(sources, |_, _| {})?;
         self.validate(Some(&shapes), selected_shapes, focus_node, max_depth)
     }
 
@@ -465,6 +419,61 @@ impl OntologyEngine {
             "report":report.report
         }))
     }
+}
+
+// Observe the scoped subject before union deduplication, from the same
+// verified bytes used for validation. The normal call has a no-op observer.
+fn read_shape_sources(sources: &[Source], mut observe: impl FnMut(usize, &str)) -> Result<Graph> {
+    let mut shapes = Graph::default();
+    for (document, source) in sources.iter().enumerate() {
+        let meta = fs::symlink_metadata(&source.path)?;
+        ensure!(
+            meta.file_type().is_file(),
+            "SHACL source must be a regular non-symlink file"
+        );
+        let bytes = fs::read(&source.path)?;
+        ensure!(
+            format!("{:x}", Sha256::digest(&bytes)) == source.expected_sha256,
+            "SHACL source digest mismatch: {}",
+            source.document_id
+        );
+        let format = match source.format.as_str() {
+            "turtle" => RdfFormat::Turtle,
+            "ntriples" => RdfFormat::NTriples,
+            "trig" => RdfFormat::TriG,
+            "nquads" => RdfFormat::NQuads,
+            _ => anyhow::bail!("unsupported SHACL RDF source format"),
+        };
+        let mut parser = RdfParser::from_format(format);
+        let mut blanks = std::collections::HashMap::new();
+        let mut scope = |blank: oxrdf::BlankNode| {
+            let next = blanks.len();
+            blanks
+                .entry(blank)
+                .or_insert_with(|| {
+                    oxrdf::BlankNode::new_unchecked(format!("shape{document}n{next}"))
+                })
+                .clone()
+        };
+        if let Some(base) = source.base_iri.as_deref() {
+            parser = parser.with_base_iri(base)?;
+        }
+        for quad in parser.for_reader(bytes.as_slice()) {
+            let quad =
+                quad.with_context(|| format!("SHACL source parse failed: {}", source.document_id))?;
+            let subject = match quad.subject {
+                oxrdf::NamedOrBlankNode::BlankNode(blank) => scope(blank).to_string(),
+                term => term.to_string(),
+            };
+            observe(document, &subject);
+            shapes.triples.insert([
+                subject,
+                quad.predicate.to_string(),
+                ontokiln_compiler::v4::scope_object(quad.object, &mut scope).to_string(),
+            ]);
+        }
+    }
+    Ok(shapes)
 }
 
 #[cfg(test)]

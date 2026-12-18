@@ -184,7 +184,7 @@ fn controlled_cli_separates_answers_from_diagnostics_and_keeps_shape_dependencie
         "@prefix sh: <http://www.w3.org/ns/shacl#> . <urn:P> sh:path <urn:p>; sh:maxCount 1 .",
     )
     .unwrap();
-    let checked = cli(&[
+    let mut args = vec![
         "validate",
         "--pack",
         pack,
@@ -196,9 +196,22 @@ fn controlled_cli_separates_answers_from_diagnostics_and_keeps_shape_dependencie
         "<urn:S>",
         "--focus",
         "<urn:s>",
-    ]);
+    ];
+    let checked = cli(&args);
     assert!(checked.status.success(), "{:?}", checked.stderr);
     let value: Value = serde_json::from_slice(&checked.stdout).unwrap();
     assert_eq!(value["report"]["target_count"], 1);
     assert_eq!(value["violations"], 1);
+    assert!(value["report"].get("provenance").is_none());
+    args.push("--provenance");
+    let checked = cli(&args);
+    assert!(checked.status.success(), "{:?}", checked.stderr);
+    let traced: Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert_eq!(
+        traced["report"]["provenance"]["documents"]["shapes:1"]["document_id"],
+        "shapes-1"
+    );
+    let detail = &traced["report"]["violations"][0]["provenance"];
+    assert_eq!(detail["shape_documents"], serde_json::json!(["shapes:1"]));
+    assert_eq!(detail["data"]["status"], "no_value");
 }

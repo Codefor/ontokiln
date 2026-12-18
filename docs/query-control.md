@@ -23,6 +23,22 @@ ontokiln validate --pack graph.pack --shapes roots.ttl --shapes constraints.ttl 
 
 外部 Shapes 的简单正向谓词若只需读取当前焦点的属性值，可直接用 Pack 闭包索引取得的去重值构造临时原生图。支持计数、nodeKind、datatype、数值上下界、长度、pattern、uniqueLang、in 及其组合。临时图仅用于这一项原生校验，不进入共享缓存。嵌套形状仍可访问完整数据。需要其他三元组的原生约束（如 class）、复杂路径和未识别的组件走完整图。若完整原生图已缓存则复用它。uniqueLang 消息中同一语言的多个值按 RDF 词项文本排序，便于比对局部与全量结果。
 
+## 追溯 SHACL 违规来源
+
+```bash
+ontokiln validate --pack graph.pack --shapes roots.ttl --shapes constraints.ttl \
+  --shape '<urn:Shape>' --focus '<urn:node>' --provenance
+```
+
+Rust 可调用 `engine::provenance::validate(&engine, Some(&sources), selected, focus, 64)`。传入 `None` 使用 Pack 内嵌 Shapes。此实验入口在常规校验完成并去重后附加诊断，不改变覆盖范围、结果顺序或违规数。默认入口不建立来源表。外部 Shapes 只读一次，摘要不符直接失败。
+
+- `report.provenance.documents` 只列被引用的文档，包含 document_id、sha256、format 和可选 base_iri。`pack:N` 是 Pack 元数据中的文档位置，`shapes:N` 是外部来源的位置，均从 0 开始。CLI 按 `--shapes` 参数顺序分配 `shapes-N`。源树摘要与语义指纹来自当前 Pack 的元数据。校验具体制品身份仍应使用可信 Manifest。
+- 每条违规的 `provenance.shape_documents` 列出以该 Shape 为主语的定义文档。单独报告的 SPARQL 约束还提供 `constraint_documents`。跨文件定义全部保留，空白节点按文档隔离。文档定位粒度为主语，不承诺具体行号。
+- `provenance.data` 用 subject_term（默认 focus_term）、path、value_term 精确匹配 Pack 闭包。`matched` 会列出全部物理四元组对应的 graph_term（默认图为 null）、asserted 和文档引用。属性对约束另查 `comparison`。例如两个不同文档在同一具名图声明相同事实时，得到一条物理匹配和两份文档。推导事实按原有来源表报告，空表不补造规则前提。
+- 缺少值、无直接谓词、找不到完整三元组时分别返回 `no_value`、`no_direct_path`、`no_match` 和空数组。即使计算值碰巧与事实相同，匹配也只表明该三元组存在。复杂路径、规则推导和 SPARQL 的完整因果证明超出此入口范围。来源索引和多图匹配增加额外内存，建议按需开启。
+
+[独立用例](../tests/v4_shacl.rs)覆盖局部和全量、重载、跨图重复、缺失属性、计算值、属性对、闭合形状和推导事实。来源适配器由原生测试覆盖，不在现有 Lean 定理内。
+
 ## Rust
 
 ```rust

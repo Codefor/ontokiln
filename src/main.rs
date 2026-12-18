@@ -90,6 +90,9 @@ enum Command {
         /// Restrict validation to one RDF term, e.g. <urn:node>.
         #[arg(long)]
         focus: Option<String>,
+        /// Link violations to Shape definitions and exact physical Pack matches.
+        #[arg(long)]
+        provenance: bool,
     },
     /// Verify a Pack v4 and print its semantic metadata.
     Inspect {
@@ -270,17 +273,26 @@ fn main() -> Result<()> {
             shapes,
             shape,
             focus,
+            provenance,
         } => {
             let engine = OntologyEngine::load_pack(&pack)?;
             let selected = (!shape.is_empty()).then(|| shape.into_iter().collect());
-            let report = if shapes.is_empty() {
+            let sources = shapes
+                .into_iter()
+                .enumerate()
+                .map(|(i, path)| source(path, format!("shapes-{i}")))
+                .collect::<Result<Vec<_>>>()?;
+            let report = if provenance {
+                ontokiln::engine::provenance::validate(
+                    &engine,
+                    (!sources.is_empty()).then_some(sources.as_slice()),
+                    selected.as_ref(),
+                    focus.as_deref(),
+                    64,
+                )?
+            } else if sources.is_empty() {
                 engine.validate(None, selected.as_ref(), focus.as_deref(), 64)?
             } else {
-                let sources = shapes
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, path)| source(path, format!("shapes-{i}")))
-                    .collect::<Result<Vec<_>>>()?;
                 engine.validate_shape_sources(&sources, selected.as_ref(), focus.as_deref(), 64)?
             };
             println!("{}", serde_json::to_string(&report)?);

@@ -34,7 +34,7 @@ let loaded = OntologyEngine::load_pack(std::path::Path::new("/data/ontology.pack
 - RDF 具名图与来源文档独立管理：原始 `GRAPH` 查询保留图名；SPARQL 默认图是可见四元组的去重三元组并集。
 - `View::Asserted` 仅断言；`View::Inferred` 仅新增推导；`View::Closure` 是两者并集。
 - RDF 1.2 三元组词项只能作为宾语。普通文档和外部 Shapes 都按文档隔离空白节点，包括嵌套三元组内部。Pack v4 字节格式不变。旧构建若曾合并不同文档的同名嵌套空白节点，需要从原 RDF 重新构建才能恢复身份。
-- SHACL 校验的 Data Graph 是所有已存储四元组的 SPO 去重并集（显式 + 推导，跨具名图），不依赖查询视图。可以使用 Pack 内的 Shapes，也可以按摘要核验加载外部 Shapes。自动发现包括声明 NodeShape 或 PropertyShape 的节点，以及含 targetNode、targetClass、targetSubjectsOf、targetObjectsOf 或 target 的节点。显式选择仍限制校验范围。
+- SHACL 校验的 Data Graph 是所有已存储四元组的 SPO 去重并集（显式 + 推导，跨具名图），不依赖查询视图。可以使用 Pack 内的 Shapes，也可以按摘要核验加载外部 Shapes。自动发现包括声明 NodeShape 或 PropertyShape 的节点，以及含 targetNode、targetClass、targetSubjectsOf、targetObjectsOf 或 target 的节点。显式选择仍限制校验范围。可选的[违规来源](query-control.md#追溯-shacl-违规来源)按定义文档和精确匹配的物理四元组提供追溯信息。
 - 可用规则 profile：`no-rules-v1`、`datalog-v1`、`rdfs-supported-v1`、`rdfs-property-chain-v1`。规则的三元组 Atom 固定作用于物理默认图，四元组 Atom 可显式指定图；SPARQL 默认图并集不会改变规则求值范围。
 - 本地 SPARQL 支持 SELECT/ASK、显式参数、初始 RDF 变量绑定、VALUES 与 SEP-0006 `LATERAL`。`sparql-lateral/v1` 能力表示参数绑定入口也支持该节点；`LATERAL { OPTIONAL { ... } }` 按左侧已绑定词项局部求值，不预先构建全局右侧哈希表。CONSTRUCT/SELECT 派生查询仅产生本次请求的 Overlay，不写回 Pack，也不加入具名图。
 - 派生 SELECT 必须公开投影 `?s ?p ?o`，隐藏的初始绑定不能补齐缺列。CONSTRUCT 复用变量绑定的空白节点，仅模板自身的空白节点按解重新创建。因此后续派生查询仍可按原节点联接。
