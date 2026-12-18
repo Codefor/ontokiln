@@ -30,6 +30,11 @@ pub trait QueryableDataset<'a>: Sized + 'a {
     /// Error returned by the dataset.
     type Error: Error + Send + Sync + 'static;
 
+    /// Optional execution checks, shared only by iterators for this request.
+    fn execution_probe(&self) -> Option<crate::control::Probe<'a>> {
+        None
+    }
+
     /// Fetches quads according to a pattern
     ///
     /// For `graph_name`, `Some(None)` encodes the default graph, `Some(Some(_))` a named graph and `None` any named graph (but not the default one!)

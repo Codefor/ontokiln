@@ -19,6 +19,14 @@ pub struct Options {
     pub timeout: Option<Duration>,
     /// Dataset items yielded to the evaluator, including named graph enumeration.
     pub max_scan_rows: Option<u64>,
+    /// Successful plan tuples, counted once per node that yields them.
+    pub max_plan_rows: Option<u64>,
+    /// Candidate pairs tested or correlated probes started, including rejected pairs.
+    pub max_join_candidates: Option<u64>,
+    /// Initial and successor items visited in * and + path closures.
+    pub max_path_steps: Option<u64>,
+    /// ORDER BY row comparisons, not individual key comparisons.
+    pub max_sort_comparisons: Option<u64>,
     /// SELECT solutions only. ASK has no solution sequence.
     pub max_rows: Option<u64>,
     pub allow_truncation: bool,
@@ -33,6 +41,10 @@ pub enum Status {
     TimedOut,
     Cancelled,
     ScanBudgetExceeded,
+    PlanBudgetExceeded,
+    JoinBudgetExceeded,
+    PathBudgetExceeded,
+    SortBudgetExceeded,
     ResultBudgetExceeded,
     Failed,
 }
@@ -43,6 +55,10 @@ pub struct Report {
     pub elapsed_ms: f64,
     pub scan_requests: u64,
     pub scan_rows: u64,
+    pub plan_rows: u64,
+    pub join_candidates: u64,
+    pub path_steps: u64,
+    pub sort_comparisons: u64,
     pub solution_rows: u64,
     pub explanation: Option<Value>,
     pub error: Option<String>,
@@ -62,6 +78,10 @@ pub struct Execution<'a> {
     stop: Cell<Option<Status>>,
     requests: Cell<u64>,
     scanned: Cell<u64>,
+    plan_rows: Cell<u64>,
+    join_candidates: Cell<u64>,
+    path_steps: Cell<u64>,
+    sort_comparisons: Cell<u64>,
     solutions: Cell<u64>,
     truncated: Cell<bool>,
     explanation: Cell<Option<Value>>,
@@ -75,6 +95,10 @@ impl<'a> Execution<'a> {
             stop: Cell::new(None),
             requests: Cell::new(0),
             scanned: Cell::new(0),
+            plan_rows: Cell::new(0),
+            join_candidates: Cell::new(0),
+            path_steps: Cell::new(0),
+            sort_comparisons: Cell::new(0),
             solutions: Cell::new(0),
             truncated: Cell::new(false),
             explanation: Cell::new(None),
@@ -106,6 +130,10 @@ impl<'a> Execution<'a> {
                 elapsed_ms: scope.start.elapsed().as_secs_f64() * 1000.,
                 scan_requests: scope.requests.get(),
                 scan_rows: scope.scanned.get(),
+                plan_rows: scope.plan_rows.get(),
+                join_candidates: scope.join_candidates.get(),
+                path_steps: scope.path_steps.get(),
+                sort_comparisons: scope.sort_comparisons.get(),
                 solution_rows: scope.solutions.get(),
                 explanation: scope.explanation.take(),
                 error,
@@ -137,6 +165,15 @@ impl<'a> Execution<'a> {
         Ok(())
     }
 
+    fn charge(&self, used: &Cell<u64>, limit: Option<u64>, reason: Status) -> io::Result<()> {
+        let n = used.get();
+        if limit.is_some_and(|max| n >= max) {
+            return Err(self.halt(reason));
+        }
+        used.set(n.saturating_add(1));
+        Ok(())
+    }
+
     fn meter<T>(
         &self,
         mut rows: impl Iterator<Item = io::Result<T>>,
@@ -152,12 +189,14 @@ impl<'a> Execution<'a> {
                 return Some(Err(e));
             }
             let row = rows.next()?;
-            if row.is_ok() {
-                let used = self.scanned.get();
-                if self.options.max_scan_rows.is_some_and(|n| used >= n) {
-                    return Some(Err(self.halt(Status::ScanBudgetExceeded)));
-                }
-                self.scanned.set(used.saturating_add(1));
+            if row.is_ok()
+                && let Err(error) = self.charge(
+                    &self.scanned,
+                    self.options.max_scan_rows,
+                    Status::ScanBudgetExceeded,
+                )
+            {
+                return Some(Err(error));
             }
             done = false;
             Some(row)
@@ -270,6 +309,41 @@ struct Metered<'a> {
 impl<'a> QueryableDataset<'a> for Metered<'a> {
     type InternalTerm = Encoded;
     type Error = io::Error;
+    fn execution_probe(&self) -> Option<spareval::control::Probe<'a>> {
+        use spareval::control::Work;
+        let scope = self.scope;
+        let limits = scope.options;
+        Some(std::rc::Rc::new(move |work| {
+            if scope.stop.get().is_some() || scope.check().is_err() {
+                return false;
+            }
+            let (used, cap, reason) = match work {
+                Work::Poll => return true,
+                Work::PlanRow => (
+                    &scope.plan_rows,
+                    limits.max_plan_rows,
+                    Status::PlanBudgetExceeded,
+                ),
+                Work::JoinCandidate => (
+                    &scope.join_candidates,
+                    limits.max_join_candidates,
+                    Status::JoinBudgetExceeded,
+                ),
+                Work::PathStep => (
+                    &scope.path_steps,
+                    limits.max_path_steps,
+                    Status::PathBudgetExceeded,
+                ),
+                Work::SortComparison => (
+                    &scope.sort_comparisons,
+                    limits.max_sort_comparisons,
+                    Status::SortBudgetExceeded,
+                ),
+            };
+            scope.charge(used, cap, reason).is_ok()
+        }))
+    }
+
     fn internalize_term(&self, term: Term) -> io::Result<Encoded> {
         self.scope.check()?;
         self.source.internalize_term(term)
@@ -318,5 +392,102 @@ mod tests {
         assert_eq!(reply.report.status, Status::Cancelled);
         assert_eq!(reply.report.scan_rows, 1);
         assert!(reply.answer.is_none());
+    }
+
+    // VALUES only. Cancel on the first accepted unit of work, after the
+    // production probe runs. No sleeps or timing assumptions.
+    struct Interrupt<'a>(spareval::control::Probe<'a>);
+    impl<'a> QueryableDataset<'a> for Interrupt<'a> {
+        type InternalTerm = Term;
+        type Error = io::Error;
+        fn execution_probe(&self) -> Option<spareval::control::Probe<'a>> {
+            Some(self.0.clone())
+        }
+        fn internal_quads_for_pattern(
+            &self,
+            _: Option<&Term>,
+            _: Option<&Term>,
+            _: Option<&Term>,
+            _: Option<Option<&Term>>,
+        ) -> impl Iterator<Item = io::Result<InternalQuad<Term>>> + use<'a> {
+            std::iter::empty()
+        }
+        fn internalize_term(&self, term: Term) -> io::Result<Term> {
+            Ok(term)
+        }
+        fn externalize_term(&self, term: Term) -> io::Result<Term> {
+            Ok(term)
+        }
+    }
+
+    #[test]
+    fn cancellation_during_comparison_or_optional_probe_stops_the_next_candidate() {
+        use ontokiln_pack::v4::{Metadata, PackV4};
+        use spareval::control::Work;
+        let pack =
+            PackV4::from_statements(vec![], vec![], Metadata::new("no-rules-v1", true)).unwrap();
+        for (text, sort) in [
+            (
+                "SELECT ?x WHERE { VALUES ?x { 8 6 2 7 1 4 3 5 } } ORDER BY ?x",
+                true,
+            ),
+            (
+                "SELECT ?x ?y WHERE { VALUES ?x { 1 2 } OPTIONAL {
+                VALUES (?x ?y) { (1 2) (1 3) (1 4) (2 5) }
+            } }",
+                false,
+            ),
+        ] {
+            let limits = Options::default();
+            let token = limits.cancellation.clone();
+            let query = spargebra::SparqlParser::new().parse_query(text).unwrap();
+            let evaluator = QueryEvaluator::new().with_cancellation_token(token.clone());
+            let reply = Execution::run(&limits, |scope| {
+                let overlay = Default::default();
+                let probe = Metered {
+                    source: Dataset {
+                        pack: &pack,
+                        view: View::Closure,
+                        names: &[],
+                        overlay: &overlay,
+                    },
+                    scope,
+                }
+                .execution_probe()
+                .unwrap();
+                let dataset = Interrupt(std::rc::Rc::new(move |work| {
+                    let ok = probe(work);
+                    if ok
+                        && matches!(
+                            (sort, work),
+                            (true, Work::SortComparison) | (false, Work::JoinCandidate)
+                        )
+                    {
+                        let peer = token.clone();
+                        std::thread::spawn(move || peer.cancel()).join().unwrap();
+                    }
+                    ok
+                }));
+                scope.collect(evaluator.prepare(&query).execute(dataset)?)
+            });
+            assert_eq!(
+                reply.report.status,
+                Status::Cancelled,
+                "{text}: {:?}",
+                reply.report
+            );
+            assert_eq!(reply.report.scan_requests, 0);
+            assert_eq!(
+                if sort {
+                    reply.report.sort_comparisons
+                } else {
+                    reply.report.join_candidates
+                },
+                1,
+                "{text}: {:?}",
+                reply.report
+            );
+            assert!(reply.answer.is_none());
+        }
     }
 }

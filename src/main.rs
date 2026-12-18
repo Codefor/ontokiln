@@ -56,6 +56,18 @@ enum Command {
         /// Cap Dataset rows consumed by the evaluator.
         #[arg(long)]
         max_scan_rows: Option<u64>,
+        /// Cap successful tuples across all plan nodes, including the root.
+        #[arg(long)]
+        max_plan_rows: Option<u64>,
+        /// Cap join candidate pairs and correlated probes.
+        #[arg(long)]
+        max_join_candidates: Option<u64>,
+        /// Cap initial and successor items in transitive property paths.
+        #[arg(long)]
+        max_path_steps: Option<u64>,
+        /// Cap ORDER BY comparisons between rows.
+        #[arg(long)]
+        max_sort_comparisons: Option<u64>,
         /// Reject SELECT answers larger than this limit.
         #[arg(long)]
         max_rows: Option<u64>,
@@ -201,35 +213,49 @@ fn main() -> Result<()> {
             analyze,
             timeout_ms,
             max_scan_rows,
+            max_plan_rows,
+            max_join_candidates,
+            max_path_steps,
+            max_sort_comparisons,
             max_rows,
             allow_truncation,
         } => {
             let engine = OntologyEngine::load_pack(&pack)?;
             let text = fs::read_to_string(query)?;
-            let answer =
-                if analyze || timeout_ms.is_some() || max_scan_rows.is_some() || max_rows.is_some()
-                {
-                    let response = controlled::query(
-                        &engine,
-                        &text,
-                        view.into(),
-                        &controlled::Options {
-                            timeout: timeout_ms.map(std::time::Duration::from_millis),
-                            max_scan_rows,
-                            max_rows,
-                            allow_truncation,
-                            analyze,
-                            ..Default::default()
-                        },
-                    );
-                    eprintln!("{}", serde_json::to_string(&response.report)?);
-                    let Some(answer) = response.answer else {
-                        std::process::exit(2);
-                    };
-                    answer
-                } else {
-                    engine.query(&text, view.into())?
+            let answer = if analyze
+                || timeout_ms.is_some()
+                || max_scan_rows.is_some()
+                || max_plan_rows.is_some()
+                || max_join_candidates.is_some()
+                || max_path_steps.is_some()
+                || max_sort_comparisons.is_some()
+                || max_rows.is_some()
+            {
+                let response = controlled::query(
+                    &engine,
+                    &text,
+                    view.into(),
+                    &controlled::Options {
+                        timeout: timeout_ms.map(std::time::Duration::from_millis),
+                        max_scan_rows,
+                        max_plan_rows,
+                        max_join_candidates,
+                        max_path_steps,
+                        max_sort_comparisons,
+                        max_rows,
+                        allow_truncation,
+                        analyze,
+                        ..Default::default()
+                    },
+                );
+                eprintln!("{}", serde_json::to_string(&response.report)?);
+                let Some(answer) = response.answer else {
+                    std::process::exit(2);
                 };
+                answer
+            } else {
+                engine.query(&text, view.into())?
+            };
             io::stdout().write_all(&answer)?;
             io::stdout().write_all(b"\n")?;
         }

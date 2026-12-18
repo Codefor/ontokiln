@@ -136,6 +136,40 @@ fn controlled_cli_separates_answers_from_diagnostics_and_keeps_shape_dependencie
             .len(),
         1
     );
+    for (limit, query, status, key) in [
+        (
+            "--max-plan-rows",
+            "SELECT (COUNT(*) AS ?n) WHERE { VALUES ?s { 1 2 } }",
+            "plan_budget_exceeded",
+            "plan_rows",
+        ),
+        (
+            "--max-join-candidates",
+            "SELECT (COUNT(*) AS ?n) WHERE { VALUES ?s { 1 2 } VALUES ?t { 3 4 } }",
+            "join_budget_exceeded",
+            "join_candidates",
+        ),
+        (
+            "--max-sort-comparisons",
+            "SELECT ?s WHERE { VALUES ?s { 2 1 } } ORDER BY ?s",
+            "sort_budget_exceeded",
+            "sort_comparisons",
+        ),
+        (
+            "--max-path-steps",
+            "ASK { <urn:s> <urn:p>+ ?x }",
+            "path_budget_exceeded",
+            "path_steps",
+        ),
+    ] {
+        fs::write(&text, query).unwrap();
+        let output = run(&[limit, "0"]);
+        assert_eq!(output.status.code(), Some(2), "{limit}");
+        assert!(output.stdout.is_empty());
+        let report: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(report["status"], status);
+        assert_eq!(report[key], 0);
+    }
     let a = root.join("root.ttl");
     let b = root.join("part.ttl");
     fs::write(&a,"@prefix sh: <http://www.w3.org/ns/shacl#> . <urn:S> a sh:NodeShape; sh:targetNode <urn:s>, <urn:t>; sh:property <urn:P> .").unwrap();
