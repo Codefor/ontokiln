@@ -421,15 +421,8 @@ impl<'a> Search<'a> {
             for (rule, entry) in rules.iter().enumerate() {
                 let mut env = vec![None; entry.code.variables];
                 if binding::bind_atom(&entry.code.head, goal, &mut env).0 {
-                    self.join(
-                        entry,
-                        &mut env,
-                        &mut Application {
-                            head,
-                            rule,
-                            premises: Vec::new(),
-                        },
-                    )?;
+                    let mut premises = vec![None; entry.code.body.len()];
+                    self.join(entry, &mut env, head, rule, &mut premises)?;
                     if self.proved.contains_key(&root) {
                         return Ok(());
                     }
@@ -448,29 +441,44 @@ impl<'a> Search<'a> {
         &mut self,
         entry: &Entry,
         env: &mut [Option<u32>],
-        app: &mut Application,
+        head: usize,
+        rule: usize,
+        premises: &mut [Option<usize>],
     ) -> Result<()> {
-        let Some(atom) = entry.code.body.get(app.premises.len()) else {
-            if entry.allows(self.pack, env) && !app.premises.contains(&app.head) {
+        // Recompute after every binding. Compare index bounds without
+        // advancing any iterator. Keep body order for ties and for replay.
+        let pack = self.pack;
+        let next = entry
+            .code
+            .body
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| premises[*i].is_none())
+            .map(|(i, atom)| {
+                let [g, s, p, o] = binding::atom_pattern(atom, env);
+                (i, atom, pack.matching(s, p, o, g, View::Closure))
+            })
+            .min_by_key(|(_, _, rows)| rows.size_hint().1.unwrap_or(usize::MAX));
+        let Some((i, atom, rows)) = next else {
+            if entry.allows(pack, env) && !premises.contains(&Some(head)) {
                 self.submit(Application {
-                    head: app.head,
-                    rule: app.rule,
-                    premises: app.premises.clone(),
+                    head,
+                    rule,
+                    premises: premises.iter().map(|r| r.expect("complete body")).collect(),
                 });
             }
             return Ok(());
         };
-        let [g, s, p, o] = binding::atom_pattern(atom, env);
-        for (row, q) in self.pack.matching(s, p, o, g, View::Closure) {
+        for (row, q) in rows {
             self.visits_left = self.visits_left.checked_sub(1).ok_or(Error::Exhausted)?;
             let (ok, trail) = binding::bind_atom(atom, q, env);
             if ok {
-                app.premises.push(row);
-                self.join(entry, env, app)?;
-                app.premises.pop();
+                premises[i] = Some(row);
+                self.join(entry, env, head, rule, premises)?;
+                premises[i] = None;
             }
             binding::undo(trail, env);
-            if self.proved.contains_key(&app.head) {
+            if self.proved.contains_key(&head) {
                 break;
             }
         }

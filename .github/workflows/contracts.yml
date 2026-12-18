@@ -27,7 +27,7 @@ jobs:
       - name: Pack v4 library and integration regression
         run: |
           cargo test --workspace --locked
-          cargo test --locked --example scenario_lab
+          cargo test --locked --example scenario_lab --example pack_diff
       - name: Check kernel identity against Cargo's local packages
         run: python3 -B tests/check_build_identity.py
       - name: Set up Python for pinned W3C comparisons

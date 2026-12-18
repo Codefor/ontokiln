@@ -29,7 +29,7 @@
 
 [常驻基准](docs/v4-baseline.md#单焦点-shacl-的计时边界)已分开测量独立实例首次单焦点校验、全量校验后的单焦点请求和重复请求。外部 Shapes 只用 Pack 索引即可求值时，首次校验已可跳过整张数据图的构造。外部 Shapes 委托 Rudof 校验计数、类型、长度等仅依赖当前属性值的约束时可只构造焦点临时图。涉及其他节点的原生约束仍保留完整图。下一步定位重复全量和全量后首次单焦点请求的成本，区分约束执行、报告处理和内存分配。对照运行固定输入、工具链、线程数和宿主，区分进程峰值、稳定驻留量和快照字节数。
 
-M4 的[联合入口](docs/verifiable-reasoning.md)已在 IRI 子集上覆盖 6 条内置 RDFS 规则和每条含一至两个前提的自定义 Datalog 规则。[混合推导案例](examples/replay/mixed-context.json)同时检查两类规则。[批量模式](docs/verifiable-reasoning.md#用一份快照复核多个目标)在一次调用中复用 Rust 快照与 Lean 来源索引，已证明来源索引出错时仍不会凭空接受证据。实验入口 `inspect --explain` 已支持在普通 Pack 上生成单条证据并逐步重放。[字段样例](examples/replay/field-goal.json)另由 Lean 使用独立提供的前提复核。下一步用真实排障案例验证来源独立性、规则交付和高扇出下的搜索预算。单条证据通过不表示整份闭包无遗漏。
+M4 的[联合入口](docs/verifiable-reasoning.md)已在 IRI 子集上覆盖 6 条内置 RDFS 规则和每条含一至两个前提的自定义 Datalog 规则。[混合推导案例](examples/replay/mixed-context.json)同时检查两类规则。[批量模式](docs/verifiable-reasoning.md#用一份快照复核多个目标)在一次调用中复用 Rust 快照与 Lean 来源索引，已证明来源索引出错时仍不会凭空接受证据。实验入口 `inspect --explain` 已支持在普通 Pack 上生成单条证据并逐步重放。[字段样例](examples/replay/field-goal.json)另由 Lean 使用独立提供的前提复核。反查已按索引区间上界选择前提。下一步用真实排障案例验证来源独立性、规则交付和跨图扇出的预算。单条证据通过不表示整份闭包无遗漏。
 
 ### 验收 P0 和首条交付路径
 
@@ -63,6 +63,10 @@ SHACL 限定计数已接入批量失败传播模型，属性对报告已核对�
 ## 请求级条件推演试验
 
 [配送组件样例](examples/scenarios/README.md)用已有 Overlay 和调用方提供的规则检查哪些分支可成立、哪些字段必需、哪些条件仍然未知。尚需用实际规则核对条件相关性和输入规模。运行时命中、写入仲裁与执行顺序由调用方根据执行记录判断。
+
+## 两版制品的离线比较
+
+[pack_diff 示例](docs/pack-diff.md)可比较独立全量构建的两份 Pack，核对物理四元组、三视图 SELECT / ASK 结果和 SHACL 违规。外部 Shapes 可单独改变。该示例只按空白节点的制品内标签比较，仍需双实例内存。增量构建继续以独立全量结果作为未来验收依据。
 
 ## 有条件启动的工作
 

@@ -242,3 +242,20 @@ fn index_acceptance_matches_sorted_rows() {
         assert_eq!(accepted, 1);
     }
 }
+
+#[cfg(test)]
+#[test]
+fn candidate_bounds_include_filtered_rows_and_shrink_during_iteration() {
+    let pack = fixture(0b1001);
+    // Two physical rows share a triple. The first graph is skipped by both
+    // the graph and the visibility filter in the second query.
+    for (graph, view, first, left) in [(None, View::Closure, 0, 1), (Some(4), View::Inferred, 2, 0)]
+    {
+        let mut rows = pack.matching(Some(2), Some(0), Some(3), graph, view);
+        assert_eq!(rows.size_hint(), (0, Some(2)));
+        assert_eq!(rows.next().unwrap().0, first);
+        assert_eq!(rows.size_hint(), (0, Some(left)));
+        assert_eq!(rows.by_ref().count(), left);
+        assert_eq!(rows.size_hint(), (0, Some(0)));
+    }
+}

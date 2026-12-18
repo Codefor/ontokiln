@@ -409,3 +409,106 @@ fn inspect_verifies_same_bytes_and_fails_without_partial_answers() {
         .unwrap();
     failed(cmd(&verify), "exhausted");
 }
+
+#[test]
+fn selective_join_preserves_rule_order_and_charges_only_returned_rows() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("fan.nt");
+    let goal = Fact(None, "<urn:a>".into(), "<urn:r>".into(), "<urn:z>".into());
+    let first = ["?a", "<urn:p>", "?m"];
+    let second = ["?m", "<urn:q>", "?z"];
+    // The unique witness is last on the wide side. Exercise both ends and
+    // both declaration orders so reversing every join cannot pass.
+    for wide_left in [true, false] {
+        let mut data = String::from("<urn:a> <urn:p> <urn:w> .\n<urn:w> <urn:q> <urn:z> .\n");
+        for i in 0..128 {
+            if wide_left {
+                data.push_str(&format!("<urn:a> <urn:p> <urn:d{i}> .\n"));
+            } else {
+                data.push_str(&format!("<urn:d{i}> <urn:q> <urn:z> .\n"));
+            }
+        }
+        fs::write(&path, data).unwrap();
+        for body in [[first, second], [second, first]] {
+            let rules: Vec<Rule> = serde_json::from_value(json!([{
+                "rule_id":"link", "head":["?a","<urn:r>","?z"], "body":body
+            }]))
+            .unwrap();
+            let (engine, _) =
+                OntologyEngine::build(&[source(&path, "ntriples")], "datalog-v1", &rules).unwrap();
+            let reader = Explainer::new(engine.pack(), &rules).unwrap();
+            let limited = |max_visits| {
+                reader.explain(
+                    &goal,
+                    Limits {
+                        max_steps: 3,
+                        max_visits,
+                    },
+                )
+            };
+            assert_eq!(limited(1), Err(Error::Exhausted));
+            let mut proof = limited(2).unwrap();
+            assert_eq!(reader.explain(&goal, Limits::default()).unwrap(), proof);
+            assert_eq!(reader.verify(&goal, &proof, 3), Ok(()));
+            for (i, atom) in body.iter().enumerate() {
+                assert_eq!(proof.steps[i].fact().2, atom[1]);
+            }
+            let Step::Apply { refs, .. } = &mut proof.steps[2] else {
+                panic!()
+            };
+            refs.swap(0, 1);
+            assert_eq!(reader.verify(&goal, &proof, 3), Err(Error::InvalidProof));
+        }
+    }
+}
+
+#[test]
+fn selective_join_replans_after_binding_and_undoes_failed_candidates() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("joins.nq");
+    // Scan q backwards, then p with a bound object. The first q candidate
+    // binds a wrong value on p. It must unwind before trying the second.
+    let mut data = String::from(
+        "<urn:a> <urn:p> <urn:k1> <urn:g> .\n\
+         <urn:w> <urn:p> <urn:k2> <urn:g> .\n\
+         <urn:k1> <urn:q> <urn:z> <urn:g> .\n\
+         <urn:k2> <urn:q> <urn:z> <urn:g> .\n\
+         <urn:s> <urn:first> <urn:w> <urn:g> .\n\
+         <urn:s> <urn:first> <urn:a> .\n",
+    );
+    for i in 0..8 {
+        data.push_str(&format!("<urn:s> <urn:first> <urn:d{i}> <urn:g> .\n"));
+        data.push_str(&format!("<urn:d{i}> <urn:p> <urn:other> <urn:g> .\n"));
+    }
+    fs::write(&path, data).unwrap();
+    let rules: Vec<Rule> = serde_json::from_value(json!([{
+        "rule_id":"path", "head":["?g","?s","<urn:r>","?z"],
+        "body":[["?g","?s","<urn:first>","?a"],["?g","?a","<urn:p>","?b"],
+                ["?g","?b","<urn:q>","?z"]]
+    }]))
+    .unwrap();
+    let (engine, _) =
+        OntologyEngine::build(&[source(&path, "nquads")], "datalog-v1", &rules).unwrap();
+    let goal = Fact(
+        Some("<urn:g>".into()),
+        "<urn:s>".into(),
+        "<urn:r>".into(),
+        "<urn:z>".into(),
+    );
+    let reader = Explainer::new(engine.pack(), &rules).unwrap();
+    let limited = |max_visits| {
+        reader.explain(
+            &goal,
+            Limits {
+                max_steps: 4,
+                max_visits,
+            },
+        )
+    };
+    assert_eq!(limited(4), Err(Error::Exhausted));
+    let proof = limited(5).unwrap();
+    assert_eq!(proof.steps[0].fact().3, "<urn:w>");
+    assert_eq!(proof.steps[1].fact().3, "<urn:k2>");
+    assert_eq!(proof.steps[2].fact().1, "<urn:k2>");
+    assert_eq!(reader.verify(&goal, &proof, 4), Ok(()));
+}

@@ -145,7 +145,8 @@ fn explanations(
     })?;
     let limits = Limits {
         max_steps: 18,
-        max_visits: 100,
+        // Eight joins, each fixed by a single incoming next edge, then one seed.
+        max_visits: 2 * 8 + 1,
     };
     let fact = |from: usize, p: &str, to: usize| {
         Fact(
