@@ -2,7 +2,7 @@
 
 OntoKiln 只提供 **RDF → 内存编译/规则物化 → Pack v4 + 常驻内存推理引擎**。应用自己维护 `OntologyEngine` 对象、Pack 的持久化位置和 FaaS 生命周期。仓库不提供独立的 SQLite Full、Pack v3、HTTP 服务、进程 Worker 或跨 Pod 路由。
 
-[实验性受控查询和局部校验参数](query-control.md) · [按需解释与复核](verifiable-reasoning.md#解释已交付-pack-中的一条事实) · [扩容测试](../benchmarks/README.md#按显式事实数扩容)
+[实验性受控查询和局部校验参数](query-control.md) · [按需解释与复核](verifiable-reasoning.md#解释已交付-pack-中的一条事实) · [请求级条件推演样例](../examples/scenarios/README.md) · [扩容测试](../benchmarks/README.md#按显式事实数扩容)
 
 ## 核心 Rust API
 

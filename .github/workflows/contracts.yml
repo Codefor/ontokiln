@@ -25,7 +25,9 @@ jobs:
       - name: Resident baseline comparison contract
         run: python3 -B tests/benchmarks/test_v4_resident_baseline.py
       - name: Pack v4 library and integration regression
-        run: cargo test --workspace --locked
+        run: |
+          cargo test --workspace --locked
+          cargo test --locked --example scenario_lab
       - name: Check kernel identity against Cargo's local packages
         run: python3 -B tests/check_build_identity.py
       - name: Set up Python for pinned W3C comparisons

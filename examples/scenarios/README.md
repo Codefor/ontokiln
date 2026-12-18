@@ -19,34 +19,49 @@
 | 沿所有候选实现遍历 | 6 | 14 | 0 |
 | 按给定上下文选择分支 | 6 | 0 | 0 |
 
-14 个用例按人工定义的确定集和候选集逐项比较。直接编译 TTL 和加载独立 pack 均通过，包含分支、参数顺序和函数定位的文本轨迹逐字节一致。另在临时副本中把 `PartnerText` 的输入从 `Order.alias` 改为 `Order.detail`，V2、V4、V5、V6 随即失败，其余 10 项仍通过。[预期答案](cases.json)
+14 个用例按人工定义的确定集和候选集逐项比较。直接编译 TTL 和加载独立 pack 均通过，包含分支、参数顺序和函数定位的文本轨迹逐字节一致。[预期答案](cases.json)
 
-## 实验怎样得到答案
+## 请求级条件推演
 
-服务的 `/v1/query` 可以直接给出 `FormatAddress input ?` 的两条证明，以及 `SelectBuilder candidate ?` 的两个候选。单次主语查询只返回该节点的事实与 RDFS 推导。跨节点追踪和按上下文选分支在独立 Rust 实验程序中执行，程序的每一次图读取都调用服务使用的 `Reasoner::query`。[实验程序](../scenario_lab.rs)
+[实验程序](../scenario_lab.rs)使用 `OntologyEngine::query_with_derived`。每次补全把布尔值注入请求的 `requestValue` 临时事实，由[选择规则](choose.rq)沿 `onTrue` 或 `onFalse` 生成 `selected` 边。[轨迹查询](trace.rq)只沿这些边和共同输入追到源字段。临时事实只在同一次调用中可见，下一次调用重新选择。联合输入保留参数位置和手工标注的 Go 符号。
 
-实验程序把标记为 `SourceField` 的字段作为终点，保留加工节点及输入顺序。遇到选择节点时读取 TTL 中的布尔条件和两条候选边。对缺失条件穷举可行取值，取各上下文来源集的交集为确定来源，取并集减去交集为候选来源。反向影响通过逐个追踪三个已登记视图计算。本次检验的是合成模型的语义正确性，性能和真实 Go 代码提取准确率需另行测量。
+举例来说，`partner=true`、`badge=false`，缺少 `aliasReady` 时，存在两条路径。
+
+| 缺少的条件 | 可成立的分支 | 依赖字段 |
+|---|---|---|
+| `aliasReady=true` | `PartnerText` | `Order.alias` |
+| `aliasReady=false` | `PostcodeText` | `Order.postcode` |
+
+两个分支没有共同字段。若已知 `partner=false`，路径会绕过这个条件，结果中不再要求补充 `aliasReady`。
+
+| JSON 字段 | 如何解读 |
+|---|---|
+| `certain` / `possible` | 所有可行补全共有的结果，以及仅在部分补全中出现的结果。两组互斥 |
+| `alternatives` | 可行分支的条件 `requires`、对应结果 `results` 和可选的逐节点轨迹 `trace`。未访问的条件无需赋值 |
+| `unknown` | 相关轨迹中遇到且未提供的条件 |
+| `affects_results` | 保持其他值不变，只切换这个未知条件就可能改变当前问题的结果集。例如反查城市字段时，徽标会改变路径，只有合作方开关能改变受影响的视图集合 |
+| `snapshot` / `version` | Pack 语义指纹，以及该指纹和本示例的 Rust、选择与轨迹查询源码组成的版本摘要。可用 `--expect` 锁定后者。制品可信性和内核版本由调用方另行核对 |
+
+这里假设布尔输入相互独立，最多 32 个已登记条件，缺失不能超过 8 个。每次补全最多 256 条临时事实、1,024 条派生中间结果。样例从登记的视图出发，适合这组小型、无环、输入位置为 `arg0` 和 `arg1` 的表达式。重复输入、未知标记、版本不匹配或不能完整展开时失败。静态可行性无法确定实际执行顺序、写入仲裁或运行时命中。
 
 ## 复现
 
-在仓库根目录运行以下命令。第一条运行全部用例和两种遍历策略对照，第二条展示“合作方覆盖并启用徽标”的选择依据。
+在仓库根目录运行。前两条分别检查 14 项预期和指定场景，后两条可以更换条件或反查字段影响。
 
 ```sh
 cargo run --locked --example scenario_lab -- --compare
 cargo run --locked --example scenario_lab -- --case V4 --trace
+cargo run --locked --example scenario_lab -- --sources DeliveryPanel.text --flag partner=true --flag badge=false --trace
+cargo run --locked --example scenario_lab -- --impact Order.city
 ```
 
-也可从 pack 重放同一实验，并在 HTTP 中检查单步事实。
-
-```sh
-./target/debug/ontokiln compile --ttl examples/scenarios/ontology --out data/scenarios.pack
-./target/debug/examples/scenario_lab --pack data/scenarios.pack --compare
-./target/debug/ontokiln serve --pack data/scenarios.pack --listen 127.0.0.1:7879
-```
+使用交付后的标准 Pack v4 重放。若要锁定原版本，在查询命令后追加 `--expect` 和前次输出的 `version` 值。
 
 ```sh
-curl -sG http://127.0.0.1:7879/v1/query \
-  --data-urlencode 'subject=urn:ontokiln:lab:FormatAddress' \
-  --data-urlencode 'predicate=urn:ontokiln:lab:input' \
-  --data-urlencode 'explain=true'
+d=$(mktemp -d)
+cargo run --locked --bin ontokiln -- build --sources examples/scenarios/ontology --pack "$d/scenarios.pack"
+cargo run --locked --example scenario_lab -- --pack "$d/scenarios.pack" --compare --trace
+cargo test --locked --example scenario_lab
 ```
+
+[回归](tests.rs)还检查全部 27 种部分输入与八个完整取值的对应关系、三态输入下各分支是否互斥且完备、反向影响、直接构建与重载的结果字节，以及八个相反输入的并发请求。已物化的单条事实可另用[按需解释](../../docs/verifiable-reasoning.md)核对。请求级临时边不会写入 Pack。
