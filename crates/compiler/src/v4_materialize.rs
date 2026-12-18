@@ -4,7 +4,7 @@
 //! ontology-rule-ir/v1 profile, but runtime relationships remain integer IDs.
 //! These rules operate on the physical default graph unless an atom explicitly
 //! declares a graph. The SPARQL default-graph union is NOT a rule input scope.
-use crate::v4::{CompiledSources, source_statements, term_kind};
+use crate::v4::{BuildPhase, CompiledSources, source_statements, term_kind};
 use anyhow::{Context, Result, bail, ensure};
 use ontokiln_pack::v4::{DEFAULT_GRAPH, PackV4, Quad, Statement};
 use oxrdf::Term;
@@ -521,7 +521,7 @@ pub fn materialize(
         kind,
     };
     drop(pack);
-    materialize_compiled(input, profile, user_rules)
+    materialize_compiled(input, profile, user_rules, &mut |_| {})
 }
 
 // Only the iterators, spelling comparison and RDF parser are adapters.
@@ -599,10 +599,47 @@ fn expand_terms<T: Spelling, I: Words<T>, C: Words<T>>(
     }
 }
 
+// A positive program with fixed predicates can neither read nor derive any
+// other predicate. Keep heads too: a head may already be asserted, even when
+// no body reads it. A variable in either position needs the entire relation.
+fn rule_seed<'a>(
+    program: &[Program],
+    terms: usize,
+    quads: &'a [Quad],
+) -> std::borrow::Cow<'a, [Quad]> {
+    use std::borrow::Cow;
+    let mut used = Vec::new();
+    for rule in program {
+        for atom in std::iter::once(&rule.head).chain(&rule.body) {
+            let Cell::Fixed(id) = atom[2] else {
+                return Cow::Borrowed(quads);
+            };
+            used.push(id);
+        }
+    }
+    if used.is_empty() {
+        return Cow::Borrowed(&[]);
+    }
+    let mut active = vec![false; terms];
+    for id in used {
+        active[id as usize] = true;
+    }
+    let keep = |q: &&Quad| active[q[2] as usize];
+    let count = quads.iter().filter(keep).count();
+    // Dense programs already need most rows. Avoid a second large buffer.
+    if count > quads.len() / 2 {
+        return Cow::Borrowed(quads);
+    }
+    let mut selected = Vec::with_capacity(count);
+    selected.extend(quads.iter().filter(keep).copied());
+    Cow::Owned(selected)
+}
+
 pub(crate) fn materialize_compiled(
     mut input: CompiledSources,
     profile: &str,
     user_rules: &[Rule],
+    start: &mut impl FnMut(BuildPhase),
 ) -> Result<(PackV4, Materialization)> {
     let mut rules = profile_rules(profile)?;
     ensure!(
@@ -619,6 +656,7 @@ pub(crate) fn materialize_compiled(
                 Sha256::digest([input.metadata.source_tree_digest.as_bytes(), &recipe].concat())
             );
         }
+        start(BuildPhase::Pack);
         let pack = input.into_pack()?;
         let stats = Materialization {
             explicit_facts: pack.quad_count(),
@@ -681,22 +719,22 @@ pub(crate) fn materialize_compiled(
         .map(|(id, term)| (term.as_str(), id as u32))
         .collect();
     let program = compile_rules(&rules, &dictionary)?;
-    let (result, explicit_facts) =
-        saturation::checked::<_, HashSet<Quad>, HashMap<_, _>, HashMap<_, _>>(
-            &program, &kind, &quads,
-        )
-        .context("RULE_INVALID: inconsistent encoded rule program")?;
+    let seed = rule_seed(&program, kind.len(), &quads);
+    let (result, _) = saturation::checked::<_, HashSet<Quad>, HashMap<_, _>, HashMap<_, _>>(
+        &program, &kind, &seed,
+    )
+    .context("RULE_INVALID: inconsistent encoded rule program")?;
     rule_status(result.status)?;
     let inferred = result.inferred;
-    let stats = Materialization {
-        explicit_facts,
-        inferred_facts: inferred.len(),
-        fixpoint_iterations: result.rounds,
-        executed_rule_evaluations: result.evaluations,
-    };
-    drop((program, kind, dictionary));
-    let mut rows = source_statements(quads, input.source_offsets, input.source_ids);
-    rows.reserve_exact(inferred.len());
+    let inferred_facts = inferred.len();
+    drop((seed, program, kind, dictionary));
+    start(BuildPhase::Pack);
+    let mut rows = source_statements(
+        quads,
+        input.source_offsets,
+        input.source_ids,
+        inferred_facts,
+    )?;
     rows.extend(inferred.into_iter().map(|quad| Statement {
         quad,
         asserted: false,
@@ -710,7 +748,19 @@ pub(crate) fn materialize_compiled(
         "{:x}",
         Sha256::digest([metadata.source_tree_digest.as_bytes(), &recipe].concat())
     );
-    Ok((PackV4::from_statements(vocabulary, rows, metadata)?, stats))
+    let pack = PackV4::from_sorted_statements(vocabulary, rows.sorted(), metadata)?;
+    // Count distinct assertions after compaction, including every dormant predicate.
+    let explicit_facts = pack
+        .quad_count()
+        .checked_sub(inferred_facts)
+        .context("inconsistent inferred fact count")?;
+    let stats = Materialization {
+        explicit_facts,
+        inferred_facts,
+        fixpoint_iterations: result.rounds,
+        executed_rule_evaluations: result.evaluations,
+    };
+    Ok((pack, stats))
 }
 
 #[cfg(test)]

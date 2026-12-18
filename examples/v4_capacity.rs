@@ -3,7 +3,7 @@ use anyhow::{Result, ensure};
 use clap::Parser;
 use ontokiln::{artifact, engine::OntologyEngine, identity};
 use ontokiln_compiler::{
-    v4::{Source, prepare_sources},
+    v4::{BuildPhase, Source, prepare_sources},
     v4_materialize::Rule,
 };
 use ontokiln_pack::v4::View;
@@ -31,6 +31,12 @@ struct Args {
     /// Measure the identical RDF input without the two recursive rules.
     #[arg(long)]
     plain: bool,
+    /// Exercise the in-memory path only. No delivery or reload checks.
+    #[arg(long, conflicts_with = "serial_reload")]
+    resident_only: bool,
+    /// Drop the builder before describe and reload. Skips overlapping engines.
+    #[arg(long)]
+    serial_reload: bool,
     /// Optional Linux RSS guard. Stops the probe with exit code 3.
     #[arg(long)]
     rss_limit_mib: Option<u64>,
@@ -54,6 +60,7 @@ fn rss() -> Option<u64> {
     })
 }
 
+static PHASE_PEAK: AtomicU64 = AtomicU64::new(0);
 static PEAK: AtomicU64 = AtomicU64::new(0);
 
 fn stage<T>(name: &str, work: impl FnOnce() -> Result<T>) -> Result<T> {
@@ -157,7 +164,7 @@ fn main() -> Result<()> {
         json!({"suite":"v4-chains/v1","kernel":identity::kernel(),"facts":args.facts,
         "expected_inferred":inferred,"profile":profile,"readers":args.readers,
         "available_parallelism":thread::available_parallelism()?.get(),"rayon_threads":std::env::var("RAYON_NUM_THREADS").ok(),
-        "rss_limit_mib":args.rss_limit_mib,"sample_interval_ms":10,
+        "resident_only":args.resident_only,"serial_reload":args.serial_reload,"rss_limit_mib":args.rss_limit_mib,"sample_interval_ms":10,
         "host_mem_total_kib":fs::read_to_string("/proc/meminfo").ok().and_then(|s|s.split_whitespace().nth(1)?.parse::<u64>().ok())}),
     )?;
     ensure!(
@@ -170,6 +177,7 @@ fn main() -> Result<()> {
         thread::spawn(move || {
             loop {
                 if let Some(kib) = rss() {
+                    PHASE_PEAK.fetch_max(kib, Ordering::Relaxed);
                     PEAK.fetch_max(kib, Ordering::Relaxed);
                     if args
                         .rss_limit_mib
@@ -190,7 +198,35 @@ fn main() -> Result<()> {
     let sources = stage("generate", || generate(root.path(), nodes))?;
     let prepared = stage("prepare_sources", || prepare_sources(&sources))?;
     let (pack, stats) = stage("materialize_and_index", || {
-        prepared.build(&[], profile, &rules)
+        let mut current: Option<(&str, Instant)> = None;
+        let mut events = Vec::with_capacity(6);
+        let mut transition = |phase: Option<BuildPhase>, success: bool| {
+            let at = Instant::now();
+            let now = rss();
+            let peak = PHASE_PEAK.swap(now.unwrap_or_default(), Ordering::Relaxed);
+            if let Some((name, since)) = current.take() {
+                events.push(emit(
+                    json!({"phase_end":name,"ms":at.duration_since(since).as_secs_f64()*1000.,
+                    "success":success,"rss_kib":now,"sampled_peak_kib":now.map(|v|v.max(peak))}),
+                ));
+            }
+            if let Some(phase) = phase {
+                let name = match phase {
+                    BuildPhase::Normalize => "normalize",
+                    BuildPhase::Materialize => "materialize",
+                    BuildPhase::Pack => "compact_and_index",
+                };
+                events.push(emit(json!({"phase_start":name,"rss_kib":now})));
+                current = Some((name, at));
+            }
+        };
+        let built =
+            prepared.build_observed(&[], profile, &rules, |phase| transition(Some(phase), true));
+        transition(None, built.is_ok());
+        for event in events {
+            event?;
+        }
+        built
     })?;
     ensure!(
         stats.explicit_facts == args.facts
@@ -203,21 +239,51 @@ fn main() -> Result<()> {
         json!({"explicit":stats.explicit_facts,"inferred":stats.inferred_facts,"closure":pack.quad_count(),"terms":pack.term_count(),"iterations":stats.fixpoint_iterations}),
     )?;
     let engine = stage("init", || OntologyEngine::from_pack(pack))?;
+    if args.resident_only {
+        stage("first_query", || probe(&engine))?;
+        exercise(&engine, &args, root.path(), nodes, inferred)?;
+        return emit(json!({"status":"pass","scope":"resident_only"}));
+    }
     stage("before_save", || probe(&engine))?;
     let path = root.path().join("data.pack");
     stage("save", || engine.save_pack(&path))?;
+    let previous = if args.serial_reload {
+        drop(engine);
+        None
+    } else {
+        Some(engine)
+    };
     let manifest = stage("describe", || {
         artifact::describe_pack(&path, &identity::kernel())
     })?;
     emit(json!({"inventory":manifest.pack}))?;
-    let loaded = stage("verified_reload_with_old_engine", || {
+    let reload = if previous.is_some() {
+        "verified_reload_with_old_engine"
+    } else {
+        "verified_serial_reload"
+    };
+    let loaded = stage(reload, || {
         OntologyEngine::load_pack_with_manifest(&path, &json!(manifest))
     })?;
     stage("first_query", || probe(&loaded))?;
-    stage("old_engine_after_reload", || probe(&engine))?;
-    drop(engine);
+    if let Some(engine) = previous {
+        stage("old_engine_after_reload", || probe(&engine))?;
+    }
+    exercise(&loaded, &args, root.path(), nodes, inferred)?;
+    emit(
+        json!({"status":"pass","scope":if args.serial_reload { "serial_reload" } else { "overlapping_reload" }}),
+    )
+}
+
+fn exercise(
+    loaded: &OntologyEngine,
+    args: &Args,
+    root: &Path,
+    nodes: usize,
+    inferred: usize,
+) -> Result<()> {
     for _ in 0..3 {
-        stage("hot_query", || probe(&loaded))?;
+        stage("hot_query", || probe(loaded))?;
     }
     stage("concurrent_queries", || {
         let barrier = std::sync::Barrier::new(args.readers);
@@ -226,7 +292,7 @@ fn main() -> Result<()> {
                 .map(|_| {
                     scope.spawn(|| {
                         barrier.wait();
-                        probe(&loaded)
+                        probe(loaded)
                     })
                 })
                 .collect();
@@ -250,7 +316,7 @@ fn main() -> Result<()> {
         Ok(())
     })?;
     let shapes = [source(
-        root.path(),
+        root,
         "shape.ttl".into(),
         r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
       @prefix : <urn:scale:> .
@@ -273,5 +339,5 @@ fn main() -> Result<()> {
             Ok(())
         })?;
     }
-    emit(json!({"status":"pass"}))
+    Ok(())
 }

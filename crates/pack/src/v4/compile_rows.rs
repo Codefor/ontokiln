@@ -21,7 +21,7 @@ pub(super) trait Input {
     fn dedup(ids: &mut Vec<u32>);
 }
 
-impl Input for std::vec::IntoIter<Statement> {
+impl<I: Iterator<Item = Statement>> Input for I {
     fn take_next(&mut self) -> Option<Statement> {
         self.next()
     }

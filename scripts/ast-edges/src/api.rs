@@ -133,11 +133,13 @@ fn prepare(e: &Bodies, c: &Bodies) -> bool {
             })
         })
         && route!(c, "PreparedSources::build", {
-            crate::v4_materialize::materialize_compiled(
-                self.normalize(additional_sources)?,
-                profile,
-                rules,
-            )
+            self.build_observed(additional_sources, profile, rules, |_| {})
+        })
+        && route!(c, "PreparedSources::build_observed", {
+            start(BuildPhase::Normalize);
+            let input = self.normalize(additional_sources)?;
+            start(BuildPhase::Materialize);
+            crate::v4_materialize::materialize_compiled(input, profile, rules, &mut start)
         })
         && route!(c, "PreparedSources::normalize", {
             ..;
@@ -321,7 +323,7 @@ fn expansion_and_sources(m: &Bodies) -> bool {
                 kind,
             };
             drop(pack);
-            materialize_compiled(input, profile, user_rules)
+            materialize_compiled(input, profile, user_rules, &mut |_| {})
         })
 }
 
@@ -336,9 +338,59 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
         row.each_ref().map(|value| {
             rule_text::token::<_, _, _, _, slot_plan::Text, RdfCodec>(value.as_str(), "DEFAULT")
         })
+    }) && route!(m, "rule_seed", {
+        use std::borrow::Cow;
+        let mut used = Vec::new();
+        for rule in program {
+            for atom in std::iter::once(&rule.head).chain(&rule.body) {
+                let Cell::Fixed(id) = atom[2] else {
+                    return Cow::Borrowed(quads);
+                };
+                used.push(id);
+            }
+        }
+        if used.is_empty() {
+            return Cow::Borrowed(&[]);
+        }
+        let mut active = vec![false; terms];
+        for id in used {
+            active[id as usize] = true;
+        }
+        let keep = |q: &&Quad| active[q[2] as usize];
+        let count = quads.iter().filter(keep).count();
+        if count > quads.len() / 2 {
+            return Cow::Borrowed(quads);
+        }
+        let mut selected = Vec::with_capacity(count);
+        selected.extend(quads.iter().filter(keep).copied());
+        Cow::Owned(selected)
     }) && route!(m, "materialize_compiled", {
         let mut rules = profile_rules(profile)?;
-        ..;
+        ensure!(
+            profile != "no-rules-v1" || user_rules.is_empty(),
+            "UNSUPPORTED_RULE_PROFILE: no-rules does not accept rules"
+        );
+        if profile == "no-rules-v1" {
+            if input.metadata.profile_id != profile || !input.metadata.fixpoint_reached {
+                input.metadata.profile_id = profile.into();
+                input.metadata.fixpoint_reached = true;
+                let recipe = serde_json::to_vec(&(profile, &rules))?;
+                input.metadata.semantic_fingerprint = format!(
+                    "{:x}",
+                    Sha256::digest([input.metadata.source_tree_digest.as_bytes(), &recipe].concat())
+                );
+            }
+            start(BuildPhase::Pack);
+            let pack = input.into_pack()?;
+            let stats = Materialization {
+                explicit_facts: pack.quad_count(),
+                ..Materialization::default()
+            };
+            return Ok((pack, stats));
+        }
+        if profile == "rdfs-property-chain-v1" {
+            rules.extend(property_chain_rules(&input.terms, &input.quads)?);
+        }
         rules.extend(user_rules.iter().cloned());
         let rules = normalize_rules(&rules)?;
         let atoms = rules
@@ -391,16 +443,22 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
             .map(|(id, term)| (term.as_str(), id as u32))
             .collect();
         let program = compile_rules(&rules, &dictionary)?;
-        let (result, explicit_facts) =
-            saturation::checked::<_, HashSet<Quad>, HashMap<_, _>, HashMap<_, _>>(
-                &program, &kind, &quads,
-            )
-            .context("RULE_INVALID: inconsistent encoded rule program")?;
+        let seed = rule_seed(&program, kind.len(), &quads);
+        let (result, _) = saturation::checked::<_, HashSet<Quad>, HashMap<_, _>, HashMap<_, _>>(
+            &program, &kind, &seed,
+        )
+        .context("RULE_INVALID: inconsistent encoded rule program")?;
         rule_status(result.status)?;
         let inferred = result.inferred;
-        ..;
-        let mut rows = source_statements(quads, input.source_offsets, input.source_ids);
-        rows.reserve_exact(inferred.len());
+        let inferred_facts = inferred.len();
+        drop((seed, program, kind, dictionary));
+        start(BuildPhase::Pack);
+        let mut rows = source_statements(
+            quads,
+            input.source_offsets,
+            input.source_ids,
+            inferred_facts,
+        )?;
         rows.extend(inferred.into_iter().map(|quad| Statement {
             quad,
             asserted: false,
@@ -409,8 +467,23 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
         let mut metadata = input.metadata;
         metadata.profile_id = profile.into();
         metadata.fixpoint_reached = true;
-        ..;
-        Ok((PackV4::from_statements(vocabulary, rows, metadata)?, stats))
+        let recipe = serde_json::to_vec(&(profile, &rules))?;
+        metadata.semantic_fingerprint = format!(
+            "{:x}",
+            Sha256::digest([metadata.source_tree_digest.as_bytes(), &recipe].concat())
+        );
+        let pack = PackV4::from_sorted_statements(vocabulary, rows.sorted(), metadata)?;
+        let explicit_facts = pack
+            .quad_count()
+            .checked_sub(inferred_facts)
+            .context("inconsistent inferred fact count")?;
+        let stats = Materialization {
+            explicit_facts,
+            inferred_facts,
+            fixpoint_iterations: result.rounds,
+            executed_rule_evaluations: result.evaluations,
+        };
+        Ok((pack, stats))
     }) && route!(m, "normalize_rules", {
         use rule_admission::Invalid;
         use rule_plan::InvalidFilter;
@@ -475,20 +548,58 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
             )
             .context("missing normalized rule term or variable")
         })
+    }) && route!(c, "CompiledSources::into_pack", {
+        let rows = source_statements(self.quads, self.source_offsets, self.source_ids, 0)?;
+        PackV4::from_sorted_statements(self.terms, rows.sorted(), self.metadata)
     }) && route!(c, "source_statements", {
-        quads
-            .into_iter()
-            .enumerate()
-            .map(|(row, quad)| {
-                let (start, end) = source_ids::interval(&offsets, row);
-                Statement {
+        let count = quads
+            .len()
+            .checked_add(additional)
+            .context("Pack v4 row count overflow")?;
+        ensure!(count < u32::MAX as usize, "Pack v4 row ID space exhausted");
+        let mut order = Vec::with_capacity(count);
+        order.extend(
+            quads
+                .into_iter()
+                .enumerate()
+                .map(|(row, quad)| (quad, row as u32)),
+        );
+        Ok(SourceRows {
+            order,
+            offsets,
+            ids,
+        })
+    }) && route!(c, "SourceRows::extend", {
+        self.order.extend(inferred.map(|row| {
+            assert!(!row.asserted && row.sources.is_empty());
+            (row.quad, u32::MAX)
+        }));
+    }) && route!(c, "SourceRows::sorted", {
+        let Self {
+            mut order,
+            offsets,
+            ids,
+        } = self;
+        order.par_sort_unstable_by_key(|&(quad, _)| quad);
+        order.into_iter().map(move |(quad, row)| {
+            if row == u32::MAX {
+                return Statement {
                     quad,
-                    asserted: true,
-                    sources: ids[start..end].to_vec(),
-                }
-            })
-            .collect()
+                    asserted: false,
+                    sources: vec![],
+                };
+            }
+            let (start, end) = source_ids::interval(&offsets, row as usize);
+            Statement {
+                quad,
+                asserted: true,
+                sources: ids[start..end].to_vec(),
+            }
+        })
     }) && route!(p, "PackV4::from_statements", {
+        statements.par_sort_unstable_by_key(compile_rows::statement_key);
+        Self::from_sorted_statements(terms, statements.into_iter(), metadata)
+    }) && route!(p, "PackV4::from_sorted_statements", {
         ensure!(
             terms.len() < u32::MAX as usize && statements.len() < u32::MAX as usize,
             "Pack v4 term/row ID space exhausted"
@@ -509,7 +620,8 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
                 "missing or duplicate source document ID"
             );
         }
-        for statement in &statements {
+        let capacity = statements.len();
+        let validate = |statement: &Statement| -> Result<()> {
             let [g, s, p, o] = statement.quad;
             for id in [s, p, o]
                 .into_iter()
@@ -544,16 +656,20 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
                     "Pack v4 source document ID out of bounds"
                 );
             }
-        }
-        statements.par_sort_unstable_by_key(compile_rows::statement_key);
-        let capacity = statements.len();
+            Ok(())
+        };
+        let mut status = Ok(());
+        let checked = statements.map_while(|statement| {
+            status = validate(&statement);
+            status.is_ok().then_some(statement)
+        });
         let compile_rows::Columns {
             mut quads,
             flags,
             offsets: mut source_offsets,
             ids: source_ids,
         } = compile_rows::compact(
-            statements.into_iter(),
+            checked,
             compile_rows::Columns {
                 quads: Vec::with_capacity(capacity),
                 flags: Vec::with_capacity(capacity),
@@ -561,6 +677,7 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
                 ids: Vec::new(),
             },
         );
+        status?;
         ensure!(
             metadata.fixpoint_reached || !flags.contains(&false),
             "Pack v4 inferred facts require a completed rule fixpoint"
@@ -623,7 +740,24 @@ fn save(e: &Bodies, r: &Bodies, p: &Bodies) -> bool {
                 term_offsets.push(strings.len() as u64);
             }
             let facts = self.fact_columns();
+            let lengths = [
+                std::mem::size_of_val(term_offsets.as_slice()),
+                strings.len(),
+                std::mem::size_of_val(facts.quads),
+                facts.asserted.len(),
+                std::mem::size_of_val(self.spo.as_slice()),
+                std::mem::size_of_val(self.pos.as_slice()),
+                std::mem::size_of_val(self.osp.as_slice()),
+                std::mem::size_of_val(facts.source_offsets),
+                std::mem::size_of_val(facts.source_ids),
+                metadata.len(),
+            ];
+            let bytes = lengths
+                .into_iter()
+                .try_fold(5 * 8usize, usize::checked_add)
+                .context("Pack v4 body size overflow")?;
             let mut body = Vec::new();
+            body.try_reserve_exact(bytes)?;
             body::encode(
                 &mut body,
                 &body::Fields {
@@ -639,6 +773,7 @@ fn save(e: &Bodies, r: &Bodies, p: &Bodies) -> bool {
                     metadata: &metadata,
                 },
             );
+            ensure!(body.len() == bytes, "inconsistent Pack v4 encoded length");
             let mut temp = PendingFile {
                 file: Some(NamedTempFile::new_in(directory)?),
                 directory,

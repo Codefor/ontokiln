@@ -75,6 +75,10 @@ cargo test --test v4_scale --locked -- --ignored --nocapture
 
 `OntologyEngine::build` 和 `build_prepared` 将规范事实直接交给物化器，最终只构建一次完整 Pack；`compile_sources`、`PreparedSources::compile` 和 `materialize(PackV4, ...)` 仍保留原有入口。`PreparedSources::build(additional_sources, profile, rules)` 是直接构建路径的编译器入口。最终 Pack 仍执行词项、来源、索引和物化完成标记校验。
 
+若需分阶段计量，可调用 `PreparedSources::build_observed(additional_sources, profile, rules, start)`。同步回调依次报告 `BuildPhase::Normalize`（追加输入、词典与编号）、`Materialize`（规则准备和不动点）、`Pack`（来源合并、建索引与校验）的开始。调用方用返回值确认最后一个阶段是否完成。若规则无效，回调到物化阶段即止。保存与重载仍是独立操作。
+
+所有规则头和体的谓词都固定时，可只为涉及的谓词建规则索引。规则头也要保留，否则可能将已显式声明的事实算作新推导。只要有一个变量谓词，或匹配行数超过原输入的一半，就复用完整输入。其余显式事实、具名图及来源全都进入最终 Pack。编译时排序四元组与原始行号，压缩时按原始行号读取来源区间。单文档、跨文档重复和二次物化使用相同的合并逻辑。[回归](../tests/v4_api_composition.rs)核对三种情况和原有 Pack v4 编码。
+
 Turtle/TriG 未指定 `base_iri` 时，先按文档自身的绝对 IRI 或 `@base` 解析；只有需要文件 URL 作为回退时，才把实际 Base IRI 写入 Document 和身份摘要。绝对 IRI 输入不会因 checkout 路径不同而改变 Pack；历史 Pack 继续按原字节加载。
 
 派生查询逐条消费 RDF 结果，在消费时执行 `max_intermediate_rows` 和 `max_derived_facts`，不先完整序列化结果；超限拒绝整次请求，不返回部分 Overlay。这些限制约束输出行/事实，不能代替查询内部排序、聚合或连接的执行预算。

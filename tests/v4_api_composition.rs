@@ -1679,3 +1679,158 @@ fn inferred_integer_bindings_survive_manifest_delivery() {
     wrong["pack"]["sha256"] = Value::String("0".repeat(64));
     assert!(OntologyEngine::load_pack_with_manifest(&pack, &wrong).is_err());
 }
+
+#[test]
+fn sparse_rule_seeds_keep_head_novelty_graphs_and_inactive_sources() {
+    use ontokiln_compiler::v4::{BuildPhase, prepare_sources};
+    use ontokiln_pack::v4::{DEFAULT_GRAPH, PackV4, Statement};
+    let dir = tempdir().unwrap();
+    let sources = [
+        (
+            "one",
+            ":x :p :a . :y :p :b . :x :q :a . :x :z :a, :a, :b, :c . :x :a :d .",
+        ),
+        ("two", ":x :z :a . :g { :x :z :a . :y :q :b . }"),
+    ]
+    .map(|(doc, body)| {
+        let path = dir.path().join(doc);
+        let rdf = format!("@prefix : <urn:> . {body}");
+        fs::write(&path, &rdf).unwrap();
+        Source {
+            path,
+            document_id: doc.into(),
+            format: "trig".into(),
+            expected_sha256: format!("{:x}", Sha256::digest(rdf)),
+            base_iri: None,
+        }
+    });
+    let mut phases = Vec::new();
+    let (pack, stats) = prepare_sources(&sources)
+        .unwrap()
+        .build_observed(&[], "datalog-v1", &[rule("p", "q")], |p| phases.push(p))
+        .unwrap();
+    assert_eq!(
+        phases,
+        [
+            BuildPhase::Normalize,
+            BuildPhase::Materialize,
+            BuildPhase::Pack
+        ]
+    );
+    assert_eq!(
+        (
+            stats.explicit_facts,
+            stats.inferred_facts,
+            stats.fixpoint_iterations
+        ),
+        (9, 1, 2)
+    );
+    let id = |name: &str| pack.term_id(&format!("<urn:{name}>")).unwrap();
+    let d = DEFAULT_GRAPH;
+    let expected = [
+        (d, "x", "p", "a", vec![0]),
+        (d, "y", "p", "b", vec![0]),
+        (d, "x", "q", "a", vec![0]),
+        (d, "x", "z", "a", vec![0, 1]),
+        (d, "x", "z", "b", vec![0]),
+        (d, "x", "z", "c", vec![0]),
+        (d, "x", "a", "d", vec![0]),
+        (id("g"), "x", "z", "a", vec![1]),
+        (id("g"), "y", "q", "b", vec![1]),
+        (d, "y", "q", "b", vec![]),
+    ]
+    .map(|(graph, s, p, o, sources)| Statement {
+        quad: [graph, id(s), id(p), id(o)],
+        asserted: !sources.is_empty(),
+        sources,
+    });
+    let reference = PackV4::from_statements(
+        pack.terms().to_vec(),
+        expected.to_vec(),
+        pack.metadata().clone(),
+    )
+    .unwrap();
+    let actual = dir.path().join("actual.pack");
+    let known = dir.path().join("known.pack");
+    reference.save(&known).unwrap();
+    pack.save(&actual).unwrap();
+    assert_eq!(fs::read(known).unwrap(), fs::read(&actual).unwrap());
+    let reloaded = PackV4::load(&actual).unwrap();
+    assert!(reloaded.statements().eq(reference.statements()));
+
+    // A variable body may read the apparently inactive z. A variable head
+    // may produce a predicate already present outside all fixed bodies.
+    let mut wildcard = rule("p", "seen");
+    wildcard.body[0][1] = "?predicate".into();
+    let (all, stats) = prepare_sources(&sources)
+        .unwrap()
+        .build(&[], "datalog-v1", &[wildcard])
+        .unwrap();
+    assert_eq!((stats.explicit_facts, stats.inferred_facts), (9, 5));
+    let seen = all.term_id("<urn:seen>").unwrap();
+    assert_eq!(
+        all.union_triples(None, Some(seen), None, View::Inferred)
+            .count(),
+        5
+    );
+    let mut dynamic = rule("p", "q");
+    dynamic.body[0][2] = "?predicate".into();
+    dynamic.head = vec!["?s".into(), "?predicate".into(), "<urn:d>".into()];
+    let (_, stats) = prepare_sources(&sources)
+        .unwrap()
+        .build(&[], "datalog-v1", &[dynamic])
+        .unwrap();
+    assert_eq!((stats.explicit_facts, stats.inferred_facts), (9, 1));
+    let mut failed = Vec::new();
+    assert!(
+        prepare_sources(&sources)
+            .unwrap()
+            .build_observed(&[], "no-rules-v1", &[rule("p", "q")], |p| failed.push(p))
+            .is_err()
+    );
+    assert_eq!(failed, [BuildPhase::Normalize, BuildPhase::Materialize]);
+}
+
+#[test]
+fn sorted_compaction_rejects_malformed_rows_before_they_can_merge() {
+    use ontokiln_pack::v4::{DEFAULT_GRAPH, Metadata, PackV4, Statement};
+    let terms = vec!["<urn:a>".to_owned(), "<urn:b>".to_owned()];
+    let row = Statement {
+        quad: [DEFAULT_GRAPH, 0, 1, 0],
+        asserted: true,
+        sources: vec![],
+    };
+    let other = Statement {
+        quad: [DEFAULT_GRAPH, 1, 1, 0],
+        ..row.clone()
+    };
+    let mut metadata = Metadata::new("datalog-v1", true);
+    metadata.documents.push(ontokiln_pack::v4::Document {
+        document_id: "doc".into(),
+        sha256: "0".repeat(64),
+        format: "trig".into(),
+        base_iri: None,
+    });
+    let check = |rows: Vec<Statement>| {
+        PackV4::from_sorted_statements(terms.clone(), rows.into_iter(), metadata.clone())
+    };
+    assert!(check(vec![row.clone(), other.clone()]).is_ok());
+    assert!(check(vec![other.clone(), row.clone()]).is_err());
+    for invalid in [
+        Statement {
+            asserted: false,
+            sources: vec![0],
+            ..row.clone()
+        },
+        Statement {
+            sources: vec![1],
+            ..row.clone()
+        },
+        Statement {
+            quad: [DEFAULT_GRAPH, 0, 7, 0],
+            ..row.clone()
+        },
+    ] {
+        assert!(check(vec![row.clone(), invalid, other.clone()]).is_err());
+    }
+}

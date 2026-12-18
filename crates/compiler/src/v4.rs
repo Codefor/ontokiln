@@ -52,28 +52,76 @@ pub(crate) struct CompiledSources {
 
 impl CompiledSources {
     pub(crate) fn into_pack(self) -> Result<PackV4> {
-        let rows = source_statements(self.quads, self.source_offsets, self.source_ids);
-        PackV4::from_statements(self.terms, rows, self.metadata)
+        let rows = source_statements(self.quads, self.source_offsets, self.source_ids, 0)?;
+        PackV4::from_sorted_statements(self.terms, rows.sorted(), self.metadata)
     }
+}
+
+// Keep only the original occurrence index alongside the sort key. Even grouped
+// provenance stays in flat columns until the compactor requests the next row.
+pub(crate) struct SourceRows {
+    order: Vec<(Quad, u32)>,
+    offsets: Vec<u64>,
+    ids: Vec<u32>,
 }
 
 pub(crate) fn source_statements(
     quads: Vec<Quad>,
     offsets: Vec<u64>,
     ids: Vec<u32>,
-) -> Vec<Statement> {
-    quads
-        .into_iter()
-        .enumerate()
-        .map(|(row, quad)| {
-            let (start, end) = source_ids::interval(&offsets, row);
+    additional: usize,
+) -> Result<SourceRows> {
+    let count = quads
+        .len()
+        .checked_add(additional)
+        .context("Pack v4 row count overflow")?;
+    ensure!(count < u32::MAX as usize, "Pack v4 row ID space exhausted");
+    let mut order = Vec::with_capacity(count);
+    order.extend(
+        quads
+            .into_iter()
+            .enumerate()
+            .map(|(row, quad)| (quad, row as u32)),
+    );
+    Ok(SourceRows {
+        order,
+        offsets,
+        ids,
+    })
+}
+
+impl SourceRows {
+    // Only rule output may be appended. MAX cannot be an occurrence index.
+    pub(crate) fn extend(&mut self, inferred: impl Iterator<Item = Statement>) {
+        self.order.extend(inferred.map(|row| {
+            assert!(!row.asserted && row.sources.is_empty());
+            (row.quad, u32::MAX)
+        }));
+    }
+
+    pub(crate) fn sorted(self) -> impl ExactSizeIterator<Item = Statement> {
+        let Self {
+            mut order,
+            offsets,
+            ids,
+        } = self;
+        order.par_sort_unstable_by_key(|&(quad, _)| quad);
+        order.into_iter().map(move |(quad, row)| {
+            if row == u32::MAX {
+                return Statement {
+                    quad,
+                    asserted: false,
+                    sources: vec![],
+                };
+            }
+            let (start, end) = source_ids::interval(&offsets, row as usize);
             Statement {
                 quad,
                 asserted: true,
                 sources: ids[start..end].to_vec(),
             }
         })
-        .collect()
+    }
 }
 
 pub(crate) fn term_kind(term: &Term) -> u8 {
@@ -337,6 +385,14 @@ fn parse_sources<'a>(
     Ok(parsed_sources)
 }
 
+/// Start of a synchronous build phase. Only a successful return publishes a Pack.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BuildPhase {
+    Normalize,
+    Materialize,
+    Pack,
+}
+
 impl PreparedSources {
     /// Consume the verified snapshot, parsing only the additional sources.
     pub fn compile(self, additional_sources: &[Source]) -> Result<PackV4> {
@@ -350,11 +406,21 @@ impl PreparedSources {
         profile: &str,
         rules: &[crate::v4_materialize::Rule],
     ) -> Result<(PackV4, crate::v4_materialize::Materialization)> {
-        crate::v4_materialize::materialize_compiled(
-            self.normalize(additional_sources)?,
-            profile,
-            rules,
-        )
+        self.build_observed(additional_sources, profile, rules, |_| {})
+    }
+
+    /// Observe normalization, rule evaluation and Pack construction on this call only.
+    pub fn build_observed(
+        self,
+        additional_sources: &[Source],
+        profile: &str,
+        rules: &[crate::v4_materialize::Rule],
+        mut start: impl FnMut(BuildPhase),
+    ) -> Result<(PackV4, crate::v4_materialize::Materialization)> {
+        start(BuildPhase::Normalize);
+        let input = self.normalize(additional_sources)?;
+        start(BuildPhase::Materialize);
+        crate::v4_materialize::materialize_compiled(input, profile, rules, &mut start)
     }
 
     fn normalize(mut self, additional_sources: &[Source]) -> Result<CompiledSources> {

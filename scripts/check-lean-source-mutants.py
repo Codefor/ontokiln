@@ -741,6 +741,26 @@ cases = {
         "mapping[old] = words.len() as u32;",
         "mapping[old] = 0;",
     ),
+    "api-materialize-seed-head": (
+        "crates/compiler/src/v4_materialize.rs",
+        "for atom in std::iter::once(&rule.head).chain(&rule.body) {",
+        "for atom in &rule.body {",
+    ),
+    "api-materialize-seed-variable": (
+        "crates/compiler/src/v4_materialize.rs",
+        "let Cell::Fixed(id) = atom[2] else {\n                return Cow::Borrowed(quads);",
+        "let Cell::Fixed(id) = atom[2] else {\n                continue;",
+    ),
+    "api-materialize-source-position": (
+        "crates/compiler/src/v4.rs",
+        ".map(|(row, quad)| (quad, row as u32)),",
+        ".map(|(row, quad)| (quad, (row / 2) as u32)),",
+    ),
+    "api-materialize-checked-rows": (
+        "crates/pack/src/v4.rs",
+        "status = validate(&statement);",
+        "if statement.asserted { status = validate(&statement); }",
+    ),
     "api-materialize-groups": (
         "crates/compiler/src/v4_materialize.rs",
         'source_ids.extend_from_slice(pack.sources(row).expect("validated Pack provenance"));',
