@@ -48,6 +48,15 @@ enum Command {
         /// Include the ordered user rules in the JSON build receipt.
         #[arg(long)]
         include_recipe: bool,
+        /// Trusted complete baseline. --sources must still contain every current document.
+        #[arg(long)]
+        previous_pack: Option<PathBuf>,
+        /// Verify the previous Pack against a separately trusted manifest.
+        #[arg(long, requires = "previous_pack")]
+        previous_manifest: Option<PathBuf>,
+        /// Before saving, compare with an independent full build.
+        #[arg(long, requires = "previous_pack")]
+        verify_full: bool,
     },
     /// Execute local SELECT / ASK against an immutable Pack v4.
     Query {
@@ -330,6 +339,9 @@ fn main() -> Result<()> {
             rules: rules_file,
             analyze,
             include_recipe,
+            previous_pack,
+            previous_manifest,
+            verify_full,
         } => {
             ensure!(
                 !pack.exists(),
@@ -338,7 +350,40 @@ fn main() -> Result<()> {
             );
             let sources = sources(&input)?;
             let rules = rules(rules_file.as_deref())?;
-            let (engine, stats, mut phases) = if analyze {
+            let mut reuse = None;
+            let (engine, stats, mut phases) = if let Some(path) = previous_pack {
+                let load = analyze.then(Measurement::start);
+                let base = if let Some(manifest) = previous_manifest {
+                    OntologyEngine::load_pack_with_manifest(
+                        &path,
+                        &serde_json::from_slice(&fs::read(manifest)?)?,
+                    )?
+                } else {
+                    OntologyEngine::load_pack(&path)?
+                };
+                let mut phases: Vec<_> = load
+                    .map(|m| m.finish("load_previous"))
+                    .into_iter()
+                    .collect();
+                let (engine, stats, report) = if analyze {
+                    let (engine, stats, report, measured) =
+                        delivery::rebuild_observed(&base, &sources, &profile, &rules)?;
+                    phases.extend(measured);
+                    (engine, stats, report)
+                } else {
+                    delivery::rebuild(&base, &sources, &profile, &rules)?
+                };
+                drop(base);
+                if verify_full {
+                    let check = analyze.then(Measurement::start);
+                    delivery::verify_rebuild(&engine, &sources, &profile, &rules)?;
+                    if let Some(m) = check {
+                        phases.push(m.finish("verify_full"));
+                    }
+                }
+                reuse = Some(report);
+                (engine, stats, phases)
+            } else if analyze {
                 delivery::build(&sources, &profile, &rules)?
             } else {
                 let (engine, stats) = OntologyEngine::build(&sources, &profile, &rules)?;
@@ -350,6 +395,10 @@ fn main() -> Result<()> {
                 "explicit_facts":stats.explicit_facts,"inferred_facts":stats.inferred_facts,
                 "quads":engine.pack().quad_count()
             });
+            if let Some(report) = reuse {
+                response["incremental"] = serde_json::to_value(report)?;
+                response["incremental"]["verified_full"] = json!(verify_full);
+            }
             if include_recipe {
                 response["recipe"] = serde_json::to_value(Recipe::new(engine.pack(), &rules)?)?;
             }

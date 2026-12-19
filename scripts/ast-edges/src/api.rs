@@ -365,6 +365,8 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
         selected.extend(quads.iter().filter(keep).copied());
         Cow::Owned(selected)
     }) && route!(m, "materialize_compiled", {
+        materialize_with_base(input, profile, user_rules, start, None)
+    }) && route!(m, "materialize_with_base", {
         let mut rules = profile_rules(profile)?;
         ensure!(
             profile != "no-rules-v1" || user_rules.is_empty(),
@@ -446,10 +448,29 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
             .collect();
         let program = compile_rules(&rules, &dictionary)?;
         let seed = rule_seed(&program, kind.len(), &quads);
-        let (result, _) = saturation::checked::<_, HashSet<Quad>, HashMap<_, _>, HashMap<_, _>>(
-            &program, &kind, &seed,
-        )
-        .context("RULE_INVALID: inconsistent encoded rule program")?;
+        let recipe = serde_json::to_vec(&(profile, &rules))?;
+        let resumed = match base {
+            Some(previous) => incremental::attempt(
+                previous,
+                &recipe,
+                &dictionary,
+                &quads,
+                &seed,
+                &program,
+                &kind,
+            )?,
+            None => None,
+        };
+        let result = if let Some(result) = resumed {
+            result
+        } else {
+            let (result, _) =
+                saturation::checked::<_, HashSet<Quad>, HashMap<_, _>, HashMap<_, _>>(
+                    &program, &kind, &seed,
+                )
+                .context("RULE_INVALID: inconsistent encoded rule program")?;
+            result
+        };
         rule_status(result.status)?;
         let inferred = result.inferred;
         let inferred_facts = inferred.len();
@@ -469,7 +490,6 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
         let mut metadata = input.metadata;
         metadata.profile_id = profile.into();
         metadata.fixpoint_reached = true;
-        let recipe = serde_json::to_vec(&(profile, &rules))?;
         metadata.semantic_fingerprint = format!(
             "{:x}",
             Sha256::digest([metadata.source_tree_digest.as_bytes(), &recipe].concat())

@@ -2,6 +2,10 @@
 //! These do not change the Pack bytes or the existing publication gate.
 use crate::engine::{OntologyEngine, explain};
 use anyhow::{Result, ensure};
+use ontokiln_compiler::v4_materialize::incremental;
+pub use ontokiln_compiler::v4_materialize::incremental::{
+    Mode as RebuildMode, Report as RebuildReport,
+};
 use ontokiln_compiler::{
     Materialization, Rule, Source,
     v4::{BuildPhase, prepare_sources},
@@ -156,24 +160,97 @@ pub fn build(
     profile: &str,
     rules: &[Rule],
 ) -> Result<(OntologyEngine, Materialization, Vec<Phase>)> {
-    let mut phases = Vec::new();
-    let mut start = Measurement::start();
-    let mut name = "prepare";
+    let mut meter = BuildMeter::new();
     let prepared = prepare_sources(sources)?;
-    let (pack, stats) = prepared.build_observed(&[], profile, rules, |phase| {
-        phases.push(start.collect(name));
-        start = Measurement::start();
-        name = match phase {
+    let (pack, stats) = prepared.build_observed(&[], profile, rules, |phase| meter.enter(phase))?;
+    let (engine, phases) = meter.finish(pack)?;
+    Ok((engine, stats, phases))
+}
+
+/// Use a trusted, complete previous engine and the entire new input list.
+/// No files are published by this function. Use verify_rebuild before saving
+/// when an independent full build is required.
+pub fn rebuild(
+    previous: &OntologyEngine,
+    sources: &[Source],
+    profile: &str,
+    rules: &[Rule],
+) -> Result<(OntologyEngine, Materialization, RebuildReport)> {
+    let (pack, stats, report) =
+        incremental::rebuild(previous.pack(), sources, profile, rules, |_| {})?;
+    Ok((OntologyEngine::from_pack(pack)?, stats, report))
+}
+
+pub fn rebuild_observed(
+    previous: &OntologyEngine,
+    sources: &[Source],
+    profile: &str,
+    rules: &[Rule],
+) -> Result<(OntologyEngine, Materialization, RebuildReport, Vec<Phase>)> {
+    let mut meter = BuildMeter::new();
+    let (pack, stats, report) =
+        incremental::rebuild(previous.pack(), sources, profile, rules, |phase| {
+            meter.enter(phase)
+        })?;
+    let (engine, phases) = meter.finish(pack)?;
+    Ok((engine, stats, report, phases))
+}
+
+/// Reparse all sources and recompute all rules without consulting the cache.
+/// Check the full physical dataset, even where the union would hide a change.
+pub fn verify_rebuild(
+    candidate: &OntologyEngine,
+    sources: &[Source],
+    profile: &str,
+    rules: &[Rule],
+) -> Result<()> {
+    let (fresh, _) = OntologyEngine::build(sources, profile, rules)?;
+    let (a, b) = (candidate.pack(), fresh.pack());
+    ensure!(
+        a.metadata() == b.metadata() && a.terms() == b.terms() && a.quad_count() == b.quad_count(),
+        "full rebuild mismatch in metadata, dictionary or row count"
+    );
+    for i in 0..a.quad_count() {
+        ensure!(
+            a.quad(i) == b.quad(i)
+                && a.is_asserted(i) == b.is_asserted(i)
+                && a.sources(i) == b.sources(i),
+            "full rebuild mismatch at physical row {i}"
+        );
+    }
+    Ok(())
+}
+
+struct BuildMeter {
+    phases: Vec<Phase>,
+    start: Measurement,
+    name: &'static str,
+}
+
+impl BuildMeter {
+    fn new() -> Self {
+        Self {
+            phases: vec![],
+            start: Measurement::start(),
+            name: "prepare",
+        }
+    }
+    fn enter(&mut self, phase: BuildPhase) {
+        self.phases.push(self.start.collect(self.name));
+        self.start = Measurement::start();
+        self.name = match phase {
             BuildPhase::Normalize => "normalize",
             BuildPhase::Materialize => "materialize",
             BuildPhase::Pack => "pack",
         };
-    })?;
-    phases.push(start.finish(name));
-    let init = Measurement::start();
-    let engine = OntologyEngine::from_pack(pack)?;
-    phases.push(init.finish("initialize"));
-    Ok((engine, stats, phases))
+    }
+    fn finish(mut self, pack: PackV4) -> Result<(OntologyEngine, Vec<Phase>)> {
+        self.phases.push(self.start.finish(self.name));
+        let init = Measurement::start();
+        let engine = OntologyEngine::from_pack(pack)?;
+        self.phases.push(init.finish("initialize"));
+        Ok((engine, self.phases))
+    }
 }
 
 impl Recipe {

@@ -56,6 +56,7 @@ use filters::Check;
 mod frontier;
 #[path = "v4_materialize/head.rs"]
 mod head;
+pub mod incremental;
 #[path = "v4_materialize/join.rs"]
 mod join;
 mod rule_admission;
@@ -72,6 +73,7 @@ mod saturation;
 mod slot_plan;
 pub mod witness;
 
+#[derive(Clone)]
 struct Program {
     head: [Cell; 4],
     body: Vec<[Cell; 4]>,
@@ -637,10 +639,20 @@ fn rule_seed<'a>(
 }
 
 pub(crate) fn materialize_compiled(
+    input: CompiledSources,
+    profile: &str,
+    user_rules: &[Rule],
+    start: &mut impl FnMut(BuildPhase),
+) -> Result<(PackV4, Materialization)> {
+    materialize_with_base(input, profile, user_rules, start, None)
+}
+
+fn materialize_with_base(
     mut input: CompiledSources,
     profile: &str,
     user_rules: &[Rule],
     start: &mut impl FnMut(BuildPhase),
+    base: Option<(&PackV4, &mut incremental::Report)>,
 ) -> Result<(PackV4, Materialization)> {
     let mut rules = profile_rules(profile)?;
     ensure!(
@@ -721,10 +733,28 @@ pub(crate) fn materialize_compiled(
         .collect();
     let program = compile_rules(&rules, &dictionary)?;
     let seed = rule_seed(&program, kind.len(), &quads);
-    let (result, _) = saturation::checked::<_, HashSet<Quad>, HashMap<_, _>, HashMap<_, _>>(
-        &program, &kind, &seed,
-    )
-    .context("RULE_INVALID: inconsistent encoded rule program")?;
+    let recipe = serde_json::to_vec(&(profile, &rules))?;
+    let resumed = match base {
+        Some(previous) => incremental::attempt(
+            previous,
+            &recipe,
+            &dictionary,
+            &quads,
+            &seed,
+            &program,
+            &kind,
+        )?,
+        None => None,
+    };
+    let result = if let Some(result) = resumed {
+        result
+    } else {
+        let (result, _) = saturation::checked::<_, HashSet<Quad>, HashMap<_, _>, HashMap<_, _>>(
+            &program, &kind, &seed,
+        )
+        .context("RULE_INVALID: inconsistent encoded rule program")?;
+        result
+    };
     rule_status(result.status)?;
     let inferred = result.inferred;
     let inferred_facts = inferred.len();
@@ -744,7 +774,6 @@ pub(crate) fn materialize_compiled(
     let mut metadata = input.metadata;
     metadata.profile_id = profile.into();
     metadata.fixpoint_reached = true;
-    let recipe = serde_json::to_vec(&(profile, &rules))?;
     metadata.semantic_fingerprint = format!(
         "{:x}",
         Sha256::digest([metadata.source_tree_digest.as_bytes(), &recipe].concat())

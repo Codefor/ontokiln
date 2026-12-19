@@ -7,6 +7,7 @@
 mod blank_scope;
 #[path = "v4/frozen_input.rs"]
 mod frozen_input;
+pub(crate) mod reuse;
 mod source_ids;
 #[path = "v4/term_remap.rs"]
 pub(crate) mod term_remap;

@@ -24,7 +24,7 @@ fn empty_slots(count: usize) -> Vec<Option<u32>> {
     slots
 }
 
-fn round<S: BucketStore<u32>, P: BucketStore<(u32, u32)>, F: Output>(
+pub(super) fn round<S: BucketStore<u32>, P: BucketStore<(u32, u32)>, F: Output>(
     program: &[Program],
     all: &IndexedRelation<S, P>,
     delta: &IndexedRelation<S, P>,

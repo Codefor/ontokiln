@@ -18,6 +18,8 @@ MINIMUM = {f"{k}{i}" for k, n in dict(C=4, M=7, P=9, Q=4, E=2, S=4).items()
 # These are not extra proofs. Changes here still trigger the production jobs.
 BOUNDARIES = {
     "src/scenario.rs", "src/diff.rs", "src/delivery.rs",  # v1 replay, comparison and build reporting adapters
+    # Opt-in cross-version cache adapters. Ground model and differential tests only.
+    "crates/compiler/src/v4/reuse.rs", "crates/compiler/src/v4_materialize/incremental.rs",
     "crates/compiler/src/v4_materialize/witness.rs",  # offline reconstruction and replay
     "src/engine/provenance.rs",  # opt-in post-validation SHACL document diagnostics
     "src/engine/controlled.rs", "crates/reasoner/src/v4/controlled.rs",  # SPARQL diagnostics adapters
