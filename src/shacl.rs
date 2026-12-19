@@ -11,7 +11,8 @@ pub(crate) mod targets;
 
 use crate::engine::isolation;
 use crate::rdf_graph::{
-    Graph, IndexedGraph, PreparedQueries, RDF, SH, ShaclBudgetExceeded, ValidationData, iri, value,
+    Graph, IndexedGraph, PreparedQueries, RDF, SH, ShaclBudgetExceeded, ValidationData, iri,
+    sh_iri, value,
 };
 use anyhow::{Result, ensure};
 use constraints::Logical;
@@ -241,7 +242,7 @@ fn validate_data(
     let shapes = if let Some(cache) = caches.filter(|cache| cache.embedded) {
         shapes.indexed().with_pack(cache.pack)
     } else {
-        shapes.indexed()
+        shapes.indexed().with_spo()
     };
     let queries = data.prepare_queries()?;
     let graph = TargetGraph {
@@ -801,7 +802,7 @@ impl Composed<'_, '_, '_> {
     fn evaluate_inner(&mut self, shape: &str, focus: &str) -> Result<Vec<Value>> {
         if self
             .shapes
-            .objects(shape, &iri(&format!("{SH}deactivated")))
+            .objects(shape, sh_iri!("deactivated"))
             .iter()
             .any(|t| value(t) == "true")
         {
@@ -809,7 +810,7 @@ impl Composed<'_, '_, '_> {
         }
         let path_key = self
             .shapes
-            .objects(shape, &iri(&format!("{SH}path")))
+            .objects(shape, sh_iri!("path"))
             .into_iter()
             .next();
         let path = path_key
@@ -906,11 +907,11 @@ impl Composed<'_, '_, '_> {
                 // Closed constraints need the allowed property paths, without their delegated constraints.
                 if self
                     .shapes
-                    .objects(shape, &iri(&format!("{SH}closed")))
+                    .objects(shape, sh_iri!("closed"))
                     .iter()
                     .any(|v| value(v) == "true")
                 {
-                    for child in self.shapes.objects(shape, &iri(&format!("{SH}property"))) {
+                    for child in self.shapes.objects(shape, sh_iri!("property")) {
                         graph
                             .triples
                             .retain(|t| t[0] != child || t[1] == iri(&format!("{SH}path")));
@@ -949,16 +950,22 @@ impl Composed<'_, '_, '_> {
             !compiled.property_shapes().is_empty(),
             focus,
             |focus: &str| -> Result<Vec<Value>> {
-                if runner.is_none() {
-                    // Target resolution already used our shared POS index, and
-                    // every native call below supplies explicit FocusNodes.
-                    // Rudof's optional class index only serves target resolution;
-                    // building it here would rescan the data once per schema.
-                    *runner = Some(NativeEngine::new());
-                }
                 let term = native_term(focus)?;
-                let runner = runner.as_mut().expect("prepared engine");
-                let native = if let Some(cache) = self.native_cache {
+                let local = if self.native_cache.is_some_and(|cache| cache.get().is_none())
+                    && matches!(
+                        self.data,
+                        ValidationData::Pack {
+                            graph: crate::rdf_graph::GraphSource::Resident(_engine),
+                            ..
+                        }
+                    ) {
+                    value_graph(compiled, &term, path.as_deref(), &values)?
+                } else {
+                    None
+                };
+                let native = if let Some(graph) = &local {
+                    graph
+                } else if let Some(cache) = self.native_cache {
                     cache
                         .get_or_init(|| native_graph(self.data).map_err(|e| e.to_string()))
                         .as_ref()
@@ -969,6 +976,16 @@ impl Composed<'_, '_, '_> {
                     }
                     self.native.as_ref().expect("prepared native graph")
                 };
+                // A projected graph lives for one visit. The outer session
+                // already caches (shape, focus), so retaining Rudof's second
+                // copy of all those foci would only increase peak memory.
+                let mut transient;
+                let runner = if local.is_some() {
+                    transient = NativeEngine::new();
+                    &mut transient
+                } else {
+                    runner.get_or_insert_with(NativeEngine::new)
+                };
                 let targets = FocusNodes::single(term);
                 let report = compiled
                     .validate(native, runner, Some(&targets), Some(compiled), schema)
@@ -978,7 +995,7 @@ impl Composed<'_, '_, '_> {
         )?;
         let message = self
             .shapes
-            .objects(shape, &iri(&format!("{SH}message")))
+            .objects(shape, sh_iri!("message"))
             .iter()
             .next()
             .map(|s| value(s))
@@ -999,7 +1016,7 @@ impl Composed<'_, '_, '_> {
         violations.extend(original_values(self.data, compiled, &values, violation)?);
         violations.extend(self.pairs(shape, focus, &values, violation)?);
         violations.extend(self.languages(shape, &values, violation)?);
-        for required in self.shapes.objects(shape, &iri(&format!("{SH}hasValue"))) {
+        for required in self.shapes.objects(shape, sh_iri!("hasValue")) {
             if !values.contains(&required) {
                 violations.push(violation("HasValueConstraintComponent"));
             }
@@ -1009,21 +1026,21 @@ impl Composed<'_, '_, '_> {
             violation: &violation,
             shape,
         };
-        for constraint in self.shapes.objects(shape, &iri(&format!("{SH}sparql"))) {
+        for constraint in self.shapes.objects(shape, sh_iri!("sparql")) {
             if self
                 .shapes
-                .objects(&constraint, &iri(&format!("{SH}deactivated")))
+                .objects(&constraint, sh_iri!("deactivated"))
                 .iter()
                 .any(|t| value(t) == "true")
             {
                 continue;
             }
-            let query = value(&self.shapes.one(&constraint, &iri(&format!("{SH}select")))?);
+            let query = value(&self.shapes.one(&constraint, sh_iri!("select"))?);
             let query = prefixed_query(self.shapes, &constraint, &query)?;
             let query = crate::query::shacl_path(&query, path.as_deref())?;
             let declared = self
                 .shapes
-                .object_terms(&constraint, &iri(&format!("{SH}message")))
+                .object_terms(&constraint, sh_iri!("message"))
                 .next()
                 .map(value);
             let source = value(&constraint);
@@ -1046,22 +1063,20 @@ impl Composed<'_, '_, '_> {
                 violations.extend(evaluation::direct(&direct, &query, focus)?);
             }
         }
-        for component in self.shapes.subjects(
-            &iri(&format!("{RDF}type")),
-            &iri(&format!("{SH}ConstraintComponent")),
-        ) {
+        for component in self
+            .shapes
+            .subjects(&iri(&format!("{RDF}type")), sh_iri!("ConstraintComponent"))
+        {
             for mut bindings in parameter_bindings(self.shapes, &component, shape, false)? {
                 evaluation::scope(&mut bindings, focus, shape);
-                let validators = self
-                    .shapes
-                    .objects(&component, &iri(&format!("{SH}validator")));
+                let validators = self.shapes.objects(&component, sh_iri!("validator"));
                 ensure!(
                     !validators.is_empty(),
                     "SHACL custom constraint validator is missing"
                 );
                 for validator in &validators {
-                    let ask = self.shapes.objects(validator, &iri(&format!("{SH}ask")));
-                    let select = self.shapes.objects(validator, &iri(&format!("{SH}select")));
+                    let ask = self.shapes.objects(validator, sh_iri!("ask"));
+                    let select = self.shapes.objects(validator, sh_iri!("select"));
                     let form =
                         constraints::declaration(ask.len(), select.len()).ok_or_else(|| {
                             anyhow::anyhow!("SHACL validator must declare one ASK or SELECT")
@@ -1079,7 +1094,7 @@ impl Composed<'_, '_, '_> {
                 }
             }
         }
-        for child in self.shapes.objects(shape, &iri(&format!("{SH}property"))) {
+        for child in self.shapes.objects(shape, sh_iri!("property")) {
             for node in &values {
                 let start = violations.len();
                 violations.extend(self.evaluate(&child, node)?);
@@ -1106,14 +1121,14 @@ impl Composed<'_, '_, '_> {
             row["value_term"] = json!(node);
             row
         };
-        for child in self.shapes.objects(shape, &iri(&format!("{SH}node"))) {
+        for child in self.shapes.objects(shape, sh_iri!("node")) {
             for node in &values {
                 if !self.evaluate(&child, node)?.is_empty() {
                     violations.push(value_violation("NodeConstraintComponent", node));
                 }
             }
         }
-        for child in self.shapes.objects(shape, &iri(&format!("{SH}not"))) {
+        for child in self.shapes.objects(shape, sh_iri!("not")) {
             for node in &values {
                 if self.evaluate(&child, node)?.is_empty() {
                     violations.push(value_violation("NotConstraintComponent", node));
@@ -1136,14 +1151,11 @@ impl Composed<'_, '_, '_> {
                 }
             }
         }
-        for child in self
-            .shapes
-            .objects(shape, &iri(&format!("{SH}qualifiedValueShape")))
-        {
+        for child in self.shapes.objects(shape, sh_iri!("qualifiedValueShape")) {
             let mut siblings = BTreeSet::new();
             if self
                 .shapes
-                .objects(shape, &iri(&format!("{SH}qualifiedValueShapesDisjoint")))
+                .objects(shape, sh_iri!("qualifiedValueShapesDisjoint"))
                 .iter()
                 .any(|t| value(t) == "true")
             {
@@ -1220,6 +1232,25 @@ fn native_rows(
     }
     let mut rows = Vec::new();
     let mut recovered = std::collections::HashSet::new();
+    // Rudof 0.2.12 formats duplicate languages from an unordered set.
+    // Use the original sorted terms solely to render an existing failure.
+    // Do not split a human message on commas inside RDF literals.
+    let mut languages: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    if report.iter().any(|r| {
+        r.message()
+            .is_some_and(|m| m.starts_with("Unique lang failed for lang "))
+    }) {
+        for text in values.iter().filter(|s| s.starts_with('"')) {
+            if let oxrdf::Term::Literal(lit) = native_term(text)?
+                && let Some(lang) = lit.language()
+            {
+                languages
+                    .entry(lang.to_ascii_lowercase())
+                    .or_default()
+                    .push(text);
+            }
+        }
+    }
     for result in report {
         let Object::Iri(component) = result.component() else {
             anyhow::bail!("SHACL component must be an IRI")
@@ -1245,9 +1276,24 @@ fn native_rows(
             first.make_ascii_uppercase();
             component.push_str("ConstraintComponent");
         }
+        let mut message = result.message().unwrap_or("SHACL violation");
+        let rendered;
+        if component.ends_with("#UniqueLangConstraintComponent")
+            && let Some((tag, _)) = message
+                .strip_prefix("Unique lang failed for lang ")
+                .and_then(|m| m.split_once(" with values: "))
+            && let Some(terms) = languages.get(&tag.to_ascii_lowercase())
+            && terms.len() > 1
+        {
+            rendered = format!(
+                "Unique lang failed for lang {tag} with values: {}",
+                terms.join(", ")
+            );
+            message = &rendered;
+        }
         let row = json!({
             "focus_node": value(focus_term), "focus_term": focus_term, "path": path,
-            "message": result.message().unwrap_or("SHACL violation"),
+            "message": message,
             "source_shape": value(shape), "shape_ref": value(shape),
             "source_constraint_component": component.as_str()
         });
@@ -1352,10 +1398,7 @@ impl Composed<'_, '_, '_> {
         violation: impl Fn(&str) -> Value,
     ) -> Result<Vec<Value>> {
         let mut rows = Vec::new();
-        for head in self
-            .shapes
-            .object_terms(shape, &iri(&format!("{SH}languageIn")))
-        {
+        for head in self.shapes.object_terms(shape, sh_iri!("languageIn")) {
             let ranges = rdf_list(self.shapes, head)?
                 .into_iter()
                 .map(|term| {
@@ -1426,6 +1469,55 @@ fn add_native(
     };
     graph.add_triple_ref(subject, predicate, o.as_ref())?;
     Ok(())
+}
+
+// Only direct predicates whose native validators use just the value
+// nodes may be projected. The indexed path already read all distinct
+// closure values with the usual budgets. Class membership, closed shapes,
+// reification and unknown components require the original graph.
+// Delegated constraints continue to receive the original ValidationData.
+fn value_graph(
+    shape: &shacl_ir::compiled::shape::ShapeIR,
+    focus: &oxrdf::Term,
+    path: Option<&str>,
+    values: &BTreeSet<String>,
+) -> Result<Option<InMemoryGraph>> {
+    use shacl_ir::compiled::component_ir::ComponentIR;
+    let (Some(SHACLPath::Predicate { pred }), Some(path)) = (shape.path(), path) else {
+        return Ok(None);
+    };
+    if path != iri(pred.as_str())
+        || shape.closed()
+        || shape.reifier_info().is_some()
+        || !shape.property_shapes().is_empty()
+        || shape.components().is_empty()
+        || !shape.components().iter().all(|c| {
+            matches!(
+                c,
+                ComponentIR::MinCount(_)
+                    | ComponentIR::MaxCount(_)
+                    | ComponentIR::NodeKind(_)
+                    | ComponentIR::Datatype(_)
+                    | ComponentIR::MinInclusive(_)
+                    | ComponentIR::MaxInclusive(_)
+                    | ComponentIR::MinExclusive(_)
+                    | ComponentIR::MaxExclusive(_)
+                    | ComponentIR::MinLength(_)
+                    | ComponentIR::MaxLength(_)
+                    | ComponentIR::Pattern(_)
+                    | ComponentIR::UniqueLang(_)
+                    | ComponentIR::In(_)
+            )
+        })
+    {
+        return Ok(None);
+    }
+    let predicate = native_term(path)?;
+    let mut graph = InMemoryGraph::new();
+    for object in values {
+        add_native(&mut graph, focus, &predicate, &native_term(object)?)?;
+    }
+    Ok(Some(graph))
 }
 
 fn native_graph(data: &ValidationData<'_>) -> Result<InMemoryGraph> {

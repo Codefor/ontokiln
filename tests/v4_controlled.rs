@@ -1,0 +1,690 @@
+//! Independent answers and stop conditions at the SDK boundary.
+use ontokiln::engine::{
+    OntologyEngine,
+    controlled::{Options, Status, query, query_bound},
+};
+use ontokiln_compiler::v4::Source;
+use ontokiln_pack::v4::View;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, fs, time::Duration};
+use tempfile::tempdir;
+
+fn engine() -> OntologyEngine {
+    let tmp = tempdir().unwrap();
+    let data = r#"@prefix : <urn:> .
+    :a :p :b, :c .
+    :b :name "B"@fr ; :p :d .
+    :c :name "B"@fr .
+    :a a :Dog .
+    :Dog <http://www.w3.org/2000/01/rdf-schema#subClassOf> :Animal .
+    :g { :a :p :b . }"#;
+    let path = tmp.path().join("graph.trig");
+    fs::write(&path, data).unwrap();
+    let (engine, _) = OntologyEngine::build(
+        &[Source {
+            path,
+            document_id: "graph".into(),
+            format: "trig".into(),
+            base_iri: None,
+            expected_sha256: format!("{:x}", Sha256::digest(data)),
+        }],
+        "rdfs-supported-v1",
+        &[],
+    )
+    .unwrap();
+    let pack = tmp.path().join("graph.pack");
+    engine.save_pack(&pack).unwrap();
+    let manifest = ontokiln::artifact::describe_pack(&pack, &ontokiln::identity::kernel()).unwrap();
+    OntologyEngine::load_pack_with_manifest(&pack, &json!(manifest)).unwrap()
+}
+
+const SELECT: &str = "SELECT ?s ?o WHERE { ?s <urn:p> ?o } ORDER BY ?s ?o";
+
+#[test]
+fn bound_lateral_path_preserves_optional_terms_and_bag_after_delivery() {
+    let engine = engine();
+    let text = "SELECT ?name WHERE { ?root <urn:p>+ ?to . LATERAL { OPTIONAL { ?to <urn:name> ?name } } } ORDER BY ?to";
+    let bindings = BTreeMap::from([("root".into(), "<urn:a>".into())]);
+    let reply = query_bound(
+        &engine,
+        text,
+        View::Closure,
+        &BTreeMap::new(),
+        &bindings,
+        &[],
+        &Options {
+            analyze: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(reply.report.status, Status::Complete, "{:?}", reply.report);
+    let result: Value = serde_json::from_slice(&reply.answer.unwrap()).unwrap();
+    let row = json!({"name":{"type":"literal","value":"B","xml:lang":"fr"}});
+    assert_eq!(
+        result,
+        json!({"head":{"vars":["name"]},"results":{"bindings":[row,row,{}]}})
+    );
+    let plan = reply.report.explanation.unwrap();
+    assert_eq!(plan["plan"]["number of results"], 3, "{plan}");
+    assert!(plan["planning duration in seconds"].as_f64().unwrap() >= 0.);
+    fn inspect(node: &Value) -> u64 {
+        assert!(node["duration in seconds"].as_f64().unwrap() >= 0.);
+        node["number of results"].as_u64().unwrap()
+            + node["children"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(inspect)
+                .sum::<u64>()
+    }
+    assert_eq!(inspect(&plan["plan"]), reply.report.plan_rows);
+    assert!(!plan.to_string().contains("sample_bindings"));
+    assert!(reply.report.scan_rows >= 5);
+    let original = engine
+        .query_bound(text, View::Closure, &BTreeMap::new(), &bindings, &[])
+        .unwrap();
+    assert_eq!(result, serde_json::from_slice::<Value>(&original).unwrap());
+}
+
+#[test]
+fn ask_and_named_graphs_preserve_all_three_views() {
+    let engine = engine();
+    for (view, asserted, inferred) in [
+        (View::Asserted, true, false),
+        (View::Inferred, false, true),
+        (View::Closure, true, true),
+    ] {
+        for (text, value) in [
+            (
+                "ASK { GRAPH <urn:g> { <urn:a> <urn:p> <urn:b> } }",
+                asserted,
+            ),
+            ("ASK { <urn:a> a <urn:Animal> }", inferred),
+        ] {
+            let reply = query(
+                &engine,
+                text,
+                view,
+                &Options {
+                    max_rows: Some(0),
+                    analyze: true,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(reply.report.status, Status::Complete);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&reply.answer.unwrap()).unwrap()["boolean"],
+                value
+            );
+        }
+    }
+}
+
+#[test]
+fn zero_exact_and_over_limit_never_confuse_complete_and_partial() {
+    let engine = engine();
+    for (max, allow, status, count) in [
+        (0, true, Status::Truncated, 0),
+        (2, false, Status::ResultBudgetExceeded, 2),
+        (2, true, Status::Truncated, 2),
+        (3, true, Status::Complete, 3),
+        (3, false, Status::Complete, 3),
+    ] {
+        let reply = query(
+            &engine,
+            SELECT,
+            View::Closure,
+            &Options {
+                max_rows: Some(max),
+                allow_truncation: allow,
+                ..Default::default()
+            },
+        );
+        assert_eq!(reply.report.status, status);
+        assert_eq!(reply.report.solution_rows, count);
+        if status == Status::ResultBudgetExceeded {
+            assert!(reply.answer.is_none());
+            continue;
+        }
+        let answer: Value = serde_json::from_slice(&reply.answer.unwrap()).unwrap();
+        let objects: Vec<_> = answer["results"]["bindings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["o"]["value"].as_str().unwrap())
+            .collect();
+        assert_eq!(objects, &["urn:b", "urn:c", "urn:d"][..count as usize]);
+    }
+    let empty = query(
+        &engine,
+        "SELECT ?s WHERE { ?s <urn:absent> ?o }",
+        View::Closure,
+        &Options {
+            max_rows: Some(0),
+            max_scan_rows: Some(0),
+            ..Default::default()
+        },
+    );
+    assert_eq!(empty.report.status, Status::Complete);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&empty.answer.unwrap()).unwrap()["results"]["bindings"],
+        json!([])
+    );
+}
+
+#[test]
+fn inner_scans_cannot_publish_partial_aggregates_or_false_negatives() {
+    let engine = engine();
+    for text in [
+        SELECT,
+        "SELECT (COUNT(*) AS ?n) WHERE { ?s <urn:p> ?o }",
+        "ASK { FILTER NOT EXISTS { ?s <urn:p> ?o } }",
+        "SELECT ?o WHERE { <urn:a> <urn:p>+ ?o }",
+        "ASK { GRAPH ?g { ?s ?p ?o } }",
+    ] {
+        let reply = query(
+            &engine,
+            text,
+            View::Closure,
+            &Options {
+                max_scan_rows: Some(0),
+                analyze: true,
+                allow_truncation: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(reply.report.status, Status::ScanBudgetExceeded, "{text}");
+        assert!(reply.answer.is_none());
+    }
+    for (limit, status) in [(2, Status::ScanBudgetExceeded), (3, Status::Complete)] {
+        let reply = query(
+            &engine,
+            SELECT,
+            View::Closure,
+            &Options {
+                max_scan_rows: Some(limit),
+                ..Default::default()
+            },
+        );
+        assert_eq!(reply.report.status, status);
+        assert_eq!(reply.report.scan_rows, limit);
+    }
+}
+
+#[test]
+fn independent_requests_and_admission_fail_closed() {
+    let engine = engine();
+    let cancelled = Options::default();
+    let token = cancelled.cancellation.clone();
+    std::thread::scope(|s| {
+        s.spawn(|| token.cancel()).join().unwrap();
+        let peer = s.spawn(|| query(&engine, SELECT, View::Closure, &Options::default()));
+        for (text, options, status) in [
+            (SELECT, cancelled, Status::Cancelled),
+            (
+                SELECT,
+                Options {
+                    timeout: Some(Duration::ZERO),
+                    ..Default::default()
+                },
+                Status::TimedOut,
+            ),
+            (
+                "SELECT * FROM <urn:g> WHERE { ?s ?p ?o }",
+                Options::default(),
+                Status::Failed,
+            ),
+            (
+                "ASK { SERVICE <urn:remote> { ?s ?p ?o } }",
+                Options::default(),
+                Status::Failed,
+            ),
+            (
+                "CONSTRUCT WHERE { ?s ?p ?o }",
+                Options::default(),
+                Status::Failed,
+            ),
+        ] {
+            let reply = query(&engine, text, View::Closure, &options);
+            assert_eq!(reply.report.status, status);
+            assert!(reply.answer.is_none());
+            assert_eq!(reply.report.scan_rows, 0);
+        }
+        assert_eq!(peer.join().unwrap().report.solution_rows, 3);
+    });
+}
+
+#[test]
+fn diagnostics_do_not_turn_plain_iris_into_required_parameter_slots() {
+    use ontokiln_reasoner::parameters::Parameter;
+    let engine = engine();
+    let text = "ASK { <urn:ontokiln:param:item> <urn:p> <urn:b> }";
+    let options = Options {
+        analyze: true,
+        ..Default::default()
+    };
+    let plain = query(&engine, text, View::Asserted, &options);
+    assert_eq!(plain.report.status, Status::Complete);
+    assert_eq!(
+        plain.answer.unwrap(),
+        engine.query(text, View::Asserted).unwrap()
+    );
+    let missing = query_bound(
+        &engine,
+        text,
+        View::Asserted,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &[],
+        &options,
+    );
+    assert_eq!(missing.report.status, Status::Failed);
+    let parameters = BTreeMap::from([(
+        "item".into(),
+        Parameter::Iri {
+            value: "urn:a".into(),
+        },
+    )]);
+    let bound = query_bound(
+        &engine,
+        text,
+        View::Asserted,
+        &parameters,
+        &BTreeMap::new(),
+        &[],
+        &options,
+    );
+    assert_eq!(bound.report.status, Status::Complete);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bound.answer.unwrap()).unwrap()["boolean"],
+        true
+    );
+}
+
+const CROSS_COUNT: &str =
+    "SELECT (COUNT(*) AS ?n) WHERE { VALUES ?a { 1 2 3 4 } VALUES ?b { 5 6 7 } }";
+
+#[test]
+fn join_and_plan_limits_stop_a_scan_free_count_before_publication() {
+    let engine = engine();
+    for analyze in [true, false] {
+        for cap in [0, 5, 11, 12] {
+            let options = Options {
+                max_scan_rows: Some(0),
+                max_join_candidates: Some(cap),
+                allow_truncation: true,
+                analyze,
+                ..Default::default()
+            };
+            let reply = query(&engine, CROSS_COUNT, View::Closure, &options);
+            assert_eq!(reply.report.scan_rows, 0);
+            assert_eq!(reply.report.join_candidates, cap);
+            assert_eq!(reply.report.explanation.is_some(), analyze);
+            if cap < 12 {
+                assert_eq!(reply.report.status, Status::JoinBudgetExceeded);
+                assert_eq!(reply.report.solution_rows, 0);
+                assert!(reply.answer.is_none());
+            } else {
+                assert_eq!(reply.report.status, Status::Complete);
+                let v: Value = serde_json::from_slice(&reply.answer.unwrap()).unwrap();
+                assert_eq!(v["results"]["bindings"][0]["n"]["value"], "12");
+            }
+        }
+        let q = "SELECT (COUNT(*) AS ?n) WHERE { VALUES ?x { 1 2 3 } }";
+        let full = query(&engine, q, View::Closure, &Options::default());
+        let rows = full.report.plan_rows;
+        assert!(rows > 3);
+        for cap in [0, 2, rows - 1, rows] {
+            let reply = query(
+                &engine,
+                q,
+                View::Closure,
+                &Options {
+                    max_plan_rows: Some(cap),
+                    analyze,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(reply.report.plan_rows, cap);
+            if cap < rows {
+                assert_eq!(reply.report.status, Status::PlanBudgetExceeded);
+                assert!(reply.answer.is_none());
+            } else {
+                assert_eq!(reply.report.status, Status::Complete);
+                assert_eq!(reply.answer, full.answer);
+            }
+        }
+    }
+}
+
+#[test]
+fn interruptions_in_correlated_and_hash_joins_never_become_empty_or_optional() {
+    let engine = engine();
+    for text in [
+        "SELECT ?a ?b WHERE { VALUES ?a { 1 2 3 } VALUES (?a ?b) { (1 8) (1 9) (3 4) } } ORDER BY ?a ?b",
+        "SELECT ?a ?b WHERE { VALUES ?a { 1 2 3 } OPTIONAL { VALUES (?a ?b) { (1 8) (1 9) (3 4) } } } ORDER BY ?a ?b",
+        "SELECT ?a WHERE { VALUES ?a { 1 2 3 } MINUS { VALUES ?a { 1 3 } } }",
+        "ASK { FILTER NOT EXISTS { VALUES ?a { 1 2 } VALUES ?b { 3 4 } } }",
+        "SELECT ?s ?o WHERE { VALUES ?s { <urn:a> <urn:b> } ?s <urn:p> ?o } ORDER BY ?s ?o",
+        "SELECT ?x ?y WHERE { VALUES ?x { 1 2 } LATERAL { BIND(?x + 1 AS ?y) } } ORDER BY ?x",
+        "SELECT ?s ?n WHERE { VALUES ?s { <urn:b> <urn:d> } LATERAL { OPTIONAL { ?s <urn:name> ?n } } } ORDER BY ?s",
+    ] {
+        let full = query(&engine, text, View::Closure, &Options::default());
+        assert_eq!(full.report.status, Status::Complete, "{text}");
+        assert!(full.report.join_candidates > 0, "{text}");
+        assert_eq!(
+            full.answer.unwrap(),
+            engine.query(text, View::Closure).unwrap(),
+            "{text}"
+        );
+        let reply = query(
+            &engine,
+            text,
+            View::Closure,
+            &Options {
+                max_join_candidates: Some(0),
+                allow_truncation: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(reply.report.status, Status::JoinBudgetExceeded, "{text}");
+        assert!(reply.answer.is_none());
+    }
+}
+
+#[test]
+fn path_steps_cover_forward_reverse_closed_and_named_reachability() {
+    let engine = engine();
+    for text in [
+        "SELECT ?o WHERE { <urn:a> <urn:p>+ ?o } ORDER BY ?o",
+        "SELECT ?s WHERE { ?s <urn:p>* <urn:d> } ORDER BY ?s",
+        "SELECT ?s ?o WHERE { ?s <urn:p>+ ?o } ORDER BY ?s ?o",
+        "ASK { <urn:a> <urn:p>+ <urn:d> }",
+        "ASK { FILTER NOT EXISTS { <urn:a> <urn:p>+ <urn:d> } }",
+        "SELECT ?g WHERE { GRAPH ?g { <urn:a> <urn:p>+ <urn:b> } }",
+        "SELECT ?o WHERE { GRAPH <urn:g> { <urn:a> <urn:p>* ?o } } ORDER BY ?o",
+        "SELECT ?s ?o WHERE { GRAPH ?g { ?s <urn:p>* ?o } } ORDER BY ?s ?o",
+    ] {
+        let reply = query(
+            &engine,
+            text,
+            View::Closure,
+            &Options {
+                max_path_steps: Some(0),
+                analyze: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(reply.report.status, Status::PathBudgetExceeded, "{text}");
+        assert_eq!(reply.report.path_steps, 0);
+        assert!(reply.answer.is_none());
+    }
+    let text = "SELECT ?o WHERE { <urn:a> <urn:p>+ ?o } ORDER BY ?o";
+    for limit in [2, 3] {
+        let reply = query_bound(
+            &engine,
+            text,
+            View::Closure,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &[],
+            &Options {
+                max_path_steps: Some(limit),
+                ..Default::default()
+            },
+        );
+        assert_eq!(reply.report.path_steps, limit);
+        if limit == 2 {
+            assert_eq!(reply.report.status, Status::PathBudgetExceeded);
+            assert!(reply.answer.is_none());
+        } else {
+            assert_eq!(reply.report.status, Status::Complete);
+            assert_eq!(
+                reply.answer.unwrap(),
+                engine.query(text, View::Closure).unwrap()
+            );
+        }
+    }
+}
+
+#[test]
+fn interruptible_order_preserves_odd_runs_duplicates_and_multikey_order() {
+    let engine = engine();
+    for len in [0, 1, 2, 3, 7, 16, 31, 64, 129, 513, 1025] {
+        let mut pairs: Vec<_> = (0..len).map(|i| ((i * 19) % 13, (i * 7) % 9)).collect();
+        let mut text = "SELECT ?a ?b WHERE { VALUES (?a ?b) {".to_owned();
+        for (a, b) in &pairs {
+            text.push_str(&format!("({a} {b}) "));
+        }
+        text.push_str("} } ORDER BY DESC(?a) ASC(?b)");
+        let reply = query(&engine, &text, View::Closure, &Options::default());
+        assert_eq!(reply.report.status, Status::Complete);
+        let n = reply.report.sort_comparisons;
+        assert_eq!(n == 0, len < 2);
+        assert_eq!(reply.report.scan_rows, 0);
+        let answer = reply.answer.unwrap();
+        let json: Value = serde_json::from_slice(&answer).unwrap();
+        let got: Vec<(i32, i32)> = json["results"]["bindings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                let val = |key: &str| row[key]["value"].as_str().unwrap().parse().unwrap();
+                (val("a"), val("b"))
+            })
+            .collect();
+        pairs.sort_by_key(|&(a, b)| (std::cmp::Reverse(a), b));
+        assert_eq!(got, pairs);
+        assert_eq!(answer, engine.query(&text, View::Closure).unwrap());
+        let exact = query(
+            &engine,
+            &text,
+            View::Closure,
+            &Options {
+                max_sort_comparisons: Some(n),
+                ..Default::default()
+            },
+        );
+        assert_eq!(exact.answer.unwrap(), answer);
+        if n > 0 {
+            let short = query(
+                &engine,
+                &text,
+                View::Closure,
+                &Options {
+                    max_sort_comparisons: Some(n - 1),
+                    max_rows: Some(1),
+                    allow_truncation: true,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(short.report.status, Status::SortBudgetExceeded);
+            assert_eq!(short.report.sort_comparisons, n - 1);
+            assert_eq!(short.report.solution_rows, 0);
+            assert!(short.answer.is_none());
+        }
+    }
+}
+
+#[test]
+fn monotone_order_uses_one_comparison_per_adjacent_pair() {
+    let engine = engine();
+    for (values, expected) in [
+        ("5 4 3 2 1", vec!["1", "2", "3", "4", "5"]),
+        ("1 2 2 3 4", vec!["1", "2", "2", "3", "4"]),
+    ] {
+        let text = format!("SELECT ?x WHERE {{ VALUES ?x {{ {values} }} }} ORDER BY ?x");
+        let reply = query(
+            &engine,
+            &text,
+            View::Closure,
+            &Options {
+                max_sort_comparisons: Some(4),
+                ..Options::default()
+            },
+        );
+        assert_eq!(reply.report.status, Status::Complete);
+        assert_eq!(reply.report.sort_comparisons, 4);
+        let answer: Value = serde_json::from_slice(&reply.answer.unwrap()).unwrap();
+        let got: Vec<_> = answer["results"]["bindings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["x"]["value"].as_str().unwrap())
+            .collect();
+        assert_eq!(got, expected);
+    }
+}
+
+#[test]
+fn buffered_rows_are_live_across_nested_operators_and_released_on_early_drop() {
+    let engine = engine();
+    for (text, peak) in [
+        // Three retained rows, then an unbounded stream of probes. The
+        // aggregate adds a single group, independent of input cardinality.
+        (CROSS_COUNT, 4),
+        (
+            "SELECT ?a ?b WHERE { VALUES ?a { 1 2 3 4 } VALUES ?b { 5 6 7 } } ORDER BY ?b ?a",
+            15,
+        ),
+        ("SELECT ?x WHERE { VALUES ?x { 3 1 2 } } ORDER BY ?x", 3),
+        ("SELECT DISTINCT ?x WHERE { VALUES ?x { 3 1 2 1 3 } }", 3),
+        (
+            "SELECT ?x (COUNT(*) AS ?n) WHERE { VALUES ?x { 3 1 2 1 3 } } GROUP BY ?x",
+            3,
+        ),
+        (
+            "SELECT (COUNT(DISTINCT ?x) AS ?n) WHERE { VALUES ?x { 3 1 2 1 3 } }",
+            4,
+        ),
+        (
+            "SELECT (COUNT(DISTINCT *) AS ?n) WHERE { VALUES ?x { 3 1 2 1 3 } }",
+            4,
+        ),
+        (
+            "SELECT (SUM(DISTINCT ?x) AS ?n) WHERE { VALUES ?x { 3 1 2 1 3 } }",
+            4,
+        ),
+        // Three right rows plus the two matching rows in one hash bucket.
+        (
+            "SELECT ?a ?b WHERE { VALUES ?a { 1 2 3 } OPTIONAL {
+            VALUES (?a ?b) { (1 8) (1 9) (3 4) } } }",
+            5,
+        ),
+        (
+            "SELECT ?a ?b WHERE {
+            { SELECT ?a WHERE { VALUES ?a { 1 1 3 5 } } LIMIT 100 }
+            { SELECT ?a ?b WHERE { VALUES (?a ?b) { (1 8) (1 9) (3 4) } } LIMIT 100 }
+        }",
+            5,
+        ),
+        (
+            "SELECT ?a WHERE { VALUES ?a { 1 2 3 } MINUS { VALUES ?a { 1 3 } } }",
+            2,
+        ),
+        (
+            "SELECT ?a WHERE { VALUES ?a { 1 2 3 } MINUS { VALUES ?a { 1 2 UNDEF } } }",
+            3,
+        ),
+        (
+            "ASK { FILTER NOT EXISTS { VALUES ?a { 1 2 } VALUES ?b { 3 4 } } }",
+            2,
+        ),
+        // LIMIT abandons two sorted rows on every iteration. All reservations
+        // must be returned before the next LATERAL invocation.
+        (
+            "SELECT ?x ?y WHERE { VALUES ?x { 1 2 3 4 5 } LATERAL {
+            SELECT ?y WHERE { VALUES ?y { 8 2 5 } } ORDER BY ?y LIMIT 1 } }",
+            3,
+        ),
+        (
+            "SELECT ?x ?n WHERE { VALUES ?x { 1 2 3 4 } LATERAL {
+            SELECT (COUNT(DISTINCT ?z) AS ?n) WHERE { VALUES ?z { 2 3 2 4 } } } } ORDER BY ?x",
+            7,
+        ),
+    ] {
+        let execute = |limit, analyze| {
+            query(
+                &engine,
+                text,
+                View::Closure,
+                &Options {
+                    max_buffered_rows: Some(limit),
+                    allow_truncation: true,
+                    analyze,
+                    ..Default::default()
+                },
+            )
+        };
+        for (cut, analyze) in [(0, false), (peak - 1, true)] {
+            let reply = execute(cut, analyze);
+            assert_eq!(
+                reply.report.status,
+                Status::BufferBudgetExceeded,
+                "{text}: {:?}",
+                reply.report
+            );
+            assert_eq!(reply.report.peak_buffered_rows, cut);
+            assert!(reply.answer.is_none());
+        }
+        let exact = execute(peak, true);
+        assert_eq!(exact.report.status, Status::Complete, "{text}");
+        assert_eq!(exact.report.peak_buffered_rows, peak, "{text}");
+        // GROUP BY without ORDER BY may enumerate hash keys in either order.
+        let mut expected: Value =
+            serde_json::from_slice(&engine.query(text, View::Closure).unwrap()).unwrap();
+        let mut actual: Value = serde_json::from_slice(&exact.answer.unwrap()).unwrap();
+        if !text.contains("ORDER BY") {
+            for answer in [&mut expected, &mut actual] {
+                if let Some(rows) = answer
+                    .pointer_mut("/results/bindings")
+                    .and_then(Value::as_array_mut)
+                {
+                    rows.sort_by_key(Value::to_string);
+                }
+            }
+        }
+        assert_eq!(actual, expected, "{text}");
+    }
+}
+
+#[test]
+fn zero_buffer_allows_streaming_and_slice_pulls_one_product_candidate() {
+    let engine = engine();
+    let streaming = query(
+        &engine,
+        "SELECT ?x WHERE { VALUES ?x { 3 1 2 } }",
+        View::Closure,
+        &Options {
+            max_buffered_rows: Some(0),
+            ..Default::default()
+        },
+    );
+    assert_eq!(streaming.report.status, Status::Complete);
+    assert_eq!(streaming.report.peak_buffered_rows, 0);
+    assert_eq!(streaming.report.solution_rows, 3);
+
+    let text = "SELECT ?a ?b WHERE { VALUES ?a { 1 2 3 4 } VALUES ?b { 5 6 7 } } LIMIT 1";
+    let first = query(
+        &engine,
+        text,
+        View::Closure,
+        &Options {
+            max_buffered_rows: Some(3),
+            max_join_candidates: Some(1),
+            ..Default::default()
+        },
+    );
+    assert_eq!(first.report.status, Status::Complete);
+    assert_eq!(first.report.join_candidates, 1);
+    assert_eq!(first.report.solution_rows, 1);
+    assert_eq!(first.report.peak_buffered_rows, 3);
+    assert_eq!(
+        first.answer.unwrap(),
+        engine.query(text, View::Closure).unwrap()
+    );
+}
+
+#[path = "v4_controlled/derived.rs"]
+mod derived;

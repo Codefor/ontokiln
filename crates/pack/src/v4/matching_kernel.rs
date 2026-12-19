@@ -177,6 +177,12 @@ pub struct Matches<'a> {
 impl Iterator for Matches<'_> {
     type Item = (usize, Quad);
 
+    // The remaining index interval bounds all views. Graph and assertion
+    // filters can discard rows, so the interval need not be the output size.
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (0, Some(self.end - self.cursor))
+    }
+
     fn next(&mut self) -> Option<Self::Item> {
         while self.cursor < self.end {
             let id = self.permutation[self.cursor] as usize;

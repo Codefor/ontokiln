@@ -42,6 +42,23 @@ def control(tmp, archives):
         shutil.rmtree(src)
         shutil.copytree(tmp / package / "src", src)
 
+    # The published QueryableDataset has no execution_probe method. Remove
+    # that method from the experimental adapter in this disposable copy.
+    # Keep the two restored upstream trees and the ordinary query path intact.
+    adapter = work / "crates/reasoner/src/v4/controlled.rs"
+    source = adapter.read_text()
+    start = source.index("    fn execution_probe(")
+    end = source.index("    fn internalize_term(", start)
+    if source[start:end].count("    fn ") != 1:
+        raise ValueError("review upstream control adapter boundary")
+    # The original writer has no depth option. The upstream controls use
+    # shallow queries and exercise answers and budgets independently of it.
+    source = source[:start] + source[end:]
+    bounded = "explanation.write_in_json_with_max_depth(&mut bytes, 48)?;"
+    if source.count(bounded) != 1:
+        raise ValueError("review upstream explanation adapter boundary")
+    adapter.write_text(source.replace(bounded, "explanation.write_in_json(&mut bytes)?;"))
+
     # Path packages of the same version must not share incremental artifacts.
     env = dict(os.environ, CARGO_TARGET_DIR=str(tmp / "target"), CARGO_INCREMENTAL="0",
                CARGO_PROFILE_TEST_DEBUG="0", ONTOKILN_BUILD_REVISION="0" * 40)
@@ -55,6 +72,18 @@ def control(tmp, archives):
             or "rows visited for 64 linked entities" not in result.stdout):
         raise SystemExit(f"unexpected query control results\n{result.stderr}\n{result.stdout}")
     print(f"Confirmed {len(ANSWERS)} answer regressions and one separate visit-limit regression.")
+
+    # A zero join budget must stop a scan-free COUNT. With the original
+    # evaluator no probe runs, so the very first 4 x 3 case leaks a result.
+    name = "join_and_plan_limits_stop_a_scan_free_count_before_publication"
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "--test", "v4_controlled", name,
+         "--", "--exact", "--test-threads=1", "--color=never"],
+        cwd=work, env=env, text=True, capture_output=True)
+    if (result.returncode != 101 or f"test {name} ... FAILED" not in result.stdout
+            or "left: Complete" not in result.stdout or "right: JoinBudgetExceeded" not in result.stdout):
+        raise SystemExit(f"unexpected join control results\n{result.stderr}\n{result.stdout}")
+    print("Confirmed that a zero join budget requires the evaluator probe.")
 
 
 if __name__ == "__main__":

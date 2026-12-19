@@ -1,0 +1,159 @@
+# 受控查询与校验诊断 v1
+
+针对已完成物化的 Pack v4，在本地 SELECT / ASK 上选择开启。沿用现有准入、参数、VALUES、初始 RDF 绑定、列投影、图和视图语义。每次调用有独立的统计与停止状态。既有 API 和 Pack 格式不变。
+
+- 正例：三行 SELECT 恰好允许三行时返回完整三行，包括重复行。只允许两行时，确认存在第三行才算超限。仅当调用方显式允许时交付标为 Truncated 的前缀。
+- 反例：COUNT 虽只输出一行，扫描超过预算时也不能交付计数。取消、超时、超预算和求值失败不交付答案。空 SELECT 和 ASK false 是完整答案。
+- 已有 Q1–Q4 证明不覆盖计时器、计数器、取消信号、优化器或统计树。用原生入口回归核对这些适配行为。
+
+## CLI
+
+```bash
+ontokiln query --pack graph.pack --query task.rq --view closure \
+  --analyze --timeout-ms 2000 --max-scan-rows 1000000 --max-rows 1000 \
+  --max-plan-rows 4000000 --max-join-candidates 2000000 --max-buffered-rows 100000 \
+  --max-path-steps 500000 --max-sort-comparisons 2000000
+ontokiln validate --pack graph.pack --shapes roots.ttl --shapes constraints.ttl \
+  --shape '<urn:Shape>' --focus '<urn:node>'
+```
+
+不加新查询选项时沿用原调用。启用任一选项时，标准输出只交付 SPARQL Results JSON，标准错误输出一条 JSON 报告。受控请求失败退出 2，无答案。读取 Pack、RQ 文件和 CLI 解析失败仍走原错误路径。仅使用 `--max-rows N --allow-truncation` 时允许返回前 N 行和 `truncated`，退出 0。没有稳定排序时前缀可能变化。ASK 不受 SELECT 输出行上限影响。
+
+`validate` 可重复传入外部 Shapes 文件和根 Shape，先加载全部文件，再选根和焦点。文件内的匿名节点各自独立，跨文件链接应使用 IRI。省略焦点时按目标声明选取，显式焦点会覆盖目标选择。
+
+外部 Shapes 的简单正向谓词若只需读取当前焦点的属性值，可直接用 Pack 闭包索引取得的去重值构造临时原生图。支持计数、nodeKind、datatype、数值上下界、长度、pattern、uniqueLang、in 及其组合。临时图仅用于这一项原生校验，不进入共享缓存。嵌套形状仍可访问完整数据。需要其他三元组的原生约束（如 class）、复杂路径和未识别的组件走完整图。若完整原生图已缓存则复用它。uniqueLang 消息中同一语言的多个值按 RDF 词项文本排序，便于比对局部与全量结果。
+
+## 给整条派生链设置预算
+
+用两次 CONSTRUCT 模拟一次请求。第一步写入三个临时布尔值，第二步按这些值选中分支，最后用 SELECT 沿生效的边追溯字段。本例中合作方模式开启、别名不可用、徽标关闭，配送面板应取邮编。
+
+```bash
+cargo build --locked --release --bin ontokiln
+bin=${CARGO_TARGET_DIR:-target}/release/ontokiln
+src=examples/scenarios
+d=$(mktemp -d)
+"$bin" build --sources "$src/ontology" --pack "$d/data.pack"
+"$bin" query --pack "$d/data.pack" --derived "$src/request.rq" \
+  --derived "$src/choose.rq" --query "$src/trace.rq" \
+  --max-derived-facts 6 --max-intermediate-rows 6 --max-scan-rows 1000 --analyze
+```
+
+把扫描上限改成 0，再运行最后一条命令。第一步只读 VALUES，因此仍能完成。第二步需要读取图，报告中 `derived_stages[1].complete` 为 false，`status` 为 `scan_budget_exceeded`，`final_started` 为 false。进程退出 2，标准输出为空。再次读取这份 Pack，临时条件和分支均不可见。
+
+Rust 应用可直接传入已加载的引擎、参数、初始绑定和 VALUES 表。普通 `OntologyEngine::query_with_derived` 的签名、返回值和停止条件保持不变。下面是同一受控调用的示意，变量由宿主提供。
+
+```rust
+use ontokiln::engine::{DerivedOptions, controlled::{self, DerivedRequest, Options}};
+use ontokiln_pack::v4::View;
+
+let response = controlled::query_with_derived(&engine, DerivedRequest {
+    query: &text, view: View::Closure, parameters: &parameters,
+    rdf_bindings: &bindings, values: &tables,
+    derived: DerivedOptions {
+        queries: &assets, max_derived_facts: 6, max_intermediate_rows: 6,
+    },
+}, &Options {
+    max_scan_rows: Some(1000), analyze: true, ..Default::default()
+});
+let status = response.report.total.status;
+```
+
+- 每个请求最多 32 个派生文件，按传入顺序执行。只接受本地 CONSTRUCT 或投影含 s、p、o 的 SELECT，最终查询仅接受本地 SELECT 或 ASK。派生结果仅进入下一步和最终查询的默认图。CLI 不传模板参数，带参数时使用 Rust 接口。
+- 整次调用共用取消信号、超时以及扫描、计划行、联接、路径、排序预算。算子缓冲上限按同时占用的条目数计。CLI 在加载 Pack 和读取输入文件之后开始计时。检查采用协作式停止，单次解析、索引操作、临时图编码与清理仍可能延迟返回。
+- CLI 新入口默认最多接收 100 万条中间三元组和 10 万条不同的临时事实。前者计重复，后者在整条链内去重。超出任一限制都返回 `failed`，`error` 中保留原入口的 `BUDGET_EXHAUSTED` 及具体原因。`--max-rows` 和显式截断只对最终 SELECT 生效，中间结果永不截断。
+- CLI 将 Rust 的 `report.total` 展开到报告顶层。总计数覆盖整次请求，`solution_rows` 和顶层 `explanation` 只对应最终查询。`derived_stages` 按执行顺序列出已开始的步骤，`index` 从 1 开始。每步单独记录工作量、已接受的中间行和新增去重事实数，开启 `--analyze` 后另含该步执行计划。失败步骤中的计数只供诊断，整份临时图均丢弃。输入文件读取和 CLI 参数错误在进入受控执行之前处理。
+- [端到端测试](../tests/v4_controlled/derived.rs)核对预算跨步骤累计、错误停止、并发隔离、空白节点、绑定和投影。普通与受控路径复用派生准入、行校验、事实计量及请求隔离。新增计量、取消与报告适配代码不在现有 Lean 定理覆盖范围内。
+
+## 追溯 SHACL 违规来源
+
+```bash
+ontokiln validate --pack graph.pack --shapes roots.ttl --shapes constraints.ttl \
+  --shape '<urn:Shape>' --focus '<urn:node>' --provenance
+```
+
+Rust 可调用 `engine::provenance::validate(&engine, Some(&sources), selected, focus, 64)`。传入 `None` 使用 Pack 内嵌 Shapes。此入口在常规校验完成并去重后附加诊断，不改变覆盖范围、结果顺序或违规数。默认入口不建立来源表。外部 Shapes 只读一次，摘要不符直接失败。
+
+- `report.provenance.documents` 只列被引用的文档，包含 document_id、sha256、format 和可选 base_iri。`pack:N` 是 Pack 元数据中的文档位置，`shapes:N` 是外部来源的位置，均从 0 开始。CLI 按 `--shapes` 参数顺序分配 `shapes-N`。源树摘要与语义指纹来自当前 Pack 的元数据。校验具体制品身份仍应使用可信 Manifest。
+- 每条违规的 `provenance.shape_documents` 列出以该 Shape 为主语的定义文档。单独报告的 SPARQL 约束还提供 `constraint_documents`。跨文件定义全部保留，空白节点按文档隔离。文档定位粒度为主语，不承诺具体行号。
+- `provenance.data` 用 subject_term（默认 focus_term）、path、value_term 精确匹配 Pack 闭包。`matched` 会列出全部物理四元组对应的 graph_term（默认图为 null）、asserted 和文档引用。属性对约束另查 `comparison`。例如两个不同文档在同一具名图声明相同事实时，得到一条物理匹配和两份文档。推导事实按原有来源表报告，空表不补造规则前提。
+- 缺少值、无直接谓词、找不到完整三元组时分别返回 `no_value`、`no_direct_path`、`no_match` 和空数组。即使计算值碰巧与事实相同，匹配也只表明该三元组存在。复杂路径、规则推导和 SPARQL 的完整因果证明超出此入口范围。来源索引和多图匹配增加额外内存，建议按需开启。
+
+[独立用例](../tests/v4_shacl.rs)覆盖局部和全量、重载、跨图重复、缺失属性、计算值、属性对、闭合形状和推导事实。来源适配器由原生测试覆盖，不在现有 Lean 定理内。
+
+## Rust
+
+```rust
+use ontokiln::engine::controlled::{self, Options, Status};
+use ontokiln_pack::v4::View;
+use std::time::Duration;
+
+let limits = Options {
+    timeout: Some(Duration::from_secs(2)),
+    max_scan_rows: Some(1_000_000),
+    max_join_candidates: Some(2_000_000),
+    max_path_steps: Some(500_000),
+    max_buffered_rows: Some(100_000),
+    max_rows: Some(1000),
+    analyze: true,
+    ..Options::default()
+};
+let cancel = limits.cancellation.clone(); // 可交给另一线程调用 cancel.cancel()
+let response = controlled::query(&engine, text, View::Closure, &limits);
+if response.report.status == Status::Complete {
+    consume(response.answer.unwrap());
+}
+```
+
+另有 `controlled::query_bound`，参数与 `OntologyEngine::query_bound` 一致，末尾追加 `&Options`。令牌克隆共享取消信号，每个独立请求创建新令牌。
+
+| 字段 | 口径 |
+|---|---|
+| status | complete、truncated、timed_out、cancelled、scan_budget_exceeded、plan_budget_exceeded、join_budget_exceeded、path_budget_exceeded、sort_budget_exceeded、buffer_budget_exceeded、result_budget_exceeded、failed |
+| elapsed_ms | 从参数和查询准入到投影、可选诊断结束，排除 Pack 加载 |
+| scan_requests / scan_rows | Dataset 的模式扫描和具名图枚举次数、实际交付的行数。不同扫描重复计费。拒绝超限行前会多探测一行。底层索引跳过或合并的物理行不计入 |
+| plan_rows | 每个执行计划节点成功交付的元组数之和，同一行经过多层分别计量。包含聚合输入和根节点 |
+| join_candidates | 笛卡尔积、哈希连接、可选连接和 MINUS 检查的候选对，含不匹配的候选。索引绑定、循环左连接和 LATERAL 按启动的关联探测计量 |
+| path_steps | `*` 和 `+` 传递闭包产生的初始项和后继项，在去重前计量。可含零长度起点。普通谓词、固定长度序列及无需展开的短路分支由扫描和计划行反映 |
+| sort_comparisons | ORDER BY 比较两行算一次，与排序键个数无关。排序键的求值、收集行和移动行不计入比较次数 |
+| peak_buffered_rows | 同一请求中同时保留的算子缓冲条目峰值。消费或提前丢弃迭代器时释放额度 |
+| solution_rows | 已序列化的 SELECT 行数，失败时仅用于诊断，答案已丢弃 |
+| explanation | 仅 analyze 开启。执行后的优化计划树、各节点结果数和包含子节点的时间，不能相加。中止时为部分统计。移除绑定样本和没有计量来源的字段，计划文本仍可能包含输入常量 |
+| error | 普通执行失败的错误信息 |
+
+## 预算与停止边界
+
+每个上限独立生效。未设置则只计量，零表示不允许发生该类工作。计数器最多记录已接受的 N 个单位，尝试第 N+1 个才拒绝。即使隐藏在 EXISTS、OPTIONAL、聚合等子表达式里，首次观测到的停止原因也会保留到请求返回。`allow_truncation` 只影响输出行上限。计划变化可能改变物理工作量，不能将计数器当作跨版本的语义断言。
+
+例如下列查询在当前计划下扫描零行 RDF，检查 12 个候选对，返回一个计数。设置 `--max-join-candidates 11` 时收到 `join_budget_exceeded` 和空标准输出。设为 12 时完整返回 12。无须打开 `--analyze` 即可执行预算。
+
+```sparql
+SELECT (COUNT(*) AS ?n) WHERE {
+  VALUES ?a { 1 2 3 4 }
+  VALUES ?b { 1 2 3 }
+}
+```
+
+`--max-buffered-rows` 限制同时保留的条目数。`--max-plan-rows` 限制经过计划节点的累计行数。例如 `SELECT ?x WHERE { VALUES ?x { 3 1 2 } } ORDER BY ?x` 在当前计划下需要同时保留三行。上限设为 3 时返回 1、2、3，设为 2 时返回 `buffer_budget_exceeded`，没有答案。即使允许输出截断，这一限制也不允许返回未完成排序的前缀。
+
+- 计入连接和 MINUS 的构建行、哈希连接及可选连接暂存的匹配行、等待消费的排序行、分组键（含隐式组）、DISTINCT 和去重聚合保留的不同键。嵌套算子共享同一额度。笛卡尔积每次只生成下一行，LIMIT 提前结束后释放构建侧。
+- 行宽、哈希表和向量预留空间、排序索引、静态 VALUES、当前探测行、错误对象、聚合字符串、路径去重集合和序列化结果均不按字节计量。路径展开可另设 `--max-path-steps`。使用[同机实验](../benchmarks/v4_operator_memory.py)单独采集进程峰值。
+
+取消和超时为协作式。检查点覆盖准入前、求值准备、Dataset 取行和词项转换、计划节点、连接候选、传递路径、排序比较与分批移动、结果消费和交付前。解析和优化、单次表达式或索引调用、分配和释放仍可能延迟返回。上述上限均不保证进程峰值字节数。
+
+受控排序对已有序或严格逆序的输入只比较相邻行，其他输入使用两个行索引数组，额外空间约为每行两个 `usize`。比较时可直接退出，等键保留输入顺序。普通入口保留原排序实现。需要按序比对、分页或稳定前缀时，查询应包含能消除并列的排序键。开启诊断还会执行逐节点统计。诊断树根节点深度为 0，深度 48 仍有子节点时，输出空 children 数组和 `children_truncated: true`。限制只作用于计划展示，完整执行计数和答案仍按请求预算计算。原生平台使用单调时钟记录执行时长，不改变 SPARQL NOW()。
+
+[回归用例](../tests/v4_controlled.rs)覆盖预算边界和答案。[同机对照脚本](../benchmarks/v4_query_control.py)接受两个支持受控查询的 Release CLI。共用一个 Pack，先核对完整结果、超限退出码和空输出，再交替测量超时、只计量、计量加诊断。脚本保留每次实际状态及查询耗时，按状态分开统计中位数，快速机器可能在截止前完成。可加 `--stress 80` 交替尝试 30 到 120 ms 的截止时间。旧版比较器在超时后读取不到词项，可能触发标准排序的全序断言。脚本只在基线侧把该特定崩溃记为 `baseline_sort_panic`，候选侧任何崩溃直接判失败。比较停止延迟时只使用确实超时的样本，并用候选版的比较数判断是否已进入排序。
+
+```bash
+python3 -B benchmarks/v4_query_control.py --before /tmp/ontokiln-before \
+  --after target/release/ontokiln --samples 5 --timeout-ms 80
+```
+
+## 旧版 Pack 重放
+
+[重放脚本](../tests/controlled_pack_replay.py)用指定 Writer 写入一份含五个具名图的 Pack，随后只读。Writer 自带的普通查询和待验 Reader 的普通、受控查询都与独立遍历结果核对。80 个用例包含环路、正反向路径、重复行、语言标签、关联可选列及空解。对于每个有消耗的算子，把上限调低一个单位，要求指定的停止原因、退出码 2，且标准输出为空。此处使用通用合成图，三视图及 SHACL 另见 [Writer/Reader 矩阵](../tests/pack_matrix.py)。
+
+```bash
+python3 -B tests/controlled_pack_replay.py --writer /tmp/ontokiln-before \
+  --reader target/release/ontokiln
+```

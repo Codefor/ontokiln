@@ -34,4 +34,33 @@ theorem ground_refinement (seed : List Quad) (program : List Clause)
     exact h (· ∈ result) ⟨fun _ hs => incl hs,
       fun r hr => closed (translate r) (List.mem_map.mpr ⟨r, hr, rfl⟩)⟩
 
+/-- For a fixed ground program, seed projection preserves exactly the novel
+facts when the predicate test covers every head and body. Grounding and the
+Rust construction of the test are separate obligations. -/
+theorem projected_novel (seed : List Quad) (program : List Clause) (keep : Quad → Bool)
+    (covers : ∀ r ∈ program, ∀ f ∈ r.head :: r.body, keep f = true) (q : Quad) :
+    (q ∈ evaluate (seed.filter keep) program ∧ q ∉ seed.filter keep) ↔
+    (q ∈ evaluate seed program ∧ q ∉ seed) := by
+  rw [(evaluate_exact (seed.filter keep) program).2, (evaluate_exact seed program).2]
+  constructor
+  · rintro ⟨proof, fresh⟩
+    have kept : keep q = true := proof (fun f => keep f = true)
+      ⟨fun _ h => (List.mem_filter.mp h).2,
+       fun r hr _ => covers r hr r.head List.mem_cons_self⟩
+    exact ⟨fun m h => proof m ⟨fun f hf => h.1 f (List.mem_filter.mp hf).1, h.2⟩,
+      fun old => fresh (List.mem_filter.mpr ⟨old, kept⟩)⟩
+  · rintro ⟨proof, fresh⟩
+    refine ⟨?_, fun old => fresh (List.mem_filter.mp old).1⟩
+    intro m h
+    have extended : Model seed program (fun f => f ∈ seed ∨ m f) := by
+      refine ⟨fun _ hf => Or.inl hf, ?_⟩
+      intro r hr body
+      apply Or.inr
+      apply h.2 r hr
+      intro f hf
+      exact (body f hf).elim
+        (fun old => h.1 f (List.mem_filter.mpr
+          ⟨old, covers r hr f (List.mem_cons_of_mem _ hf)⟩)) id
+    exact (proof _ extended).resolve_left fresh
+
 end RDF.Rules

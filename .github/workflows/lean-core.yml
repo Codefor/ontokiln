@@ -41,13 +41,13 @@ jobs:
           CARGO_PROFILE_TEST_DEBUG: "0"
         run: |
           rustup toolchain install 1.95.0 --profile minimal
-          cargo +1.95.0 build --locked --example derive
+          cargo +1.95.0 build --locked --example derive --bin ontokiln
           cargo +1.95.0 test --locked --example derive
-          python3 -B examples/replay/test_engine.py --binary target/debug/examples/derive
+          python3 -B examples/replay/test_engine.py --binary target/debug/examples/derive --cli target/debug/ontokiln
           python3 -B examples/replay/test_batch.py --binary target/debug/examples/derive
       - name: Exercise the same verifier as a compiled Lean executable
         run: |
           lake build ontokiln-replay
           python3 -B examples/replay/test_replay.py --native
-          python3 -B examples/replay/test_engine.py --native --binary target/debug/examples/derive
+          python3 -B examples/replay/test_engine.py --native --binary target/debug/examples/derive --cli target/debug/ontokiln
           python3 -B examples/replay/test_batch.py --native --binary target/debug/examples/derive

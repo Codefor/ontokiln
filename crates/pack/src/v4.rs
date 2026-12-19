@@ -146,6 +146,18 @@ impl PackV4 {
         mut statements: Vec<Statement>,
         metadata: Metadata,
     ) -> Result<Self> {
+        statements.par_sort_unstable_by_key(compile_rows::statement_key);
+        Self::from_sorted_statements(terms, statements.into_iter(), metadata)
+    }
+
+    /// Compiler adapter for sorted input, with the same validation and compaction
+    /// as owned statements. The final Pack check rejects out-of-order keys.
+    #[doc(hidden)]
+    pub fn from_sorted_statements(
+        terms: Vec<String>,
+        statements: impl ExactSizeIterator<Item = Statement>,
+        metadata: Metadata,
+    ) -> Result<Self> {
         ensure!(
             terms.len() < u32::MAX as usize && statements.len() < u32::MAX as usize,
             "Pack v4 term/row ID space exhausted"
@@ -166,7 +178,8 @@ impl PackV4 {
                 "missing or duplicate source document ID"
             );
         }
-        for statement in &statements {
+        let capacity = statements.len();
+        let validate = |statement: &Statement| -> Result<()> {
             let [g, s, p, o] = statement.quad;
             for id in [s, p, o]
                 .into_iter()
@@ -201,16 +214,20 @@ impl PackV4 {
                     "Pack v4 source document ID out of bounds"
                 );
             }
-        }
-        statements.par_sort_unstable_by_key(compile_rows::statement_key);
-        let capacity = statements.len();
+            Ok(())
+        };
+        let mut status = Ok(());
+        let checked = statements.map_while(|statement| {
+            status = validate(&statement);
+            status.is_ok().then_some(statement)
+        });
         let compile_rows::Columns {
             mut quads,
             flags,
             offsets: mut source_offsets,
             ids: source_ids,
         } = compile_rows::compact(
-            statements.into_iter(),
+            checked,
             compile_rows::Columns {
                 quads: Vec::with_capacity(capacity),
                 flags: Vec::with_capacity(capacity),
@@ -218,6 +235,7 @@ impl PackV4 {
                 ids: Vec::new(),
             },
         );
+        status?;
         ensure!(
             metadata.fixpoint_reached || !flags.contains(&false),
             "Pack v4 inferred facts require a completed rule fixpoint"
@@ -339,7 +357,26 @@ impl PackV4 {
             term_offsets.push(strings.len() as u64);
         }
         let facts = self.fact_columns();
+        // Reserve from validated resident columns, never from wire counts.
+        // Avoid moving a multi-GB prefix while growing the checksum buffer.
+        let lengths = [
+            std::mem::size_of_val(term_offsets.as_slice()),
+            strings.len(),
+            std::mem::size_of_val(facts.quads),
+            facts.asserted.len(),
+            std::mem::size_of_val(self.spo.as_slice()),
+            std::mem::size_of_val(self.pos.as_slice()),
+            std::mem::size_of_val(self.osp.as_slice()),
+            std::mem::size_of_val(facts.source_offsets),
+            std::mem::size_of_val(facts.source_ids),
+            metadata.len(),
+        ];
+        let bytes = lengths
+            .into_iter()
+            .try_fold(5 * 8usize, usize::checked_add)
+            .context("Pack v4 body size overflow")?;
         let mut body = Vec::new();
+        body.try_reserve_exact(bytes)?;
         body::encode(
             &mut body,
             &body::Fields {
@@ -355,6 +392,7 @@ impl PackV4 {
                 metadata: &metadata,
             },
         );
+        ensure!(body.len() == bytes, "inconsistent Pack v4 encoded length");
         let mut temp = PendingFile {
             file: Some(NamedTempFile::new_in(directory)?),
             directory,

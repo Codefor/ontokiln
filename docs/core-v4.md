@@ -2,6 +2,8 @@
 
 OntoKiln 只提供 **RDF → 内存编译/规则物化 → Pack v4 + 常驻内存推理引擎**。应用自己维护 `OntologyEngine` 对象、Pack 的持久化位置和 FaaS 生命周期。仓库不提供独立的 SQLite Full、Pack v3、HTTP 服务、进程 Worker 或跨 Pod 路由。
 
+[受控查询和局部校验参数](query-control.md) · [按需解释与复核](verifiable-reasoning.md#解释已交付-pack-中的一条事实) · [请求级条件推演与交付](analysis-v1.md) · [版本差异](pack-diff.md) · [扩容测试](../benchmarks/README.md#按显式事实数扩容)
+
 ## 核心 Rust API
 
 ```rust
@@ -32,7 +34,7 @@ let loaded = OntologyEngine::load_pack(std::path::Path::new("/data/ontology.pack
 - RDF 具名图与来源文档独立管理：原始 `GRAPH` 查询保留图名；SPARQL 默认图是可见四元组的去重三元组并集。
 - `View::Asserted` 仅断言；`View::Inferred` 仅新增推导；`View::Closure` 是两者并集。
 - RDF 1.2 三元组词项只能作为宾语。普通文档和外部 Shapes 都按文档隔离空白节点，包括嵌套三元组内部。Pack v4 字节格式不变。旧构建若曾合并不同文档的同名嵌套空白节点，需要从原 RDF 重新构建才能恢复身份。
-- SHACL 校验的 Data Graph 是所有已存储四元组的 SPO 去重并集（显式 + 推导，跨具名图），不依赖查询视图。可以使用 Pack 内的 Shapes，也可以按摘要核验加载外部 Shapes。自动发现包括声明 NodeShape 或 PropertyShape 的节点，以及含 targetNode、targetClass、targetSubjectsOf、targetObjectsOf 或 target 的节点。显式选择仍限制校验范围。
+- SHACL 校验的 Data Graph 是所有已存储四元组的 SPO 去重并集（显式 + 推导，跨具名图），不依赖查询视图。可以使用 Pack 内的 Shapes，也可以按摘要核验加载外部 Shapes。自动发现包括声明 NodeShape 或 PropertyShape 的节点，以及含 targetNode、targetClass、targetSubjectsOf、targetObjectsOf 或 target 的节点。显式选择仍限制校验范围。可选的[违规来源](query-control.md#追溯-shacl-违规来源)按定义文档和精确匹配的物理四元组提供追溯信息。
 - 可用规则 profile：`no-rules-v1`、`datalog-v1`、`rdfs-supported-v1`、`rdfs-property-chain-v1`。规则的三元组 Atom 固定作用于物理默认图，四元组 Atom 可显式指定图；SPARQL 默认图并集不会改变规则求值范围。
 - 本地 SPARQL 支持 SELECT/ASK、显式参数、初始 RDF 变量绑定、VALUES 与 SEP-0006 `LATERAL`。`sparql-lateral/v1` 能力表示参数绑定入口也支持该节点；`LATERAL { OPTIONAL { ... } }` 按左侧已绑定词项局部求值，不预先构建全局右侧哈希表。CONSTRUCT/SELECT 派生查询仅产生本次请求的 Overlay，不写回 Pack，也不加入具名图。
 - 派生 SELECT 必须公开投影 `?s ?p ?o`，隐藏的初始绑定不能补齐缺列。CONSTRUCT 复用变量绑定的空白节点，仅模板自身的空白节点按解重新创建。因此后续派生查询仍可按原节点联接。
@@ -73,7 +75,13 @@ cargo test --test v4_scale --locked -- --ignored --nocapture
 
 `OntologyEngine::build` 和 `build_prepared` 将规范事实直接交给物化器，最终只构建一次完整 Pack；`compile_sources`、`PreparedSources::compile` 和 `materialize(PackV4, ...)` 仍保留原有入口。`PreparedSources::build(additional_sources, profile, rules)` 是直接构建路径的编译器入口。最终 Pack 仍执行词项、来源、索引和物化完成标记校验。
 
+若需分阶段计量，可调用 `PreparedSources::build_observed(additional_sources, profile, rules, start)`。同步回调依次报告 `BuildPhase::Normalize`（追加输入、词典与编号）、`Materialize`（规则准备和不动点）、`Pack`（来源合并、建索引与校验）的开始。调用方用返回值确认最后一个阶段是否完成。若规则无效，回调到物化阶段即止。保存与重载仍是独立操作。
+
+所有规则头和体的谓词都固定时，可只为涉及的谓词建规则索引。规则头也要保留，否则可能将已显式声明的事实算作新推导。只要有一个变量谓词，或匹配行数超过原输入的一半，就复用完整输入。其余显式事实、具名图及来源全都进入最终 Pack。编译时排序四元组与原始行号，压缩时按原始行号读取来源区间。单文档、跨文档重复和二次物化使用相同的合并逻辑。[回归](../tests/v4_api_composition.rs)核对三种情况和原有 Pack v4 编码。
+
 Turtle/TriG 未指定 `base_iri` 时，先按文档自身的绝对 IRI 或 `@base` 解析；只有需要文件 URL 作为回退时，才把实际 Base IRI 写入 Document 和身份摘要。绝对 IRI 输入不会因 checkout 路径不同而改变 Pack；历史 Pack 继续按原字节加载。
+
+[受控查询](query-control.md)为本地 SELECT / ASK 提供可选的扫描、计划行、连接、传递路径、排序比较、算子缓冲条目和结果行预算。`controlled::query_with_derived` 将同一份预算和取消信号用于所有派生步骤及最终查询。
 
 派生查询逐条消费 RDF 结果，在消费时执行 `max_intermediate_rows` 和 `max_derived_facts`，不先完整序列化结果；超限拒绝整次请求，不返回部分 Overlay。这些限制约束输出行/事实，不能代替查询内部排序、聚合或连接的执行预算。
 

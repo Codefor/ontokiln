@@ -4,6 +4,7 @@
 //! the existing Spareval engine and reads the same SPO/POS/OSP indices consumed
 //! by the public Pack API. Query semantics are protected by frozen SPARQL
 //! golden cases, explicit dataset-view tests, and independent SHACL oracles.
+pub mod controlled;
 #[path = "v4/dataset_route.rs"]
 mod dataset_route;
 mod delivery;
@@ -159,37 +160,58 @@ impl EngineV4 {
         view: View,
         bindings: &[(oxrdf::Variable, oxrdf::Term)],
         added: &[[Term; 3]],
-        mut visit: impl FnMut([Term; 3]) -> Result<()>,
+        visit: impl FnMut([Term; 3]) -> Result<()>,
     ) -> Result<()> {
         self.with_bound_overlay(query, view, bindings, added, |results| {
-            match results {
-                QueryResults::Solutions(rows) => {
-                    for name in ["s", "p", "o"] {
-                        ensure!(rows.variables().iter().any(|v| v.as_str() == name),
-                            "INVALID_QUERY|derived SELECT requires s, p and o columns");
-                    }
-                    for row in rows {
-                        let row = row?;
-                        let [s, p, o] = ["s", "p", "o"].map(|name| row.get(name).cloned()
-                            .ok_or_else(|| anyhow::anyhow!("INVALID_QUERY|derived query returned an unbound RDF term")));
-                        let (s, p, o) = (s?, p?, o?);
-                        ensure!(matches!(s, Term::NamedNode(_) | Term::BlankNode(_)) && matches!(p, Term::NamedNode(_)),
-                            "INVALID_QUERY|derived query returned an invalid RDF subject or predicate");
-                        visit([s, p, o])?;
-                    }
-                }
-                QueryResults::Graph(rows) => {
-                    // The evaluator allocates fresh template blanks per solution.
-                    // A blank from a variable must still join with its source.
-                    for row in rows {
-                        let row = row?;
-                        visit([row.subject.into(), row.predicate.into(), row.object])?;
-                    }
-                }
-                QueryResults::Boolean(_) => anyhow::bail!("INVALID_QUERY|derived query requires SELECT or CONSTRUCT"),
-            }
-            Ok(())
+            Self::visit_results(results, visit)
         })
+    }
+
+    // Both evaluators must reject the same invalid SELECT rows and must
+    // deliver template blanks directly, without an RDF text round trip.
+    fn visit_results(
+        results: QueryResults<'_>,
+        mut visit: impl FnMut([Term; 3]) -> Result<()>,
+    ) -> Result<()> {
+        match results {
+            QueryResults::Solutions(rows) => {
+                for name in ["s", "p", "o"] {
+                    ensure!(
+                        rows.variables().iter().any(|v| v.as_str() == name),
+                        "INVALID_QUERY|derived SELECT requires s, p and o columns"
+                    );
+                }
+                for row in rows {
+                    let row = row?;
+                    let [s, p, o] = ["s", "p", "o"].map(|name| {
+                        row.get(name).cloned().ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "INVALID_QUERY|derived query returned an unbound RDF term"
+                            )
+                        })
+                    });
+                    let (s, p, o) = (s?, p?, o?);
+                    ensure!(
+                        matches!(s, Term::NamedNode(_) | Term::BlankNode(_))
+                            && matches!(p, Term::NamedNode(_)),
+                        "INVALID_QUERY|derived query returned an invalid RDF subject or predicate"
+                    );
+                    visit([s, p, o])?;
+                }
+            }
+            QueryResults::Graph(rows) => {
+                // The evaluator allocates fresh template blanks per solution.
+                // A blank from a variable must still join with its source.
+                for row in rows {
+                    let row = row?;
+                    visit([row.subject.into(), row.predicate.into(), row.object])?;
+                }
+            }
+            QueryResults::Boolean(_) => {
+                anyhow::bail!("INVALID_QUERY|derived query requires SELECT or CONSTRUCT")
+            }
+        }
+        Ok(())
     }
 
     fn with_bound_overlay<T>(

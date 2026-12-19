@@ -1,5 +1,65 @@
 # 从验证引擎到验证一条推导
 
+## 解释已交付 Pack 中的一条事实
+
+`inspect --explain` 在已经物化的 Pack 上按需查找一条有显式依据的推导。普通构建、存储和查询不用记录推导历史。以下用仓库的[字段样例](../examples/scenarios/ontology/lineage.ttl)回答 `Summary.address` 为什么依赖 `Order.city`。
+
+```bash
+cargo build --locked --bin ontokiln
+o=${CARGO_TARGET_DIR:-target}/debug/ontokiln
+d=$(mktemp -d)
+r=examples/replay
+"$o" build --pack "$d/fields.pack" --sources examples/scenarios/ontology \
+  --rules "$r/field-rules.json"
+"$o" inspect --pack "$d/fields.pack" --rules "$r/field-rules.json" \
+  --explain "$r/field-goal.json" > "$d/witness.json"
+"$o" inspect --pack "$d/fields.pack" --rules "$r/field-rules.json" \
+  --explain "$r/field-goal.json" --verify "$d/witness.json"
+```
+
+这条证据有 11 步。五条显式事实来自 `vocabulary.ttl` 和 `lineage.ttl`。三次子属性推导把 `arg0` 转为 `input`，复用同一条子属性声明。规则 `field-direct` 识别 `FormatAddress` 的输入字段，`field-upstream` 从这里推到 `AddressVM.text`，再推到 `Summary.address`。把目标改为服务返回但没有被读取的 `Geo.debug`，会得到 `not-found`。
+
+只用内置规则时，下面的[类型目标](../examples/replay/type-goal.json)会得到五步证据，包含配送组件实例和两层子类声明。
+
+```bash
+"$o" build --pack "$d/types.pack" --sources examples/ontology
+"$o" inspect --pack "$d/types.pack" --explain "$r/type-goal.json"
+```
+
+### 输入、快照与限制
+
+- [目标](../examples/replay/field-goal.json)由调用方独立指定，顺序为图、主语、谓词、宾语。词项使用 Pack 规范拼写，IRI 带尖括号，字面量保留词法形式，空白节点用快照内标识。图为 `null` 时只查物理默认图。SPARQL 默认并集中的事实要先指定所在图。
+- 支持完整的 `no-rules-v1`、`rdfs-supported-v1`、`datalog-v1`、`rdfs-property-chain-v1` 快照。Pack v4 没有自定义规则正文，可使用 [构建回执](analysis-v1.md) 或按构建顺序另交[用户规则](../examples/replay/field-rules.json)。先重算文档清单摘要，再用同一套内置规则和规范化 Rule IR 核对语义指纹。属性链配置从显式图重构规则，拒绝不一致的语义指纹。请求级 Overlay 使用独立的场景重放。
+- CLI 在同一次读取的 Pack 字节上计算或核对 `pack_sha256`。有可信交付清单时，生成和复核都可传 `--manifest PATH` 进行联验。SDK 的 `ontokiln::engine::explain::Explainer::new(engine.pack(), &rules)` 可复用，绑定配置、来源树摘要和语义指纹。SDK 调用方负责在加载时核对原始字节与可信生产者。摘要不证明文档真实性。
+- `explain(&goal, Limits::default())` 反查规则体，只把显式行作为叶子。每个叶子带一个来源文档标识和 SHA-256。推导步带全部变量绑定和按规则体排序、从 0 开始的前提引用。多个来源或多条推导时只选一条，不保证最短。图变量绑定物理默认图时为 `null`。
+- `verify(&goal, &proof, 64)` 顺序重放提交的步骤，从实际前提重新绑定变量并检查过滤器、结论和最终目标。拒绝前向引用、未使用或重复步骤、伪造的来源和绑定。它和生成器共用 Rust 编译与原子绑定实现，信任加载后的 Pack。该检查不能发现整个闭包的漏推。
+- `--max-steps` 默认 64。生成时 `--max-visits` 默认 65,536，按规则体索引返回的候选行计数。两者不限制载入、底层索引扫描时长或内存字节。CLI 目标文件最多 1 MiB，证据文件最多 16 MiB。失败返回非零状态，不发布部分证据。复核成功返回 `status=verified`。
+
+| 错误 | 含义 |
+|---|---|
+| `invalid-target` / `not-found` | 目标词项不合法，或该物理图中没有这条事实。缺失不能证明为假 |
+| `snapshot-mismatch` / `unsupported` | 快照或规则身份不符，或当前入口不支持该配置 |
+| `exhausted` / `unproven` | 预算耗尽，或目标行存在却无法追到显式依据 |
+| `invalid-proof` | 提交的步骤没有按指定规则证明目标 |
+
+### 扇出与搜索预算
+
+每次绑定变量后，反查器用剩余前提各自的 SPO、POS 或 OSP 索引区间上界选择下一步。较小的区间优先，相同则取规则中靠前的一项。估计只读取索引边界，未取候选行。图过滤、重复变量和规则过滤器都可能使真实可用行更少。这个顺序不保证访问数最少，多条合法依据共存时可能选择不同的一条。已生成证据仍按原规则体顺序引用前提，复核器无需重新规划。
+
+例如 `p(a, m) ∧ q(m, z) → r(a, z)`，从 a 出发有 65,537 个 m，只有最后一个 m 有指向 z 的 q 边。固定 r(a, z) 反查时先读这一条 q 边，再用 m 点查 p。两种规则书写顺序均只需两次候选访问。预算为 1 时返回 `exhausted`。互换宽窄两端、绑定后重新选择、具名图和回溯的检查见[原生测试](../tests/v4_explain.rs)。
+
+### 用独立来源复核同一条字段证据
+
+安装项目指定的 Lean 工具链后，在上面的字段示例后运行以下命令。
+
+```bash
+lake build
+python3 -B "$r/check_pack.py" "$r/field-context.json" "$r/field-goal.json" \
+  "$d/witness.json" --binary "$o" --pack "$d/fields.pack" --rules "$r/field-rules.json"
+```
+
+[适配器](../examples/replay/check_pack.py)冻结目标与证据，先让 Rust 检查 Pack 和来源摘要，再将同一条证据按下文的 IRI 子集转给 Lean。检查器从[独立指定的五条前提和规则](../examples/replay/field-context.json)取得依据。删除该清单中 `Order.city` 的类型，即使 Pack 和证据保持原样，Lean 也必须拒绝。成功输出 `accepted`。这里沿用每文件 64 KiB 和 64 步的离线限制，可选 `--native`。可信上下文要由复核方准备，不能从待验证证据的叶子自动生成。Lean 只复核投影后的规则推导，仍信任输入、格式转换、摘要和 Rust 的制品校验。
+
 ## 按需生成并独立复核
 
 **实验范围**　指定一条目标四元组，Rust 示例从真实的 OntoKiln Pack v4 中找出一条依据，Lean 根据调用方提供的输入逐步复核。常规构建、加载与查询不记录推导历史，也不依赖 Lean。目前覆盖下表中的 IRI 子集，尚未覆盖通用 RDF 词项、完整 RDFS 语义或 OWL。

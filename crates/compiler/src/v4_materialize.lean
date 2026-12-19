@@ -207,7 +207,76 @@ theorem materialize_returns_least_closure (domain : List Fact) (rules : List (Ru
     · intro facts _ seedFacts f hf
       exact seedFacts f (by simpa [normalize] using (List.mem_filter.mp hf).2)
 
+/-- Cross-snapshot reuse for a fixed ground program. Only a complete old
+closure is a processed frontier. An assertion losing its last document
+breaks the inclusion premise, even if it once had a recursive proof. -/
+theorem resume_returns_least_closure (domain : List Fact) (rules : List (Rule Fact))
+    (old seed previous : List Fact) (complete : LeastClosure rules old previous)
+    (growing : Within old seed) (covered : Within seed domain)
+    (saved : Within previous domain) (heads : ∀ r ∈ rules, r.head ∈ domain) :
+    ∃ result, iterate domain rules (domain.length + 1) previous
+      (normalize domain (previous ++ seed)) = some result ∧ LeastClosure rules seed result := by
+  apply iterate_correct heads
+  · omega
+  · refine ⟨norm_filter _ _, ?_, ?_, ?_⟩
+    · intro f hf
+      simp [normalize, covered hf, hf]
+    · rintro _ ⟨r, hr, rfl, body⟩
+      have h := complete.2.1 r hr (fun _ hf => body hf)
+      simp [normalize, saved h, h]
+    · intro facts closed seedFacts f hf
+      have member : f ∈ previous ++ seed := has_eq_true.mp (List.mem_filter.mp hf).2
+      rcases List.mem_append.mp member with before | fresh
+      · exact complete.2.2 facts closed (fun x hx => seedFacts x (growing hx)) f before
+      · exact seedFacts f fresh
+
+-- The added second premise must join with an old conclusion in the first round.
+#guard iterate [0, 1, 2, 3] [⟨[0], 1⟩, ⟨[1, 2], 3⟩] 5 [0, 1] [0, 1, 2] ==
+  some [0, 1, 2, 3]
+-- A cyclic old conclusion must be discarded after removing its support.
+#guard materialize [0, 1, 2] [⟨[0], 1⟩, ⟨[1], 2⟩, ⟨[2], 1⟩] ([] : List Nat) == some []
+
 end Executable
+
+/-- Recompute only heads affected by changed facts. Every clean head has
+clean premises, including in cycles. Both directions of leastness matter:
+no stale clean fact survives and no alternative proof is lost. -/
+theorem partition_rebuild (rules : List (Rule Fact)) (old seed previous result : List Fact)
+    (dirty : Fact → Bool) (before : LeastClosure rules old previous)
+    (unchanged : ∀ f, dirty f = false → (f ∈ old ↔ f ∈ seed))
+    (isolated : ∀ r ∈ rules, dirty r.head = false → ∀ f ∈ r.body, dirty f = false)
+    (rebuilt : LeastClosure (rules.filter fun r => dirty r.head)
+      (seed ++ previous.filter fun f => !dirty f) result) :
+    LeastClosure rules seed result := by
+  have transfer (facts : Fact → Prop) (closed : Closed rules facts)
+      (seeds : ∀ f ∈ seed, facts f) (f : Fact) (hf : f ∈ previous) (clean : dirty f = false) :
+      facts f := by
+    refine before.2.2 (fun x => dirty x = false → facts x) ?_ ?_ f hf clean
+    · intro r hr body h
+      exact closed r hr (fun x hx => body x hx (isolated r hr h x hx))
+    · exact fun x hx h => seeds x ((unchanged x h).mp hx)
+  have reverse : ∀ f ∈ result, dirty f = false → f ∈ previous := by
+    refine rebuilt.2.2 (fun f => dirty f = false → f ∈ previous) ?_ ?_
+    · intro r hr _ clean
+      exact False.elim (by simpa [clean] using (List.mem_filter.mp hr).2)
+    · intro x hx h
+      rcases List.mem_append.mp hx with given | cached
+      · exact before.1 ((unchanged x h).mpr given)
+      · exact (List.mem_filter.mp cached).1
+  refine ⟨fun _ h => rebuilt.1 (List.mem_append.mpr (.inl h)), ?_, ?_⟩
+  · intro r hr body
+    cases h : dirty r.head with
+    | true => exact rebuilt.2.1 r (List.mem_filter.mpr ⟨hr, h⟩) body
+    | false =>
+      have prev := before.2.1 r hr (fun x hx => reverse x (body x hx) (isolated r hr h x hx))
+      exact rebuilt.1 (List.mem_append.mpr (.inr (List.mem_filter.mpr ⟨prev, by simp [h]⟩)))
+  · intro facts closed seeds
+    refine rebuilt.2.2 facts (fun r hr => closed r (List.mem_filter.mp hr).1) ?_
+    intro f hf
+    rcases List.mem_append.mp hf with given | cached
+    · exact seeds f given
+    · obtain ⟨prev, clean⟩ := List.mem_filter.mp cached
+      exact transfer facts closed seeds f prev (by simpa using clean)
 
 -- The second premise is new in the second round. Looking only at the first
 -- pivot would miss the derived fact 3. A cycle must not create fact 4.

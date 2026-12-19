@@ -1,3 +1,4 @@
+use crate::control::{Buffer, Control, Work};
 #[cfg(feature = "sparql-12")]
 use crate::dataset::ExpressionTriple;
 use crate::dataset::{ExpressionTerm, InternalQuad, QueryableDataset};
@@ -46,6 +47,7 @@ type InternalTupleEvaluator<'a, T> =
 /// Wrapper on top of [`QueryableDataset`]
 struct EvalDataset<'a, D: QueryableDataset<'a>> {
     dataset: Rc<D>,
+    control: Control<'a>,
     specification: EncodedDatasetSpec<D::InternalTerm>,
     cancellation_token: CancellationToken,
     _lifetime: PhantomData<&'a ()>,
@@ -90,6 +92,7 @@ impl<'a, D: QueryableDataset<'a>> EvalDataset<'a, D> {
                 .map_err(|e| QueryEvaluationError::Dataset(Box::new(e)))?,
         };
         Ok(Self {
+            control: Control(dataset.execution_probe()),
             dataset: Rc::new(dataset),
             specification,
             cancellation_token,
@@ -291,6 +294,7 @@ impl<'a, D: QueryableDataset<'a>> Clone for EvalDataset<'a, D> {
     fn clone(&self) -> Self {
         Self {
             dataset: Rc::clone(&self.dataset),
+            control: self.control.clone(),
             specification: self.specification.clone(),
             cancellation_token: self.cancellation_token.clone(),
             _lifetime: self._lifetime,
@@ -625,6 +629,31 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
             Ok(e) => e,
             Err(e) => return (Err(e), stats),
         };
+        if let Some(probe) = self.dataset.control.0.clone() {
+            evaluator = Rc::new(move |tuple| {
+                if !probe(Work::Poll) {
+                    return Box::new(once(Err(QueryEvaluationError::Cancelled)));
+                }
+                let mut inner = evaluator(tuple);
+                let probe = Rc::clone(&probe);
+                let mut stopped = false;
+                Box::new(std::iter::from_fn(move || {
+                    if stopped {
+                        return None;
+                    }
+                    if !probe(Work::Poll) {
+                        stopped = true;
+                        return Some(Err(QueryEvaluationError::Cancelled));
+                    }
+                    let row = inner.next()?;
+                    if row.is_ok() && !probe(Work::PlanRow) {
+                        stopped = true;
+                        return Some(Err(QueryEvaluationError::Cancelled));
+                    }
+                    Some(row)
+                }))
+            });
+        }
         if self.run_stats {
             let stats = Rc::clone(&stats);
             let variables = encoded_variables.clone();
@@ -674,6 +703,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
         encoded_variables: &mut Vec<Variable>,
         stat_children: &mut Vec<Rc<EvalNodeWithStats>>,
     ) -> Result<InternalTupleEvaluator<'a, D::InternalTerm>, QueryEvaluationError> {
+        let control = self.dataset.control.clone();
         Ok(match pattern {
             GraphPattern::Values {
                 variables,
@@ -686,6 +716,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                 let encoded_tuples = bindings
                     .iter()
                     .map(|row| {
+                        control.step(Work::Poll)?;
                         let mut result = InternalTuple::with_capacity(variables.len());
                         for (key, value) in row.iter().enumerate() {
                             if let Some(term) = value {
@@ -707,6 +738,28 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                         Ok(result)
                     })
                     .collect::<Result<Vec<_>, QueryEvaluationError>>()?;
+                if control.0.is_some() {
+                    // Avoid materializing all compatible rows before the first pull.
+                    let tuples = Rc::new(encoded_tuples);
+                    return Ok(Rc::new(move |from| {
+                        let tuples = Rc::clone(&tuples);
+                        let control = control.clone();
+                        let mut i = 0;
+                        Box::new(std::iter::from_fn(move || {
+                            while let Some(t) = tuples.get(i) {
+                                if let Err(error) = control.step(Work::Poll) {
+                                    i = tuples.len();
+                                    return Some(Err(error));
+                                }
+                                i += 1;
+                                if let Some(row) = t.combine_with(&from) {
+                                    return Some(Ok(row));
+                                }
+                            }
+                            None
+                        }))
+                    }));
+                }
                 Rc::new(move |from| {
                     Box::new(
                         encoded_tuples
@@ -1248,7 +1301,11 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                 if matches!(index_probe, Some(QuadPatternJoinProbe::Always)) {
                     return Ok(Rc::new(move |from| {
                         let probe = Rc::clone(&right);
+                        let control = control.clone();
                         Box::new(left(from).flat_map(move |row| match row {
+                            Ok(_) if control.step(Work::JoinCandidate).is_err() => {
+                                Box::new(once(Err(QueryEvaluationError::Cancelled)))
+                            }
                             Ok(row) => probe(row),
                             Err(e) => Box::new(once(Err(e))),
                         }))
@@ -1273,7 +1330,11 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                                 if probe_keys.iter().any(|key| !from.contains(*key)) {
                                     let probe = Rc::clone(&probe);
                                     let input = from.clone();
+                                    let control = control.clone();
                                     return Box::new(build(from).flat_map(move |row| match row {
+                                        Ok(_) if control.step(Work::JoinCandidate).is_err() => {
+                                            Box::new(once(Err(QueryEvaluationError::Cancelled)))
+                                        }
                                         // The independently evaluated right quad keeps
                                         // the original input bindings. Retain that
                                         // compatibility check if a left expression
@@ -1287,15 +1348,20 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                                 }
                                 // Cartesian product with compatibility checks.
                                 let mut errors = Vec::default();
-                                let built_values = build(from.clone())
-                                    .filter_map(|result| match result {
+                                let mut buffer = control.buffer();
+                                let mut built_values = Vec::new();
+                                if let Err(error) = buffer.extend(
+                                    &mut built_values,
+                                    build(from.clone()).filter_map(|result| match result {
                                         Ok(result) => Some(result),
                                         Err(error) => {
                                             errors.push(Err(error));
                                             None
                                         }
-                                    })
-                                    .collect::<Vec<_>>();
+                                    }),
+                                ) {
+                                    return Box::new(once(Err(error)));
+                                }
                                 if built_values.is_empty() && errors.is_empty() {
                                     // We don't bother to execute the other side
                                     return Box::new(empty());
@@ -1306,9 +1372,12 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                                     return Box::new(empty());
                                 }
                                 Box::new(CartesianProductJoinIterator {
+                                    _buffer: buffer,
+                                    control: control.clone(),
                                     probe_iter,
                                     built: built_values,
-                                    buffered_results: errors,
+                                    pending: None,
+                                    errors,
                                 })
                             })
                         } else {
@@ -1320,15 +1389,19 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                             Rc::new(move |from| {
                                 let mut errors = Vec::default();
                                 let mut built_values = InternalTupleSet::new(keys.clone());
-                                built_values.extend(build(from.clone()).filter_map(|result| {
-                                    match result {
+                                let mut buffer = control.buffer();
+                                if let Err(error) = buffer.extend(
+                                    &mut built_values,
+                                    build(from.clone()).filter_map(|result| match result {
                                         Ok(result) => Some(result),
                                         Err(error) => {
                                             errors.push(Err(error));
                                             None
                                         }
-                                    }
-                                }));
+                                    }),
+                                ) {
+                                    return Box::new(once(Err(error)));
+                                }
                                 if built_values.is_empty() && errors.is_empty() {
                                     // We don't bother to execute the other side
                                     return Box::new(empty());
@@ -1339,6 +1412,8 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                                     return Box::new(empty());
                                 }
                                 Box::new(HashJoinIterator {
+                                    buffer,
+                                    control: control.clone(),
                                     probe_iter,
                                     built: built_values,
                                     buffered_results: errors,
@@ -1371,6 +1446,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                         let right = right?;
                         return Ok(Rc::new(move |from| {
                             Box::new(ForLoopLeftJoinIterator {
+                                control: control.clone(),
                                 right_evaluator: Rc::clone(&right),
                                 left_iter: left(from),
                                 current_right: Box::new(empty()),
@@ -1384,7 +1460,11 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                 let right = right?;
                 Rc::new(move |from| {
                     let right = Rc::clone(&right);
+                    let control = control.clone();
                     Box::new(left(from).flat_map(move |t| match t {
+                        Ok(_) if control.step(Work::JoinCandidate).is_err() => {
+                            Box::new(once(Err(QueryEvaluationError::Cancelled)))
+                        }
                         Ok(t) => right(t),
                         Err(e) => Box::new(once(Err(e))),
                     }))
@@ -1406,22 +1486,35 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                     MinusAlgorithm::HashBuildRightProbeLeft { keys } => {
                         if keys.is_empty() {
                             Rc::new(move |from| {
-                                let right: Vec<_> =
-                                    right(from.clone()).filter_map(Result::ok).collect();
+                                let mut buffer = control.buffer();
+                                let mut right_values = Vec::new();
+                                if let Err(error) = buffer.extend(
+                                    &mut right_values,
+                                    right(from.clone()).filter_map(Result::ok),
+                                ) {
+                                    return Box::new(once(Err(error)));
+                                }
+                                let right = right_values;
                                 if right.is_empty() {
                                     return left(from);
                                 }
-                                Box::new(left(from).filter(move |left_tuple| {
-                                    if let Ok(left_tuple) = left_tuple {
-                                        !right.iter().any(|right_tuple| {
-                                            are_compatible_and_not_disjointed(
+                                let control = control.clone();
+                                Box::new(left(from).filter_map(move |row| {
+                                    let _held = &buffer;
+                                    if let Ok(left_tuple) = &row {
+                                        for right_tuple in &right {
+                                            if let Err(error) = control.step(Work::JoinCandidate) {
+                                                return Some(Err(error));
+                                            }
+                                            if are_compatible_and_not_disjointed(
                                                 left_tuple,
                                                 right_tuple,
-                                            )
-                                        })
-                                    } else {
-                                        true
+                                            ) {
+                                                return None;
+                                            }
+                                        }
                                     }
+                                    Some(row)
                                 }))
                             })
                         } else {
@@ -1431,21 +1524,33 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                                 .collect::<Vec<_>>();
                             Rc::new(move |from| {
                                 let mut right_values = InternalTupleSet::new(keys.clone());
-                                right_values.extend(right(from.clone()).filter_map(Result::ok));
+                                let mut buffer = control.buffer();
+                                if let Err(error) = buffer.extend(
+                                    &mut right_values,
+                                    right(from.clone()).filter_map(Result::ok),
+                                ) {
+                                    return Box::new(once(Err(error)));
+                                }
                                 if right_values.is_empty() {
                                     return left(from);
                                 }
-                                Box::new(left(from).filter(move |left_tuple| {
-                                    if let Ok(left_tuple) = left_tuple {
-                                        !right_values.get(left_tuple).iter().any(|right_tuple| {
-                                            are_compatible_and_not_disjointed(
+                                let control = control.clone();
+                                Box::new(left(from).filter_map(move |row| {
+                                    let _held = &buffer;
+                                    if let Ok(left_tuple) = &row {
+                                        for right_tuple in right_values.get(left_tuple) {
+                                            if let Err(error) = control.step(Work::JoinCandidate) {
+                                                return Some(Err(error));
+                                            }
+                                            if are_compatible_and_not_disjointed(
                                                 left_tuple,
                                                 right_tuple,
-                                            )
-                                        })
-                                    } else {
-                                        true
+                                            ) {
+                                                return None;
+                                            }
+                                        }
                                     }
+                                    Some(row)
                                 }))
                             })
                         }
@@ -1480,19 +1585,25 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                         Rc::new(move |from| {
                             let mut errors = Vec::default();
                             let mut right_values = InternalTupleSet::new(keys.clone());
-                            right_values.extend(right(from.clone()).filter_map(
-                                |result| match result {
+                            let mut buffer = control.buffer();
+                            if let Err(error) = buffer.extend(
+                                &mut right_values,
+                                right(from.clone()).filter_map(|result| match result {
                                     Ok(result) => Some(result),
                                     Err(error) => {
                                         errors.push(Err(error));
                                         None
                                     }
-                                },
-                            ));
+                                }),
+                            ) {
+                                return Box::new(once(Err(error)));
+                            }
                             if right_values.is_empty() && errors.is_empty() {
                                 return left(from);
                             }
                             Box::new(HashLeftJoinIterator {
+                                buffer,
+                                control: control.clone(),
                                 left_iter: left(from),
                                 right: right_values,
                                 buffered_results: errors,
@@ -1608,16 +1719,21 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                     .collect::<Result<Vec<_>, QueryEvaluationError>>()?;
                 Rc::new(move |from| {
                     let mut errors = Vec::default();
-                    let mut values = child(from)
-                        .filter_map(|result| match result {
+                    let mut buffer = control.buffer();
+                    let mut values = Vec::new();
+                    if let Err(error) = buffer.extend(
+                        &mut values,
+                        child(from).filter_map(|result| match result {
                             Ok(result) => Some(result),
                             Err(error) => {
                                 errors.push(Err(error));
                                 None
                             }
-                        })
-                        .collect::<Vec<_>>();
-                    values.sort_unstable_by(|a, b| {
+                        }),
+                    ) {
+                        return Box::new(once(Err(error)));
+                    }
+                    if let Err(error) = control.sort(&mut values, |a, b| {
                         for comp in &by {
                             match comp {
                                 ComparatorFunction::Asc(expression) => {
@@ -1639,15 +1755,38 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                             }
                         }
                         Ordering::Equal
-                    });
-                    Box::new(errors.into_iter().chain(values.into_iter().map(Ok)))
+                    }) {
+                        return Box::new(once(Err(error)));
+                    }
+                    Box::new(
+                        errors
+                            .into_iter()
+                            .chain(values.into_iter().map(move |value| {
+                                buffer.release(1);
+                                Ok(value)
+                            })),
+                    )
                 })
             }
             GraphPattern::Distinct { inner } => {
                 let (child, child_stats) = self.graph_pattern_evaluator(inner, encoded_variables);
                 stat_children.push(child_stats);
                 let child = child?;
-                Rc::new(move |from| Box::new(hash_deduplicate(child(from))))
+                Rc::new(move |from| {
+                    if control.0.is_none() {
+                        return Box::new(hash_deduplicate(child(from)));
+                    }
+                    let mut buffer = control.buffer();
+                    let mut seen = FxHashSet::default();
+                    Box::new(child(from).filter_map(move |row| match row {
+                        Ok(row) => match buffer.insert(&mut seen, row.clone()) {
+                            Ok(true) => Some(Ok(row)),
+                            Ok(false) => None,
+                            Err(error) => Some(Err(error)),
+                        },
+                        Err(error) => Some(Err(error)),
+                    }))
+                })
             }
             GraphPattern::Reduced { inner } => {
                 let (child, child_stats) = self.graph_pattern_evaluator(inner, encoded_variables);
@@ -1749,18 +1888,22 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                     let tuple_size = from.capacity();
                     let key_variables = Rc::clone(&key_variables);
                     let mut errors = Vec::default();
+                    let mut buffer = control.buffer();
                     let mut accumulators_for_group = FxHashMap::<
                         Vec<Option<D::InternalTerm>>,
                         Vec<AccumulatorWrapper<'_, D::InternalTerm>>,
                     >::default();
                     if key_variables.is_empty() {
+                        if let Err(error) = buffer.retain() {
+                            return Box::new(once(Err(error)));
+                        }
                         // There is always a single group if there is no GROUP BY
                         accumulators_for_group.insert(
                             Vec::new(),
                             accumulator_builders.iter().map(|c| c()).collect::<Vec<_>>(),
                         );
                     }
-                    child(from)
+                    let produced = child(from)
                         .filter_map(|result| match result {
                             Ok(result) => Some(result),
                             Err(error) => {
@@ -1768,21 +1911,30 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                                 None
                             }
                         })
-                        .for_each(|tuple| {
+                        .try_for_each(|tuple| -> Result<(), QueryEvaluationError> {
                             // TODO avoid copy for key?
                             let key = key_variables
                                 .iter()
                                 .map(|v| tuple.get(*v).cloned())
                                 .collect();
 
-                            let key_accumulators =
-                                accumulators_for_group.entry(key).or_insert_with(|| {
-                                    accumulator_builders.iter().map(|c| c()).collect::<Vec<_>>()
-                                });
+                            let key_accumulators = match accumulators_for_group.entry(key) {
+                                std::collections::hash_map::Entry::Occupied(entry) => {
+                                    entry.into_mut()
+                                }
+                                std::collections::hash_map::Entry::Vacant(entry) => {
+                                    buffer.retain()?;
+                                    entry.insert(accumulator_builders.iter().map(|c| c()).collect())
+                                }
+                            };
                             for accumulator in key_accumulators {
-                                accumulator.accumulate(&tuple);
+                                accumulator.accumulate(&tuple, &mut buffer)?;
                             }
+                            Ok(())
                         });
+                    if let Err(error) = produced {
+                        return Box::new(once(Err(error)));
+                    }
                     let accumulator_variables = accumulator_variables.clone();
                     let dataset = dataset.clone();
                     Box::new(
@@ -1791,6 +1943,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                             .map(Err)
                             .chain(accumulators_for_group.into_iter().map(
                                 move |(key, accumulators)| {
+                                    buffer.release(1);
                                     let mut result = InternalTuple::with_capacity(tuple_size);
                                     for (variable, value) in key_variables.iter().zip(key) {
                                         if let Some(value) = value {
@@ -1800,6 +1953,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                                     for (accumulator, variable) in
                                         accumulators.into_iter().zip(&accumulator_variables)
                                     {
+                                        buffer.release(accumulator.distinct_entries());
                                         if let Some(value) = accumulator.finish() {
                                             result.set(
                                                 *variable,
@@ -2442,13 +2596,26 @@ enum AccumulatorWrapper<'a, T> {
 }
 
 impl<T: Clone + Eq + Hash> AccumulatorWrapper<'_, T> {
-    fn accumulate(&mut self, tuple: &InternalTuple<T>) {
+    fn distinct_entries(&self) -> u64 {
+        match self {
+            Self::CountDistinctTuple { seen, .. } => seen.len() as u64,
+            Self::CountDistinctInternal { seen, .. } => seen.len() as u64,
+            Self::DistinctExpression { seen, .. } => seen.len() as u64,
+            _ => 0,
+        }
+    }
+
+    fn accumulate(
+        &mut self,
+        tuple: &InternalTuple<T>,
+        buffer: &mut Buffer<'_>,
+    ) -> Result<(), QueryEvaluationError> {
         match self {
             Self::CountTuple { count } => {
                 *count += 1;
             }
             Self::CountDistinctTuple { seen, count } => {
-                if seen.insert(tuple.clone()) {
+                if buffer.insert(seen, tuple.clone())? {
                     *count += 1;
                 }
             }
@@ -2463,15 +2630,15 @@ impl<T: Clone + Eq + Hash> AccumulatorWrapper<'_, T> {
                 count,
             } => {
                 let Some(value) = evaluator(tuple) else {
-                    return;
+                    return Ok(());
                 };
-                if seen.insert(value) {
+                if buffer.insert(seen, value)? {
                     *count += 1;
                 }
             }
             Self::Sample { evaluator, value } => {
                 if value.is_some() {
-                    return; // We already got a value
+                    return Ok(()); // We already got a value
                 }
                 *value = evaluator(tuple);
             }
@@ -2480,14 +2647,14 @@ impl<T: Clone + Eq + Hash> AccumulatorWrapper<'_, T> {
                 accumulator,
             } => {
                 if accumulator.is_none() {
-                    return; // Already failed
+                    return Ok(()); // Already failed
                 }
                 let Some(value) = evaluator(tuple) else {
                     *accumulator = None;
-                    return;
+                    return Ok(());
                 };
                 let Some(accumulator) = accumulator else {
-                    return;
+                    return Ok(());
                 };
                 accumulator.accumulate(value);
             }
@@ -2497,20 +2664,21 @@ impl<T: Clone + Eq + Hash> AccumulatorWrapper<'_, T> {
                 accumulator,
             } => {
                 if accumulator.is_none() {
-                    return; // Already failed
+                    return Ok(()); // Already failed
                 }
                 let Some(value) = evaluator(tuple) else {
                     *accumulator = None;
-                    return;
+                    return Ok(());
                 };
                 let Some(accumulator) = accumulator else {
-                    return;
+                    return Ok(());
                 };
-                if seen.insert(value.clone()) {
+                if buffer.insert(seen, value.clone())? {
                     accumulator.accumulate(value);
                 }
             }
         }
+        Ok(())
     }
 
     fn finish(self) -> Option<ExpressionTerm> {
@@ -3075,6 +3243,7 @@ impl<'a, D: QueryableDataset<'a>> PathEvaluator<'a, D> {
                     self.is_subject_or_object_in_graph(start, graph_name)?
                 } else {
                     look_in_transitive_closure(
+                        self.dataset.control.clone(),
                         self.eval_from_in_graph(p, start, graph_name),
                         move |e| self.eval_from_in_graph(p, &e, graph_name),
                         end,
@@ -3082,6 +3251,7 @@ impl<'a, D: QueryableDataset<'a>> PathEvaluator<'a, D> {
                 }
             }
             PropertyPath::OneOrMore(p) => look_in_transitive_closure(
+                self.dataset.control.clone(),
                 self.eval_from_in_graph(p, start, graph_name),
                 move |e| self.eval_from_in_graph(p, &e, graph_name),
                 end,
@@ -3147,6 +3317,7 @@ impl<'a, D: QueryableDataset<'a>> PathEvaluator<'a, D> {
                 let p = Rc::clone(p);
                 self.run_if_term_is_a_dataset_node(start, move |graph_name| {
                     look_in_transitive_closure(
+                        eval.dataset.control.clone(),
                         Some(Ok(start2.clone())),
                         |e| eval.eval_from_in_graph(&p, &e, graph_name.as_ref()),
                         &end,
@@ -3164,6 +3335,7 @@ impl<'a, D: QueryableDataset<'a>> PathEvaluator<'a, D> {
                         .filter_map(move |r| {
                             r.and_then(|(start, graph_name)| {
                                 look_in_transitive_closure(
+                                    eval.dataset.control.clone(),
                                     Some(Ok(start)),
                                     |e| eval.eval_from_in_graph(&p, &e, graph_name.as_ref()),
                                     &end,
@@ -3242,9 +3414,11 @@ impl<'a, D: QueryableDataset<'a>> PathEvaluator<'a, D> {
                     let eval = self.clone();
                     let p = Rc::clone(p);
                     let graph_name2 = graph_name.cloned();
-                    transitive_closure(Some(Ok(start.clone())), move |e| {
-                        eval.eval_from_in_graph(&p, &e, graph_name2.as_ref())
-                    })
+                    transitive_closure(
+                        self.dataset.control.clone(),
+                        Some(Ok(start.clone())),
+                        move |e| eval.eval_from_in_graph(&p, &e, graph_name2.as_ref()),
+                    )
                 })
             }
             PropertyPath::OneOrMore(p) => {
@@ -3252,6 +3426,7 @@ impl<'a, D: QueryableDataset<'a>> PathEvaluator<'a, D> {
                 let p = Rc::clone(p);
                 let graph_name2 = graph_name.cloned();
                 Box::new(transitive_closure(
+                    self.dataset.control.clone(),
                     self.eval_from_in_graph(&p, start, graph_name),
                     move |e| eval.eval_from_in_graph(&p, &e, graph_name2.as_ref()),
                 ))
@@ -3325,9 +3500,11 @@ impl<'a, D: QueryableDataset<'a>> PathEvaluator<'a, D> {
                     let eval = eval.clone();
                     let p = Rc::clone(&p);
                     let graph_name2 = graph_name.clone();
-                    transitive_closure(Some(Ok(start2.clone())), move |e| {
-                        eval.eval_from_in_graph(&p, &e, graph_name2.as_ref())
-                    })
+                    transitive_closure(
+                        eval.dataset.control.clone(),
+                        Some(Ok(start2.clone())),
+                        move |e| eval.eval_from_in_graph(&p, &e, graph_name2.as_ref()),
+                    )
                     .map(move |e| Ok((e?, graph_name.clone())))
                 })
             }
@@ -3335,6 +3512,7 @@ impl<'a, D: QueryableDataset<'a>> PathEvaluator<'a, D> {
                 let eval = self.clone();
                 let p = Rc::clone(p);
                 Box::new(transitive_closure(
+                    self.dataset.control.clone(),
                     self.eval_from_in_unknown_graph(&p, start),
                     move |(e, graph_name)| {
                         eval.eval_from_in_graph(&p, &e, graph_name.as_ref())
@@ -3408,9 +3586,11 @@ impl<'a, D: QueryableDataset<'a>> PathEvaluator<'a, D> {
                     let eval = self.clone();
                     let p = Rc::clone(p);
                     let graph_name2 = graph_name.cloned();
-                    transitive_closure(Some(Ok(end.clone())), move |e| {
-                        eval.eval_to_in_graph(&p, &e, graph_name2.as_ref())
-                    })
+                    transitive_closure(
+                        self.dataset.control.clone(),
+                        Some(Ok(end.clone())),
+                        move |e| eval.eval_to_in_graph(&p, &e, graph_name2.as_ref()),
+                    )
                 })
             }
             PropertyPath::OneOrMore(p) => {
@@ -3418,6 +3598,7 @@ impl<'a, D: QueryableDataset<'a>> PathEvaluator<'a, D> {
                 let p = Rc::clone(p);
                 let graph_name2 = graph_name.cloned();
                 Box::new(transitive_closure(
+                    self.dataset.control.clone(),
                     self.eval_to_in_graph(&p, end, graph_name),
                     move |e| eval.eval_to_in_graph(&p, &e, graph_name2.as_ref()),
                 ))
@@ -3488,9 +3669,11 @@ impl<'a, D: QueryableDataset<'a>> PathEvaluator<'a, D> {
                     let eval = eval.clone();
                     let p = Rc::clone(&p);
                     let graph_name2 = graph_name.clone();
-                    transitive_closure(Some(Ok(end2.clone())), move |e| {
-                        eval.eval_to_in_graph(&p, &e, graph_name2.as_ref())
-                    })
+                    transitive_closure(
+                        eval.dataset.control.clone(),
+                        Some(Ok(end2.clone())),
+                        move |e| eval.eval_to_in_graph(&p, &e, graph_name2.as_ref()),
+                    )
                     .map(move |e| Ok((e?, graph_name.clone())))
                 })
             }
@@ -3498,6 +3681,7 @@ impl<'a, D: QueryableDataset<'a>> PathEvaluator<'a, D> {
                 let eval = self.clone();
                 let p = Rc::clone(p);
                 Box::new(transitive_closure(
+                    self.dataset.control.clone(),
                     self.eval_to_in_unknown_graph(&p, end),
                     move |(e, graph_name)| {
                         eval.eval_to_in_graph(&p, &e, graph_name.as_ref())
@@ -3578,6 +3762,7 @@ impl<'a, D: QueryableDataset<'a>> PathEvaluator<'a, D> {
                 let p = Rc::clone(p);
                 let graph_name2 = graph_name.cloned();
                 Box::new(transitive_closure(
+                    self.dataset.control.clone(),
                     self.get_subject_or_object_identity_pairs_in_graph(graph_name),
                     move |(start, middle)| {
                         eval.eval_from_in_graph(&p, &middle, graph_name2.as_ref())
@@ -3590,6 +3775,7 @@ impl<'a, D: QueryableDataset<'a>> PathEvaluator<'a, D> {
                 let p = Rc::clone(p);
                 let graph_name2 = graph_name.cloned();
                 Box::new(transitive_closure(
+                    self.dataset.control.clone(),
                     self.eval_open_in_graph(&p, graph_name),
                     move |(start, middle)| {
                         eval.eval_from_in_graph(&p, &middle, graph_name2.as_ref())
@@ -3663,6 +3849,7 @@ impl<'a, D: QueryableDataset<'a>> PathEvaluator<'a, D> {
                 let eval = self.clone();
                 let p = Rc::clone(p);
                 Box::new(transitive_closure(
+                    self.dataset.control.clone(),
                     self.get_subject_or_object_identity_pairs_in_dataset(),
                     move |(start, middle, graph_name)| {
                         eval.eval_from_in_graph(&p, &middle, graph_name.as_ref())
@@ -3674,6 +3861,7 @@ impl<'a, D: QueryableDataset<'a>> PathEvaluator<'a, D> {
                 let eval = self.clone();
                 let p = Rc::clone(p);
                 Box::new(transitive_closure(
+                    self.dataset.control.clone(),
                     self.eval_open_in_unknown_graph(&p),
                     move |(start, middle, graph_name)| {
                         eval.eval_from_in_graph(&p, &middle, graph_name.as_ref())
@@ -3816,41 +4004,57 @@ impl<'a, D: QueryableDataset<'a>> Clone for PathEvaluator<'a, D> {
 }
 
 struct CartesianProductJoinIterator<'a, T> {
+    _buffer: Buffer<'a>,
+    control: Control<'a>,
     probe_iter: Peekable<InternalTuplesIterator<'a, T>>,
     built: Vec<InternalTuple<T>>,
-    buffered_results: Vec<Result<InternalTuple<T>, QueryEvaluationError>>,
+    pending: Option<(InternalTuple<T>, usize)>,
+    errors: Vec<Result<InternalTuple<T>, QueryEvaluationError>>,
 }
 
 impl<T: Clone + Eq> Iterator for CartesianProductJoinIterator<'_, T> {
     type Item = Result<InternalTuple<T>, QueryEvaluationError>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        if let Some(error) = self.errors.pop() {
+            return Some(error);
+        }
         loop {
-            if let Some(result) = self.buffered_results.pop() {
-                return Some(result);
-            }
-            let probe_tuple = match self.probe_iter.next()? {
-                Ok(probe_tuple) => probe_tuple,
-                Err(error) => return Some(Err(error)),
-            };
-            for built_tuple in &self.built {
-                if let Some(result_tuple) = probe_tuple.combine_with(built_tuple) {
-                    self.buffered_results.push(Ok(result_tuple))
+            if let Some((probe, remaining)) = &mut self.pending {
+                while *remaining > 0 {
+                    *remaining -= 1;
+                    if let Err(error) = self.control.step(Work::JoinCandidate) {
+                        return Some(Err(error));
+                    }
+                    if let Some(row) = probe.combine_with(&self.built[*remaining]) {
+                        return Some(Ok(row));
+                    }
                 }
             }
+            let probe = match self.probe_iter.next()? {
+                Ok(row) => row,
+                Err(error) => return Some(Err(error)),
+            };
+            self.pending = Some((probe, self.built.len()));
         }
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let (min, max) = self.probe_iter.size_hint();
+        let remaining = self.pending.as_ref().map_or(0, |(_, n)| *n);
         (
-            min.saturating_mul(self.built.len()),
-            max.map(|v| v.saturating_mul(self.built.len())),
+            0,
+            self.probe_iter.size_hint().1.and_then(|n| {
+                n.checked_mul(self.built.len())?
+                    .checked_add(remaining)?
+                    .checked_add(self.errors.len())
+            }),
         )
     }
 }
 
 struct HashJoinIterator<'a, T> {
+    buffer: Buffer<'a>,
+    control: Control<'a>,
     probe_iter: Peekable<InternalTuplesIterator<'a, T>>,
     built: InternalTupleSet<T>,
     buffered_results: Vec<Result<InternalTuple<T>, QueryEvaluationError>>,
@@ -3862,18 +4066,26 @@ impl<T: Clone + Eq + Hash> Iterator for HashJoinIterator<'_, T> {
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             if let Some(result) = self.buffered_results.pop() {
+                if result.is_ok() {
+                    self.buffer.release(1);
+                }
                 return Some(result);
             }
             let probe_tuple = match self.probe_iter.next()? {
                 Ok(probe_tuple) => probe_tuple,
                 Err(error) => return Some(Err(error)),
             };
-            self.buffered_results.extend(
-                self.built
-                    .get(&probe_tuple)
-                    .iter()
-                    .filter_map(|built_tuple| probe_tuple.combine_with(built_tuple).map(Ok)),
-            )
+            for built_tuple in self.built.get(&probe_tuple) {
+                if let Err(error) = self.control.step(Work::JoinCandidate) {
+                    return Some(Err(error));
+                }
+                if let Some(row) = probe_tuple.combine_with(built_tuple) {
+                    if let Err(error) = self.buffer.retain() {
+                        return Some(Err(error));
+                    }
+                    self.buffered_results.push(Ok(row));
+                }
+            }
         }
     }
 
@@ -3889,6 +4101,8 @@ impl<T: Clone + Eq + Hash> Iterator for HashJoinIterator<'_, T> {
 }
 
 struct HashLeftJoinIterator<'a, T> {
+    buffer: Buffer<'a>,
+    control: Control<'a>,
     left_iter: InternalTuplesIterator<'a, T>,
     right: InternalTupleSet<T>,
     buffered_results: Vec<Result<InternalTuple<T>, QueryEvaluationError>>,
@@ -3901,20 +4115,28 @@ impl<T: Clone + Eq + Hash> Iterator for HashLeftJoinIterator<'_, T> {
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             if let Some(result) = self.buffered_results.pop() {
+                if result.is_ok() {
+                    self.buffer.release(1);
+                }
                 return Some(result);
             }
             let left_tuple = match self.left_iter.next()? {
                 Ok(left_tuple) => left_tuple,
                 Err(error) => return Some(Err(error)),
             };
-            self.buffered_results.extend(
-                self.right
-                    .get(&left_tuple)
-                    .iter()
-                    .filter_map(|right_tuple| left_tuple.combine_with(right_tuple))
-                    .filter(|tuple| (self.expression)(tuple).unwrap_or(false))
-                    .map(Ok),
-            );
+            for right_tuple in self.right.get(&left_tuple) {
+                if let Err(error) = self.control.step(Work::JoinCandidate) {
+                    return Some(Err(error));
+                }
+                if let Some(row) = left_tuple.combine_with(right_tuple) {
+                    if (self.expression)(&row).unwrap_or(false) {
+                        if let Err(error) = self.buffer.retain() {
+                            return Some(Err(error));
+                        }
+                        self.buffered_results.push(Ok(row));
+                    }
+                }
+            }
             if self.buffered_results.is_empty() {
                 // We have not manage to join with anything
                 return Some(Ok(left_tuple));
@@ -3935,6 +4157,7 @@ impl<T: Clone + Eq + Hash> Iterator for HashLeftJoinIterator<'_, T> {
 
 #[cfg(feature = "sep-0006")]
 struct ForLoopLeftJoinIterator<'a, T> {
+    control: Control<'a>,
     right_evaluator: InternalTupleEvaluator<'a, T>,
     left_iter: InternalTuplesIterator<'a, T>,
     current_right: InternalTuplesIterator<'a, T>,
@@ -3961,6 +4184,9 @@ impl<T: Clone> Iterator for ForLoopLeftJoinIterator<'_, T> {
                 Ok(left_tuple) => left_tuple,
                 Err(error) => return Some(Err(error)),
             };
+            if let Err(error) = self.control.step(Work::JoinCandidate) {
+                return Some(Err(error));
+            }
             self.current_right = (self.right_evaluator)(left_tuple.clone());
             self.left_tuple_to_yield = Some(left_tuple);
         }
@@ -4282,26 +4508,53 @@ impl<'a, D: QueryableDataset<'a>> Iterator for DescribeIterator<'a, D> {
     }
 }
 
-fn transitive_closure<T: Clone + Eq + Hash, E, NI: Iterator<Item = Result<T, E>>>(
-    start: impl IntoIterator<Item = Result<T, E>>,
+fn transitive_closure<
+    T: Clone + Eq + Hash,
+    NI: Iterator<Item = Result<T, QueryEvaluationError>>,
+>(
+    control: Control<'_>,
+    start: impl IntoIterator<Item = Result<T, QueryEvaluationError>>,
     mut next: impl FnMut(T) -> NI,
-) -> impl Iterator<Item = Result<T, E>> {
+) -> impl Iterator<Item = Result<T, QueryEvaluationError>> {
     let mut errors = Vec::new();
-    let mut todo = start
-        .into_iter()
-        .filter_map(|e| match e {
-            Ok(e) => Some(e),
-            Err(e) => {
-                errors.push(e);
-                None
+    let mut todo = Vec::new();
+    for item in start {
+        match item {
+            Ok(item) => {
+                if let Err(error) = control.step(Work::PathStep) {
+                    errors.push(error);
+                    todo.clear();
+                    break;
+                }
+                todo.push(item);
             }
-        })
-        .collect::<Vec<_>>();
-    let mut all = todo.iter().cloned().collect::<FxHashSet<_>>();
-    while let Some(e) = todo.pop() {
+            Err(error) => errors.push(error),
+        }
+    }
+    let mut all = FxHashSet::with_capacity_and_hasher(todo.len(), FxBuildHasher);
+    if let Err(error) = todo.iter().try_for_each(|item| {
+        control.step(Work::Poll)?;
+        all.insert(item.clone());
+        Ok(())
+    }) {
+        errors.push(error);
+        all.clear();
+        todo.clear();
+    }
+    'expand: while let Some(e) = todo.pop() {
+        if let Err(error) = control.step(Work::Poll) {
+            errors.push(error);
+            all.clear();
+            break;
+        }
         for e in next(e) {
             match e {
                 Ok(e) => {
+                    if let Err(error) = control.step(Work::PathStep) {
+                        errors.push(error);
+                        all.clear();
+                        break 'expand;
+                    }
                     if all.insert(e.clone()) {
                         todo.push(e)
                     }
@@ -4313,19 +4566,31 @@ fn transitive_closure<T: Clone + Eq + Hash, E, NI: Iterator<Item = Result<T, E>>
     errors.into_iter().map(Err).chain(all.into_iter().map(Ok))
 }
 
-fn look_in_transitive_closure<T: Clone + Eq + Hash, E, NI: Iterator<Item = Result<T, E>>>(
-    start: impl IntoIterator<Item = Result<T, E>>,
+fn look_in_transitive_closure<
+    T: Clone + Eq + Hash,
+    NI: Iterator<Item = Result<T, QueryEvaluationError>>,
+>(
+    control: Control<'_>,
+    start: impl IntoIterator<Item = Result<T, QueryEvaluationError>>,
     mut next: impl FnMut(T) -> NI,
     target: &T,
-) -> Result<bool, E> {
-    let mut todo = start.into_iter().collect::<Result<Vec<_>, _>>()?;
-    let mut all = todo.iter().cloned().collect::<FxHashSet<_>>();
+) -> Result<bool, QueryEvaluationError> {
+    let mut todo = Vec::new();
+    let mut all = FxHashSet::default();
+    for e in start {
+        let e = e?;
+        control.step(Work::PathStep)?;
+        all.insert(e.clone());
+        todo.push(e);
+    }
     while let Some(e) = todo.pop() {
+        control.step(Work::Poll)?;
         if e == *target {
             return Ok(true);
         }
         for e in next(e) {
             let e = e?;
+            control.step(Work::PathStep)?;
             if all.insert(e.clone()) {
                 todo.push(e);
             }
@@ -4493,12 +4758,13 @@ impl<T> Iterator for StatsIterator<'_, T> {
         let counters = crate::metrics::read();
         let result = self.inner.next();
         self.stats.charge(counters);
-        let duration = start.elapsed()?;
+        // Losing timing information must never end the solution stream.
+        let duration = start.elapsed();
         self.stats.exec_duration.set(
             self.stats
                 .exec_duration
                 .get()
-                .and_then(|d| d.checked_add(duration)),
+                .and_then(|d| d.checked_add(duration?)),
         );
         if let Some(Ok(tuple)) = &result {
             if self.stats.exec_count.get() < 2 {
@@ -4545,6 +4811,7 @@ impl EvalNodeWithStats {
         &self,
         serializer: &mut WriterJsonSerializer<impl io::Write>,
         with_stats: bool,
+        remaining_depth: usize,
     ) -> io::Result<()> {
         serializer.serialize_event(JsonEvent::StartObject)?;
         serializer.serialize_event(JsonEvent::ObjectKey("name".into()))?;
@@ -4579,10 +4846,16 @@ impl EvalNodeWithStats {
         }
         serializer.serialize_event(JsonEvent::ObjectKey("children".into()))?;
         serializer.serialize_event(JsonEvent::StartArray)?;
-        for child in &self.children {
-            child.json_node(serializer, with_stats)?;
+        if let Some(next) = remaining_depth.checked_sub(1) {
+            for child in &self.children {
+                child.json_node(serializer, with_stats, next)?;
+            }
         }
         serializer.serialize_event(JsonEvent::EndArray)?;
+        if remaining_depth == 0 && !self.children.is_empty() {
+            serializer.serialize_event(JsonEvent::ObjectKey("children_truncated".into()))?;
+            serializer.serialize_event(JsonEvent::Boolean(true))?;
+        }
         serializer.serialize_event(JsonEvent::EndObject)
     }
 }
@@ -4873,10 +5146,28 @@ fn format_list<T: ToString>(values: impl IntoIterator<Item = T>) -> String {
         .join(", ")
 }
 
+// Profile elapsed time without reading and converting a civil date on
+// every tuple. Keep the upstream fallback on targets without native clocks.
+#[cfg(not(any(target_family = "wasm", target_os = "zkvm")))]
+pub struct Timer(std::time::Instant);
+
+#[cfg(not(any(target_family = "wasm", target_os = "zkvm")))]
+impl Timer {
+    pub fn now() -> Self {
+        Self(std::time::Instant::now())
+    }
+
+    pub fn elapsed(&self) -> Option<DayTimeDuration> {
+        self.0.elapsed().try_into().ok()
+    }
+}
+
+#[cfg(any(target_family = "wasm", target_os = "zkvm"))]
 pub struct Timer {
     start: DateTime,
 }
 
+#[cfg(any(target_family = "wasm", target_os = "zkvm"))]
 impl Timer {
     pub fn now() -> Self {
         Self {

@@ -137,6 +137,11 @@ fn native_shapes_read_distinct_pack_closure_before_and_after_reload() {
     let wrong = shapes.replace("sh:maxCount 1", "sh:maxCount 0");
     let mut reports = Vec::new();
     for instance in [&engine, &loaded] {
+        // Exercise the complete native union even if the property checks
+        // below would have qualified for the direct-value projection.
+        let seed = r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
+            <urn:Warm> a sh:NodeShape; sh:targetNode <urn:item>; sh:nodeKind sh:IRI ."#;
+        assert_eq!(validate(root.path(), instance, seed)["conforms"], true);
         let accepted = validate(root.path(), instance, shapes);
         assert_eq!(accepted["conforms"], true, "{accepted}");
         assert_eq!(accepted["report"]["target_count"], 1);
@@ -1583,4 +1588,413 @@ fn closed_property_checks_each_value_and_language_ranges_use_subtags() {
             ("<urn:label>", r#""none""#),
         ]
     );
+}
+
+#[test]
+fn count_only_projection_matches_the_full_native_graph_at_every_focus() {
+    let root = tempdir().unwrap();
+    let data = r#"
+        @prefix : <urn:> .
+        :age <http://www.w3.org/2000/01/rdf-schema#subPropertyOf> :p .
+        :one :age 7 . :two :p "x"@fr, "x"@en . :empty :other :item .
+        :g { :one :p 7 . :blank :p _:b . }
+        :h { :two :p "x"@fr . }
+    "#;
+    let engine = build(root.path(), data, "trig", "rdfs-supported-v1");
+    let path = root.path().join("verified.pack");
+    engine.save_pack(&path).unwrap();
+    let full = OntologyEngine::load_pack(&path).unwrap();
+    // Force the independent full-graph route on just one instance.
+    assert_eq!(
+        validate(
+            root.path(),
+            &full,
+            r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:Seed> a sh:NodeShape; sh:targetNode <urn:one>; sh:nodeKind sh:IRI ."#
+        )["conforms"],
+        true
+    );
+    let roots = source(
+        root.path(),
+        "root.ttl",
+        "turtle",
+        r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:S> a sh:NodeShape; sh:targetNode <urn:one>, <urn:two>, <urn:empty>, <urn:blank>;
+        sh:property <urn:C> ."#,
+    );
+    let counts = source(
+        root.path(),
+        "constraints.ttl",
+        "turtle",
+        r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:C> sh:path <urn:p>; sh:minCount 1; sh:maxCount 1 ."#,
+    );
+    let sources = [roots, counts];
+    let selected = std::collections::BTreeSet::from(["<urn:S>".to_owned()]);
+    let check = |e: &OntologyEngine, focus: Option<&str>| {
+        e.validate_shape_sources(&sources, Some(&selected), focus, 64)
+            .unwrap()
+    };
+    let all = check(&full, None);
+    assert_eq!(all, check(&engine, None));
+    assert_eq!(all["report"]["target_count"], 4);
+    assert_eq!(all["violations"], 2, "{all}");
+    for (focus, component) in [
+        ("<urn:two>", Some("MaxCountConstraintComponent")),
+        ("<urn:empty>", Some("MinCountConstraintComponent")),
+        ("<urn:one>", None),
+        ("<urn:blank>", None),
+    ] {
+        let local = check(&engine, Some(focus));
+        assert_eq!(local, check(&full, Some(focus)));
+        let expected: Vec<_> = all["report"]["violations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["focus_term"] == focus)
+            .collect();
+        assert_eq!(local["report"]["violations"], serde_json::json!(expected));
+        assert_eq!(local["conforms"], component.is_none());
+        if let Some(component) = component {
+            assert_eq!(expected.len(), 1);
+            assert_eq!(expected[0]["source_shape"], "urn:C");
+            assert_eq!(
+                expected[0]["source_constraint_component"],
+                format!("http://www.w3.org/ns/shacl#{component}")
+            );
+        }
+    }
+}
+
+#[test]
+fn mixed_value_projection_matches_native_union_and_keeps_graph_dependencies() {
+    let dir = tempdir().unwrap();
+    let data = r#"
+        @prefix : <urn:> .
+        @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+        :derived <http://www.w3.org/2000/01/rdf-schema#subPropertyOf> :number .
+        :a :derived "007"^^xsd:integer ; :link :child .
+        :g { :child a :Expected . :b :number 20 ; :link :untyped . :a :text "a"@fr . }
+        :h { :a :text "a"@fr, "x"@fr . :b :text "ab"@en . }
+    "#;
+    let engine = build(dir.path(), data, "trig", "rdfs-supported-v1");
+    let path = dir.path().join("data.pack");
+    engine.save_pack(&path).unwrap();
+    let full = OntologyEngine::load_pack(&path).unwrap();
+    let seed = r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
+         <urn:Seed> a sh:NodeShape; sh:targetNode <urn:a>; sh:nodeKind sh:IRI ."#;
+    assert_eq!(validate(dir.path(), &full, seed)["conforms"], true);
+    let roots = source(
+        dir.path(),
+        "roots.ttl",
+        "turtle",
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:R> a sh:NodeShape; sh:targetNode <urn:a>, <urn:b>, <urn:c>;
+        sh:property <urn:N>, <urn:T>, <urn:L> ."#,
+    );
+    let rules = source(
+        dir.path(),
+        "rules.ttl",
+        "turtle",
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+        <urn:N> sh:path <urn:number>; sh:minCount 1; sh:maxCount 1;
+            sh:datatype xsd:integer; sh:minInclusive 0; sh:maxExclusive 10;
+            sh:minExclusive -1; sh:maxInclusive 9 .
+        <urn:T> sh:path <urn:text>; sh:maxCount 2; sh:uniqueLang true;
+            sh:minLength 2; sh:maxLength 2; sh:pattern "^a" .
+        <urn:L> sh:path <urn:link>; sh:nodeKind sh:IRI; sh:in (<urn:child>) ."#,
+    );
+    let selected = std::collections::BTreeSet::from(["<urn:R>".to_owned()]);
+    let sources = [roots, rules];
+    let check = |engine: &OntologyEngine, focus| {
+        engine
+            .validate_shape_sources(&sources, Some(&selected), focus, 64)
+            .unwrap()
+    };
+    let all = check(&full, None);
+    assert_eq!(check(&engine, None), all);
+    assert_eq!(all["report"]["target_count"], 3);
+    let rows = all["report"]["violations"].as_array().unwrap();
+    for (focus, component) in [
+        ("<urn:a>", "PatternConstraintComponent"),
+        ("<urn:b>", "MaxExclusiveConstraintComponent"),
+        ("<urn:c>", "MinCountConstraintComponent"),
+    ] {
+        let local = check(&engine, Some(focus));
+        assert_eq!(local, check(&full, Some(focus)));
+        let expected: Vec<_> = rows
+            .iter()
+            .filter(|row| row["focus_term"] == focus)
+            .collect();
+        assert_eq!(local["report"]["violations"], serde_json::json!(expected));
+        assert!(
+            expected.iter().any(|row| row["source_constraint_component"]
+                == format!("http://www.w3.org/ns/shacl#{component}")),
+            "{local}"
+        );
+    }
+    // This constraint cannot be answered by the link triples alone.
+    let class = r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:Class> a sh:PropertyShape; sh:targetNode <urn:a>, <urn:b>;
+            sh:path <urn:link>; sh:nodeKind sh:IRI; sh:class <urn:Expected> ."#;
+    let report = validate(dir.path(), &engine, class);
+    assert_eq!(report, validate(dir.path(), &full, class));
+    assert_eq!(report["violations"], 1, "{report}");
+    assert_eq!(report["report"]["violations"][0]["focus_term"], "<urn:b>");
+    assert_eq!(
+        report["report"]["violations"][0]["value_term"],
+        "<urn:untyped>"
+    );
+    assert_eq!(check(&engine, None), all);
+}
+
+#[test]
+fn duplicate_language_diagnostics_order_whole_literals_within_each_language() {
+    let dir = tempdir().unwrap();
+    let engine = build(
+        dir.path(),
+        r#"
+        <urn:a> <urn:p> "z"@en, "a, b"@en, "x"@fr, "b"@fr, "bon"@es .
+    "#,
+        "turtle",
+        "no-rules-v1",
+    );
+    let rules = r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:U> a sh:PropertyShape; sh:path <urn:p>; sh:targetNode <urn:a>; sh:uniqueLang true ."#;
+    for _ in 0..8 {
+        let report = validate(dir.path(), &engine, rules);
+        let mut messages = report["report"]["violations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["message"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        messages.sort();
+        assert_eq!(
+            messages,
+            [
+                r#"Unique lang failed for lang en with values: "a, b"@en, "z"@en"#,
+                r#"Unique lang failed for lang fr with values: "b"@fr, "x"@fr"#,
+            ]
+        );
+    }
+}
+
+#[test]
+fn traced_reports_keep_definition_scopes_and_exact_physical_sources() {
+    use ontokiln::engine::provenance;
+    use serde_json::json;
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let data = [
+        source(
+            root,
+            "a.trig",
+            "trig",
+            r#"<urn:g> { <urn:s> <urn:p> "01" . }"#,
+        ),
+        source(
+            root,
+            "b.trig",
+            "trig",
+            r#"<urn:g> { <urn:s> <urn:p> "01" . }
+              <urn:s> <urn:p> "01" ."#,
+        ),
+        source(root, "c.ttl", "turtle", r#"<urn:s> <urn:p> "1" ."#),
+    ];
+    let shapes = [
+        source(
+            root,
+            "root.ttl",
+            "turtle",
+            r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
+            <urn:S> a sh:NodeShape; sh:targetNode <urn:s>; sh:property <urn:P>, _:x .
+            <urn:P> sh:path <urn:p> .
+            _:x sh:path <urn:missing>; sh:minCount 1 ."#,
+        ),
+        source(
+            root,
+            "rules.ttl",
+            "turtle",
+            r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
+            <urn:P> sh:nodeKind sh:IRI .
+            <urn:S> sh:property _:x .
+            _:x sh:path <urn:alsoMissing>; sh:minCount 1 ."#,
+        ),
+    ];
+    let (engine, _) = OntologyEngine::build(&data, "no-rules-v1", &[]).unwrap();
+    let pack = root.join("p.pack");
+    engine.save_pack(&pack).unwrap();
+    let plain = engine
+        .validate_shape_sources(&shapes, None, None, 64)
+        .unwrap();
+    let traced = provenance::validate(&engine, Some(&shapes), None, None, 64).unwrap();
+    let reloaded = OntologyEngine::load_pack(&pack).unwrap();
+    let selected = ["<urn:S>".to_owned()].into_iter().collect();
+    let local = provenance::validate(
+        &reloaded,
+        Some(&shapes),
+        Some(&selected),
+        Some("<urn:s>"),
+        64,
+    )
+    .unwrap();
+    assert_eq!(local, traced);
+    let report = &traced["report"];
+    let catalog = &report["provenance"]["documents"];
+    assert_eq!(catalog.as_object().unwrap().len(), 5);
+    for (n, doc) in data.iter().enumerate() {
+        assert_eq!(catalog[format!("pack:{n}")]["document_id"], doc.document_id);
+        assert_eq!(catalog[format!("pack:{n}")]["sha256"], doc.expected_sha256);
+    }
+    for (n, doc) in shapes.iter().enumerate() {
+        assert_eq!(
+            catalog[format!("shapes:{n}")]["sha256"],
+            doc.expected_sha256
+        );
+    }
+    let rows = report["violations"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    let by_value = |v: &str| &rows.iter().find(|r| r["value_term"] == v).unwrap()["provenance"];
+    let first = by_value("\"01\"");
+    assert_eq!(first["shape_documents"], json!(["shapes:0", "shapes:1"]));
+    assert_eq!(first["data"]["status"], "matched");
+    let matches = first["data"]["quads"].as_array().unwrap();
+    assert_eq!(matches.len(), 2);
+    assert!(matches.contains(
+        &json!({"graph_term":"<urn:g>", "asserted":true, "documents":["pack:0","pack:1"]})
+    ));
+    assert!(matches.contains(&json!({"graph_term":null, "asserted":true, "documents":["pack:1"]})));
+    assert_eq!(
+        by_value("\"1\"")["data"]["quads"],
+        json!([{"graph_term":null,"asserted":true,"documents":["pack:2"]}])
+    );
+    for (path, doc) in [
+        ("<urn:missing>", "shapes:0"),
+        ("<urn:alsoMissing>", "shapes:1"),
+    ] {
+        let row = rows.iter().find(|r| r["path"] == path).unwrap();
+        assert_eq!(row["provenance"]["shape_documents"], json!([doc]));
+        assert_eq!(
+            row["provenance"]["data"],
+            json!({"status":"no_value","quads":[]})
+        );
+    }
+    let mut stripped = traced;
+    stripped["report"]
+        .as_object_mut()
+        .unwrap()
+        .remove("provenance");
+    for row in stripped["report"]["violations"].as_array_mut().unwrap() {
+        row.as_object_mut().unwrap().remove("provenance");
+    }
+    assert_eq!(stripped, plain);
+    fs::write(&shapes[1].path, "").unwrap();
+    let error = provenance::validate(&engine, Some(&shapes), None, None, 64).unwrap_err();
+    assert!(error.to_string().contains("digest mismatch"));
+}
+
+#[test]
+fn embedded_provenance_does_not_invent_an_assertion_for_an_inference() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+        <urn:child> rdfs:subPropertyOf <urn:parent> .
+        <urn:s> <urn:child> "text" .
+        <urn:S> a sh:PropertyShape; sh:targetNode <urn:s>; sh:path <urn:parent>; sh:nodeKind sh:IRI .
+    "#,
+        "turtle",
+        "rdfs-supported-v1",
+    );
+    let outcome = ontokiln::engine::provenance::validate(&engine, None, None, None, 64).unwrap();
+    assert_eq!(outcome["violations"], 1);
+    let row = &outcome["report"]["violations"][0]["provenance"];
+    assert_eq!(row["shape_documents"], serde_json::json!(["pack:0"]));
+    assert_eq!(
+        row["data"]["quads"],
+        serde_json::json!([{"graph_term":null, "asserted":false, "documents":[]}])
+    );
+}
+
+#[test]
+fn traced_comparisons_and_computed_results_do_not_widen_missing_terms() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let engine = build(
+        root,
+        "<urn:s> <urn:p> 7; <urn:q> 2 .",
+        "turtle",
+        "no-rules-v1",
+    );
+    let shapes = [
+        source(
+            root,
+            "root.ttl",
+            "turtle",
+            r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
+            <urn:S> a sh:NodeShape; sh:targetNode <urn:s>; sh:property <urn:P>; sh:sparql <urn:C> .
+            <urn:P> sh:path <urn:p>; sh:equals <urn:q> ."#,
+        ),
+        source(
+            root,
+            "constraint.ttl",
+            "turtle",
+            r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
+            <urn:C> sh:select "SELECT $this (<urn:p> AS ?path) (99 AS ?value) WHERE { }" ."#,
+        ),
+    ];
+    let traced =
+        ontokiln::engine::provenance::validate(&engine, Some(&shapes), None, None, 64).unwrap();
+    let rows = traced["report"]["violations"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    let find = |n: &str| &rows.iter().find(|r| r["value"] == n).unwrap()["provenance"];
+    assert_eq!(find("2")["data"]["status"], "no_match");
+    assert_eq!(find("2")["comparison"]["status"], "matched");
+    assert_eq!(find("7")["data"]["status"], "matched");
+    assert_eq!(find("7")["comparison"]["status"], "no_match");
+    let computed = find("99");
+    assert_eq!(computed["shape_documents"], serde_json::json!(["shapes:0"]));
+    assert_eq!(
+        computed["constraint_documents"],
+        serde_json::json!(["shapes:1"])
+    );
+    assert_eq!(computed["data"]["status"], "no_match");
+}
+
+#[test]
+fn traced_closed_shapes_use_the_value_subject_and_paths_do_not_fake_edges() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let engine = build(
+        root,
+        "<urn:a> <urn:child> <urn:b> . <urn:b> <urn:extra> 42 .",
+        "turtle",
+        "no-rules-v1",
+    );
+    let shapes = source(
+        root,
+        "rules.ttl",
+        "turtle",
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:P> a sh:PropertyShape; sh:targetNode <urn:a>; sh:path <urn:child>; sh:closed true .
+        <urn:Q> a sh:PropertyShape; sh:targetNode <urn:a>; sh:path ( <urn:child> <urn:extra> ); sh:nodeKind sh:IRI .
+    "#,
+    );
+    let outcome =
+        ontokiln::engine::provenance::validate(&engine, Some(&[shapes]), None, None, 64).unwrap();
+    let rows = outcome["report"]["violations"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    let closed = rows.iter().find(|r| r["source_shape"] == "urn:P").unwrap();
+    assert_eq!(closed["focus_term"], "<urn:a>");
+    assert_eq!(closed["subject_term"], "<urn:b>");
+    assert_eq!(closed["provenance"]["data"]["status"], "matched");
+    let sequence = rows.iter().find(|r| r["source_shape"] == "urn:Q").unwrap();
+    assert_eq!(sequence["provenance"]["data"]["status"], "no_direct_path");
 }

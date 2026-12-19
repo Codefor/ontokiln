@@ -1,0 +1,20 @@
+{
+  "program": {
+    "input_predicate": "<urn:requestValue>",
+    "domains": {
+      "<urn:region>": ["<urn:east>", "<urn:west>", "<urn:north>"],
+      "<urn:tier>": ["\"basic\"", "\"plus\""],
+      "<urn:color>": ["\"green\"", "\"blue\""]
+    },
+    "derived": [
+      "CONSTRUCT { <urn:item> <urn:eligible> ?region } WHERE { <urn:region> <urn:requestValue> ?region . <urn:tier> <urn:requestValue> ?tier . <urn:item> <urn:available> ?region . FILTER(?tier = \"plus\" || ?region = <urn:west>) }"
+    ],
+    "query": "SELECT ?branch WHERE { { VALUES ?branch { <urn:standard> } } UNION { <urn:item> <urn:eligible> ?branch } } ORDER BY ?branch"
+  },
+  "known": {"<urn:color>": "\"blue\""},
+  "facts": [
+    ["<urn:item>", "<urn:available>", "<urn:east>"],
+    ["<urn:item>", "<urn:available>", "<urn:west>"]
+  ],
+  "trace": true
+}

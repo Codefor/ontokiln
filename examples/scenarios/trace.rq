@@ -1,0 +1,12 @@
+PREFIX x: <urn:ontokiln:lab:>
+SELECT DISTINCT ?view ?node ?edge ?next ?flag ?value ?evidence ?leaf WHERE {
+  x:Views x:field ?view .
+  ?view (x:input|x:selected)* ?node .
+  OPTIONAL {
+    VALUES ?edge { x:arg0 x:arg1 x:selected }
+    ?node ?edge ?next .
+  }
+  OPTIONAL { ?node x:guard ?flag . OPTIONAL { ?flag x:requestValue ?value } }
+  OPTIONAL { ?node x:evidence ?evidence }
+  OPTIONAL { ?node a x:SourceField . BIND(true AS ?leaf) }
+}

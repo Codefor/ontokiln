@@ -1,0 +1,218 @@
+//! SELECT/ASK execution with request budgets and optional analysis.
+use super::{BoundRequest, InitialTerms, OntologyEngine};
+use crate::query::request::{self, Execution};
+use anyhow::Result;
+use ontokiln_pack::v4::View;
+use ontokiln_reasoner::parameters::{Parameter, ValuesTable};
+use ontokiln_reasoner::v4::controlled::Execution as Scope;
+pub use ontokiln_reasoner::v4::controlled::{
+    CancellationToken, Options, Report, Response, StageMetrics, Status,
+};
+use spargebra::{Query, algebra::GraphPattern, term::GroundTerm};
+use std::collections::BTreeMap;
+
+pub fn query(engine: &OntologyEngine, text: &str, view: View, options: &Options) -> Response {
+    // The plain entry point treats all IRIs as data, including IRIs that
+    // would be reserved parameter slots in query_bound.
+    Scope::run(options, |scope| {
+        crate::query::local_query(text)?;
+        let parsed = spargebra::SparqlParser::new().parse_query(text)?;
+        scope.evaluate(&engine.reasoner, &parsed, view, &[])
+    })
+}
+
+pub fn query_bound(
+    engine: &OntologyEngine,
+    text: &str,
+    view: View,
+    parameters: &BTreeMap<String, Parameter>,
+    rdf_bindings: &BTreeMap<String, String>,
+    values: &[ValuesTable],
+    options: &Options,
+) -> Response {
+    let request = BoundRequest {
+        engine: &engine.reasoner,
+        query: text,
+        view,
+        parameters,
+        rdf_bindings,
+        values,
+        overlay: &[],
+    };
+    Scope::run(options, |scope| {
+        request::run(&Controlled { request, scope })
+    })
+}
+
+/// The inputs mirror OntologyEngine::query_with_derived. A single Options
+/// instance governs all derived assets and the final SELECT/ASK together.
+pub struct DerivedRequest<'a> {
+    pub query: &'a str,
+    pub view: View,
+    pub parameters: &'a BTreeMap<String, Parameter>,
+    pub rdf_bindings: &'a BTreeMap<String, String>,
+    pub values: &'a [ValuesTable],
+    pub derived: super::DerivedOptions<'a>,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct DerivedStage {
+    /// One-based position in DerivedOptions::queries.
+    pub index: usize,
+    pub complete: bool,
+    /// Accepted visits include duplicates. No facts survive a failed request.
+    pub intermediate_rows: u64,
+    pub distinct_facts: usize,
+    #[serde(flatten)]
+    pub metrics: StageMetrics,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct DerivedReport {
+    /// Request totals. The explanation, if present, is for the final query.
+    #[serde(flatten)]
+    pub total: Report,
+    pub derived_stages: Vec<DerivedStage>,
+    pub final_started: bool,
+}
+
+#[derive(Debug)]
+pub struct DerivedResponse {
+    pub answer: Option<Vec<u8>>,
+    pub report: DerivedReport,
+}
+
+/// Only the synthetic first stage may receive these rows or write the
+/// reserved predicate. A scenario without any rows has no privileged stage.
+pub(crate) struct ScenarioInputs<'a> {
+    pub(crate) predicate: &'a oxrdf::Term,
+    pub(crate) rows: Option<Vec<Vec<Option<GroundTerm>>>>,
+}
+
+impl ScenarioInputs<'_> {
+    pub(super) fn bind_stage(&mut self, query: &mut Query) -> Result<Option<&oxrdf::Term>> {
+        let Some(rows) = self.rows.take() else {
+            return Ok(Some(self.predicate));
+        };
+        let Query::Construct { pattern, .. } = query else {
+            anyhow::bail!("expected scenario input stage");
+        };
+        // Spargebra projects the template variables over the VALUES block.
+        let values = match pattern {
+            GraphPattern::Project { inner, .. } => inner.as_mut(),
+            other => other,
+        };
+        let GraphPattern::Values { bindings, .. } = values else {
+            anyhow::bail!("expected scenario input table");
+        };
+        *bindings = rows;
+        Ok(None)
+    }
+}
+
+pub(super) struct Trace<'a> {
+    pub(super) scope: &'a Scope<'a>,
+    pub(super) stages: &'a mut Vec<DerivedStage>,
+    pub(super) scenario: Option<ScenarioInputs<'a>>,
+}
+
+/// Execute one ordered, request-local chain. Only the final SELECT can be
+/// truncated, and only when explicitly requested. All stages share a deadline.
+pub fn query_with_derived(
+    engine: &OntologyEngine,
+    request: DerivedRequest<'_>,
+    options: &Options,
+) -> DerivedResponse {
+    execute_chain(engine, request, options, None, None)
+}
+
+/// Capture the ordered, distinct request facts only for analysis callers.
+/// Stage boundaries follow DerivedStage::distinct_facts. Never publish an
+/// overlay from a failed, cancelled or truncated execution.
+pub(crate) fn execute_chain(
+    engine: &OntologyEngine,
+    request: DerivedRequest<'_>,
+    options: &Options,
+    scenario: Option<ScenarioInputs<'_>>,
+    captured: Option<&mut Vec<[oxrdf::Term; 3]>>,
+) -> DerivedResponse {
+    let mut overlay = Vec::new();
+    let mut stages = Vec::new();
+    let mut final_started = false;
+    let response = Scope::run(options, |scope| {
+        overlay = engine.derive_overlay(
+            request.view,
+            request.parameters,
+            request.rdf_bindings,
+            request.values,
+            request.derived,
+            Some(Trace {
+                scope,
+                stages: &mut stages,
+                scenario,
+            }),
+        )?;
+        final_started = true;
+        request::run(&Controlled {
+            request: BoundRequest {
+                engine: &engine.reasoner,
+                query: request.query,
+                view: request.view,
+                parameters: request.parameters,
+                rdf_bindings: request.rdf_bindings,
+                values: request.values,
+                overlay: &overlay,
+            },
+            scope,
+        })
+    });
+    if let Some(output) = captured
+        && response.report.status == Status::Complete
+    {
+        *output = overlay;
+    }
+    DerivedResponse {
+        answer: response.answer,
+        report: DerivedReport {
+            total: response.report,
+            derived_stages: stages,
+            final_started,
+        },
+    }
+}
+
+struct Controlled<'a> {
+    request: BoundRequest<'a>,
+    scope: &'a Scope<'a>,
+}
+
+// Delegate admission, binding and projection to the same adapter as query_bound.
+impl Execution<Query, InitialTerms, Vec<String>, Vec<u8>, anyhow::Error> for Controlled<'_> {
+    fn prepare(&self) -> Result<Query> {
+        self.request.prepare()
+    }
+    fn has_bindings(&self) -> bool {
+        self.request.has_bindings()
+    }
+    fn select(query: &Query) -> bool {
+        BoundRequest::select(query)
+    }
+    fn expose(&self, query: Query) -> Result<(Query, Option<Vec<String>>)> {
+        self.request.expose(query)
+    }
+    fn terms(&self) -> Result<InitialTerms> {
+        self.request.terms()
+    }
+    fn execute(&self, query: Query, bindings: InitialTerms) -> Result<Vec<u8>> {
+        self.scope.evaluate_overlay(
+            self.request.engine,
+            &query,
+            self.request.view,
+            &bindings,
+            self.request.overlay,
+        )
+    }
+    fn restrict(bytes: Vec<u8>, columns: Vec<String>) -> Result<Vec<u8>> {
+        BoundRequest::restrict(bytes, columns)
+    }
+}

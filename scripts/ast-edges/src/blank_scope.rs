@@ -73,9 +73,19 @@ fn shapes_call(file: &syn::File) -> bool {
         });
     let body = bodies.next().expect("missing external shapes loader");
     assert!(bodies.next().is_none());
-    let [_, Stmt::Expr(Expr::ForLoop(docs), _), _] = body.stmts.as_slice() else {
+    assert_eq!(
+        *body,
+        parse_quote!({
+            let shapes = read_shape_sources(sources, |_, _| {})?;
+            self.validate(Some(&shapes), selected_shapes, focus_node, max_depth)
+        })
+    );
+    let loader = function(file, "read_shape_sources");
+    let [init, Stmt::Expr(Expr::ForLoop(docs), _), result] = loader.stmts.as_slice() else {
         panic!("expected the Shapes document loop")
     };
+    assert_eq!(*init, parse_quote!(let mut shapes = Graph::default();));
+    assert_eq!(*result, Stmt::Expr(parse_quote!(Ok(shapes)), None));
     assert_eq!(*docs.expr, parse_quote!(sources.iter().enumerate()));
     let [.., Stmt::Expr(Expr::ForLoop(rows), _)] = docs.body.stmts.as_slice() else {
         panic!("expected the Shapes quad loop")
@@ -84,9 +94,19 @@ fn shapes_call(file: &syn::File) -> bool {
         *rows.expr,
         parse_quote!(parser.for_reader(bytes.as_slice()))
     );
-    let [Stmt::Local(_), insert] = rows.body.stmts.as_slice() else {
+    let [Stmt::Local(_), subject, observe, insert] = rows.body.stmts.as_slice() else {
         panic!("unexpected Shapes row assembly")
     };
+    assert_eq!(
+        *subject,
+        parse_quote! {
+            let subject = match quad.subject {
+                oxrdf::NamedOrBlankNode::BlankNode(blank) => scope(blank).to_string(),
+                term => term.to_string(),
+            };
+        }
+    );
+    assert_eq!(*observe, parse_quote!(observe(document, &subject);));
     let object = sink(insert, parse_quote!(shapes.triples), "insert", 3);
     if *object == parse_quote!(quad.object.to_string()) {
         return false;

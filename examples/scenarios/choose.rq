@@ -1,0 +1,8 @@
+PREFIX x: <urn:ontokiln:lab:>
+CONSTRUCT { ?node x:selected ?next }
+WHERE {
+  VALUES (?value ?edge) { (true x:onTrue) (false x:onFalse) }
+  ?node x:guard ?flag .
+  ?flag x:requestValue ?value .
+  ?node ?edge ?next .
+}

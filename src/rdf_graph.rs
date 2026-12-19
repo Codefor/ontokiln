@@ -18,7 +18,18 @@ impl std::error::Error for ShaclBudgetExceeded {}
 
 pub const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 pub const RDFS: &str = "http://www.w3.org/2000/01/rdf-schema#";
-pub const SH: &str = "http://www.w3.org/ns/shacl#";
+// Compile frequently probed SHACL predicate keys once, including the
+// N-Triples delimiters used by Graph. Keep one namespace spelling.
+macro_rules! sh_iri {
+    () => {
+        "http://www.w3.org/ns/shacl#"
+    };
+    ($local:literal) => {
+        concat!("<", $crate::rdf_graph::sh_iri!(), $local, ">")
+    };
+}
+pub(crate) use sh_iri;
+pub const SH: &str = sh_iri!();
 pub fn iri(s: &str) -> String {
     format!("<{s}>")
 }
@@ -58,6 +69,7 @@ impl Graph {
     pub fn indexed(&self) -> IndexedGraph<'_> {
         IndexedGraph {
             graph: self,
+            spo: None,
             pos: OnceCell::new(),
             pack: None,
         }
@@ -144,6 +156,7 @@ impl Graph {
 /// Its memory cost is one pointer per triple, independent of RDF term length.
 pub struct IndexedGraph<'a> {
     graph: &'a Graph,
+    spo: Option<Vec<&'a [String; 3]>>,
     pos: OnceCell<Vec<&'a [String; 3]>>,
     pack: Option<&'a ontokiln_pack::v4::PackV4>,
 }
@@ -159,6 +172,40 @@ impl<'a> IndexedGraph<'a> {
         self.pack = Some(pack);
         self
     }
+    /// External shape definitions are looked up repeatedly at every focus.
+    /// Borrow the canonical SPO order once so misses need no owned range keys.
+    /// Do not allocate a row index over the data Pack or embedded shapes.
+    pub(crate) fn with_spo(mut self) -> Self {
+        self.spo = Some(self.graph.triples.iter().collect());
+        self
+    }
+
+    pub fn object_terms<'s>(&'s self, s: &'s str, p: &'s str) -> impl Iterator<Item = &'s str> {
+        let mut fallback = None;
+        let mut rows = if let Some(index) = &self.spo {
+            let start = index.partition_point(|t| (t[0].as_str(), t[1].as_str()) < (s, p));
+            &index[start..]
+        } else {
+            fallback = Some(self.graph.object_terms(s, p));
+            &[][..]
+        };
+        std::iter::from_fn(move || {
+            if let Some(iter) = &mut fallback {
+                return iter.next();
+            }
+            let (head, tail) = rows.split_first()?;
+            if head[0] != s || head[1] != p {
+                return None;
+            }
+            rows = tail;
+            Some(head[2].as_str())
+        })
+    }
+
+    pub fn objects(&self, s: &str, p: &str) -> BTreeSet<String> {
+        self.object_terms(s, p).map(str::to_owned).collect()
+    }
+
     fn pos(&self) -> &[&'a [String; 3]] {
         self.pos.get_or_init(|| {
             let mut rows = self.graph.triples.iter().collect::<Vec<_>>();
@@ -587,5 +634,40 @@ impl PreparedQueries<'_> {
             rows.push(row);
         }
         Ok((None, rows))
+    }
+}
+
+#[cfg(test)]
+mod ordered_shape_tests {
+    use super::*;
+
+    #[test]
+    fn borrowed_shape_index_agrees_with_canonical_ranges() {
+        let shapes = Graph {
+            triples: [
+                ["a", "a", "z"],
+                ["a", "aa", "a"],
+                ["aa", "a", "b"],
+                ["aa", "a", "a"],
+                ["aa", "a", "c"],
+                ["b", "a", "z"],
+            ]
+            .map(|row| row.map(String::from))
+            .into_iter()
+            .collect(),
+        };
+        for index in [shapes.indexed(), shapes.indexed().with_spo()] {
+            for subject in ["", "a", "aa", "ab", "b", "c"] {
+                for predicate in ["", "a", "aa", "b"] {
+                    let expected: Vec<_> = shapes.object_terms(subject, predicate).collect();
+                    let actual: Vec<_> = index.object_terms(subject, predicate).collect();
+                    assert_eq!(actual, expected);
+                    assert_eq!(
+                        index.objects(subject, predicate),
+                        shapes.objects(subject, predicate)
+                    );
+                }
+            }
+        }
     }
 }

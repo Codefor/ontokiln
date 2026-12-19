@@ -1,7 +1,11 @@
 //! Embeddable, immutable in-memory ontology engine.
 //! Compilation returns a live Reasoner and a persistable Pack, not a service.
 //! SHACL shares a lazily built validation graph across requests.
+pub mod controlled;
+/// On-demand evidence for materialized Pack facts.
+pub use ontokiln_compiler::v4_materialize::witness as explain;
 pub(crate) mod isolation;
+pub mod provenance;
 mod publication;
 
 use crate::rdf_graph::Graph;
@@ -264,6 +268,21 @@ impl OntologyEngine {
         values: &[ValuesTable],
         options: DerivedOptions<'_>,
     ) -> Result<Vec<u8>> {
+        let overlay = self.derive_overlay(view, parameters, rdf_bindings, values, options, None)?;
+        self.query_with_overlay(query, view, parameters, rdf_bindings, values, &overlay)
+    }
+
+    // Shared admission, typed input, budget charging and overlay isolation.
+    // The ordinary path does not allocate a report or install evaluator probes.
+    fn derive_overlay(
+        &self,
+        view: View,
+        parameters: &BTreeMap<String, Parameter>,
+        rdf_bindings: &BTreeMap<String, String>,
+        values: &[ValuesTable],
+        options: DerivedOptions<'_>,
+        mut trace: Option<controlled::Trace<'_>>,
+    ) -> Result<Vec<[Term; 3]>> {
         let derived_queries = options.queries;
         let max_derived_facts = options.max_derived_facts;
         let max_intermediate_rows = options.max_intermediate_rows;
@@ -278,28 +297,42 @@ impl OntologyEngine {
             .iter()
             .map(|(name, value)| Ok((Variable::new(name)?, value.parse::<Term>()?)))
             .collect::<Result<Vec<_>>>()?;
-        let overlay = isolation::derive(
+        let scope = trace.as_ref().map(|trace| trace.scope);
+        let mut scenario = trace.as_mut().and_then(|t| t.scenario.take());
+        isolation::derive(
             derived_queries,
             |text: &String, overlay: &[[Term; 3]]| -> Result<_> {
-                crate::query::local_derived_query(text)?;
-                let mut prepared = parameters::bind_tables(
-                    spargebra::SparqlParser::new().parse_query(text)?,
-                    parameters,
-                    values,
-                )?;
-                let is_select = matches!(prepared, spargebra::Query::Select { .. });
-                if is_select && !rdf_bindings.is_empty() {
-                    let columns =
-                        crate::query::expose_bindings(&mut prepared, rdf_bindings.keys().cloned())?
-                            .context("INVALID_QUERY|missing derived SELECT projection")?;
-                    ensure!(
-                        crate::query::request::derived_columns(&columns),
-                        "INVALID_QUERY|derived SELECT requires s, p and o columns"
-                    );
-                }
-                let mut next = Vec::new();
-                self.reasoner
-                    .visit_bound_overlay(&prepared, view, &bindings, overlay, |fact| {
+                let previous = visited;
+                let known = unique.len();
+                let mut pass = || -> Result<_> {
+                    crate::query::local_derived_query(text)?;
+                    let mut prepared = parameters::bind_tables(
+                        spargebra::SparqlParser::new().parse_query(text)?,
+                        parameters,
+                        values,
+                    )?;
+                    let reserved = match &mut scenario {
+                        Some(inputs) => inputs.bind_stage(&mut prepared)?,
+                        None => None,
+                    };
+                    let is_select = matches!(prepared, spargebra::Query::Select { .. });
+                    if is_select && !rdf_bindings.is_empty() {
+                        let columns = crate::query::expose_bindings(
+                            &mut prepared,
+                            rdf_bindings.keys().cloned(),
+                        )?
+                        .context("INVALID_QUERY|missing derived SELECT projection")?;
+                        ensure!(
+                            crate::query::request::derived_columns(&columns),
+                            "INVALID_QUERY|derived SELECT requires s, p and o columns"
+                        );
+                    }
+                    let mut next = Vec::new();
+                    let accept = |fact: [Term; 3]| -> Result<()> {
+                        ensure!(
+                            reserved != Some(&fact[1]),
+                            "derived facts may not write the reserved input predicate"
+                        );
                         match charge_derived(
                             &mut unique,
                             &fact,
@@ -324,11 +357,37 @@ impl OntologyEngine {
                             }
                         }
                         Ok(())
-                    })?;
-                Ok(next)
+                    };
+                    match scope {
+                        Some(scope) => scope.visit_overlay(
+                            &self.reasoner,
+                            &prepared,
+                            view,
+                            &bindings,
+                            overlay,
+                            accept,
+                        )?,
+                        None => self
+                            .reasoner
+                            .visit_bound_overlay(&prepared, view, &bindings, overlay, accept)?,
+                    }
+                    Ok(next)
+                };
+                if let Some(trace) = &mut trace {
+                    let (result, metrics) = trace.scope.measure(pass);
+                    trace.stages.push(controlled::DerivedStage {
+                        index: trace.stages.len() + 1,
+                        complete: result.is_ok(),
+                        intermediate_rows: visited - previous,
+                        distinct_facts: unique.len() - known,
+                        metrics,
+                    });
+                    result
+                } else {
+                    pass()
+                }
             },
-        )?;
-        self.query_with_overlay(query, view, parameters, rdf_bindings, values, &overlay)
+        )
     }
 
     /// Execute a local CONSTRUCT or SELECT s/p/o derived-query asset.
@@ -369,54 +428,7 @@ impl OntologyEngine {
         focus_node: Option<&str>,
         max_depth: usize,
     ) -> Result<Value> {
-        let mut shapes = Graph::default();
-        for (document, source) in sources.iter().enumerate() {
-            let meta = fs::symlink_metadata(&source.path)?;
-            ensure!(
-                meta.file_type().is_file(),
-                "SHACL source must be a regular non-symlink file"
-            );
-            let bytes = fs::read(&source.path)?;
-            ensure!(
-                format!("{:x}", Sha256::digest(&bytes)) == source.expected_sha256,
-                "SHACL source digest mismatch: {}",
-                source.document_id
-            );
-            let format = match source.format.as_str() {
-                "turtle" => RdfFormat::Turtle,
-                "ntriples" => RdfFormat::NTriples,
-                "trig" => RdfFormat::TriG,
-                "nquads" => RdfFormat::NQuads,
-                _ => anyhow::bail!("unsupported SHACL RDF source format"),
-            };
-            let mut parser = RdfParser::from_format(format);
-            let mut blanks = std::collections::HashMap::new();
-            let mut scope = |blank: oxrdf::BlankNode| {
-                let next = blanks.len();
-                blanks
-                    .entry(blank)
-                    .or_insert_with(|| {
-                        oxrdf::BlankNode::new_unchecked(format!("shape{document}n{next}"))
-                    })
-                    .clone()
-            };
-            if let Some(base) = source.base_iri.as_deref() {
-                parser = parser.with_base_iri(base)?;
-            }
-            for quad in parser.for_reader(bytes.as_slice()) {
-                let quad = quad.with_context(|| {
-                    format!("SHACL source parse failed: {}", source.document_id)
-                })?;
-                shapes.triples.insert([
-                    match quad.subject {
-                        oxrdf::NamedOrBlankNode::BlankNode(blank) => scope(blank).to_string(),
-                        term => term.to_string(),
-                    },
-                    quad.predicate.to_string(),
-                    ontokiln_compiler::v4::scope_object(quad.object, &mut scope).to_string(),
-                ]);
-            }
-        }
+        let shapes = read_shape_sources(sources, |_, _| {})?;
         self.validate(Some(&shapes), selected_shapes, focus_node, max_depth)
     }
 
@@ -464,6 +476,61 @@ impl OntologyEngine {
             "report":report.report
         }))
     }
+}
+
+// Observe the scoped subject before union deduplication, from the same
+// verified bytes used for validation. The normal call has a no-op observer.
+fn read_shape_sources(sources: &[Source], mut observe: impl FnMut(usize, &str)) -> Result<Graph> {
+    let mut shapes = Graph::default();
+    for (document, source) in sources.iter().enumerate() {
+        let meta = fs::symlink_metadata(&source.path)?;
+        ensure!(
+            meta.file_type().is_file(),
+            "SHACL source must be a regular non-symlink file"
+        );
+        let bytes = fs::read(&source.path)?;
+        ensure!(
+            format!("{:x}", Sha256::digest(&bytes)) == source.expected_sha256,
+            "SHACL source digest mismatch: {}",
+            source.document_id
+        );
+        let format = match source.format.as_str() {
+            "turtle" => RdfFormat::Turtle,
+            "ntriples" => RdfFormat::NTriples,
+            "trig" => RdfFormat::TriG,
+            "nquads" => RdfFormat::NQuads,
+            _ => anyhow::bail!("unsupported SHACL RDF source format"),
+        };
+        let mut parser = RdfParser::from_format(format);
+        let mut blanks = std::collections::HashMap::new();
+        let mut scope = |blank: oxrdf::BlankNode| {
+            let next = blanks.len();
+            blanks
+                .entry(blank)
+                .or_insert_with(|| {
+                    oxrdf::BlankNode::new_unchecked(format!("shape{document}n{next}"))
+                })
+                .clone()
+        };
+        if let Some(base) = source.base_iri.as_deref() {
+            parser = parser.with_base_iri(base)?;
+        }
+        for quad in parser.for_reader(bytes.as_slice()) {
+            let quad =
+                quad.with_context(|| format!("SHACL source parse failed: {}", source.document_id))?;
+            let subject = match quad.subject {
+                oxrdf::NamedOrBlankNode::BlankNode(blank) => scope(blank).to_string(),
+                term => term.to_string(),
+            };
+            observe(document, &subject);
+            shapes.triples.insert([
+                subject,
+                quad.predicate.to_string(),
+                ontokiln_compiler::v4::scope_object(quad.object, &mut scope).to_string(),
+            ]);
+        }
+    }
+    Ok(shapes)
 }
 
 #[cfg(test)]
@@ -908,6 +975,31 @@ mod tests {
         assert_eq!(result["checked_shapes"], 1);
         assert_eq!(result["conforms"], false);
         assert!(result["violations"].as_u64().unwrap() > 0);
+        // Cardinality alone needs only the selected predicate at this focus.
+        assert!(engine.native_graph.get().is_none());
+        // Value-local components must not trigger a full copy either.
+        let mut mixed = shapes.clone();
+        mixed.triples.insert([
+            "_:p0".into(),
+            iri(&format!("{SH}nodeKind")),
+            iri(&format!("{SH}IRI")),
+        ]);
+        assert_eq!(
+            result,
+            engine.validate(Some(&mixed), None, None, 64).unwrap()
+        );
+        assert!(engine.native_graph.get().is_none());
+        // Class membership needs triples about the object. Even with no
+        // property values the conservative route must still be available.
+        mixed.triples.insert([
+            "_:p0".into(),
+            iri(&format!("{SH}class")),
+            "<urn:Expected>".into(),
+        ]);
+        assert_eq!(
+            result,
+            engine.validate(Some(&mixed), None, None, 64).unwrap()
+        );
         // Rudof can consume the Pack union without materializing a second graph.
         assert!(engine.validation_graph.get().is_none());
         assert!(engine.native_graph.get().is_some());

@@ -14,7 +14,9 @@ pub fn kernel() -> Value {
         "pack_version": FORMAT_VERSION,
         "capabilities": [
             "rdf-pack/v4", "rdf-dataset-union/v1", "rdf-source-preparation/v1", "rdf-source-type-selection/v1",
-            "sparql/v1", "sparql-lateral/v1", "shacl/v1", "positive-rules/v1", crate::artifact::CONTRACT
+            "sparql/v1", "sparql-lateral/v1", "shacl/v1", "positive-rules/v1", crate::artifact::CONTRACT,
+            "controlled-query/v1", "shacl-provenance/v1", "ontokiln-recipe/v1",
+            "ontokiln-scenario/v1", "ontokiln-pack-diff/v1"
         ]
     })
 }

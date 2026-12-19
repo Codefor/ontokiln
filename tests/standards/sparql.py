@@ -3,6 +3,7 @@
 import json
 import re
 import shutil
+import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 from collections import Counter
@@ -148,9 +149,17 @@ def check(binary: Path, root: Path):
                 receipt = run(binary, "build", "--profile", "no-rules-v1",
                               "--sources", sources, "--pack", pack)
                 assert receipt["fixpoint_reached"] is True and receipt["inferred_facts"] == 0, name
-                got = run(binary, "query", "--pack", pack, "--view", "asserted", "--query", request)
-            actual = answer(got, query, aggregates)
-            assert actual == want, (name, "OntoKiln", actual, want)
+                command = ["query", "--pack", pack, "--view", "asserted", "--query", request]
+                got = run(binary, *command)
+                # Replay the same bytes with operator checks and timing enabled.
+                # Both entry points must match the independent SRX oracle.
+                replay = subprocess.run([binary, *command, "--analyze"], check=True,
+                                        capture_output=True, timeout=30)
+                report = json.loads(replay.stderr)
+                assert report["status"] == "complete" and report["explanation"]["plan"], name
+            for mode, raw in [("OntoKiln", got), ("controlled", json.loads(replay.stdout))]:
+                actual = answer(raw, query, aggregates)
+                assert actual == want, (name, mode, actual, want)
 
             reference = Graph().parse(data).query(query)
             actual = answer(json.loads(reference.serialize(format="json")), query, aggregates)
@@ -160,5 +169,5 @@ def check(binary: Path, root: Path):
                 divergences.add(case)
     assert divergences == RDFLIB_DIFFERENCES, divergences
     total = sum(SUITES.values())
-    print(f"W3C SPARQL: OntoKiln {total}/{total}, RDFLib {total - len(divergences)}/{total}, "
+    print(f"W3C SPARQL: OntoKiln {total}/{total}, controlled {total}/{total}, RDFLib {total - len(divergences)}/{total}, "
           f"known RDFLib differences {sorted(divergences)}")

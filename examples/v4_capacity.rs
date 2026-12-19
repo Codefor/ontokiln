@@ -1,0 +1,430 @@
+//! Reproducible vertical scaling probe. Each JSON line survives a later stage failure.
+use anyhow::{Result, ensure};
+use clap::Parser;
+use ontokiln::{artifact, engine::OntologyEngine, identity};
+use ontokiln_compiler::{
+    v4::{BuildPhase, Source, prepare_sources},
+    v4_materialize::Rule,
+};
+use ontokiln_pack::v4::View;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeSet,
+    fmt::Write as _,
+    fs,
+    io::{self, Write},
+    path::Path,
+    sync::atomic::{AtomicU64, Ordering},
+    thread,
+    time::{Duration, Instant},
+};
+
+#[derive(Parser)]
+struct Args {
+    /// Explicit triples. Ten-node chains, 100 triples per node.
+    #[arg(long, default_value_t = 1_000_000)]
+    facts: usize,
+    /// Concurrent readers on the same engine.
+    #[arg(long, default_value_t = 4)]
+    readers: usize,
+    /// Measure the identical RDF input without the two recursive rules.
+    #[arg(long)]
+    plain: bool,
+    /// Exercise the in-memory path only. No delivery or reload checks.
+    #[arg(long, conflicts_with = "serial_reload")]
+    resident_only: bool,
+    /// Drop the builder before describe and reload. Skips overlapping engines.
+    #[arg(long)]
+    serial_reload: bool,
+    /// Optional Linux RSS guard. Stops the probe with exit code 3.
+    #[arg(long)]
+    rss_limit_mib: Option<u64>,
+}
+
+fn emit(v: Value) -> Result<()> {
+    let mut out = io::stdout().lock();
+    writeln!(out, "{v}")?;
+    out.flush()?;
+    Ok(())
+}
+
+fn rss() -> Option<u64> {
+    let status = fs::read_to_string("/proc/self/status").ok()?;
+    status.lines().find_map(|line| {
+        line.strip_prefix("VmRSS:")?
+            .split_whitespace()
+            .next()?
+            .parse()
+            .ok()
+    })
+}
+
+static PHASE_PEAK: AtomicU64 = AtomicU64::new(0);
+static PEAK: AtomicU64 = AtomicU64::new(0);
+
+fn stage<T>(name: &str, work: impl FnOnce() -> Result<T>) -> Result<T> {
+    let before = rss();
+    emit(json!({"start":name,"rss_kib":before}))?;
+    PEAK.store(before.unwrap_or_default(), Ordering::Relaxed);
+    let start = Instant::now();
+    let result = work();
+    let elapsed = start.elapsed().as_secs_f64() * 1000.;
+    let after = rss();
+    emit(
+        json!({"end":name,"ms":elapsed,"success":result.is_ok(),"rss_kib":after,
+        "sampled_peak_kib":after.map(|v|v.max(PEAK.load(Ordering::Relaxed)))}),
+    )?;
+    result
+}
+
+fn source(root: &Path, id: String, data: &str) -> Result<Source> {
+    let path = root.join(&id);
+    fs::write(&path, data)?;
+    Ok(Source {
+        document_id: id,
+        path,
+        format: "turtle".into(),
+        base_iri: None,
+        expected_sha256: format!("{:x}", Sha256::digest(data.as_bytes())),
+    })
+}
+
+fn generate(root: &Path, nodes: usize) -> Result<Vec<Source>> {
+    let mut sources = vec![];
+    for first in (0..nodes).step_by(10_000) {
+        let mut data = String::from("@prefix : <urn:scale:> .\n");
+        for i in first..nodes.min(first + 10_000) {
+            write!(data, ":n{i} ")?;
+            let links = if i % 10 == 9 {
+                100
+            } else {
+                write!(data, ":next :n{} ; ", i + 1)?;
+                99
+            };
+            data.push_str(":ref ");
+            for j in 1..=links {
+                if j > 1 {
+                    data.push(',');
+                }
+                write!(data, ":n{}", (i + j) % nodes)?;
+            }
+            data.push_str(" .\n");
+        }
+        sources.push(source(root, format!("{first}.ttl"), &data)?);
+    }
+    Ok(sources)
+}
+
+fn probe(engine: &OntologyEngine) -> Result<()> {
+    let answer: Value = serde_json::from_slice(&engine.query(
+        "PREFIX : <urn:scale:> SELECT ?o WHERE { :n0 :next+ ?o . :n0 :ref ?o } ORDER BY ?o",
+        View::Closure,
+    )?)?;
+    let rows: Vec<_> = (1..10)
+        .map(|i| json!({"o":{"type":"uri","value":format!("urn:scale:n{i}")}}))
+        .collect();
+    ensure!(
+        answer == json!({"head":{"vars":["o"]},"results":{"bindings":rows}}),
+        "path/join answer mismatch"
+    );
+    Ok(())
+}
+
+// One nine-edge target per sampled chain. Check the complete set of
+// asserted edges and its source against the generator, independently of replay.
+fn explanations(
+    engine: &OntologyEngine,
+    nodes: usize,
+    rules: &[Rule],
+    sources: &[Source],
+) -> Result<()> {
+    use ontokiln::engine::explain::{Explainer, Fact, Limits, Step};
+    let prepared = stage("explain_prepare", || {
+        Ok(Explainer::new(engine.pack(), rules)?)
+    })?;
+    let limits = Limits {
+        max_steps: 18,
+        // Eight joins, each fixed by a single incoming next edge, then one seed.
+        max_visits: 2 * 8 + 1,
+    };
+    let fact = |from: usize, p: &str, to: usize| {
+        Fact(
+            None,
+            format!("<urn:scale:n{from}>"),
+            format!("<urn:scale:{p}>"),
+            format!("<urn:scale:n{to}>"),
+        )
+    };
+    let mut search = Vec::new();
+    let mut replay = Vec::new();
+    let count = (nodes / 10).min(101);
+    for sample in 0..count {
+        let start = 10 * (sample * (nodes / 10 - 1) / (count - 1));
+        let goal = fact(start, "reach", start + 9);
+        let proof = if sample == 0 {
+            stage("explain_first", || Ok(prepared.explain(&goal, limits)?))?
+        } else {
+            let now = Instant::now();
+            let proof = prepared.explain(&goal, limits)?;
+            search.push(now.elapsed().as_nanos() as u64);
+            proof
+        };
+        if sample == 0 {
+            stage("replay_first", || {
+                Ok(prepared.verify(&goal, &proof, limits.max_steps)?)
+            })?;
+        } else {
+            let now = Instant::now();
+            prepared.verify(&goal, &proof, limits.max_steps)?;
+            replay.push(now.elapsed().as_nanos() as u64);
+        }
+        let src = &sources[start / 10_000];
+        let mut expected: Vec<_> = (start..start + 9).map(|n| fact(n, "next", n + 1)).collect();
+        for step in &proof.steps {
+            if let Step::Asserted {
+                fact,
+                document_id,
+                sha256,
+            } = step
+            {
+                ensure!(
+                    document_id == &src.document_id && sha256 == &src.expected_sha256,
+                    "wrong leaf document"
+                );
+                let Some(index) = expected.iter().position(|f| f == fact) else {
+                    anyhow::bail!("unrelated or duplicate leaf")
+                };
+                expected.swap_remove(index);
+            }
+        }
+        ensure!(
+            proof.steps.len() == 18 && expected.is_empty(),
+            "incomplete nine-edge witness"
+        );
+    }
+    let summarize = |mut ns: Vec<u64>| {
+        ns.sort_unstable();
+        json!({"p50":ns[(ns.len()-1)/2],"p95":ns[(ns.len()*95).div_ceil(100)-1]})
+    };
+    emit(
+        json!({"witness_steps":18,"leaves":9,"warm_targets":count-1,"search_ns":summarize(search),"replay_ns":summarize(replay)}),
+    )
+}
+
+fn main() -> Result<()> {
+    ensure!(
+        env!("ONTOKILN_BUILD_PROFILE") == "release"
+            && env!("ONTOKILN_OPT_LEVEL") != "0"
+            && !cfg!(debug_assertions),
+        "use an optimized Release build"
+    );
+    let args = Args::parse();
+    ensure!(
+        (10_000..=1_000_000_000).contains(&args.facts) && args.facts.is_multiple_of(1000),
+        "expected 10K..1B explicit triples in multiples of 1000"
+    );
+    ensure!((1..=256).contains(&args.readers), "expected 1..256 readers");
+    let root = tempfile::tempdir()?;
+    let nodes = args.facts / 100;
+    let inferred = if args.plain { 0 } else { nodes / 10 * 45 };
+    let profile = if args.plain {
+        "no-rules-v1"
+    } else {
+        "datalog-v1"
+    };
+    let rules: Vec<Rule> = if args.plain {
+        vec![]
+    } else {
+        serde_json::from_value(json!([
+            {"rule_id":"seed","head":["?x","<urn:scale:reach>","?y"],"body":[["?x","<urn:scale:next>","?y"]]},
+            {"rule_id":"expand","head":["?x","<urn:scale:reach>","?z"],"body":[["?x","<urn:scale:reach>","?y"],["?y","<urn:scale:next>","?z"]]}
+        ]))?
+    };
+    emit(
+        json!({"suite":"v4-chains/v1","kernel":identity::kernel(),"facts":args.facts,
+        "expected_inferred":inferred,"profile":profile,"readers":args.readers,
+        "available_parallelism":thread::available_parallelism()?.get(),"rayon_threads":std::env::var("RAYON_NUM_THREADS").ok(),
+        "resident_only":args.resident_only,"serial_reload":args.serial_reload,"rss_limit_mib":args.rss_limit_mib,"sample_interval_ms":10,
+        "host_mem_total_kib":fs::read_to_string("/proc/meminfo").ok().and_then(|s|s.split_whitespace().nth(1)?.parse::<u64>().ok())}),
+    )?;
+    ensure!(
+        args.rss_limit_mib.is_none() || rss().is_some(),
+        "RSS guard requires Linux procfs"
+    );
+    if rss().is_some() {
+        let scratch = root.path().to_owned();
+        let started = Instant::now();
+        thread::spawn(move || {
+            loop {
+                if let Some(kib) = rss() {
+                    PHASE_PEAK.fetch_max(kib, Ordering::Relaxed);
+                    PEAK.fetch_max(kib, Ordering::Relaxed);
+                    if args
+                        .rss_limit_mib
+                        .is_some_and(|m| kib >= m.saturating_mul(1024))
+                    {
+                        let _ = emit(
+                            json!({"stop":"rss_limit","rss_kib":kib,"wall_ms":started.elapsed().as_secs_f64()*1000.}),
+                        );
+                        // exit() skips the normal TempDir destructor.
+                        let _ = fs::remove_dir_all(&scratch);
+                        std::process::exit(3);
+                    }
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        });
+    }
+    let sources = stage("generate", || generate(root.path(), nodes))?;
+    let prepared = stage("prepare_sources", || prepare_sources(&sources))?;
+    let (pack, stats) = stage("materialize_and_index", || {
+        let mut current: Option<(&str, Instant)> = None;
+        let mut events = Vec::with_capacity(6);
+        let mut transition = |phase: Option<BuildPhase>, success: bool| {
+            let at = Instant::now();
+            let now = rss();
+            let peak = PHASE_PEAK.swap(now.unwrap_or_default(), Ordering::Relaxed);
+            if let Some((name, since)) = current.take() {
+                events.push(emit(
+                    json!({"phase_end":name,"ms":at.duration_since(since).as_secs_f64()*1000.,
+                    "success":success,"rss_kib":now,"sampled_peak_kib":now.map(|v|v.max(peak))}),
+                ));
+            }
+            if let Some(phase) = phase {
+                let name = match phase {
+                    BuildPhase::Normalize => "normalize",
+                    BuildPhase::Materialize => "materialize",
+                    BuildPhase::Pack => "compact_and_index",
+                };
+                events.push(emit(json!({"phase_start":name,"rss_kib":now})));
+                current = Some((name, at));
+            }
+        };
+        let built =
+            prepared.build_observed(&[], profile, &rules, |phase| transition(Some(phase), true));
+        transition(None, built.is_ok());
+        for event in events {
+            event?;
+        }
+        built
+    })?;
+    ensure!(
+        stats.explicit_facts == args.facts
+            && stats.inferred_facts == inferred
+            && pack.quad_count() == args.facts + inferred
+            && pack.metadata().fixpoint_reached,
+        "closure mismatch: {stats:?}"
+    );
+    emit(
+        json!({"explicit":stats.explicit_facts,"inferred":stats.inferred_facts,"closure":pack.quad_count(),"terms":pack.term_count(),"iterations":stats.fixpoint_iterations}),
+    )?;
+    let engine = stage("init", || OntologyEngine::from_pack(pack))?;
+    if args.resident_only {
+        stage("first_query", || probe(&engine))?;
+        exercise(&engine, &args, root.path(), nodes, inferred)?;
+        if !args.plain {
+            explanations(&engine, nodes, &rules, &sources)?;
+        }
+        return emit(json!({"status":"pass","scope":"resident_only"}));
+    }
+    stage("before_save", || probe(&engine))?;
+    let path = root.path().join("data.pack");
+    stage("save", || engine.save_pack(&path))?;
+    let previous = if args.serial_reload {
+        drop(engine);
+        None
+    } else {
+        Some(engine)
+    };
+    let manifest = stage("describe", || {
+        artifact::describe_pack(&path, &identity::kernel())
+    })?;
+    emit(json!({"inventory":manifest.pack}))?;
+    let reload = if previous.is_some() {
+        "verified_reload_with_old_engine"
+    } else {
+        "verified_serial_reload"
+    };
+    let loaded = stage(reload, || {
+        OntologyEngine::load_pack_with_manifest(&path, &json!(manifest))
+    })?;
+    stage("first_query", || probe(&loaded))?;
+    if let Some(engine) = previous {
+        stage("old_engine_after_reload", || probe(&engine))?;
+    }
+    exercise(&loaded, &args, root.path(), nodes, inferred)?;
+    if !args.plain {
+        explanations(&loaded, nodes, &rules, &sources)?;
+    }
+    emit(
+        json!({"status":"pass","scope":if args.serial_reload { "serial_reload" } else { "overlapping_reload" }}),
+    )
+}
+
+fn exercise(
+    loaded: &OntologyEngine,
+    args: &Args,
+    root: &Path,
+    nodes: usize,
+    inferred: usize,
+) -> Result<()> {
+    for _ in 0..3 {
+        stage("hot_query", || probe(loaded))?;
+    }
+    stage("concurrent_queries", || {
+        let barrier = std::sync::Barrier::new(args.readers);
+        thread::scope(|scope| {
+            let jobs: Vec<_> = (0..args.readers)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        probe(loaded)
+                    })
+                })
+                .collect();
+            for job in jobs {
+                job.join()
+                    .map_err(|_| anyhow::anyhow!("reader panicked"))??;
+            }
+            Ok(())
+        })
+    })?;
+    stage("inferred_query", || {
+        let answer: Value = serde_json::from_slice(&loaded.query(
+            "SELECT (COUNT(*) AS ?n) WHERE { ?s <urn:scale:reach> ?o }",
+            View::Inferred,
+        )?)?;
+        ensure!(
+            answer["results"]["bindings"]
+                == json!([{"n":{"type":"literal","datatype":"http://www.w3.org/2001/XMLSchema#integer","value":inferred.to_string()}}]),
+            "wrong inferred answer: {answer}"
+        );
+        Ok(())
+    })?;
+    let shapes = [source(
+        root,
+        "shape.ttl".into(),
+        r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
+      @prefix : <urn:scale:> .
+      :S a sh:NodeShape ; sh:targetSubjectsOf :next ; sh:property :P .
+      :P sh:path :next ; sh:minCount 1 ; sh:maxCount 1 ."#,
+    )?];
+    let selected = BTreeSet::from(["<urn:scale:S>".to_owned()]);
+    for (stage_name, focus, targets) in [
+        ("shacl_focus", Some("<urn:scale:n0>"), 1),
+        ("shacl_full", None, nodes / 10 * 9),
+    ] {
+        stage(stage_name, || {
+            let report = loaded.validate_shape_sources(&shapes, Some(&selected), focus, 64)?;
+            ensure!(
+                report["conforms"] == true
+                    && report["violations"] == 0
+                    && report["report"]["target_count"] == targets,
+                "unexpected SHACL result"
+            );
+            Ok(())
+        })?;
+    }
+    Ok(())
+}

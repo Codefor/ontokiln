@@ -133,11 +133,13 @@ fn prepare(e: &Bodies, c: &Bodies) -> bool {
             })
         })
         && route!(c, "PreparedSources::build", {
-            crate::v4_materialize::materialize_compiled(
-                self.normalize(additional_sources)?,
-                profile,
-                rules,
-            )
+            self.build_observed(additional_sources, profile, rules, |_| {})
+        })
+        && route!(c, "PreparedSources::build_observed", {
+            start(BuildPhase::Normalize);
+            let input = self.normalize(additional_sources)?;
+            start(BuildPhase::Materialize);
+            crate::v4_materialize::materialize_compiled(input, profile, rules, &mut start)
         })
         && route!(c, "PreparedSources::normalize", {
             ..;
@@ -321,7 +323,7 @@ fn expansion_and_sources(m: &Bodies) -> bool {
                 kind,
             };
             drop(pack);
-            materialize_compiled(input, profile, user_rules)
+            materialize_compiled(input, profile, user_rules, &mut |_| {})
         })
 }
 
@@ -336,9 +338,63 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
         row.each_ref().map(|value| {
             rule_text::token::<_, _, _, _, slot_plan::Text, RdfCodec>(value.as_str(), "DEFAULT")
         })
+    }) && route!(m, "rule_seed", {
+        use std::borrow::Cow;
+        let mut used = Vec::new();
+        for rule in program {
+            for atom in std::iter::once(&rule.head).chain(&rule.body) {
+                let Cell::Fixed(id) = atom[2] else {
+                    return Cow::Borrowed(quads);
+                };
+                used.push(id);
+            }
+        }
+        if used.is_empty() {
+            return Cow::Borrowed(&[]);
+        }
+        let mut active = vec![false; terms];
+        for id in used {
+            active[id as usize] = true;
+        }
+        let keep = |q: &&Quad| active[q[2] as usize];
+        let count = quads.iter().filter(keep).count();
+        if count > quads.len() / 2 {
+            return Cow::Borrowed(quads);
+        }
+        let mut selected = Vec::with_capacity(count);
+        selected.extend(quads.iter().filter(keep).copied());
+        Cow::Owned(selected)
     }) && route!(m, "materialize_compiled", {
+        materialize_with_base(input, profile, user_rules, start, None)
+    }) && route!(m, "materialize_with_base", {
         let mut rules = profile_rules(profile)?;
-        ..;
+        ensure!(
+            profile != "no-rules-v1" || user_rules.is_empty(),
+            "UNSUPPORTED_RULE_PROFILE: no-rules does not accept rules"
+        );
+        if profile == "no-rules-v1" {
+            if input.metadata.profile_id != profile || !input.metadata.fixpoint_reached {
+                input.metadata.profile_id = profile.into();
+                input.metadata.fixpoint_reached = true;
+                let recipe = serde_json::to_vec(&(profile, &rules))?;
+                input.metadata.semantic_fingerprint = format!(
+                    "{:x}",
+                    Sha256::digest(
+                        [input.metadata.source_tree_digest.as_bytes(), &recipe].concat()
+                    )
+                );
+            }
+            start(BuildPhase::Pack);
+            let pack = input.into_pack()?;
+            let stats = Materialization {
+                explicit_facts: pack.quad_count(),
+                ..Materialization::default()
+            };
+            return Ok((pack, stats));
+        }
+        if profile == "rdfs-property-chain-v1" {
+            rules.extend(property_chain_rules(&input.terms, &input.quads)?);
+        }
         rules.extend(user_rules.iter().cloned());
         let rules = normalize_rules(&rules)?;
         let atoms = rules
@@ -391,16 +447,41 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
             .map(|(id, term)| (term.as_str(), id as u32))
             .collect();
         let program = compile_rules(&rules, &dictionary)?;
-        let (result, explicit_facts) =
-            saturation::checked::<_, HashSet<Quad>, HashMap<_, _>, HashMap<_, _>>(
-                &program, &kind, &quads,
-            )
-            .context("RULE_INVALID: inconsistent encoded rule program")?;
+        let seed = rule_seed(&program, kind.len(), &quads);
+        let recipe = serde_json::to_vec(&(profile, &rules))?;
+        let resumed = match base {
+            Some(previous) => incremental::attempt(
+                previous,
+                &recipe,
+                &dictionary,
+                &quads,
+                &seed,
+                &program,
+                &kind,
+            )?,
+            None => None,
+        };
+        let result = if let Some(result) = resumed {
+            result
+        } else {
+            let (result, _) =
+                saturation::checked::<_, HashSet<Quad>, HashMap<_, _>, HashMap<_, _>>(
+                    &program, &kind, &seed,
+                )
+                .context("RULE_INVALID: inconsistent encoded rule program")?;
+            result
+        };
         rule_status(result.status)?;
         let inferred = result.inferred;
-        ..;
-        let mut rows = source_statements(quads, input.source_offsets, input.source_ids);
-        rows.reserve_exact(inferred.len());
+        let inferred_facts = inferred.len();
+        drop((seed, program, kind, dictionary));
+        start(BuildPhase::Pack);
+        let mut rows = source_statements(
+            quads,
+            input.source_offsets,
+            input.source_ids,
+            inferred_facts,
+        )?;
         rows.extend(inferred.into_iter().map(|quad| Statement {
             quad,
             asserted: false,
@@ -409,8 +490,22 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
         let mut metadata = input.metadata;
         metadata.profile_id = profile.into();
         metadata.fixpoint_reached = true;
-        ..;
-        Ok((PackV4::from_statements(vocabulary, rows, metadata)?, stats))
+        metadata.semantic_fingerprint = format!(
+            "{:x}",
+            Sha256::digest([metadata.source_tree_digest.as_bytes(), &recipe].concat())
+        );
+        let pack = PackV4::from_sorted_statements(vocabulary, rows.sorted(), metadata)?;
+        let explicit_facts = pack
+            .quad_count()
+            .checked_sub(inferred_facts)
+            .context("inconsistent inferred fact count")?;
+        let stats = Materialization {
+            explicit_facts,
+            inferred_facts,
+            fixpoint_iterations: result.rounds,
+            executed_rule_evaluations: result.evaluations,
+        };
+        Ok((pack, stats))
     }) && route!(m, "normalize_rules", {
         use rule_admission::Invalid;
         use rule_plan::InvalidFilter;
@@ -475,20 +570,58 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
             )
             .context("missing normalized rule term or variable")
         })
+    }) && route!(c, "CompiledSources::into_pack", {
+        let rows = source_statements(self.quads, self.source_offsets, self.source_ids, 0)?;
+        PackV4::from_sorted_statements(self.terms, rows.sorted(), self.metadata)
     }) && route!(c, "source_statements", {
-        quads
-            .into_iter()
-            .enumerate()
-            .map(|(row, quad)| {
-                let (start, end) = source_ids::interval(&offsets, row);
-                Statement {
+        let count = quads
+            .len()
+            .checked_add(additional)
+            .context("Pack v4 row count overflow")?;
+        ensure!(count < u32::MAX as usize, "Pack v4 row ID space exhausted");
+        let mut order = Vec::with_capacity(count);
+        order.extend(
+            quads
+                .into_iter()
+                .enumerate()
+                .map(|(row, quad)| (quad, row as u32)),
+        );
+        Ok(SourceRows {
+            order,
+            offsets,
+            ids,
+        })
+    }) && route!(c, "SourceRows::extend", {
+        self.order.extend(inferred.map(|row| {
+            assert!(!row.asserted && row.sources.is_empty());
+            (row.quad, u32::MAX)
+        }));
+    }) && route!(c, "SourceRows::sorted", {
+        let Self {
+            mut order,
+            offsets,
+            ids,
+        } = self;
+        order.par_sort_unstable_by_key(|&(quad, _)| quad);
+        order.into_iter().map(move |(quad, row)| {
+            if row == u32::MAX {
+                return Statement {
                     quad,
-                    asserted: true,
-                    sources: ids[start..end].to_vec(),
-                }
-            })
-            .collect()
+                    asserted: false,
+                    sources: vec![],
+                };
+            }
+            let (start, end) = source_ids::interval(&offsets, row as usize);
+            Statement {
+                quad,
+                asserted: true,
+                sources: ids[start..end].to_vec(),
+            }
+        })
     }) && route!(p, "PackV4::from_statements", {
+        statements.par_sort_unstable_by_key(compile_rows::statement_key);
+        Self::from_sorted_statements(terms, statements.into_iter(), metadata)
+    }) && route!(p, "PackV4::from_sorted_statements", {
         ensure!(
             terms.len() < u32::MAX as usize && statements.len() < u32::MAX as usize,
             "Pack v4 term/row ID space exhausted"
@@ -509,7 +642,8 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
                 "missing or duplicate source document ID"
             );
         }
-        for statement in &statements {
+        let capacity = statements.len();
+        let validate = |statement: &Statement| -> Result<()> {
             let [g, s, p, o] = statement.quad;
             for id in [s, p, o]
                 .into_iter()
@@ -544,16 +678,20 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
                     "Pack v4 source document ID out of bounds"
                 );
             }
-        }
-        statements.par_sort_unstable_by_key(compile_rows::statement_key);
-        let capacity = statements.len();
+            Ok(())
+        };
+        let mut status = Ok(());
+        let checked = statements.map_while(|statement| {
+            status = validate(&statement);
+            status.is_ok().then_some(statement)
+        });
         let compile_rows::Columns {
             mut quads,
             flags,
             offsets: mut source_offsets,
             ids: source_ids,
         } = compile_rows::compact(
-            statements.into_iter(),
+            checked,
             compile_rows::Columns {
                 quads: Vec::with_capacity(capacity),
                 flags: Vec::with_capacity(capacity),
@@ -561,6 +699,7 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
                 ids: Vec::new(),
             },
         );
+        status?;
         ensure!(
             metadata.fixpoint_reached || !flags.contains(&false),
             "Pack v4 inferred facts require a completed rule fixpoint"
@@ -623,7 +762,24 @@ fn save(e: &Bodies, r: &Bodies, p: &Bodies) -> bool {
                 term_offsets.push(strings.len() as u64);
             }
             let facts = self.fact_columns();
+            let lengths = [
+                std::mem::size_of_val(term_offsets.as_slice()),
+                strings.len(),
+                std::mem::size_of_val(facts.quads),
+                facts.asserted.len(),
+                std::mem::size_of_val(self.spo.as_slice()),
+                std::mem::size_of_val(self.pos.as_slice()),
+                std::mem::size_of_val(self.osp.as_slice()),
+                std::mem::size_of_val(facts.source_offsets),
+                std::mem::size_of_val(facts.source_ids),
+                metadata.len(),
+            ];
+            let bytes = lengths
+                .into_iter()
+                .try_fold(5 * 8usize, usize::checked_add)
+                .context("Pack v4 body size overflow")?;
             let mut body = Vec::new();
+            body.try_reserve_exact(bytes)?;
             body::encode(
                 &mut body,
                 &body::Fields {
@@ -639,6 +795,7 @@ fn save(e: &Bodies, r: &Bodies, p: &Bodies) -> bool {
                     metadata: &metadata,
                 },
             );
+            ensure!(body.len() == bytes, "inconsistent Pack v4 encoded length");
             let mut temp = PendingFile {
                 file: Some(NamedTempFile::new_in(directory)?),
                 directory,
@@ -772,35 +929,51 @@ fn derived_visitor(r: &Bodies) -> bool {
                 view: View,
                 bindings: &[(oxrdf::Variable, oxrdf::Term)],
                 added: &[[Term; 3]],
-                mut visit: impl FnMut([Term; 3]) -> Result<()>,
+                visit: impl FnMut([Term; 3]) -> Result<()>,
             ) -> Result<()> {
                 self.with_bound_overlay(query, view, bindings, added, |results| {
-                    match results {
-                        QueryResults::Solutions(rows) => {
-                            for name in ["s", "p", "o"] {
-                                ensure!(rows.variables().iter().any(|v| v.as_str() == name),
-                                    "INVALID_QUERY|derived SELECT requires s, p and o columns");
-                            }
-                            for row in rows {
-                                let row = row?;
-                                let [s, p, o] = ["s", "p", "o"].map(|name| row.get(name).cloned()
-                                    .ok_or_else(|| anyhow::anyhow!("INVALID_QUERY|derived query returned an unbound RDF term")));
-                                let (s, p, o) = (s?, p?, o?);
-                                ensure!(matches!(s, Term::NamedNode(_) | Term::BlankNode(_)) && matches!(p, Term::NamedNode(_)),
-                                    "INVALID_QUERY|derived query returned an invalid RDF subject or predicate");
-                                visit([s, p, o])?;
-                            }
-                        }
-                        QueryResults::Graph(rows) => {
-                            for row in rows {
-                                let row = row?;
-                                visit([row.subject.into(), row.predicate.into(), row.object])?;
-                            }
-                        }
-                        QueryResults::Boolean(_) => anyhow::bail!("INVALID_QUERY|derived query requires SELECT or CONSTRUCT"),
-                    }
-                    Ok(())
+                    Self::visit_results(results, visit)
                 })
+            }
+        },
+    ) && method(
+        r,
+        "EngineV4",
+        parse_quote! {
+            fn visit_results(
+                results: QueryResults<'_>,
+                mut visit: impl FnMut([Term; 3]) -> Result<()>,
+            ) -> Result<()> {
+                match results {
+                    QueryResults::Solutions(rows) => {
+                        for name in ["s", "p", "o"] {
+                            ensure!(rows.variables().iter().any(|v| v.as_str() == name),
+                                "INVALID_QUERY|derived SELECT requires s, p and o columns");
+                        }
+                        for row in rows {
+                            let row = row?;
+                            let [s, p, o] = ["s", "p", "o"].map(|name| {
+                                row.get(name).cloned().ok_or_else(|| {
+                                    anyhow::anyhow!("INVALID_QUERY|derived query returned an unbound RDF term")
+                                })
+                            });
+                            let (s, p, o) = (s?, p?, o?);
+                            ensure!(matches!(s, Term::NamedNode(_) | Term::BlankNode(_)) && matches!(p, Term::NamedNode(_)),
+                                "INVALID_QUERY|derived query returned an invalid RDF subject or predicate");
+                            visit([s, p, o])?;
+                        }
+                    }
+                    QueryResults::Graph(rows) => {
+                        for row in rows {
+                            let row = row?;
+                            visit([row.subject.into(), row.predicate.into(), row.object])?;
+                        }
+                    }
+                    QueryResults::Boolean(_) => {
+                        anyhow::bail!("INVALID_QUERY|derived query requires SELECT or CONSTRUCT")
+                    }
+                }
+                Ok(())
             }
         },
     )
@@ -1150,6 +1323,9 @@ fn derived(e: &Bodies, q: &Bodies) -> bool {
             fn remember(&mut self, fact: &[Term; 3]) -> bool { self.insert(fact.clone()) }
         },
     ) && route!(e, "OntologyEngine::query_with_derived", {
+        let overlay = self.derive_overlay(view, parameters, rdf_bindings, values, options, None)?;
+        self.query_with_overlay(query, view, parameters, rdf_bindings, values, &overlay)
+    }) && route!(e, "OntologyEngine::derive_overlay", {
         let derived_queries = options.queries;
         let max_derived_facts = options.max_derived_facts;
         let max_intermediate_rows = options.max_intermediate_rows;
@@ -1164,28 +1340,42 @@ fn derived(e: &Bodies, q: &Bodies) -> bool {
             .iter()
             .map(|(name, value)| Ok((Variable::new(name)?, value.parse::<Term>()?)))
             .collect::<Result<Vec<_>>>()?;
-        let overlay = isolation::derive(
+        let scope = trace.as_ref().map(|trace| trace.scope);
+        let mut scenario = trace.as_mut().and_then(|t| t.scenario.take());
+        isolation::derive(
             derived_queries,
             |text: &String, overlay: &[[Term; 3]]| -> Result<_> {
-                crate::query::local_derived_query(text)?;
-                let mut prepared = parameters::bind_tables(
-                    spargebra::SparqlParser::new().parse_query(text)?,
-                    parameters,
-                    values,
-                )?;
-                let is_select = matches!(prepared, spargebra::Query::Select { .. });
-                if is_select && !rdf_bindings.is_empty() {
-                    let columns =
-                        crate::query::expose_bindings(&mut prepared, rdf_bindings.keys().cloned())?
-                            .context("INVALID_QUERY|missing derived SELECT projection")?;
-                    ensure!(
-                        crate::query::request::derived_columns(&columns),
-                        "INVALID_QUERY|derived SELECT requires s, p and o columns"
-                    );
-                }
-                let mut next = Vec::new();
-                self.reasoner
-                    .visit_bound_overlay(&prepared, view, &bindings, overlay, |fact| {
+                let previous = visited;
+                let known = unique.len();
+                let mut pass = || -> Result<_> {
+                    crate::query::local_derived_query(text)?;
+                    let mut prepared = parameters::bind_tables(
+                        spargebra::SparqlParser::new().parse_query(text)?,
+                        parameters,
+                        values,
+                    )?;
+                    let reserved = match &mut scenario {
+                        Some(inputs) => inputs.bind_stage(&mut prepared)?,
+                        None => None,
+                    };
+                    let is_select = matches!(prepared, spargebra::Query::Select { .. });
+                    if is_select && !rdf_bindings.is_empty() {
+                        let columns = crate::query::expose_bindings(
+                            &mut prepared,
+                            rdf_bindings.keys().cloned(),
+                        )?
+                        .context("INVALID_QUERY|missing derived SELECT projection")?;
+                        ensure!(
+                            crate::query::request::derived_columns(&columns),
+                            "INVALID_QUERY|derived SELECT requires s, p and o columns"
+                        );
+                    }
+                    let mut next = Vec::new();
+                    let accept = |fact: [Term; 3]| -> Result<()> {
+                        ensure!(
+                            reserved != Some(&fact[1]),
+                            "derived facts may not write the reserved input predicate"
+                        );
                         match charge_derived(
                             &mut unique,
                             &fact,
@@ -1210,11 +1400,37 @@ fn derived(e: &Bodies, q: &Bodies) -> bool {
                             }
                         }
                         Ok(())
-                    })?;
-                Ok(next)
+                    };
+                    match scope {
+                        Some(scope) => scope.visit_overlay(
+                            &self.reasoner,
+                            &prepared,
+                            view,
+                            &bindings,
+                            overlay,
+                            accept,
+                        )?,
+                        None => self
+                            .reasoner
+                            .visit_bound_overlay(&prepared, view, &bindings, overlay, accept)?,
+                    }
+                    Ok(next)
+                };
+                if let Some(trace) = &mut trace {
+                    let (result, metrics) = trace.scope.measure(pass);
+                    trace.stages.push(controlled::DerivedStage {
+                        index: trace.stages.len() + 1,
+                        complete: result.is_ok(),
+                        intermediate_rows: visited - previous,
+                        distinct_facts: unique.len() - known,
+                        metrics,
+                    });
+                    result
+                } else {
+                    pass()
+                }
             },
-        )?;
-        self.query_with_overlay(query, view, parameters, rdf_bindings, values, &overlay)
+        )
     }) && route!(e, "OntologyEngine::query_with_overlay", {
         crate::query::request::run(&BoundRequest {
             engine: &self.reasoner,
@@ -1411,8 +1627,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             "report":report.report
         }))
     }) && route!(e, "OntologyEngine::validate_shape_sources", {
-        let mut shapes = Graph::default();
-        ..;
+        let shapes = read_shape_sources(sources, |_, _| {})?;
         self.validate(Some(&shapes), selected_shapes, focus_node, max_depth)
     }) && route!(e, "OntologyEngine::data_graph", {
         self.validation_graph.get_or_init(|| {
@@ -1446,6 +1661,11 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
         )
     }) && route!(s, "validate_data", {
         ..;
+        let shapes = if let Some(cache) = caches.filter(|cache| cache.embedded) {
+            shapes.indexed().with_pack(cache.pack)
+        } else {
+            shapes.indexed().with_spo()
+        };
         let queries = data.prepare_queries()?;
         let graph = TargetGraph {
             shapes: &shapes,
@@ -1547,6 +1767,43 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             },
             caches,
         )
+    }) && route!(s, "value_graph", {
+        use shacl_ir::compiled::component_ir::ComponentIR;
+        let (Some(SHACLPath::Predicate { pred }), Some(path)) = (shape.path(), path) else {
+            return Ok(None);
+        };
+        if path != iri(pred.as_str())
+            || shape.closed()
+            || shape.reifier_info().is_some()
+            || !shape.property_shapes().is_empty()
+            || shape.components().is_empty()
+            || !shape.components().iter().all(|c| {
+                matches!(
+                    c,
+                    ComponentIR::MinCount(_)
+                        | ComponentIR::MaxCount(_)
+                        | ComponentIR::NodeKind(_)
+                        | ComponentIR::Datatype(_)
+                        | ComponentIR::MinInclusive(_)
+                        | ComponentIR::MaxInclusive(_)
+                        | ComponentIR::MinExclusive(_)
+                        | ComponentIR::MaxExclusive(_)
+                        | ComponentIR::MinLength(_)
+                        | ComponentIR::MaxLength(_)
+                        | ComponentIR::Pattern(_)
+                        | ComponentIR::UniqueLang(_)
+                        | ComponentIR::In(_)
+                )
+            })
+        {
+            return Ok(None);
+        }
+        let predicate = native_term(path)?;
+        let mut graph = InMemoryGraph::new();
+        for object in values {
+            add_native(&mut graph, focus, &predicate, &native_term(object)?)?;
+        }
+        Ok(Some(graph))
     }) && route!(s, "native_graph", {
         let mut graph = InMemoryGraph::new();
         if let ValidationData::Pack {
@@ -1655,12 +1912,22 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             !compiled.property_shapes().is_empty(),
             focus,
             |focus: &str| -> Result<Vec<Value>> {
-                if runner.is_none() {
-                    *runner = Some(NativeEngine::new());
-                }
                 let term = native_term(focus)?;
-                let runner = runner.as_mut().expect("prepared engine");
-                let native = if let Some(cache) = self.native_cache {
+                let local = if self.native_cache.is_some_and(|cache| cache.get().is_none())
+                    && matches!(
+                        self.data,
+                        ValidationData::Pack {
+                            graph: crate::rdf_graph::GraphSource::Resident(_engine),
+                            ..
+                        }
+                    ) {
+                    value_graph(compiled, &term, path.as_deref(), &values)?
+                } else {
+                    None
+                };
+                let native = if let Some(graph) = &local {
+                    graph
+                } else if let Some(cache) = self.native_cache {
                     cache
                         .get_or_init(|| native_graph(self.data).map_err(|e| e.to_string()))
                         .as_ref()
@@ -1670,6 +1937,16 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                         self.native = Some(native_graph(self.data)?);
                     }
                     self.native.as_ref().expect("prepared native graph")
+                };
+                // A projected graph lives for one visit. The outer session
+                // already caches (shape, focus), so retaining Rudof's second
+                // copy of all those foci would only increase peak memory.
+                let mut transient;
+                let runner = if local.is_some() {
+                    transient = NativeEngine::new();
+                    &mut transient
+                } else {
+                    runner.get_or_insert_with(NativeEngine::new)
                 };
                 let targets = FocusNodes::single(term);
                 let report = compiled
@@ -1694,7 +1971,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
         violations.extend(self.pairs(shape, focus, &values, violation)?);
         violations.extend(self.languages(shape, &values, violation)?);
         ..;
-        for child in self.shapes.objects(shape, &iri(&format!("{SH}property"))) {
+        for child in self.shapes.objects(shape, sh_iri!("property")) {
             for node in &values {
                 let start = violations.len();
                 violations.extend(self.evaluate(&child, node)?);
@@ -1702,8 +1979,11 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                 // Annotate this visit only, leaving the cached result reusable.
                 if node != focus {
                     for row in &mut violations[start..] {
-                        let via = row.as_object_mut().expect("violation object")
-                            .entry("via").or_insert_with(|| json!([]));
+                        let via = row
+                            .as_object_mut()
+                            .expect("violation object")
+                            .entry("via")
+                            .or_insert_with(|| json!([]));
                         via.as_array_mut().expect("parent visits").push(json!({
                             "shape_term": shape, "focus_term": focus
                         }));
@@ -1718,14 +1998,14 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             row["value_term"] = json!(node);
             row
         };
-        for child in self.shapes.objects(shape, &iri(&format!("{SH}node"))) {
+        for child in self.shapes.objects(shape, sh_iri!("node")) {
             for node in &values {
                 if !self.evaluate(&child, node)?.is_empty() {
                     violations.push(value_violation("NodeConstraintComponent", node));
                 }
             }
         }
-        for child in self.shapes.objects(shape, &iri(&format!("{SH}not"))) {
+        for child in self.shapes.objects(shape, sh_iri!("not")) {
             for node in &values {
                 if self.evaluate(&child, node)?.is_empty() {
                     violations.push(value_violation("NotConstraintComponent", node));
@@ -1748,14 +2028,11 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                 }
             }
         }
-        for child in self
-            .shapes
-            .objects(shape, &iri(&format!("{SH}qualifiedValueShape")))
-        {
+        for child in self.shapes.objects(shape, sh_iri!("qualifiedValueShape")) {
             let mut siblings = BTreeSet::new();
             if self
                 .shapes
-                .objects(shape, &iri(&format!("{SH}qualifiedValueShapesDisjoint")))
+                .objects(shape, sh_iri!("qualifiedValueShapesDisjoint"))
                 .iter()
                 .any(|t| value(t) == "true")
             {

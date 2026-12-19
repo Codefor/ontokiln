@@ -78,6 +78,11 @@ EXPECTED = {
     "api-validate-sibling-scope": ("v4_shacl", "selected_property_keeps_native_sibling_constraints"),
     "api-validate-sibling": ("v4_shacl", "disjoint_siblings_exclude_the_current_value_shape_across_properties"),
     "api-validate-native-cache": NATIVE_CACHE,
+    "api-validate-projection-class": (
+        "v4_shacl", "mixed_value_projection_matches_native_union_and_keeps_graph_dependencies"),
+    "api-validate-projection-kind": NATIVE_CACHE,
+    "api-validate-count-projection": (
+        "v4_shacl", "count_only_projection_matches_the_full_native_graph_at_every_focus"),
     **{f"api-validate-native-{name}": ("v4_shacl", "native_shapes_read_distinct_pack_closure_before_and_after_reload")
        for name in ("view", "columns")},
     "api-validate-eager": DEFERRED,
@@ -102,6 +107,10 @@ EXPECTED = {
        for name in ("compact-key", "pack-assemble", "pack-borrow", "api-save-columns")},
     **{f"api-{name}": ("v4_api_composition", "pack_ids_resolve_to_exact_words_and_document_names")
        for name in ("load-spelling", "materialize-documents", "load-documents", "save-width", "load-term-id")},
+    **{f"api-materialize-{name}": ("v4_api_composition", "sparse_rule_seeds_keep_head_novelty_graphs_and_inactive_sources")
+       for name in ("seed-head", "seed-variable", "source-position")},
+    "api-materialize-checked-rows": (
+        "v4_api_composition", "sorted_compaction_rejects_malformed_rows_before_they_can_merge"),
     "api-load-provenance": NAMES,
     "api-dataset-names": NAMES,
     "api-load-validate": LOADER,

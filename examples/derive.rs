@@ -321,14 +321,19 @@ fn leaf(pack: &PackV4, row: usize) -> Result<(Quad, Step)> {
 fn explain(
     pack: &PackV4,
     ctx: &Context,
-    rules: &[ontokiln_compiler::Rule],
+    prepared: Option<&ontokiln::engine::explain::Explainer<'_>>,
     target: &Fact,
     limit: usize,
 ) -> Result<Vec<Step>, Failure> {
     let q = ids(pack, target).ok_or(Failure::NotFound)?;
     let row = lookup(pack, q).ok_or(Failure::NotFound)?;
     if ctx.rules.is_some() && !pack.is_asserted(row) {
-        return backchain::explain(pack, rules, row, limit, backchain::MAX_VISITS);
+        return backchain::derive(
+            prepared.context("missing rule program")?,
+            target,
+            limit,
+            backchain::MAX_VISITS,
+        );
     }
     let rows = if pack.is_asserted(row) {
         vec![row]
@@ -382,7 +387,7 @@ fn render(pack: &PackV4, q: Quad, rows: &[usize]) -> Result<Vec<Step>> {
 struct Generator<'a> {
     pack: &'a PackV4,
     context: &'a Context,
-    rules: &'a [ontokiln_compiler::Rule],
+    prepared: Option<ontokiln::engine::explain::Explainer<'a>>,
     digest: String,
     limit: usize,
 }
@@ -391,7 +396,13 @@ impl Generator<'_> {
     fn certificate(&self, target: &Fact) -> Result<Vec<u8>, Failure> {
         let proof = Certificate {
             sha256: &self.digest,
-            steps: explain(self.pack, self.context, self.rules, target, self.limit)?,
+            steps: explain(
+                self.pack,
+                self.context,
+                self.prepared.as_ref(),
+                target,
+                self.limit,
+            )?,
         };
         let output = serde_json::to_vec(&proof).context("encode certificate")?;
         if output.len() > MAX_BYTES {
@@ -424,7 +435,11 @@ fn generate(request: Request) -> Result<Vec<u8>, Failure> {
     let generator = Generator {
         pack: engine.pack(),
         context: &ctx,
-        rules: &rules,
+        prepared: ctx
+            .rules
+            .as_ref()
+            .map(|_| backchain::prepare(engine.pack(), &rules))
+            .transpose()?,
         digest: format!("{:x}", Sha256::digest(&bytes)),
         limit: request.limit,
     };
@@ -503,11 +518,11 @@ fn shortest_witness_for_every_nonempty_three_node_graph() -> Result<()> {
             rules: None,
             sources,
         };
-        let (engine, rules) = snapshot::open(&ctx, None)?;
+        let (engine, _) = snapshot::open(&ctx, None)?;
         for (x, row) in dist.iter().enumerate() {
             for (y, &length) in row.iter().enumerate() {
                 let goal = edge(x, y);
-                let request = |limit| explain(engine.pack(), &ctx, &rules, &goal, limit);
+                let request = |limit| explain(engine.pack(), &ctx, None, &goal, limit);
                 if length == INF {
                     assert!(
                         matches!(request(64), Err(Failure::NotFound)),
