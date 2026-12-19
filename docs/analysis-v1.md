@@ -44,10 +44,10 @@ echo 'SELECT ?s ?v WHERE { ?s <urn:ontokiln:lab:dependsOn> ?v } ORDER BY ?s ?v' 
 
 | 字段 | 约定 |
 |---|---|
-| program.input_predicate | 选一个 Pack 词典未占用的 IRI 作为输入谓词。由程序保留，不应由派生语句写入 |
-| program.domains | 用规范 IRI 指定输入名。各值域非空且不重复，值为 RDF 词项拼写的 IRI 或字面量，支持语言标签和类型。最多 128 个独立输入 |
+| program.input_predicate | 选一个 Pack 词典未占用的 IRI 作为输入谓词。引擎保留该谓词。用户派生步骤一旦输出使用该谓词的三元组，整次请求失败。动态谓词和重复事实同样检查 |
+| program.domains | 用规范 IRI 指定输入名。各值域非空且不重复，值为 RDF 词项拼写的 IRI 或字面量，保留类型、语言标签和 RDF 1.2 文字方向（如 `@en--rtl`）。最多 128 个独立输入 |
 | known | 已知输入必须已声明且在域内。示例固定蓝色，三个区域与两种等级生成六个补全 |
-| facts | 请求级 SPO 数组。只允许 IRI 主语与谓词。禁止通过临时事实覆盖输入谓词。输入值与临时事实经过词项解析和 VALUES 绑定 |
+| facts | 请求级 SPO 数组。只允许 IRI 主语与谓词。禁止通过临时事实覆盖输入谓词。解析后的 RDF 词项只绑定到内部注入步骤。用户派生和最终查询中的 VALUES 保持原意，即使变量同名 |
 | program.derived | 最多 31 个本地 CONSTRUCT 或 SELECT s/p/o。输入和临时事实存在时，第一步自动注入。其后每步只看此前已生成的临时事实与选定视图 |
 | program.query | 最终 SELECT 或 ASK。请使用确定性查询，避免随机值、当前时间、非稳定分页和新生成的空白节点。需要逐行复核时指定稳定全序 |
 | expect_version | 可选，使用上次返回的 version 锁定 Pack 元数据、视图和程序。具体输入和 trace 开关另由 request_sha256 标识 |

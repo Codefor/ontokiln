@@ -6,11 +6,11 @@ use crate::engine::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use ontokiln_pack::v4::View;
-use ontokiln_reasoner::parameters::{Parameter, ValuesTable};
 use oxrdf::Term;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use spargebra::term::GroundTerm;
 use std::{
     collections::{BTreeMap, BTreeSet},
     time::Instant,
@@ -66,25 +66,14 @@ impl Default for Limits {
     }
 }
 
-// Parse once as data and insert using the native VALUES binder. Never
-// concatenate request values into the query text.
-fn term(raw: &str, iri: bool) -> Result<(String, Parameter)> {
-    let t = raw.parse::<Term>().context("invalid scenario RDF term")?;
-    let p = match &t {
-        Term::NamedNode(n) => Parameter::Iri {
-            value: n.as_str().into(),
-        },
-        Term::Literal(l) if !iri => Parameter::Literal {
-            value: l.value().into(),
-            language: l.language().map(str::to_owned),
-            datatype: l
-                .language()
-                .is_none()
-                .then(|| l.datatype().as_str().to_owned()),
-        },
+// Keep the parsed literal intact, including its RDF 1.2 base direction.
+// Input rows go directly into the private stage's algebra, never SPARQL text.
+fn term(raw: &str, iri: bool) -> Result<GroundTerm> {
+    match raw.parse::<Term>().context("invalid scenario RDF term")? {
+        Term::NamedNode(n) => Ok(n.into()),
+        Term::Literal(l) if !iri => Ok(l.into()),
         _ => bail!("expected an IRI for subject/predicate, IRI or literal for object"),
-    };
-    Ok((t.to_string(), p))
+    }
 }
 
 fn worlds(request: &Request, limit: usize) -> Result<(Vec<Assignments>, Vec<String>)> {
@@ -101,12 +90,12 @@ fn worlds(request: &Request, limit: usize) -> Result<(Vec<Assignments>, Vec<Stri
     let mut unknown = Vec::new();
     for (name, values) in domains {
         ensure!(
-            term(name, true)?.0 == *name,
+            term(name, true)?.to_string() == *name,
             "input keys require canonical IRIs"
         );
         let values = values
             .iter()
-            .map(|v| term(v, false).map(|t| t.0))
+            .map(|v| term(v, false).map(|t| t.to_string()))
             .collect::<Result<Vec<_>>>()?;
         let unique: BTreeSet<_> = values.iter().collect();
         ensure!(
@@ -114,7 +103,7 @@ fn worlds(request: &Request, limit: usize) -> Result<(Vec<Assignments>, Vec<Stri
             "empty or duplicate domain for {name}"
         );
         let allowed = if let Some(raw) = request.known.get(name) {
-            let known = term(raw, false)?.0;
+            let known = term(raw, false)?.to_string();
             ensure!(values.contains(&known), "value outside domain for {name}");
             vec![known]
         } else {
@@ -138,12 +127,8 @@ fn worlds(request: &Request, limit: usize) -> Result<(Vec<Assignments>, Vec<Stri
     Ok((result, unknown))
 }
 
-fn row(s: &str, p: &str, o: &str) -> Result<Vec<Option<Parameter>>> {
-    Ok(vec![
-        Some(term(s, true)?.1),
-        Some(term(p, true)?.1),
-        Some(term(o, false)?.1),
-    ])
+fn row(s: &str, p: GroundTerm, o: &str) -> Result<Vec<Option<GroundTerm>>> {
+    Ok(vec![Some(term(s, true)?), Some(p), Some(term(o, false)?)])
 }
 
 fn bag(answer: &Value) -> Result<Bag> {
@@ -245,9 +230,10 @@ pub fn evaluate(
     let started = Instant::now();
     let program = &request.program;
     let meta = engine.pack().metadata();
-    let predicate = term(&program.input_predicate, true)?.0;
+    let predicate = term(&program.input_predicate, true)?;
+    let reserved = Term::from(predicate.clone());
     ensure!(
-        meta.fixpoint_reached && engine.pack().term_id(&predicate).is_none(),
+        meta.fixpoint_reached && engine.pack().term_id(&predicate.to_string()).is_none(),
         "incomplete snapshot or reserved predicate collision"
     );
     ensure!(
@@ -277,10 +263,8 @@ pub fn evaluate(
     let (worlds, unknown) = worlds(request, limits.max_worlds)?;
     let mut fixed = Vec::new();
     for [s, p, o] in &request.facts {
-        ensure!(
-            term(p, true)?.0 != predicate,
-            "temporary facts may not override inputs"
-        );
+        let p = term(p, true)?;
+        ensure!(p != predicate, "temporary facts may not override inputs");
         fixed.push(row(s, p, o)?);
     }
     let mut options = limits.query.clone();
@@ -299,17 +283,8 @@ pub fn evaluate(
         check_time(&limits.query, started)?;
         let mut rows = fixed.clone();
         for (key, value) in assignment {
-            rows.push(row(key, &predicate, value)?);
+            rows.push(row(key, predicate.clone(), value)?);
         }
-        let table = ValuesTable {
-            variables: ["__s", "__p", "__o"].map(String::from).into(),
-            rows,
-        };
-        let tables = if inject {
-            std::slice::from_ref(&table)
-        } else {
-            &[]
-        };
         options.timeout = limits
             .query
             .timeout
@@ -322,7 +297,7 @@ pub fn evaluate(
                 view,
                 parameters: &Default::default(),
                 rdf_bindings: &Default::default(),
-                values: tables,
+                values: &[],
                 derived: DerivedOptions {
                     queries: &queries,
                     max_derived_facts: facts,
@@ -330,6 +305,10 @@ pub fn evaluate(
                 },
             },
             &options,
+            Some(controlled::ScenarioInputs {
+                predicate: &reserved,
+                rows: inject.then_some(rows),
+            }),
             request.trace.then_some(&mut overlay),
         );
         let report = &response.report.total;

@@ -8,7 +8,7 @@ use ontokiln_reasoner::v4::controlled::Execution as Scope;
 pub use ontokiln_reasoner::v4::controlled::{
     CancellationToken, Options, Report, Response, StageMetrics, Status,
 };
-use spargebra::Query;
+use spargebra::{Query, algebra::GraphPattern, term::GroundTerm};
 use std::collections::BTreeMap;
 
 pub fn query(engine: &OntologyEngine, text: &str, view: View, options: &Options) -> Response {
@@ -82,9 +82,38 @@ pub struct DerivedResponse {
     pub report: DerivedReport,
 }
 
+/// Only the synthetic first stage may receive these rows or write the
+/// reserved predicate. A scenario without any rows has no privileged stage.
+pub(crate) struct ScenarioInputs<'a> {
+    pub(crate) predicate: &'a oxrdf::Term,
+    pub(crate) rows: Option<Vec<Vec<Option<GroundTerm>>>>,
+}
+
+impl ScenarioInputs<'_> {
+    pub(super) fn bind_stage(&mut self, query: &mut Query) -> Result<Option<&oxrdf::Term>> {
+        let Some(rows) = self.rows.take() else {
+            return Ok(Some(self.predicate));
+        };
+        let Query::Construct { pattern, .. } = query else {
+            anyhow::bail!("expected scenario input stage");
+        };
+        // Spargebra projects the template variables over the VALUES block.
+        let values = match pattern {
+            GraphPattern::Project { inner, .. } => inner.as_mut(),
+            other => other,
+        };
+        let GraphPattern::Values { bindings, .. } = values else {
+            anyhow::bail!("expected scenario input table");
+        };
+        *bindings = rows;
+        Ok(None)
+    }
+}
+
 pub(super) struct Trace<'a> {
     pub(super) scope: &'a Scope<'a>,
     pub(super) stages: &'a mut Vec<DerivedStage>,
+    pub(super) scenario: Option<ScenarioInputs<'a>>,
 }
 
 /// Execute one ordered, request-local chain. Only the final SELECT can be
@@ -94,7 +123,7 @@ pub fn query_with_derived(
     request: DerivedRequest<'_>,
     options: &Options,
 ) -> DerivedResponse {
-    execute_chain(engine, request, options, None)
+    execute_chain(engine, request, options, None, None)
 }
 
 /// Capture the ordered, distinct request facts only for analysis callers.
@@ -104,6 +133,7 @@ pub(crate) fn execute_chain(
     engine: &OntologyEngine,
     request: DerivedRequest<'_>,
     options: &Options,
+    scenario: Option<ScenarioInputs<'_>>,
     captured: Option<&mut Vec<[oxrdf::Term; 3]>>,
 ) -> DerivedResponse {
     let mut overlay = Vec::new();
@@ -119,6 +149,7 @@ pub(crate) fn execute_chain(
             Some(Trace {
                 scope,
                 stages: &mut stages,
+                scenario,
             }),
         )?;
         final_started = true;

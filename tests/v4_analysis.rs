@@ -177,6 +177,196 @@ fn budgets_are_shared_across_worlds_and_fail_closed() -> Result<()> {
     Ok(())
 }
 
+fn condition(query: &str) -> Result<Request> {
+    Ok(serde_json::from_value(json!({
+        "program": {"input_predicate":"<urn:input>", "domains":{"<urn:k>":["<urn:east>","<urn:west>"]}, "query":query},
+        "known":{"<urn:k>":"<urn:east>"}
+    }))?)
+}
+
+#[test]
+fn scenario_rejects_reserved_writes_before_deduplication() -> Result<()> {
+    let engine = engine();
+    let eval = |r: &Request| scenario::evaluate(&engine, r, View::Closure, &Limits::default());
+    let mut req = condition("ASK { <urn:k> <urn:input> <urn:west> }")?;
+    assert_eq!(eval(&req)?["summary"]["ask"], "certain_false");
+    for trace in [false, true] {
+        req.trace = trace;
+        for write in [
+            "CONSTRUCT { <urn:k> <urn:input> <urn:west> } WHERE {}",
+            "SELECT ?s ?p ?o WHERE { VALUES (?s ?p ?o) { (<urn:k> <urn:input> <urn:west>) } }",
+            // Even a duplicate of the injected fact is a write to a reserved predicate.
+            "CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o FILTER (?p = <urn:input>) }",
+        ] {
+            req.program.derived = vec![write.into()];
+            assert!(
+                eval(&req)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("reserved input predicate")
+            );
+        }
+    }
+    // Without an injection stage the first user step must still be checked.
+    req.known.clear();
+    req.program.domains.clear();
+    req.program.derived = vec!["CONSTRUCT { <urn:k> <urn:input> <urn:west> } WHERE {}".into()];
+    assert!(
+        eval(&req)
+            .unwrap_err()
+            .to_string()
+            .contains("reserved input predicate")
+    );
+    Ok(())
+}
+
+#[test]
+fn scenario_private_values_do_not_bind_user_queries() -> Result<()> {
+    let engine = engine();
+    let eval = |r: &Request| scenario::evaluate(&engine, r, View::Closure, &Limits::default());
+    let mut req = condition("ASK { VALUES (?__s ?__p ?__o) {} }")?;
+    let plain: Value = serde_json::from_slice(&engine.query(&req.program.query, View::Closure)?)?;
+    assert_eq!(plain["boolean"], false);
+    assert_eq!(eval(&req)?["summary"]["ask"], "certain_false");
+    req.program.query = "ASK { VALUES (?__s ?__p ?__o) { (1 2 3) } FILTER (?__o = 3) }".into();
+    assert_eq!(eval(&req)?["summary"]["ask"], "certain_true");
+    req.program.derived =
+        vec!["CONSTRUCT { <urn:q> <urn:p> ?__o } WHERE { VALUES (?__s ?__p ?__o) {} }".into()];
+    req.program.query = "ASK { <urn:q> <urn:p> ?v }".into();
+    assert_eq!(eval(&req)?["summary"]["ask"], "certain_false");
+    // Repeating the exact internal text must not give a user stage special privileges.
+    req.program.derived = vec![
+        "CONSTRUCT { ?__s ?__p ?__o } WHERE { VALUES (?__s ?__p ?__o) {} }".into(),
+        "CONSTRUCT { <urn:q> <urn:p> ?v } WHERE { <urn:k> <urn:input> ?v }".into(),
+    ];
+    assert_eq!(eval(&req)?["summary"]["ask"], "certain_true");
+    Ok(())
+}
+
+#[test]
+fn scenario_preserves_direction_in_domains_and_temporary_facts() -> Result<()> {
+    let engine = engine();
+    let limits = Limits::default();
+    let req: Request = serde_json::from_value(json!({
+        "program":{"input_predicate":"<urn:input>",
+        "domains":{"<urn:k>":["\"text\"@en--ltr", "\"text\"@en--rtl"]},
+        "query":"ASK { <urn:k> <urn:input> \"text\"@en--ltr . <urn:k> <urn:fact> \"text\"@en--rtl }"},
+        "facts":[["<urn:k>", "<urn:fact>", "\"text\"@en--rtl"]], "trace":true
+    }))?;
+    let result = scenario::evaluate(&engine, &req, View::Closure, &limits)?;
+    assert_eq!(result["summary"]["ask"], "unknown");
+    assert_eq!(result["summary"]["affects_results"], json!(["<urn:k>"]));
+    for (i, dir) in ["ltr", "rtl"].iter().enumerate() {
+        let world = &result["alternatives"][i];
+        assert_eq!(world["answer"]["boolean"], i == 0);
+        assert_eq!(
+            world["overlay"][0]["facts"],
+            json!([
+                ["<urn:k>", "<urn:fact>", "\"text\"@en--rtl"],
+                ["<urn:k>", "<urn:input>", format!("\"text\"@en--{dir}")]
+            ])
+        );
+    }
+    scenario::verify(&engine, &req, View::Closure, &limits, &result)?;
+    let mut select = req;
+    select.program.query = "SELECT ?v WHERE { <urn:k> <urn:input> ?v }".into();
+    let answer = scenario::evaluate(&engine, &select, View::Closure, &limits)?;
+    let rows = answer["summary"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for dir in ["ltr", "rtl"] {
+        assert!(
+            rows.iter()
+                .any(|r| r["row"]["v"]["its:dir"] == dir && r["status"] == "possible")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn deep_analysis_preserves_answers_and_replayable_reports() -> Result<()> {
+    let dir = tempdir()?;
+    let pack = dir.path().join("data.pack");
+    engine().save_pack(&pack)?;
+    let query = dir.path().join("query.rq");
+    let request = dir.path().join("request.json");
+    let saved = dir.path().join("report.json");
+    let command = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_ontokiln"));
+        cmd.args(["query", "--pack"]).arg(&pack);
+        cmd
+    };
+    // 67 extensions used to fail in the analyzer. At 60 the standalone
+    // plan parsed, but its surrounding scenario report could not be read.
+    for n in [67, 60] {
+        let mut text = format!("SELECT ?x{n} WHERE {{ <urn:s> <urn:p> ?x0 . ");
+        for i in 0..n {
+            text.push_str(&format!("BIND(STR(?x{i}) AS ?x{}) ", i + 1));
+        }
+        text.push('}');
+        fs::write(&query, &text)?;
+        let plain = command().arg("--query").arg(&query).output()?;
+        assert!(plain.status.success());
+        let expected: Value = serde_json::from_slice(&plain.stdout)?;
+        assert_eq!(
+            expected["results"]["bindings"],
+            json!([{format!("x{n}"):{"type":"literal","value":"urn:o"}}])
+        );
+        let analyzed = command()
+            .args(["--analyze", "--query"])
+            .arg(&query)
+            .output()?;
+        assert!(
+            analyzed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&analyzed.stderr)
+        );
+        assert_eq!(plain.stdout, analyzed.stdout);
+        let metrics: Value = serde_json::from_slice(&analyzed.stderr)?;
+        assert_eq!(metrics["status"], "complete");
+        let mut node = &metrics["explanation"]["plan"];
+        for _ in 0..48 {
+            node = &node["children"][0];
+        }
+        assert_eq!(node["children_truncated"], true);
+        assert_eq!(node["children"], json!([]));
+        let denied = command()
+            .args(["--analyze", "--max-scan-rows", "0", "--query"])
+            .arg(&query)
+            .output()?;
+        assert_eq!(denied.status.code(), Some(2));
+        assert!(denied.stdout.is_empty());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&denied.stderr)?["status"],
+            "scan_budget_exceeded"
+        );
+        fs::write(&request, serde_json::to_vec(&condition(&text)?)?)?;
+        let out = command()
+            .args(["--analyze", "--scenario"])
+            .arg(&request)
+            .output()?;
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let report: Value = serde_json::from_slice(&out.stdout)?;
+        assert_eq!(report["alternatives"][0]["answer"], expected);
+        fs::write(&saved, out.stdout)?;
+        let check = command()
+            .arg("--scenario")
+            .arg(&request)
+            .arg("--verify-scenario")
+            .arg(&saved)
+            .output()?;
+        assert!(
+            check.status.success(),
+            "{}",
+            String::from_utf8_lossy(&check.stderr)
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn typed_values_preserve_literals_unknowns_and_request_isolation() -> Result<()> {
     let engine = engine();

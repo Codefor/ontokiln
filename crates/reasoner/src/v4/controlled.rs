@@ -342,7 +342,9 @@ impl<'a> Execution<'a> {
         if self.options.analyze {
             // Read the live tree only after draining the lazy solution iterator.
             let mut bytes = Vec::new();
-            explanation.write_in_json(&mut bytes)?;
+            // Each plan level adds an object and a children array. Leave room
+            // under serde_json's default 128 levels for stage/scenario envelopes.
+            explanation.write_in_json_with_max_depth(&mut bytes, 48)?;
             let mut tree: Value = serde_json::from_slice(&bytes)?;
             sanitize(&mut tree["plan"]);
             self.explanation.set(Some(tree));

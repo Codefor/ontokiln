@@ -298,6 +298,7 @@ impl OntologyEngine {
             .map(|(name, value)| Ok((Variable::new(name)?, value.parse::<Term>()?)))
             .collect::<Result<Vec<_>>>()?;
         let scope = trace.as_ref().map(|trace| trace.scope);
+        let mut scenario = trace.as_mut().and_then(|t| t.scenario.take());
         isolation::derive(
             derived_queries,
             |text: &String, overlay: &[[Term; 3]]| -> Result<_> {
@@ -310,6 +311,10 @@ impl OntologyEngine {
                         parameters,
                         values,
                     )?;
+                    let reserved = match &mut scenario {
+                        Some(inputs) => inputs.bind_stage(&mut prepared)?,
+                        None => None,
+                    };
                     let is_select = matches!(prepared, spargebra::Query::Select { .. });
                     if is_select && !rdf_bindings.is_empty() {
                         let columns = crate::query::expose_bindings(
@@ -323,7 +328,11 @@ impl OntologyEngine {
                         );
                     }
                     let mut next = Vec::new();
-                    let accept = |fact| -> Result<()> {
+                    let accept = |fact: [Term; 3]| -> Result<()> {
+                        ensure!(
+                            reserved != Some(&fact[1]),
+                            "derived facts may not write the reserved input predicate"
+                        );
                         match charge_derived(
                             &mut unique,
                             &fact,

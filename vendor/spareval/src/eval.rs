@@ -4811,6 +4811,7 @@ impl EvalNodeWithStats {
         &self,
         serializer: &mut WriterJsonSerializer<impl io::Write>,
         with_stats: bool,
+        remaining_depth: usize,
     ) -> io::Result<()> {
         serializer.serialize_event(JsonEvent::StartObject)?;
         serializer.serialize_event(JsonEvent::ObjectKey("name".into()))?;
@@ -4845,10 +4846,16 @@ impl EvalNodeWithStats {
         }
         serializer.serialize_event(JsonEvent::ObjectKey("children".into()))?;
         serializer.serialize_event(JsonEvent::StartArray)?;
-        for child in &self.children {
-            child.json_node(serializer, with_stats)?;
+        if let Some(next) = remaining_depth.checked_sub(1) {
+            for child in &self.children {
+                child.json_node(serializer, with_stats, next)?;
+            }
         }
         serializer.serialize_event(JsonEvent::EndArray)?;
+        if remaining_depth == 0 && !self.children.is_empty() {
+            serializer.serialize_event(JsonEvent::ObjectKey("children_truncated".into()))?;
+            serializer.serialize_event(JsonEvent::Boolean(true))?;
+        }
         serializer.serialize_event(JsonEvent::EndObject)
     }
 }

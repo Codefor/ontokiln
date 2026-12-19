@@ -1078,6 +1078,16 @@ pub struct QueryExplanation {
 impl QueryExplanation {
     /// Writes the explanation as JSON.
     pub fn write_in_json(&self, writer: impl io::Write) -> io::Result<()> {
+        self.write_in_json_with_max_depth(writer, usize::MAX)
+    }
+
+    /// Bounds only the serialized plan. The root is at depth zero.
+    /// Nodes that omit children are marked with `children_truncated`.
+    pub fn write_in_json_with_max_depth(
+        &self,
+        writer: impl io::Write,
+        max_depth: usize,
+    ) -> io::Result<()> {
         let mut serializer = WriterJsonSerializer::new(writer);
         serializer.serialize_event(JsonEvent::StartObject)?;
         if let Some(planning_duration) = self.planning_duration {
@@ -1088,7 +1098,8 @@ impl QueryExplanation {
             ))?;
         }
         serializer.serialize_event(JsonEvent::ObjectKey("plan".into()))?;
-        self.inner.json_node(&mut serializer, self.with_stats)?;
+        self.inner
+            .json_node(&mut serializer, self.with_stats, max_depth)?;
         serializer.serialize_event(JsonEvent::EndObject)
     }
 }
