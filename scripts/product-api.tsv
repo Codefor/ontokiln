@@ -1,0 +1,17 @@
+# id	group	Engine_methods	other_entrypoints	capabilities	required_model_theorems
+AP01	build	build	delivery::build	positive-rules/v1	RDF.Product.build_correct,RDF.Product.build_rejected
+AP02	build	build_prepared	prepare_sources	rdf-source-preparation/v1	RDF.Product.prepared_equivalent
+AP03	build	-	PreparedSources::project	rdf-source-type-selection/v1	RDF.Product.type_selection
+AP04	delivery	save_pack,load_pack,from_pack,pack	identity::inspect,identity::kernel	rdf-pack/v4	RDF.Product.delivered,Publication.publishes_iff,RDF.Reference.delivered_sources
+AP05	delivery	load_pack_with_manifest	artifact::schema,artifact::describe_pack,artifact::validate_manifest,artifact::load_pack	pack-artifact-manifest/v1	RDF.Delivery.load_iff,RDF.Delivery.IntegerCase.replacement
+AP06	query	query	-	sparql/v1,rdf-dataset-union/v1	RDF.Reference.delivered_views,RDF.Reference.delivered_quads,RDF.Product.same_reads
+AP07	query	query_bound	-	sparql-lateral/v1	RDF.Product.lateral_projection,RDF.Product.table_iff,RDF.Algebra.multiplicity,RDF.Algebra.answers_perm
+AP08	overlay	derived_query,query_with_derived	-	-	RDF.Product.chain_iff,RDF.Product.named_read,RDF.Derived.isolation
+AP09	validation	validate,validate_shape_sources	-	shacl/v1	RDF.Product.report_failure,RDF.Product.report_success,RDF.Validation.focus_override
+AP10	validation	-	provenance::validate	shacl-provenance/v1	RDF.Product.provenance
+AP11	control	-	controlled::query,controlled::query_bound,controlled::query_with_derived	controlled-query/v1	ProductControl.complete_iff,ProductControl.first_stop,ProductControl.truncated_iff,ProductControl.analysis_iff,RDF.Product.controlled_chain
+AP12	explanation	-	Recipe::new,Recipe::read,Recipe::explainer,Explainer::new,Explainer::explain,Explainer::verify,Step::fact	ontokiln-recipe/v1	RDF.Product.verified_fact,RDF.Replay.accepted_trace
+AP13	scenario	-	scenario::evaluate,scenario::verify	ontokiln-scenario/v1	Scenario.certify_iff,Scenario.summary_sound,Scenario.least_inputs
+AP14	evolution	-	delivery::rebuild,delivery::rebuild_observed	-	RDF.Product.reuse_iff,RDF.Product.replay_safe,RDF.Product.rebuild_equivalent,RDF.Product.rebuild_delivery
+AP15	evolution	-	delivery::verify_rebuild	-	RDF.Product.verify_full_iff
+AP16	evolution	-	diff::compare,diff::compare_files,diff::compare_answers	ontokiln-pack-diff/v1	ProductDiff.check_iff,ProductDiff.unchanged_iff,ProductDiff.complete_iff

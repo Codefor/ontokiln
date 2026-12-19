@@ -1,4 +1,5 @@
 import Lean
+import src.engine.ProductCases
 import src.scenario.Cases
 import src.scenario.Inputs
 import examples.DerivationCases
@@ -152,6 +153,11 @@ open Lean in
 run_cmd do
   let env ← getEnv
   for (name, allowed) in [
+      (`src.engine.Product, [`src.engine.Reference, `src.engine.RdfAnswers, `examples.Derivation]),
+      (`src.engine.Control, []),
+      (`src.engine.ReadContract, [`src.engine.Product, `src.engine.Control]),
+      (`src.diff, []),
+      (`src.engine.ProductCases, [`src.engine.ReadContract, `src.diff]),
       (`src.scenario.Contract, []),
       (`src.scenario.Check, [`src.scenario.Contract]),
       (`src.scenario.Inputs, [`src.scenario.Check]),
@@ -215,7 +221,22 @@ run_cmd do
     for dep in env.header.moduleData[idx]!.imports do
       unless dep.module == `Init || dep.module == `Std || allowed.contains dep.module do
         throwError "Unexpected reference dependency {name} → {dep.module}"
-  for thm in [
+  -- The public product inventory is deliberately distinct from the set of
+  -- production extraction obligations. Missing model theorems fail the build.
+  let mut product : List Name := []
+  for row in (include_str "scripts/product-api.tsv").splitOn "\n" do
+    if row.isEmpty || row.startsWith "#" then continue
+    let [key, _, _, _, _, names] := row.splitOn "\t" | throwError "Invalid product row {row}"
+    for name in names.splitOn "," do
+      if name.isEmpty then throwError "No theorem for {key}"
+      product := name.toName :: product
+  if product.isEmpty then throwError "No product obligations"
+  for thm in product ++ [
+      ``RDF.Product.Sample.accepted, ``RDF.Product.Sample.kept, ``RDF.Product.Sample.withdrawn,
+      ``RDF.Product.Sample.changed_ownership, ``RDF.Product.Sample.missing_duplicate,
+      ``RDF.Product.Sample.stopped, ``RDF.Product.Sample.owned, ``RDF.Product.Sample.violation,
+      ``RDF.Product.Sample.overlay, ``RDF.Product.Sample.retained_after_promotion,
+      ``RDF.Product.Sample.invalid_program, ``RDF.Product.Sample.inputs,
       ``Scenario.check_iff, ``Scenario.certify_iff,
       ``Scenario.least_inputs, ``Scenario.summary_sound,
       ``Scenario.Cases.attainable, ``Scenario.Cases.falseCertainty,
