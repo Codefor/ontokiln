@@ -6,6 +6,10 @@ moreLeanArgs = ["-DwarningAsError=true"]
 name = "CoreProofs"
 roots = [
   "CoreProofs",
+  "src.scenario.Contract",
+  "src.scenario.Check",
+  "src.scenario.Inputs",
+  "src.scenario.Cases",
   "examples.Derivation",
   "examples.Derivation.Indexed",
   "examples.DerivationCases",
@@ -132,3 +136,7 @@ roots = [
 [[lean_exe]]
 name = "ontokiln-replay"
 root = "examples.Replay"
+
+[[lean_exe]]
+name = "ontokiln-check-scenario"
+root = "examples.CheckScenario"

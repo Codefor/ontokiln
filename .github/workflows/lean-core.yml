@@ -51,3 +51,7 @@ jobs:
           python3 -B examples/replay/test_replay.py --native
           python3 -B examples/replay/test_engine.py --native --binary target/debug/examples/derive --cli target/debug/ontokiln
           python3 -B examples/replay/test_batch.py --native --binary target/debug/examples/derive
+      - name: Check finite scenario reports and reject false certainty in Rust
+        run: |
+          lake build ontokiln-check-scenario
+          python3 -B examples/scenarios/test_contract.py
