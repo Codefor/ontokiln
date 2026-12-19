@@ -59,6 +59,32 @@ echo 'SELECT ?s ?v WHERE { ?s <urn:ontokiln:lab:dependsOn> ?v } ORDER BY ?s ?v' 
 
 每次调用默认最多 256 种补全，硬上限 4096。CLI 默认合计 10 万条最终解、10 万条不同临时事实和 100 万次中间访问。各补全顺序运行，跨补全累加所有工作量，缓冲区按峰值限制。超时和取消为协作式，不能硬性约束内存字节或单次内部操作的返回时间。超限拒绝整份结果。临时事实不写入 Pack 或具名图。`--analyze` 附加各补全的计量，复核时仅忽略 metrics。重放校验阶段产物及完整答案，不能据此推导每个 SPARQL 算子的最小因果解释。
 
+### 用 Lean 独立核对条件推演
+
+同一程序重放两次可能重复同一个错误。例如两个补全的 ASK 答案分别为真、假。如果把任一为真写成必然为真，错误版本的 `--verify-scenario` 仍能复现这份报告。以下两种离线复核都会拒绝这个结论。沿用上面的 `$d/worlds.json` 和[请求](../examples/scenarios/finite.json)。
+
+```bash
+lake build ontokiln-check-scenario
+check=.lake/build/bin/ontokiln-check-scenario
+"$check" examples/scenarios/finite.json --summary "$d/worlds.json"
+"$check" examples/scenarios/finite.json examples/scenarios/finite.expected.json "$d/worlds.json"
+```
+
+| 复核方式 | 预期来自哪里 | 通过后可以说什么 |
+|---|---|---|
+| `--summary` | 请求的值域、已知条件和报告中各补全的答案 | `summary-consistent` 表示补全无遗漏、无重复，汇总、见证及影响因素与逐项答案一致。若所有逐项答案一起算错，汇总仍可能自洽 |
+| [独立答案表](../examples/scenarios/finite.expected.json) | 调用方事先给出的逐项答案 | `accepted` 还要求列名和逐项结果与独立预期一致。每个合法补全都要登记一次，即使答案为空。请勿从待测报告生成预期 |
+
+答案表的 `vars` 在 SELECT 时为有序变量名数组，在 ASK 时为 `null`。`answers` 中每项用 `requires` 指定完整输入，用 `answer` 给出绑定对象数组或布尔值。绑定按多重集比较，计入重复次数，区分未绑定、词项类型、语言和文字方向。行序不影响判定。复核成功返回 0，语义不符返回 1，格式或范围不支持返回 2。
+
+[结果规格](../src/scenario/Contract.lean)对所有合法补全量化。[检查器](../src/scenario/Check.lean)的 `check_iff` 与 `certify_iff` 证明接受与满足规格等价。独立表模式只假设已给出的逐项答案正确，完整性由检查器验证。最小值和最大值必须可达，某行在每个补全都出现才是 certain。每个影响见证须指向只改动指定输入且该行次数不同的两个补全。
+
+[最小充分输入定理](../src/scenario/Inputs.lean) `least_inputs` 还说明，给定当前已知条件，一组输入能决定结果多重集，当且仅当它包含 `affects_results` 的全部成员。即使同时改变多个未列出的输入，结果也不变。这个结论利用各值域可自由组合的前提，不适用于任意删减或带有关联限制的组合子集。它也不承诺每次改变列出的输入都会改变答案。
+
+数学定理面向有限列表。示例程序限定为规范 RDF 拼写、对象键唯一的 JSON，最多 8 个输入，每域 64 个值，32 个补全，每侧合计 64 条解。它信任 JSON 解码、调用方选择的请求与答案表，未证明 SPARQL 求值、Rust 生成过程、摘要绑定、trace、计时或失败传播。保留原生重放以核对版本和执行记录。普通构建和查询不依赖 Lean。
+
+[接入回归](../examples/scenarios/test_contract.py)使用实际 CLI 输出，并在临时副本中单独改坏 Rust 的 ASK 判定。运行前先执行 `cargo build --locked --bin ontokiln` 和上面的 Lake 构建，再运行 `python3 -B examples/scenarios/test_contract.py`。
+
 ## 在同一进程复用
 
 ```rust

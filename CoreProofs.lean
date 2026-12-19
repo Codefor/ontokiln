@@ -1,4 +1,6 @@
 import Lean
+import src.scenario.Cases
+import src.scenario.Inputs
 import examples.DerivationCases
 import examples.Derivation.Indexed
 import crates.pack.src.v4.matching
@@ -150,6 +152,10 @@ open Lean in
 run_cmd do
   let env ← getEnv
   for (name, allowed) in [
+      (`src.scenario.Contract, []),
+      (`src.scenario.Check, [`src.scenario.Contract]),
+      (`src.scenario.Inputs, [`src.scenario.Check]),
+      (`src.scenario.Cases, [`src.scenario.Check]),
       (`examples.Derivation, [`crates.compiler.src.v4_materialize.Datalog]),
       (`examples.Derivation.Indexed, [`examples.Derivation]),
       (`examples.Derivation.Profiles, [`crates.compiler.src.v4_materialize.Profiles]),
@@ -210,6 +216,10 @@ run_cmd do
       unless dep.module == `Init || dep.module == `Std || allowed.contains dep.module do
         throwError "Unexpected reference dependency {name} → {dep.module}"
   for thm in [
+      ``Scenario.check_iff, ``Scenario.certify_iff,
+      ``Scenario.least_inputs, ``Scenario.summary_sound,
+      ``Scenario.Cases.attainable, ``Scenario.Cases.falseCertainty,
+      ``Scenario.Cases.missedMultiplicity, ``Scenario.Cases.omission,
       ``RDF.Replay.accepted_entails, ``RDF.Replay.accepted_in_build, ``RDF.Replay.accepted_scope,
       ``RDF.Replay.accepted_trace, ``RDF.ReplayCases.indexed_trace,
       ``RDF.Replay.indexed_entails, ``RDF.Replay.indexed_trace, ``RDF.Replay.indexed_offsets,
