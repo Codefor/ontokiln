@@ -1,5 +1,5 @@
 import src.engine.ReadContract
-import src.diff
+import src.engine.Analysis
 
 /-! Public example used on both sides of the differential test. No Rust
 responses or serialized Pack bytes are used to construct the answer key. -/
@@ -118,5 +118,36 @@ theorem retained_after_promotion : Safe after [fact "a" "linked" "x"] := by
 theorem invalid_program : full {before with rules := program ++ program} = none := by
   rw [build_rejected]
   exact Or.inl (by decide +kernel)
+
+open ProductAnalysis ProductControl
+
+def analysisBudget (n facts intermediate : Nat) : Budget :=
+  { worlds := n, buffer := some 1, cap := fun
+    | .facts => some facts
+    | .intermediate => some intermediate
+    | _ => none }
+
+-- One injected input per completion. The buffer is reusable between two
+-- serial runs, whereas the input and intermediate charges accumulate.
+def completion (truth : Bool) (trace : List Demand := []) : Run :=
+  { read := {raw := some (.ask truth), trace}
+    charge := fun
+      | .facts | .intermediate => 1
+      | _ => 0
+    peak := 1 }
+
+def pair : List Scenario.Axis := [⟨"<urn:key>", ["<urn:a>", "<urn:c>"], none⟩]
+
+def mixed : Scenario.Report :=
+  ⟨[([("<urn:key>", "<urn:a>")], ["true"]), ([("<urn:key>", "<urn:c>")], [])],
+    [⟨"true", 0, 1, false, [⟨"<urn:key>", 0, 1⟩]⟩], ["<urn:key>"], ["<urn:key>"], some .mixed⟩
+
+theorem noPartial :
+    let run := fun w => completion (w == [("<urn:key>", "<urn:a>")]) []
+    let gate := fun n f i => scenario pair true run (analysisBudget n f i) mixed
+    gate 2 2 2 = true ∧ gate 1 2 2 = false ∧ gate 2 1 2 = false ∧ gate 2 2 1 = false ∧
+    scenario pair true (fun w => if w == [("<urn:key>", "<urn:c>")] then
+      completion false [.cancel] else run w) (analysisBudget 2 2 2) mixed = false := by
+  decide +kernel
 
 end RDF.Product.Sample

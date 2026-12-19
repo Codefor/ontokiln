@@ -130,9 +130,13 @@ def changes():
     yield "AP12", ("proof", "snapshot", "source_tree_digest"), "0" * 64
     yield "AP12", ("proof", "steps", 0, "sha256"), "0" * 64
     yield "AP12", ("recovered",), False
+    yield "AP12", ("recipe", "rules", 0, "head", 1), "<urn:other>"
+    yield "AP12", ("must_reject", "altered_rules"), True
     yield "AP12", ("last",), None
     yield "AP12", ("proof", "steps", 1, "refs"), [1]
     yield "AP12", ("proof", "steps", 0, "document_id"), "other"
+    for i in range(5):
+        yield "AP13", ("scenario_delivery", i), i != 0
     yield "AP13", ("scenario", "semantic_fingerprint"), "0" * 64
     yield "AP13", ("scenario", "summary", "ask"), "certain_true"
     yield "AP13", ("scenario", "summary", "affects_results"), []
@@ -176,6 +180,8 @@ def rust_mutants(root):
          "Status::Complete", "truncated_comparison: expected false, got true"),
         ("src/delivery.rs", "sources, profile, rules, |phase|",
          "sources, profile, &rules[..0], |phase|", "physical: different multisets"),
+        ("src/scenario.rs", ".checked_sub(stage.distinct_facts as u64)",
+         ".checked_sub(0)", "scenario_delivery:"),
         ("src/engine/provenance.rs", '"shape_documents": shape,',
          '"shape_documents": shape.into_iter().take(0).collect::<Vec<_>>(),', "violations:"),
     ]

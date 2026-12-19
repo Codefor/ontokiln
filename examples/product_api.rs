@@ -367,7 +367,37 @@ fn main() -> Result<()> {
     }}))?;
     let limits = scenario::Limits::default();
     let report = scenario::evaluate(&old, &req, View::Closure, &limits)?;
+    // Both completions bind one input triple. Each fits alone, at most
+    // two fit together. No report is publishable after the second fails.
+    let run = |l| scenario::evaluate(&old, &req, View::Closure, &l).is_ok();
+    let exact = scenario::Limits {
+        max_worlds: 2,
+        max_derived_facts: 2,
+        max_intermediate_rows: 2,
+        ..limits.clone()
+    };
+    let cancelled = scenario::Limits::default();
+    cancelled.query.cancellation.cancel();
+    let budgets = [
+        run(exact.clone()),
+        run(scenario::Limits {
+            max_worlds: 1,
+            ..exact.clone()
+        }),
+        run(scenario::Limits {
+            max_derived_facts: 1,
+            ..exact.clone()
+        }),
+        run(scenario::Limits {
+            max_intermediate_rows: 1,
+            ..exact
+        }),
+        run(cancelled),
+    ];
+    let mut wrong_rules = recipe.clone();
+    wrong_rules.rules[0].head[1] = "<urn:other>".into();
     let trace = json!({
+        "scenario_delivery": budgets, "recipe": recipe,
         "source_diagnostic": provenance::validate(&old, Some(&direct_shapes), None, None, 64)?,
         "inspect": identity::inspect(&path)?, "schema": artifact::schema(), "manifest": manifest,
         "last": last, "direct_verified": direct_verified, "recovered": recovered,
@@ -382,6 +412,7 @@ fn main() -> Result<()> {
             "stale_digest": stale_digest, "overwrite": overwritten, "other_pack": wrong_manifest,
             "other_target": wrong_target, "invalid_projection": !rejected_projection,
             "stale_recipe": recipe.explainer(new.pack()).is_ok(),
+            "altered_rules": wrong_rules.explainer(old.pack()).is_ok(),
             "stale_rebuild": delivery::verify_rebuild(&old, &next, PROFILE, &rules).is_ok(),
             "truncated_comparison": diff::compare(&old, &new, &partial).is_ok(),
             "stale_scenario": scenario::verify(&new, &req, View::Closure, &limits, &report).is_ok(),

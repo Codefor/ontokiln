@@ -190,7 +190,9 @@ def compare (j : Json) (old new : Engine) (files : Bool)
     let changes ← get result "rows"
     let d : ProductDiff.Delta String := ⟨← direction (← get changes "removed"),
       ← direction (← get changes "added"), ← (← get result "sequence_changed").getBool?⟩
-    unless ProductDiff.check (left.map Json.compress) (right.map Json.compress) 1 d do
+    let observed := fun (xs : List Json) => ProductAnalysis.selectRows
+      ({raw := some (.select (xs.map Json.compress))} : ProductAnalysis.Read String)
+    unless ProductDiff.accept (observed left) (observed right) 1 d do
       throw s!"{label}: wrong query comparison"
   let rules ← get j "rules"
   field rules "sequence_changed" (.bool false)
@@ -286,7 +288,7 @@ def run (log : Json) : Read Unit := do
   field log "last" (← encode goal)
   for key in ["verified", "direct_verified", "recovered", "scenario_verified", "full_verified"] do field log key (.bool true)
   for key in ["stale_digest","overwrite","other_pack","other_target","invalid_projection",
-              "stale_recipe","stale_rebuild","truncated_comparison","stale_scenario","zero_depth"] do
+              "stale_recipe","altered_rules","stale_rebuild","truncated_comparison","stale_scenario","zero_depth"] do
     field (← get log "must_reject") key (.bool false)
   projection (← get log "projection")
   controls log old
@@ -306,17 +308,32 @@ def run (log : Json) : Read Unit := do
   let x := (allFacts old).contains goal
   let y := (allFacts new).contains goal
   field log "ask_diff" (obj [("before", toJson x), ("after", toJson y), ("changed", toJson (x != y))])
+  let recipe ← get log "recipe"
+  field recipe "format" (.str "ontokiln-recipe/v1")
+  field recipe "profile" (← get left "profile_id")
+  for key in ["source_tree_digest", "semantic_fingerprint"] do field recipe key (← get left key)
+  let [rule] ← items (← get recipe "rules") | throw "wrong recipe"
+  field rule "rule_id" (.str "link")
+  field rule "body" (toJson [["?s", "<urn:base>", "?o"]])
+  field rule "head" (toJson ["?s", "<urn:linked>", "?o"])
+  field rule "filters" (.arr #[])
   evidenceCheck (← get log "proof") left
   field (← get log "scenario") "semantic_fingerprint" (← get left "semantic_fingerprint")
   field (← get log "scenario") "view" (.str "closure")
   let report ← ScenarioCLI.report none (← get log "scenario")
-  let axis : Scenario.Axis := ⟨"<urn:key>", ["<urn:a>", "<urn:c>"], none⟩
+  let [axis] := pair | throw "bad fixture"
   let subjects ← (bound old).mapM fun row => do
     let some t := row.lookup "s" | throw "unbound scenario subject"
     return spell (← name t)
   let answers := axis.domain.map fun x =>
     ([(axis.name, x)], if subjects.contains x then ["true"] else [])
   unless Scenario.certify [axis] true answers report do throw "wrong scenario"
+  let run := fun (trace : List Demand) (w : Scenario.World) =>
+    completion ((w.lookup axis.name).any subjects.contains) trace
+  let budget := fun n f i => {analysisBudget n f i with buffer := none}
+  let gate := fun n f i => ProductAnalysis.scenario pair true (run []) (budget n f i) report
+  field log "scenario_delivery" (toJson [gate 2 2 2, gate 1 2 2, gate 2 1 2, gate 2 2 1,
+    ProductAnalysis.scenario pair true (run [.cancel]) (budget 2 2 2) report])
 
 end ApiCheck
 
