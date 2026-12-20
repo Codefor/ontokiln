@@ -25,6 +25,8 @@ jobs:
           fi
           python3 scripts/check-core-coverage.py --base "$BASE_SHA"
           python3 scripts/test-core-coverage.py
+          python3 -B scripts/check-api-audit.py --base "$BASE_SHA"
+          python3 -B scripts/test-api-audit.py
       - name: Build and check the core Lean models
         uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee # v1
         with:
