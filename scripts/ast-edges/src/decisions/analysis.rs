@@ -1,0 +1,392 @@
+use super::*;
+
+pub(super) fn extract() {
+    let file = "crates/reasoner/src/v4/controlled.rs";
+    let b = body(file, "Execution::charge");
+    let s = Sites::new(&b);
+    emit(
+        "overBudget (used limit : Nat)",
+        s.lambda(parse_quote!(limit), "is_some_and"),
+        &[(parse_quote!(n), "used"), (parse_quote!(max), "limit")],
+    );
+    s.sequence(parse_quote!({
+        used.set(n.saturating_add(1));
+        Ok(())
+    }));
+    let b = body(file, "Execution::collect");
+    let s = Sites::new(&b);
+    emit(
+        "overRows (used limit : Nat)",
+        s.lambda(parse_quote!(self.options.max_rows), "is_some_and"),
+        &[(parse_quote!(n), "used"), (parse_quote!(cap), "limit")],
+    );
+    s.sequence(parse_quote!({
+        if !self.options.allow_truncation {
+            return Err(self.halt(Status::ResultBudgetExceeded).into());
+        }
+        self.truncated.set(true);
+        break;
+    }));
+    Sites::new(&body(file, "Execution::run")).sequence(parse_quote!({
+        let _ = scope.check();
+        let (status, answer, error) = match (scope.stop.get(), result) {
+            (Some(reason), _) => (reason, None, None),
+            (None, Err(e)) => (Status::Failed, None, Some(format!("{e:#}"))),
+            (None, Ok(bytes)) => (
+                if scope.truncated.get() {
+                    Status::Truncated
+                } else {
+                    Status::Complete
+                },
+                Some(bytes),
+                None,
+            ),
+        };
+    }));
+    println!(
+        "def deliver {{α : Type}} (stopped : Bool) (result : Option α) : Option α :=
+  if stopped then none else result"
+    );
+    witness();
+    scenario();
+    incremental();
+    diff();
+}
+
+fn witness() {
+    let b = body(
+        "crates/compiler/src/v4_materialize/witness.rs",
+        "Explainer::verify",
+    );
+    let s = Sites::new(&b);
+    emit(
+        "exhausted (steps cap : Nat)",
+        s.condition(parse_quote!({
+            return Err(Error::Exhausted);
+        })),
+        &[
+            (parse_quote!(proof.steps.len()), "steps"),
+            (parse_quote!(max_steps), "cap"),
+        ],
+    );
+    s.sequence(parse_quote!({
+        for &index in refs {
+            premises.push(*rows.get(index).ok_or(Error::InvalidProof)?);
+            used[index] = true;
+        }
+        if entry.instantiate(self.pack, quad, &premises)? != *bindings {
+            return Err(Error::InvalidProof);
+        }
+    }));
+    let Expr::Block(block) = s.lambda(parse_quote!(ids.iter()), "any") else {
+        panic!()
+    };
+    emit(
+        "source (doc sha requested expected : String)",
+        tail(&block.block),
+        &[
+            (parse_quote!(d.document_id), "doc"),
+            (parse_quote!(d.sha256), "sha"),
+            (parse_quote!(*document_id), "requested"),
+            (parse_quote!(*sha256), "expected"),
+        ],
+    );
+    let [.., Stmt::Expr(Expr::If(last), None), Stmt::Expr(_, None)] = &*b.stmts else {
+        panic!()
+    };
+    assert_eq!(
+        last.then_branch,
+        parse_quote!({
+            return Err(Error::InvalidProof);
+        })
+    );
+    let Expr::MethodCall(call) = &*last.cond else {
+        panic!()
+    };
+    assert!(
+        call.method == "contains" && call.args.len() == 1 && call.args[0] == parse_quote!(&false)
+    );
+    let Expr::Index(idx) = &*call.receiver else {
+        panic!()
+    };
+    let Expr::Range(range) = &*idx.index else {
+        panic!()
+    };
+    assert!(
+        *idx.expr == parse_quote!(used)
+            && range.start.is_none()
+            && matches!(range.limits, syn::RangeLimits::HalfOpen(_))
+    );
+    let end = term(
+        range.end.as_ref().unwrap(),
+        &[(parse_quote!(used.len()), "n")],
+    );
+    println!(
+        "def allUsed (n : Nat) (used : List Nat) :=
+  !((List.range {end}).any (fun i => decide (i ∉ used)))"
+    );
+}
+
+fn scenario() {
+    let file = "src/scenario.rs";
+    let b = body(file, "worlds");
+    let s = Sites::new(&b);
+    emit(
+        "worldBudget (previous choices cap : Nat)",
+        s.ensure("scenario world limit exceeded"),
+        &[
+            (parse_quote!(result.len()), "previous"),
+            (parse_quote!(limit.min(4096)), "min cap 4096"),
+            (parse_quote!(allowed.len()), "choices"),
+        ],
+    );
+    s.sequence(parse_quote!({
+        let mut next = Vec::new();
+        for previous in result {
+            for value in &allowed {
+                let mut complete = previous.clone();
+                complete.insert(name.clone(), value.clone());
+                next.push(complete);
+            }
+        }
+        result = next;
+    }));
+    let b = body(file, "summarize");
+    let s = Sites::new(&b);
+    let Expr::If(m) = s.local("min") else {
+        panic!()
+    };
+    let Expr::Block(other) = &*m.else_branch.as_ref().unwrap().1 else {
+        panic!()
+    };
+    assert_eq!(m.then_branch, parse_quote!({ min }));
+    assert_eq!(other.block, parse_quote!({ 0 }));
+    emit(
+        "everyWorld (seen worlds : Nat)",
+        &m.cond,
+        &[
+            (parse_quote!(seen), "seen"),
+            (parse_quote!(bags.len()), "worlds"),
+        ],
+    );
+    let b = body(file, "evaluate");
+    let s = Sites::new(&b);
+    s.sequence(parse_quote!({
+        ensure!(
+            report.status == Status::Complete,
+            "world {}: {:?} {:?}",
+            i + 1,
+            report.status,
+            report.error
+        );
+        charge(&mut options.max_rows, report.solution_rows)?;
+        charge(&mut options.max_scan_rows, report.scan_rows)?;
+        charge(&mut options.max_plan_rows, report.plan_rows)?;
+        charge(&mut options.max_path_steps, report.path_steps)?;
+        charge(&mut options.max_join_candidates, report.join_candidates)?;
+        charge(&mut options.max_sort_comparisons, report.sort_comparisons)?;
+        let answer: Value = serde_json::from_slice(&response.answer.context("missing answer")?)?;
+        bags.push(bag(&answer)?);
+    }));
+    assert_eq!(
+        body(file, "charge"),
+        parse_quote!({
+            if let Some(left) = limit {
+                *left = left
+                    .checked_sub(count)
+                    .context("scenario budget exceeded")?;
+            }
+            Ok(())
+        })
+    );
+    println!(
+        "def charge (left count : Nat) : Option Nat := if count ≤ left then some (left-count) else none"
+    );
+    assert_eq!(
+        body(file, "verify"),
+        parse_quote!({
+            let mut actual = evaluate(engine, request, view, limits)?;
+            let mut saved = previous.clone();
+            for report in [&mut actual, &mut saved] {
+                report
+                    .as_object_mut()
+                    .context("invalid scenario report")?
+                    .remove("metrics");
+            }
+            ensure!(actual == saved, "scenario replay mismatch");
+            Ok(())
+        })
+    );
+}
+
+fn incremental() {
+    let b = body("crates/compiler/src/v4/reuse.rs", "prepare");
+    let s = Sites::new(&b);
+    emit(
+        "reuse (id fmt digest : String) (base : Option String) (id' fmt' digest' : String) (base' : Option String)",
+        s.lambda(parse_quote!(documents.get(i)), "is_some_and"),
+        &[
+            (parse_quote!(d.document_id), "id"),
+            (parse_quote!(d.format), "fmt"),
+            (parse_quote!(d.sha256), "digest"),
+            (parse_quote!(d.base_iri), "base"),
+            (parse_quote!(s.document_id), "id'"),
+            (parse_quote!(s.format), "fmt'"),
+            (parse_quote!(s.expected_sha256), "digest'"),
+            (parse_quote!(s.base_iri), "base'"),
+        ],
+    );
+    emit(
+        "fresh (actual expected : String)",
+        s.ensure("RDF source SHA-256 mismatch: {}"),
+        &[
+            (parse_quote!(format!("{:x}", digest.finalize())), "actual"),
+            (parse_quote!(source.expected_sha256), "expected"),
+        ],
+    );
+    let file = "crates/compiler/src/v4_materialize/incremental.rs";
+    let b = body(file, "attempt");
+    let s = Sites::new(&b);
+    emit(
+        "recipeChanged (current old : String)",
+        s.condition(parse_quote!({
+            report.mode = Mode::FullAfterRecipeChange;
+            report.rederived_rules = program.len();
+            return Ok(None);
+        })),
+        &[
+            (parse_quote!(format!("{fingerprint:x}")), "current"),
+            (parse_quote!(meta.semantic_fingerprint), "old"),
+        ],
+    );
+    emit(
+        "recompute (removed : Nat)",
+        s.condition(parse_quote!({
+            return rederive(changes, report, program, kind, quads);
+        })),
+        &[(
+            parse_quote!(changes.removed_predicates.is_empty()),
+            "decide (removed = 0)",
+        )],
+    );
+    let b = body(file, "rederive");
+    let s = Sites::new(&b);
+    s.sequence(parse_quote!({
+        let mut affected = changes.removed_predicates;
+        affected.extend(changes.promoted_predicates);
+        affected.extend(changes.added.into_iter().map(|q| q[2]));
+        loop {
+            let before = affected.len();
+            for rule in program {
+                let Cell::Fixed(head) = rule.head[2] else {
+                    return Ok(None);
+                };
+                if rule.body.iter().any(|atom| match atom[2] {
+                    Cell::Var(_) => true,
+                    Cell::Fixed(id) => affected.contains(&id),
+                }) {
+                    affected.insert(head);
+                }
+            }
+            if before == affected.len() {
+                break;
+            }
+        }
+    }));
+    emit(
+        "keep (affected : Bool)",
+        s.lambda(parse_quote!(retained), "retain"),
+        &[(parse_quote!(affected.contains(&q[2])), "affected")],
+    );
+    emit(
+        "active (affected : Bool)",
+        s.lambda(parse_quote!(program.iter()), "filter"),
+        &[(
+            parse_quote!(matches!(rule.head[2],Cell::Fixed(p) if affected.contains(&p))),
+            "affected",
+        )],
+    );
+}
+
+fn diff() {
+    let b = body("src/diff.rs", "bag");
+    let s = Sites::new(&b);
+    let Stmt::Expr(Expr::ForLoop(f), None) = &b.stmts[1] else {
+        panic!()
+    };
+    let Expr::Array(sides) = &*f.expr else {
+        panic!()
+    };
+    assert_eq!(sides.elems.len(), 2);
+    assert_eq!(
+        f.body,
+        parse_quote!({
+            for row in rows {
+                let mut normalized = row.clone();
+                normalized.sort_all_objects();
+                *counts
+                    .entry(serde_json::to_string(&normalized)?)
+                    .or_default() += sign;
+            }
+        })
+    );
+    let mut weights = Vec::new();
+    for (pair, side) in sides
+        .elems
+        .iter()
+        .zip([parse_quote!(a), parse_quote!(b)] as [Expr; 2])
+    {
+        let Expr::Tuple(t) = pair else { panic!() };
+        assert!(t.elems.len() == 2 && t.elems[0] == side);
+        weights.push(term(&t.elems[1], &[(parse_quote!(-1), "-1")]));
+    }
+    println!(
+        "def balance (before after : Nat) : Int := (before : Int) * ({}) + (after : Int) * ({})",
+        weights[0], weights[1]
+    );
+    let Expr::If(branch) = s.local("output") else {
+        panic!()
+    };
+    emit(
+        "removed (count : Int)",
+        &branch.cond,
+        &[(parse_quote!(count), "count")],
+    );
+    s.sequence(parse_quote!({
+        let n = count.unsigned_abs();
+        output.count += n;
+        let take = n.min(limit.saturating_sub(output.samples.len()));
+    }));
+    println!("def sample (n limit shown : Nat) := min n (limit-shown)");
+    s.sequence(parse_quote!({
+        if take > 0 {
+            let row: Value = serde_json::from_str(&key)?;
+            output.samples.extend(std::iter::repeat_n(row, take));
+        }
+    }));
+    assert_eq!(
+        body("src/diff.rs", "Changes::record"),
+        parse_quote!({
+            self.count += 1;
+            if self.samples.len() < limit {
+                self.samples.push(json!(row));
+            }
+        })
+    );
+    let b = body("src/diff.rs", "query");
+    let s = Sites::new(&b);
+    s.sequence(parse_quote!({
+        let (left, old) = read(a).context("before")?;
+        let (right, new) = read(b).context("after")?;
+        result[name] = compare_answers(&left, &right, plan.samples)?;
+        result["metrics"][name] = json!({"before":old,"after":new});
+    }));
+    emit(
+        "complete (status completeStatus : Nat)",
+        s.ensure("{path} {name}: {:?} {:?}"),
+        &[
+            (parse_quote!(response.report.status), "status"),
+            (parse_quote!(controlled::Status::Complete), "completeStatus"),
+        ],
+    );
+}

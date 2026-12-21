@@ -315,3 +315,25 @@ fn ordinary_loader_checks_semantics_and_completion_independently() {
     assert!(ontokiln_pack::v4::PackV4::load(&path).is_ok());
     assert!(OntologyEngine::load_pack(&path).is_err());
 }
+
+#[test]
+fn inspect_reports_the_digest_and_raw_pack_from_one_image() {
+    let root = tempdir().unwrap();
+    let path = root.path().join("current.pack");
+    let original = frozen_bytes();
+    fs::write(&path, &original).unwrap();
+    let first = ontokiln::identity::inspect(&path).unwrap();
+    let mut metadata = fixture()["metadata"].clone();
+    metadata["documents"][0]["document_id"] = json!("replacement.ttl");
+    let second = root.path().join("next.pack");
+    let replaced = write_raw_metadata(&second, &metadata);
+    fs::rename(&second, &path).unwrap();
+    let last = ontokiln::identity::inspect(&path).unwrap();
+    assert_eq!(first["pack_sha256"], fixture()["pack_sha256"]);
+    assert_eq!(first["metadata"], fixture()["metadata"]);
+    assert_eq!(last["pack_sha256"], replaced["pack"]["sha256"]);
+    assert_eq!(last["metadata"], metadata);
+    assert_ne!(first["pack_sha256"], last["pack_sha256"]);
+    fs::write(&path, &original[1..]).unwrap();
+    assert!(ontokiln::identity::inspect(&path).is_err());
+}

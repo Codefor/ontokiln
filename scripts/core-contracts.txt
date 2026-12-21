@@ -105,3 +105,19 @@ E1 lifecycle src/engine/BudgetDeliveryProof src/engine.rs supply budgeted_answer
 E1 lifecycle src/engine/ApiProof src/engine.rs build save_pack load_pack query query_with_derived save_load_answers query_bound bound_operations_witness rdf_save_load saved_columns
 S4 shacl src/engine/ValidateProof src/engine.rs validate
 E1 rebuild src/delivery/RebuildProof src/delivery.rs comparison required_iff accepts publication product_iff checked_read
+# Core v4 decisions, grouped by existing source contract.
+M1 decisions crates/compiler/src/v4_materialize/ProfileSeedProof crates/compiler/src/v4_materialize.rs profiles user_rules seed
+C1 decisions crates/compiler/src/v4/PrefixProof crates/compiler/src/v4.rs admission position ordered append prepared
+C2 decisions crates/compiler/src/v4/ProjectionProof crates/compiler/src/v4_projection.rs selection budgets
+P8 decisions src/identity/InspectProof src/identity.rs same_image bounds
+P9 decisions src/artifact/InventoryProof src/artifact.rs inventory metadata producer document deliver
+Q1 decisions src/query/LocalProof src/query.rs admission operators integer_operations
+Q2 decisions crates/reasoner/src/parameters/TablesProof crates/reasoner/src/parameters.rs table columns
+E2 decisions src/engine/ReservationProof src/engine.rs reservation chain_length
+S3 decisions src/shacl/SiblingsProof src/shacl.rs follow reachable
+S4 decisions src/engine/EdgeProof src/engine/provenance.rs exact_edge physical
+Q4 decisions crates/reasoner/src/v4/StopProof crates/reasoner/src/v4/controlled.rs boundary bounded_increment stop_wins usage
+M6 decisions crates/compiler/src/v4_materialize/ReplayProof crates/compiler/src/v4_materialize/witness.rs all_used replay connected
+E2 decisions src/scenario/WorldProof src/scenario.rs budget missing_world cumulative all_worlds
+M7 decisions crates/compiler/src/v4_materialize/ReuseProof crates/compiler/src/v4/reuse.rs hit unchanged_recipe sweep_grows fixed rederive
+Q4 decisions src/diff/DeltaProof src/diff.rs multiplicity samples complete_only per_key

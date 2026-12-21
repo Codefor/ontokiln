@@ -1,5 +1,5 @@
 //! Immutable Pack v4 identity and runtime capabilities.
-use anyhow::Result;
+use anyhow::{Context, Result};
 use ontokiln_pack::v4::{FORMAT_VERSION, PackV4};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -20,9 +20,16 @@ pub fn kernel() -> Value {
         ]
     })
 }
+
 pub fn inspect(path: &Path) -> Result<Value> {
-    let pack = PackV4::load(path)?;
-    let digest = format!("{:x}", Sha256::digest(std::fs::read(path)?));
+    let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    inspect_bytes(&bytes)
+}
+
+// The name may be atomically replaced after opening. No path is available here.
+fn inspect_bytes(bytes: &[u8]) -> Result<Value> {
+    let pack = PackV4::from_bytes(bytes)?;
+    let digest = format!("{:x}", Sha256::digest(bytes));
     Ok(json!({
         "pack_version": FORMAT_VERSION,
         "pack_sha256":digest,

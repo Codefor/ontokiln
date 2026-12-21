@@ -43,7 +43,7 @@ private def contractDecl (ci : ConstantInfo) : Json :=
 -- handwritten module, even one outside src/crates, is local by default.
 -- Generated modules are exact names, not namespaces or suffix patterns.
 private def boundary (owner : Name) : Option String :=
-  if owner ∈ [`ApiRust, `BlankScopeRust, `BlankWalkRust, `CompilerRust, `DatasetRust,
+  if owner ∈ [`ApiRust, `DecisionRust, `BlankScopeRust, `BlankWalkRust, `CompilerRust, `DatasetRust,
       `DictionaryRust, `FrozenInputRust, `FullPack, `ManifestRust,
       `PackWireRust, `QueryRust, `RebuildRust, `RuleRust, `ShaclRust, `VisitorRust] then some "rust"
   else if owner.getRoot ∈ [`Init, `Lean, `Std, `Aeneas, `Mathlib, `Batteries, `Qq,

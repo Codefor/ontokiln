@@ -112,6 +112,7 @@ jobs:
           scripts/check-lean-lifecycle.sh
           scripts/check-lean-traversal.sh
           scripts/check-lean-rebuild.sh
+          scripts/check-lean-decisions.sh
           python3 scripts/check-core-coverage.py --compiled
       - name: Reject Rust-only mutations in the shared registry
         id: mutants
@@ -123,6 +124,7 @@ jobs:
           name: ontokiln-kernel-translations
           path: |
             target/source-rebuild/RebuildRust.lean
+            target/source-decisions/DecisionRust.lean
             target/core-premises.tsv
             target/core-boundaries.tsv
             target/source-lifecycle/GraphProjectionRust.lean
