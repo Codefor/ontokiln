@@ -32,3 +32,11 @@
 | `decision-10tag` | 两类文档复用同一键前缀 |
 
 [生产证明](../.github/workflows/pack-source-lean.yml)要求三个变体均通过提取和编译后在各自反例处失败。[原生回归任务](../.github/workflows/contracts.yml)检查对应测试在原版与恢复后均通过，变体执行时失败。
+
+## 验收标识
+
+- [错误规格](../scripts/core-cases.tsv)对应 `wrong_value`。
+- [单边 Rust 变体](../scripts/check-lean-source-mutants.py)包含 `decision-10`、`decision-10focus`、`decision-10tag`。
+- [原生复验](../scripts/check-api-regressions.py)使用 `traced_reports_keep_definition_scopes_and_exact_physical_sources`、`traced_closed_shapes_use_the_value_subject_and_paths_do_not_fake_edges`。
+
+[同一提交的生产证明和反例检查](core-v4-decisions.md#复验)须同时通过。

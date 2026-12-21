@@ -50,4 +50,16 @@ def reusable (sameId sameFormat sameDigest sameBase : Bool) :=
 
 def removalCount (before after : Nat) := before - after
 
+def oneListEdge (count : Nat) := decide (count = 1)
+
+def visitPair (selectedSubject member : Bool) := selectedSubject || member
+
+def firstFailure (old : Option Nat) (event : Nat) := old.or (some event)
+
+def consistent (original matchesDigest : Bool) := original || matchesDigest
+
+def domainOK (items distinct : Nat) := decide (items ≠ 0 ∧ items = distinct)
+
+def lostFact (beforeFlag afterFlag : Option Bool) := beforeFlag.isSome && afterFlag.isNone
+
 end ContractDecisions

@@ -40,6 +40,32 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(pending, one_each)
         self.assertTrue(all(features.values()))
 
+    def test_every_decision_has_its_own_controls(self):
+        _, api = audit(doc, product, source, methods)
+        gate["reviewed_evidence"](api, source)
+
+    def test_wrong_proof_or_unpaired_control_is_rejected(self):
+        _, api = audit(doc, product, source, methods)
+        for token in ("crates/compiler/src/v4_materialize/ReuseProof#partition_result",
+                      "changed_base", "decision-14",
+                      "error_paths_and_relative_iris_do_not_trust_an_apparent_hit"):
+            def omit(path):
+                return path.read_text().replace(f"`{token}`", "`unrelated`")
+            with self.subTest(token=token), self.assertRaisesRegex(ValueError, "Missing AP14"):
+                gate["reviewed_evidence"](api, source, read=omit)
+
+    def test_no_recycling_acceptance_records(self):
+        _, api = audit(doc, product, source, methods)
+        api["AP16"][-1] = api["AP14"][-1]
+        with self.assertRaisesRegex(ValueError, "Duplicate acceptance record"):
+            gate["reviewed_evidence"](api, source)
+
+    def test_requirements_cannot_silently_disappear(self):
+        _, api = audit(doc, product, source, methods)
+        prior = (gate["ROOT"] / gate["EVIDENCE"]).read_text()
+        with self.assertRaisesRegex(ValueError, "Removed evidence requirement"):
+            gate["reviewed_evidence"](api, source, prior.replace("insertion,", "insertion,prior,"))
+
     def test_missing_product(self):
         extra = {**product, "AP99": ("-", "new", "-", "new_proof")}
         with self.assertRaisesRegex(ValueError, "Unmapped API"):

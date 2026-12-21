@@ -163,6 +163,7 @@ fn physical_graph_drop_never_becomes_default_and_scoped_blanks_survive_reorderin
     assert_eq!(removed.pack().term_id("<urn:g>"), None);
     docs.swap(0, 1);
     let (_, r) = check(&removed, &docs, "no-rules-v1", &[])?;
+    assert_eq!(r.mode, Mode::AssertionsOnly);
     assert_eq!((r.reused_documents, r.parsed_documents), (1, 2));
     Ok(())
 }

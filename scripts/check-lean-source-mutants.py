@@ -1532,9 +1532,45 @@ cases = {
         "[(a, -1), (b, 1)]",
         "[(a, 1), (b, -1)]",
     ),
+    "decision-01list": (
+        "crates/compiler/src/v4_materialize.rs",
+        "values.len() == 1",
+        "values.len() != 1",
+    ),
+    "decision-03pair": (
+        "crates/compiler/src/v4_projection.rs",
+        "if !selected && !all_members.contains(subject)",
+        "if selected && !all_members.contains(subject)",
+    ),
+    "decision-11stop": (
+        "crates/reasoner/src/v4/controlled.rs",
+        "if self.stop.get().is_none()",
+        "if !self.stop.get().is_none()",
+    ),
+    "decision-12fp": (
+        "crates/compiler/src/v4_materialize/witness.rs",
+        "!original && fingerprint != meta.semantic_fingerprint",
+        "!original && fingerprint == meta.semantic_fingerprint",
+    ),
+    "decision-13axis": (
+        "src/scenario.rs",
+        "!values.is_empty() && unique.len() == values.len()",
+        "!values.is_empty() && unique.len() != values.len()",
+    ),
+    "decision-16flip": (
+        "src/diff.rs",
+        "if old != new {",
+        "if old == new {",
+    ),
 }
 
 decision_modules = {
+    "decision-01list": "crates/compiler/src/v4_materialize/ProfileSeedProof",
+    "decision-03pair": "crates/compiler/src/v4/ProjectionProof",
+    "decision-11stop": "crates/reasoner/src/v4/StopProof",
+    "decision-12fp": "crates/compiler/src/v4_materialize/ReplayProof",
+    "decision-13axis": "src/scenario/WorldProof",
+    "decision-16flip": "src/diff/DeltaProof",
     "decision-01": "crates/compiler/src/v4_materialize/ProfileSeedProof",
     "decision-02": "crates/compiler/src/v4/PrefixProof",
     "decision-03": "crates/compiler/src/v4/ProjectionProof",

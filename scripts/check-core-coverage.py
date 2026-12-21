@@ -114,6 +114,7 @@ def fresh(output, module, owners, root=ROOT):
         tool = root / "scripts/ast-edges"
         files = [*tool.glob("src/**/*.rs"), tool / "Cargo.toml", tool / "Cargo.lock",
                  root / "scripts/check-lean-decisions.sh",
+                 root / "vendor/spareval/src/eval.rs", root / "vendor/spareval/src/control.rs",
                  root / "vendor/spareval/src/expression.rs", root / "vendor/sparopt/src/optimizer.rs",
                  *(root / path for path in set(owners.values()) | BOUNDARIES)]
         if any(path.stat().st_mtime_ns > compiled for path in files):
@@ -252,7 +253,13 @@ def main():
                 "followSibling sameEdge subject object compared shapeTag packTag annotate "
                 "overBudget overRows deliver exhausted source allUsed "
                 "worldBudget everyWorld charge reuse fresh recipeChanged recompute active keep "
-                "balance removed sample complete"
+                "balance removed sample complete "
+                "links depth reversePath wholeGraph framed worldRequest domain differences inject "
+                "completeWorld mapped delta restore receipt recipeRejected refusedRule deliverProof "
+                "integer nonNegativeInteger positiveInteger nonPositiveInteger negativeInteger correlate "
+                "rdfRow stageCounts latch timeout peak release planDenied extended schema inverse cursor "
+                "oneEdge endpoints emitBuild skipPair positive termCount fallback u32Width u64Width "
+                "offsets install change gone arrived projection shapes"
             ).split()),
             *((group, "rust", "ManifestRust", "ontokiln.engine.charge_derived")
               for group in ("manifest", "lifecycle")),

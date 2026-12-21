@@ -9,12 +9,30 @@ use syn::{
     visit::{self, Visit},
 };
 
+mod adapters;
 mod analysis;
+mod answers;
 mod build;
+mod comparison;
 mod manifest;
+mod meter;
 mod prefix;
+mod program;
+mod projection;
 mod reads;
 mod trace;
+mod wire;
+mod witness;
+
+// A closed block is one instruction of the restricted interpreter. Never
+// match by substring or accept a second, unchecked entry or exit.
+fn fixed(path: &str, name: &str, expected: &str) {
+    assert_eq!(
+        body(path, name),
+        syn::parse_str::<Block>(expected).unwrap(),
+        "review {path} {name}"
+    );
+}
 
 fn body(path: &str, name: &str) -> Block {
     let mut items = read(path);
@@ -194,5 +212,13 @@ pub fn extract() {
     reads::extract();
     trace::extract();
     analysis::extract();
+    adapters::extract();
+    witness::extract();
+    answers::extract();
+    meter::extract();
+    program::extract();
+    projection::extract();
+    wire::extract();
+    comparison::extract();
     println!("end Captured");
 }

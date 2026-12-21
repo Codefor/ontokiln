@@ -20,6 +20,12 @@ OVERLAY = {"overlay-skip", "overlay-match", "overlay-overlap", "overlay-external
            "overlay-build-object", "dataset-overlay-only"}
 PROJECTION = "ontokiln-compiler", "v4::tests::subject_type_filters_use_late_types_and_keep_scoped_blank_nodes"
 EXPECTED = {
+    "decision-01list": ("v4_build_compatibility", "property_chain_lists_across_documents_retain_full_recursive_closure"),
+    "decision-03pair": PROJECTION,
+    "decision-11stop": ("v4_controlled", "inner_scans_cannot_publish_partial_aggregates_or_false_negatives"),
+    "decision-12fp": ("v4_explain", "field_lineage_on_reloaded_pack_is_grounded_and_recipe_bound"),
+    "decision-13axis": ("v4_analysis", "multivalued_inputs_exact_branches_and_local_witnesses"),
+    "decision-16flip": ("v4_analysis", "differences_bind_recipes_and_preserve_transitions"),
     "decision-01": ("v4_build_compatibility", "public_build_and_compile_materialize_paths_keep_the_same_complete_pack"),
     "decision-02": ("v4_build_compatibility", "invalid_sources_keep_first_source_error_and_existing_rule_admission"),
     "decision-03": PROJECTION,

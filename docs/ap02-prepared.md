@@ -23,3 +23,11 @@ C1 的 `crates/compiler/src/v4/frozen_input/Proof#verify_correct` 核对摘要�
 [SDK 回归](../tests/v4_build_compatibility.rs)的 `prepared_and_direct_agree_on_scopes_and_first_error` 独立要求三个同名空白节点落在三个不同的主语 ID，并分别断言摘要错误和重复 ID 应当优先的情况。`duplicate_id` 拒绝把“未出现”改为“已出现”的规格。`decision-02` 将真实 ID 条件的与改为或，必须同时使 `counter02` 和原生重复 ID 测试失败。
 
 [生产任务](../.github/workflows/pack-source-lean.yml)重建提取和证明，复验负例。[原生任务](../.github/workflows/contracts.yml)检查变体可以编译且正确测试失败。
+
+## 验收标识
+
+- [错误规格](../scripts/core-cases.tsv)对应 `duplicate_id`。
+- [单边 Rust 变体](../scripts/check-lean-source-mutants.py)包含 `decision-02`。
+- [原生复验](../scripts/check-api-regressions.py)使用 `invalid_sources_keep_first_source_error_and_existing_rule_admission`。
+
+[同一提交的生产证明和反例检查](core-v4-decisions.md#复验)须同时通过。

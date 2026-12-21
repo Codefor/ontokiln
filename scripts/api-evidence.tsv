@@ -1,0 +1,17 @@
+# AP	module	required decision theorems	independent witnesses	Rust mutations
+AP01	crates/compiler/src/v4_materialize/ProfileSeedProof	profiles,user_rules,variable_and_fixed,templates,step,list_guard,published,no_invalid_head,list_spec	profiles_exact,list_branch	decision-01,decision-01list
+AP02	crates/compiler/src/v4/PrefixProof	admission,position,ordered,append,prepared	duplicate_id	decision-02
+AP03	crates/compiler/src/v4/ProjectionProof	selection,budgets,metadata,type_projection,one_per_document,first_relation,selected_relations,no_partial,pair_spec	cross_type,include_subject	decision-03,decision-03pair
+AP04	src/identity/InspectProof	same_image,identifiers,lengths,dictionary,span,immutable,publication,bounds	single_image	decision-04
+AP05	src/artifact/InventoryProof	producer,inventory,metadata,document,deliver	empty_inventory	decision-05
+AP06	src/query/LocalProof	admission,operators,integer_operations,facets,serialize,delivered,default_once	external_io	decision-06
+AP07	crates/reasoner/src/parameters/TablesProof	table,columns,external_table,correlated_bag,public_only,optional_fallback	wrong_width	decision-07
+AP08	src/engine/ReservationProof	reservation,chain_length,stages,valid_triple,fresh_scope,matches_request,isolated	reserved_write	decision-08
+AP09	src/shacl/SiblingsProof	follow,direct_only,path_order,link_set,dependency_closure,local_values,framed_key,fail_closed	sibling	decision-09
+AP10	src/engine/EdgeProof	select_terms,status,closed_missing,physical,attribution,comparison,local_identity,external_sources,embedded_sources,preserves	wrong_value	decision-10,decision-10focus,decision-10tag
+AP11	crates/reasoner/src/v4/StopProof	boundary,bounded_increment,stop_wins,usage,poll,frame,one_event,sticky,collect_rows,outcome,first_failure,comparisons,ordered	exact_cap,sticky_stop	decision-11,decision-11stop
+AP12	crates/compiler/src/v4_materialize/ReplayProof	connected,receipt,arity,replay_lines,acceptance,generation,recipe_spec,sound	disconnected,reordered_recipe	decision-12,decision-12fp
+AP13	src/scenario/WorldProof	budget,all_worlds,admission,injection,every_completion,detects,truth,complete,domain_spec,bounds,witness_indices,witness_exists,report	completions,duplicate_axis	decision-13,decision-13axis
+AP14	crates/compiler/src/v4_materialize/ReuseProof	hit,unchanged_recipe,fixed,remap,documents,assertions,mark_changes,first_delta,insertion,physical,deletion,affected,partition_result	changed_base	decision-14
+AP15	src/delivery/RebuildProof	comparison,required_iff,accepts,publication,product_iff,checked_read	changed_metadata,changed_terms,last_source,build_failed	rebuild-bit,rebuild-count,rebuild-dictionary,rebuild-ignore-error,rebuild-metadata,rebuild-quad,rebuild-sources,rebuild-tail
+AP16	src/diff/DeltaProof	multiplicity,samples,complete_only,exact_stream,bag,transition,cursors,modes,columns,once_per_key,loss_spec	lost_duplicate,promotion	decision-16,decision-16flip

@@ -18,4 +18,11 @@ theorem completions : worldBudget 3 2 6 = true ∧ worldBudget 3 2 5 = false := 
 theorem changed_base : reusable true true true false = false ∧ reusable true true true true = true := by decide
 theorem lost_duplicate : removalCount 2 1 = 1 ∧ removalCount 1 2 = 0 := by decide
 
+theorem list_branch : oneListEdge 1 = true ∧ oneListEdge 2 = false := by decide
+theorem include_subject : visitPair true false = true ∧ visitPair false false = false := by decide
+theorem sticky_stop : firstFailure none 1 = some 1 ∧ firstFailure (some 1) 2 = some 1 := by decide
+theorem reordered_recipe : consistent false false = false ∧ consistent false true = true := by decide
+theorem duplicate_axis : domainOK 2 1 = false ∧ domainOK 2 2 = true := by decide
+theorem promotion : lostFact (some false) (some true) = false ∧ lostFact (some true) none = true := by decide
+
 end ContractDecisions.Cases

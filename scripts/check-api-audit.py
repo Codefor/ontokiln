@@ -3,12 +3,15 @@ import argparse
 from collections import defaultdict
 from pathlib import Path
 import re
+import runpy
 import subprocess
 
 import engine_api
+import spec_matrix
 
 ROOT = Path(__file__).resolve().parents[1]
 DOC = Path("docs/core-v4-audit.md")
+EVIDENCE = Path("scripts/api-evidence.tsv")
 
 
 def records(path):
@@ -130,6 +133,78 @@ def audit(text, product, source, methods, previous=""):
     return groups, api
 
 
+def evidence_inventory(text):
+    result = {}
+    for line in text.splitlines():
+        if line and not line.startswith("#"):
+            key, module, *cells = line.split("\t")
+            if key in result or len(cells) != 3 or any(
+                    "" in c.split(",") or len(set(c.split(","))) != len(c.split(","))
+                    for c in cells):
+                raise ValueError(f"Invalid evidence requirements for {key}")
+            result[key] = (module, *(set(c.split(",")) for c in cells))
+    return result
+
+
+def reviewed_evidence(api, source, previous="", read=Path.read_text):
+    """Require each decision's own locked statements and both kinds of control.
+
+    This verifies references. Compilation, actual mutations and review of the
+    refinement argument remain separate checks.
+    """
+    inventory = evidence_inventory((ROOT / EVIDENCE).read_text())
+    if set(inventory) != set(api):
+        raise ValueError("Expected one decision inventory per API")
+    for key, (module, *old) in evidence_inventory(previous).items():
+        if key not in inventory or inventory[key][0] != module or any(
+                not a <= b for a, b in zip(old, inventory[key][1:])):
+            raise ValueError(f"Removed evidence requirement for {key}")
+    types = {(m, name) for m, name, _ in records("scripts/core-types.lock")}
+    cases = {(c.key, c.model, c.witness) for c in
+             spec_matrix.parse((ROOT / spec_matrix.REGISTRY).read_text())}
+    controls = spec_matrix.rust_controls((ROOT / spec_matrix.RUST_CONTROLS).read_text())
+    native = runpy.run_path(str(ROOT / "scripts/check-api-regressions.py"))["EXPECTED"]
+    decisions = {m: k for k, group, m, *_ in records("scripts/core-contracts.txt")
+                 if group in {"decisions", "rebuild"}}
+    paths = set()
+    for key, (module, names, witnesses, mutations) in inventory.items():
+        ids, _, _, _, status = api[key]
+        owner = decisions.get(module)
+        if owner not in ids.split():
+            raise ValueError(f"Wrong source contract for {key}")
+        model, scope, prefix = (
+            ("src/delivery/Rebuild", "Rebuild.", "rebuild-") if key == "AP15" else
+            ("src/engine/ContractDecisions", f"CoreV4.{key}.", f"decision-{key[2:]}")
+        )
+        registered = {n for m, _, ns in source[owner] if m == module for n in ns}
+        if not names <= registered or any((module, scope + n) not in types for n in names):
+            raise ValueError(f"Unregistered decision proof for {key}")
+        if any((owner, model, w) not in cases for w in witnesses):
+            raise ValueError(f"Missing independent witness for {key}")
+        if (mutations != {k for k in controls if k.startswith(prefix)}
+                or not mutations <= native.keys()):
+            raise ValueError(f"Missing paired Rust control for {key}")
+        if status == "待证":
+            continue
+        path = (ROOT / DOC.parent / status.split("](")[1][:-1]).resolve()
+        if path in paths:
+            raise ValueError(f"Duplicate acceptance record for {key}")
+        paths.add(path)
+        evidence = read(path)
+        if not evidence.startswith(f"# {key} "):
+            raise ValueError(f"Expected a dedicated acceptance record for {key}")
+        links(evidence)
+        cited = set(re.findall(r"`([^`\n]+)`", evidence))
+        required = ({f"{module}#{n}" for n in names} | witnesses | mutations |
+                    {native[k][1] for k in mutations})
+        if required - cited:
+            raise ValueError(f"Missing {key} evidence: {sorted(required - cited)}")
+        all_proofs = {f"{m}#{n}" for group in source.values() for m, _, ns in group for n in ns}
+        invalid = {x for x in cited if re.fullmatch(r"(src|crates)/[\w/]+Proof#\w+", x)} - all_proofs
+        if invalid:
+            raise ValueError(f"Invalid source citations for {key}: {sorted(invalid)}")
+
+
 def remaining(groups, api):
     """Direct AP requirements and the controlled-read dependency of promise 1.
 
@@ -154,15 +229,19 @@ def main():
     parser.add_argument("--require-closed", action="store_true",
                         help="Return nonzero for any open A obligation, or only --show APxx")
     args = parser.parse_args()
-    previous = ""
+    previous = previous_requirements = ""
     if args.base and args.base.strip("0"):
         if not re.fullmatch("[0-9a-f]{40}", args.base):
             parser.error("expected a full base commit ID")
         if subprocess.check_output(["git", "ls-tree", args.base, "--", DOC], cwd=ROOT):
             previous = subprocess.check_output(
                 ["git", "show", f"{args.base}:{DOC}"], cwd=ROOT, text=True)
+        if subprocess.check_output(["git", "ls-tree", args.base, "--", EVIDENCE], cwd=ROOT):
+            previous_requirements = subprocess.check_output(
+                ["git", "show", f"{args.base}:{EVIDENCE}"], cwd=ROOT, text=True)
     product, source, methods = registries()
     groups, api = audit((ROOT / DOC).read_text(), product, source, methods, previous)
+    reviewed_evidence(api, source, previous_requirements)
     print(f"Audit mapping only: {len(groups)} commitments, {len(api)} API contracts, "
           f"{len(source)} source contracts. No end-to-end proof inferred.")
     pending, by_feature = remaining(groups, api)

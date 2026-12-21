@@ -44,3 +44,11 @@ python3 -B scripts/check-api-audit.py --show AP15
 ```
 
 [PR #18 的检查记录](https://github.com/Codefor/ontokiln/pull/18/checks)中，生产证明任务收集生成的比较程序、前提和边界报告，Pack 回归任务重放原生测试。重新验收时以对应提交的检查结果为准。
+
+## 验收标识
+
+- [错误规格](../scripts/core-cases.tsv)对应 `changed_metadata`、`changed_terms`、`last_source`、`build_failed`。
+- [单边 Rust 变体](../scripts/check-lean-source-mutants.py)包含 `rebuild-bit`、`rebuild-count`、`rebuild-dictionary`、`rebuild-ignore-error`、`rebuild-metadata`、`rebuild-quad`、`rebuild-sources`、`rebuild-tail`。
+- [原生复验](../scripts/check-api-regressions.py)使用 `full_verification_compares_every_field_and_the_last_source`、`failed_full_verification_never_saves_the_candidate`。
+
+[同一提交的生产证明和反例检查](core-v4-decisions.md#复验)须同时通过。

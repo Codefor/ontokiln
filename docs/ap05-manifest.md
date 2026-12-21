@@ -23,3 +23,11 @@ B2 负责 JSON 的有类型转换、原始值相等和数组次序。键白名�
 ## 反例与复验
 
 [制品测试](../tests/v4_artifact_contract.rs)覆盖冻结原包、显式 null、未知字段、合法长度与摘要配错元数据、文件替换及损坏。`empty_inventory` 拒绝允许零长度的规格。`decision-05` 改坏真实长度谓词，要求 `counter05` 和 `malformed_or_incompatible_public_fields_are_rejected` 同时失败。保留已有 P9 摘要及元数据变体。验收结果由[生产证明](../.github/workflows/pack-source-lean.yml)和[原生回归](../.github/workflows/contracts.yml)按提交重验。
+
+## 验收标识
+
+- [错误规格](../scripts/core-cases.tsv)对应 `empty_inventory`。
+- [单边 Rust 变体](../scripts/check-lean-source-mutants.py)包含 `decision-05`。
+- [原生复验](../scripts/check-api-regressions.py)使用 `malformed_or_incompatible_public_fields_are_rejected`。
+
+[同一提交的生产证明和反例检查](core-v4-decisions.md#复验)须同时通过。
