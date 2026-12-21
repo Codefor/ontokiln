@@ -342,3 +342,65 @@ fn prepared_projection_keeps_literal_direction_and_existing_literal_json() {
         fs::read(retained_path).unwrap()
     );
 }
+
+#[test]
+fn prepared_and_direct_agree_on_scopes_and_first_error() {
+    let root = tempdir().unwrap();
+    let docs = ["a", "b", "c"].map(|id| {
+        source(
+            root.path(),
+            &format!("{id}.ttl"),
+            id,
+            "turtle",
+            &format!("_:shared <urn:p> <urn:{id}> ."),
+        )
+    });
+    let build = |more: &[Source]| {
+        OntologyEngine::build_prepared(
+            prepare_sources(&docs[..1]).unwrap(),
+            more,
+            "no-rules-v1",
+            &[],
+        )
+    };
+    let direct = |more: &[Source]| {
+        let mut all = docs[..1].to_vec();
+        all.extend_from_slice(more);
+        OntologyEngine::build(&all, "no-rules-v1", &[])
+    };
+    let a = build(&docs[1..]).unwrap().0;
+    let b = direct(&docs[1..]).unwrap().0;
+    assert_eq!(a.pack().metadata(), b.pack().metadata());
+    assert_eq!(a.pack().terms(), b.pack().terms());
+    let rows = |e: &OntologyEngine| {
+        e.pack()
+            .statements()
+            .map(|row| (row.quad, row.asserted, row.sources.to_vec()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(rows(&a), rows(&b));
+    assert_eq!(
+        rows(&a)
+            .iter()
+            .map(|r| r.0[1])
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        3
+    );
+    let mut bad = docs[1].clone();
+    bad.expected_sha256 = "0".repeat(64);
+    for (extra, error) in [
+        (
+            [bad.clone(), docs[0].clone()],
+            "RDF source SHA-256 mismatch: b",
+        ),
+        (
+            [docs[0].clone(), bad],
+            "duplicate or empty source document ID",
+        ),
+    ] {
+        let observed = build(&extra).err().unwrap().to_string();
+        assert_eq!(observed, direct(&extra).err().unwrap().to_string());
+        assert!(observed.contains(error), "{observed}");
+    }
+}

@@ -512,3 +512,26 @@ fn selective_join_replans_after_binding_and_undoes_failed_candidates() {
     assert_eq!(proof.steps[2].fact().1, "<urn:k2>");
     assert_eq!(reader.verify(&goal, &proof, 4), Ok(()));
 }
+
+#[test]
+fn replay_rejects_a_valid_but_unused_assertion() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("facts.ttl");
+    fs::write(
+        &path,
+        "<urn:a> <urn:p> <urn:o> .\n<urn:b> <urn:p> <urn:o> .",
+    )
+    .unwrap();
+    let pack = ontokiln_compiler::v4::compile_sources(&[source(&path, "turtle")]).unwrap();
+    let reader = Explainer::new(&pack, &[]).unwrap();
+    let fact = |s: &str| Fact(None, s.into(), "<urn:p>".into(), "<urn:o>".into());
+    let first = fact("<urn:a>");
+    let target = fact("<urn:b>");
+    let mut proof = reader.explain(&first, Limits::default()).unwrap();
+    let goal = reader.explain(&target, Limits::default()).unwrap();
+    assert_eq!(reader.verify(&first, &proof, 1), Ok(()));
+    assert_eq!(reader.verify(&target, &goal, 1), Ok(()));
+    proof.steps.extend(goal.steps);
+    // Each row is valid, unique and independently grounded. Only connectivity fails.
+    assert_eq!(reader.verify(&target, &proof, 2), Err(Error::InvalidProof));
+}

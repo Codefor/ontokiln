@@ -4,9 +4,9 @@
 use std::{collections::BTreeMap, fs};
 use syn::{Block, Expr, ImplItem, Item, Stmt, Type, parse_quote};
 
-type Bodies = BTreeMap<String, Vec<(syn::Signature, Block)>>;
+pub(super) type Bodies = BTreeMap<String, Vec<(syn::Signature, Block)>>;
 
-fn read(path: &str) -> Bodies {
+pub(super) fn read(path: &str) -> Bodies {
     let mut bodies = Bodies::new();
     for item in syn::parse_file(&fs::read_to_string(path).unwrap())
         .unwrap()
@@ -56,7 +56,7 @@ fn check(src: &Bodies, name: &str, pattern: Block) -> bool {
 
 // The Dataset stream methods destructure several same-typed arguments.
 // Changing [s, p, o] to [o, p, s] leaves the entire body unchanged.
-fn method(src: &Bodies, owner: &str, expected: syn::ImplItemFn) -> bool {
+pub(super) fn method(src: &Bodies, owner: &str, expected: syn::ImplItemFn) -> bool {
     let name = format!("{owner}::{}", expected.sig.ident);
     signature_and_body(src, &name, expected)
 }

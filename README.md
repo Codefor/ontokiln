@@ -53,6 +53,8 @@ cargo test --test v4_scale --locked -- --ignored --nocapture
 ## 基线与适配
 
 - [M1 语义与 M2 制品验收](docs/correctness.md)列出标准用例、开源实现对照、已修复错答和同一份制品从构建到重载的证明边界。
+- [Core v4 业务承诺与形式化验收](docs/core-v4-audit.md)从七项发布功能定位已证明的部分、尚需验证的生产路径和完成条件。
+- [产品 API 语义](docs/product-api.md)按调用方能观察的结果列出九组能力、Lean 证明及 Rust 对照的边界。
 - [Lean 验证路线图](docs/lean-roadmap.md)让已有证明与下一步待验证的生产路径对应起来。
 - [可验证推理示例](docs/verifiable-reasoning.md)演示如何从 Rust 快照按需生成证据，由 Lean 独立复核内置 RDFS 与自定义 Datalog 子集组合得出的结论。支持[同一快照批量取证与逐条复核](docs/verifiable-reasoning.md#用一份快照复核多个目标)。
 - [Lean 核心验证](docs/core-verification.md)：索引查询、默认图并集、规则闭包及生产源码证明的覆盖边界。

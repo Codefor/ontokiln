@@ -1,0 +1,27 @@
+# AP09 内置与外部 Shapes 的校验
+
+以固定快照和选定的 Shapes 输入为界。逐目标保留覆盖、焦点、违规值与原因。发现违规后如果另一个焦点或依赖求值失败，整份校验仍须失败。
+
+适用[公共前提和 B1、B2、B3、B4](core-v4-audit.md#b-类可信边界)。[适配器检查](../scripts/ast-edges/src/decisions/adapters.rs)与[生产决策证明](../src/shacl/SiblingsProof.lean)分别核对调用和提取后的语义。
+
+| 必验定理 | 结论 |
+|---|---|
+| `src/shacl/SiblingsProof#follow`、`src/shacl/SiblingsProof#link_set`、`src/shacl/SiblingsProof#dependency_closure`、`src/shacl/SiblingsProof#reachable` | 从选定根开始按链接追踪依赖。互斥限定计数还要回到父属性寻找兄弟。对结束的工作栈证明结果包含根、对依赖闭合且不加入无关节点。 |
+| `src/shacl/SiblingsProof#direct_only`、`src/shacl/SiblingsProof#path_order`、`src/shacl/SiblingsProof#local_values` | 只对满足全部本地条件的直接属性缩小数据图。反向路径既调整方向又调整组合次序，直接取值恰好来自当前焦点和谓词。 |
+| `src/shacl/SiblingsProof#framed_key`、`src/shacl/SiblingsProof#key_injective`、`src/shacl/SiblingsProof#fail_closed` | 可表示的长度前缀使字节段序列可唯一还原。深度耗尽、目标展开或焦点作业错误不能伪装成合规。 |
+
+## 前提如何成立
+
+`src/shacl/TargetsProof#choose_correct` 和 `src/shacl/TargetsProof#discover_correct` 给出根与目标。S1 的 `src/shacl/VisitProof#evaluate_restores` 在结束时恢复访问状态。内置配置使用当前引擎的固定图，外部配置纳入三元组数及全部词项，二者均纳入有序可达集。`src/engine/IsolationProof#fetch_sound` 只在相同配置复用。`src/shacl/ComposedProof#qualified_batch_exact`、`src/shacl/ValueReportProof#aggregate_values_exact` 接通逐值和批量结果。第三方解析、编译、求值依 B4，来源标注见 [AP10](ap10-provenance.md)。
+
+## 独立对照
+
+只选择其中一个属性时，其兄弟仍影响计数。改变外部 Shapes、反转组合路径、后续出现环和不同值分别复验。字节分帧证明不对摘要无碰撞作断言。
+
+## 验收标识
+
+- [错误规格](../scripts/core-cases.tsv)对应 `sibling`。
+- [单边 Rust 变体](../scripts/check-lean-source-mutants.py)包含 `decision-09`。
+- [原生复验](../scripts/check-api-regressions.py)使用 `selected_property_keeps_native_sibling_constraints`。
+
+[同一提交的生产证明和反例检查](core-v4-decisions.md#复验)须同时通过。

@@ -6,6 +6,21 @@ moreLeanArgs = ["-DwarningAsError=true"]
 name = "CoreProofs"
 roots = [
   "CoreProofs",
+  "src.scenario.Contract",
+  "src.scenario.Check",
+  "src.scenario.Inputs",
+  "src.scenario.Cases",
+  "src.engine.Product",
+  "src.engine.ContractDecisions",
+  "src.engine.DecisionCases",
+  "src.delivery.Rebuild",
+  "src.delivery.RebuildCases",
+  "src.engine.Control",
+  "src.engine.Analysis",
+  "src.engine.ReadContract",
+  "src.engine.ProductCases",
+  "examples.ScenarioReader",
+  "src.diff",
   "examples.Derivation",
   "examples.Derivation.Indexed",
   "examples.DerivationCases",
@@ -132,3 +147,11 @@ roots = [
 [[lean_exe]]
 name = "ontokiln-replay"
 root = "examples.Replay"
+
+[[lean_exe]]
+name = "ontokiln-check-scenario"
+root = "examples.CheckScenario"
+
+[[lean_exe]]
+name = "ontokiln-check-product"
+root = "examples.CheckProduct"

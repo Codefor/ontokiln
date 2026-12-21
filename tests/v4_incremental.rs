@@ -163,6 +163,7 @@ fn physical_graph_drop_never_becomes_default_and_scoped_blanks_survive_reorderin
     assert_eq!(removed.pack().term_id("<urn:g>"), None);
     docs.swap(0, 1);
     let (_, r) = check(&removed, &docs, "no-rules-v1", &[])?;
+    assert_eq!(r.mode, Mode::AssertionsOnly);
     assert_eq!((r.reused_documents, r.parsed_documents), (1, 2));
     Ok(())
 }
@@ -394,5 +395,120 @@ fn sparse_seeds_and_rdfs_retractions_reach_the_read_and_validation_views() -> Re
     assert_eq!(report.mode, Mode::FullAfterRemoval);
     assert_eq!(violations(&retracted)?, 1);
     assert_eq!(violations(&typed)?, 0);
+    Ok(())
+}
+
+// AP15: construct a structurally valid but stale candidate. Do not use the
+// incremental builder as the oracle for any of the changed observations.
+#[test]
+fn full_verification_compares_every_field_and_the_last_source() -> Result<()> {
+    use ontokiln_pack::v4::PackV4;
+    let dir = tempdir()?;
+    let docs = [
+        source(dir.path(), "a.ttl", &format!("{A}\n{B}")),
+        source(dir.path(), "b.ttl", A),
+    ];
+    let (full, _) = Engine::build(&docs, D, &[])?;
+    delivery::verify_rebuild(&full, &docs, D, &[])?;
+    let pack = full.pack();
+    let rows = pack.statements().collect::<Vec<_>>();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].sources, [0, 1]);
+    assert_eq!(rows[1].sources, [0]);
+    let reject = |candidate| -> Result<()> {
+        let candidate = Engine::from_pack(candidate)?;
+        assert!(delivery::verify_rebuild(&candidate, &docs, D, &[]).is_err());
+        Ok(())
+    };
+    let terms = pack.terms().to_vec();
+    let meta = pack.metadata().clone();
+    let mut wrong = meta.clone();
+    wrong.documents[1].base_iri = Some("urn:other".into());
+    reject(PackV4::from_statements(terms.clone(), rows.clone(), wrong)?)?;
+    let mut words = terms.clone();
+    let id = pack.term_id("<urn:c>").unwrap() as usize;
+    words[id] = "<urn:d>".into();
+    reject(PackV4::from_statements(words, rows.clone(), meta.clone())?)?;
+    reject(PackV4::from_statements(
+        terms.clone(),
+        rows[..1].to_vec(),
+        meta.clone(),
+    )?)?;
+    let mut changed = rows.clone();
+    changed[1].quad[3] = rows[0].quad[3];
+    reject(PackV4::from_statements(
+        terms.clone(),
+        changed,
+        meta.clone(),
+    )?)?;
+    let mut stale = rows;
+    stale[1].sources = vec![1];
+    reject(PackV4::from_statements(terms, stale, meta)?)?;
+
+    // The bit can be changed independently on a row with no origins.
+    let (with_inference, _) = Engine::build(&docs, D, &rules())?;
+    let p = with_inference.pack();
+    let mut statements = p.statements().collect::<Vec<_>>();
+    let inferred = statements.iter_mut().find(|s| !s.asserted).unwrap();
+    assert!(inferred.sources.is_empty());
+    inferred.asserted = true;
+    let candidate = Engine::from_pack(PackV4::from_statements(
+        p.terms().to_vec(),
+        statements,
+        p.metadata().clone(),
+    )?)?;
+    assert!(delivery::verify_rebuild(&candidate, &docs, D, &rules()).is_err());
+
+    // A failed fresh build must not become an empty answer or reuse the old image.
+    fs::write(&docs[0].path, C)?;
+    assert!(delivery::verify_rebuild(&full, &docs, D, &[]).is_err());
+    Ok(())
+}
+
+#[test]
+fn failed_full_verification_never_saves_the_candidate() -> Result<()> {
+    use ontokiln_pack::v4::PackV4;
+    let dir = tempdir()?;
+    let data = dir.path().join("input");
+    fs::create_dir(&data)?;
+    let docs = [
+        source(&data, "a.ttl", &format!("{A}\n{B}")),
+        source(&data, "b.ttl", A),
+    ];
+    let (full, _) = Engine::build(&docs, D, &[])?;
+    let p = full.pack();
+    // Fault injection: a trusted-producer assumption is deliberately broken.
+    // The old bytes still pass structural validation, with one stale origin.
+    let mut rows = p.statements().collect::<Vec<_>>();
+    assert_eq!(rows[1].sources, [0]);
+    rows[1].sources = vec![1];
+    let old = PackV4::from_statements(p.terms().to_vec(), rows, p.metadata().clone())?;
+    let previous = dir.path().join("old.pack");
+    old.save(&previous)?;
+    let before = fs::read(&previous)?;
+    let next = dir.path().join("next.pack");
+    let mut build = Command::new(env!("CARGO_BIN_EXE_ontokiln"));
+    build
+        .args(["build", "--profile", D, "--sources"])
+        .arg(&data)
+        .arg("--previous-pack")
+        .arg(&previous)
+        .arg("--pack")
+        .arg(&next)
+        .arg("--verify-full");
+    for analyze in [false, true] {
+        if analyze {
+            build.args(["--analyze", "--include-recipe"]);
+        }
+        let out = build.output()?;
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && out.stdout.is_empty(), "{error}");
+        assert!(
+            error.contains("full rebuild mismatch at physical row 1"),
+            "{error}"
+        );
+        assert!(!next.exists());
+        assert_eq!(fs::read(&previous)?, before);
+    }
     Ok(())
 }

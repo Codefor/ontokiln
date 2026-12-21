@@ -1,0 +1,511 @@
+use super::*;
+
+// Metered calls forward unchanged pattern arguments and share one scope.
+// Project each operator's ordered charge sites separately; polling and
+// releases must never be counted as new work.
+pub(super) fn extract() {
+    let file = "vendor/spareval/src/control.rs";
+    fixed(
+        file,
+        "Control::sort",
+        r##"{
+        if self.0.is_none() {
+            rows.sort_unstable_by(compare);
+            return Ok(());
+        }
+        self.step(Work::Poll)?;
+        let n = rows.len();
+        if n < 2 {
+            return Ok(());
+        }
+        self.step(Work::SortComparison)?;
+        let reverse = compare(&rows[0], &rows[1]) == Ordering::Greater;
+        let mut sorted = true;
+        for pair in rows[1..].windows(2) {
+            self.step(Work::SortComparison)?;
+            if (compare(&pair[0], &pair[1]) == Ordering::Greater) != reverse {
+                sorted = false;
+                break;
+            }
+        }
+        if sorted {
+            if reverse {
+                for i in 0..n / 2 {
+                    if i % 1024 == 0 {
+                        self.step(Work::Poll)?;
+                    }
+                    rows.swap(i, n - 1 - i);
+                }
+            }
+            return Ok(());
+        }
+        let mut order = Vec::with_capacity(n);
+        for i in 0..n {
+            if i % 1024 == 0 {
+                self.step(Work::Poll)?;
+            }
+            order.push(i);
+        }
+        let mut tmp = Vec::with_capacity(n);
+        let mut width = 1;
+        while width < n {
+            tmp.clear();
+            for lo in (0..n).step_by(width * 2) {
+                let mid = (lo + width).min(n);
+                let hi = (mid + width).min(n);
+                let (mut left, mut right) = (lo, mid);
+                while left < mid && right < hi {
+                    self.step(Work::SortComparison)?;
+                    if compare(&rows[order[left]], &rows[order[right]]) == Ordering::Greater {
+                        tmp.push(order[right]);
+                        right += 1;
+                    } else {
+                        tmp.push(order[left]);
+                        left += 1;
+                    }
+                }
+                for rest in [&order[left..mid], &order[right..hi]] {
+                    for chunk in rest.chunks(1024) {
+                        self.step(Work::Poll)?;
+                        tmp.extend_from_slice(chunk);
+                    }
+                }
+            }
+            std::mem::swap(&mut order, &mut tmp);
+            width *= 2;
+        }
+        for (dest, &source) in order.iter().enumerate() {
+            if dest % 1024 == 0 {
+                self.step(Work::Poll)?;
+            }
+            tmp[source] = dest;
+        }
+        for i in 0..n {
+            if i % 1024 == 0 {
+                self.step(Work::Poll)?;
+            }
+            while tmp[i] != i {
+                self.step(Work::Poll)?;
+                let dest = tmp[i];
+                rows.swap(i, dest);
+                tmp.swap(i, dest);
+            }
+        }
+        Ok(())
+    }"##,
+    );
+    let file = "crates/reasoner/src/v4/controlled.rs";
+    let b = body(file, "Execution::halt");
+    let s = Sites::new(&b);
+    let latch = s.condition(parse_quote!({
+        self.stop.set(Some(status));
+    }));
+    emit(
+        "latch (empty : Bool)",
+        latch,
+        &[(parse_quote!(self.stop.get().is_none()), "empty")],
+    );
+    assert_eq!(
+        b,
+        parse_quote!({
+            if #latch {
+                self.stop.set(Some(status));
+            }
+            io::Error::other("query execution stopped")
+        }),
+        "review Execution::halt"
+    );
+    let b = body(file, "Execution::check");
+    let s = Sites::new(&b);
+    let timeout = s.lambda(parse_quote!(self.options.timeout), "is_some_and");
+    emit(
+        "timeout (elapsed cap : Nat)",
+        timeout,
+        &[
+            (parse_quote!(self.start.elapsed()), "elapsed"),
+            (parse_quote!(limit), "cap"),
+        ],
+    );
+    assert_eq!(
+        b,
+        parse_quote!({
+            if let Some(status) = self.stop.get() {
+                return Err(self.halt(status));
+            }
+            if self.options.cancellation.is_cancelled() {
+                return Err(self.halt(Status::Cancelled));
+            }
+            if self
+                .options
+                .timeout
+                .is_some_and(|limit| #timeout)
+            {
+                return Err(self.halt(Status::TimedOut));
+            }
+            Ok(())
+        }),
+        "review Execution::check"
+    );
+    fixed(
+        file,
+        "Execution::meter",
+        r##"{
+        self.requests.set(self.requests.get().saturating_add(1));
+        let mut done = false;
+        std::iter::from_fn(move || {
+            if done {
+                return None;
+            }
+            done = true;
+            if let Err(e) = self.check() {
+                return Some(Err(e));
+            }
+            let row = rows.next()?;
+            if row.is_ok()
+                && let Err(error) = self.charge(
+                    &self.scanned,
+                    self.options.max_scan_rows,
+                    Status::ScanBudgetExceeded,
+                )
+            {
+                return Some(Err(error));
+            }
+            done = false;
+            Some(row)
+        })
+    }"##,
+    );
+    fixed(
+        file,
+        "Metered::execution_probe",
+        r##"{
+        use spareval::control::Work;
+        let scope = self.scope;
+        let limits = scope.options;
+        Some(std::rc::Rc::new(move |work| {
+            if scope.stop.get().is_some() || scope.check().is_err() {
+                return false;
+            }
+            let (used, cap, reason) = match work {
+                Work::Poll => return true,
+                Work::Retain => {
+                    if scope
+                        .charge(
+                            &scope.buffered,
+                            limits.max_buffered_rows,
+                            Status::BufferBudgetExceeded,
+                        )
+                        .is_err()
+                    {
+                        return false;
+                    }
+                    scope
+                        .peak_buffered
+                        .set(scope.peak_buffered.get().max(scope.buffered.get()));
+                    return true;
+                }
+                Work::Release(n) => {
+                    scope.buffered.set(scope.buffered.get() - n);
+                    return true;
+                }
+                Work::PlanRow => (
+                    &scope.plan_rows,
+                    limits.max_plan_rows,
+                    Status::PlanBudgetExceeded,
+                ),
+                Work::JoinCandidate => (
+                    &scope.join_candidates,
+                    limits.max_join_candidates,
+                    Status::JoinBudgetExceeded,
+                ),
+                Work::PathStep => (
+                    &scope.path_steps,
+                    limits.max_path_steps,
+                    Status::PathBudgetExceeded,
+                ),
+                Work::SortComparison => (
+                    &scope.sort_comparisons,
+                    limits.max_sort_comparisons,
+                    Status::SortBudgetExceeded,
+                ),
+            };
+            scope.charge(used, cap, reason).is_ok()
+        }))
+    }"##,
+    );
+    fixed(
+        file,
+        "Metered::internal_quads_for_pattern",
+        r##"{
+        self.scope.meter(
+            self.source
+                .internal_quads_for_pattern(subject, predicate, object, graph),
+        )
+    }"##,
+    );
+    fixed(
+        file,
+        "Metered::internal_named_graphs",
+        r##"{
+        self.scope.meter(self.source.internal_named_graphs())
+    }"##,
+    );
+    fixed(
+        file,
+        "Metered::contains_internal_graph_name",
+        r##"{
+        self.scope.check()?;
+        self.source.contains_internal_graph_name(graph)
+    }"##,
+    );
+
+    let b = body(file, "Metered::execution_probe");
+    let s = Sites::new(&b);
+    s.sequence(parse_quote!({
+        scope
+            .peak_buffered
+            .set(scope.peak_buffered.get().max(scope.buffered.get()));
+        return true;
+    }));
+    println!("def peak (prior held : Nat) := max prior (held+1)");
+    s.sequence(parse_quote!({
+        scope.buffered.set(scope.buffered.get() - n);
+        return true;
+    }));
+    println!("def release (held n : Nat) := held-n");
+    let file = "src/engine/controlled.rs";
+    fixed(
+        file,
+        "query",
+        r##"{
+    Scope::run(options, |scope| {
+        crate::query::local_query(text)?;
+        let parsed = spargebra::SparqlParser::new().parse_query(text)?;
+        scope.evaluate(&engine.reasoner, &parsed, view, &[])
+    })
+}"##,
+    );
+    fixed(
+        file,
+        "query_bound",
+        r##"{
+    let request = BoundRequest {
+        engine: &engine.reasoner,
+        query: text,
+        view,
+        parameters,
+        rdf_bindings,
+        values,
+        overlay: &[],
+    };
+    Scope::run(options, |scope| {
+        request::run(&Controlled { request, scope })
+    })
+}"##,
+    );
+    fixed(
+        file,
+        "execute_chain",
+        r##"{
+    let mut overlay = Vec::new();
+    let mut stages = Vec::new();
+    let mut final_started = false;
+    let response = Scope::run(options, |scope| {
+        overlay = engine.derive_overlay(
+            request.view,
+            request.parameters,
+            request.rdf_bindings,
+            request.values,
+            request.derived,
+            Some(Trace {
+                scope,
+                stages: &mut stages,
+                scenario,
+            }),
+        )?;
+        final_started = true;
+        request::run(&Controlled {
+            request: BoundRequest {
+                engine: &engine.reasoner,
+                query: request.query,
+                view: request.view,
+                parameters: request.parameters,
+                rdf_bindings: request.rdf_bindings,
+                values: request.values,
+                overlay: &overlay,
+            },
+            scope,
+        })
+    });
+    if let Some(output) = captured
+        && response.report.status == Status::Complete
+    {
+        *output = overlay;
+    }
+    DerivedResponse {
+        answer: response.answer,
+        report: DerivedReport {
+            total: response.report,
+            derived_stages: stages,
+            final_started,
+        },
+    }
+}"##,
+    );
+    fixed(
+        file,
+        "ScenarioInputs::bind_stage",
+        r##"{
+        let Some(rows) = self.rows.take() else {
+            return Ok(Some(self.predicate));
+        };
+        let Query::Construct { pattern, .. } = query else {
+            anyhow::bail!("expected scenario input stage");
+        };
+        let values = match pattern {
+            GraphPattern::Project { inner, .. } => inner.as_mut(),
+            other => other,
+        };
+        let GraphPattern::Values { bindings, .. } = values else {
+            anyhow::bail!("expected scenario input table");
+        };
+        *bindings = rows;
+        Ok(None)
+    }"##,
+    );
+
+    let file = "vendor/spareval/src/control.rs";
+    fixed(
+        file,
+        "Control::step",
+        r##"{
+        if self.0.as_ref().is_some_and(|probe| !probe(work)) {
+            Err(QueryEvaluationError::Cancelled)
+        } else {
+            Ok(())
+        }
+    }"##,
+    );
+    fixed(
+        file,
+        "Control::buffer",
+        r##"{
+        Buffer {
+            control: self.clone(),
+            held: 0,
+        }
+    }"##,
+    );
+    fixed(
+        file,
+        "Buffer::retain",
+        r##"{
+        if self.control.0.is_some() {
+            self.control.step(Work::Retain)?;
+            self.held += 1;
+        }
+        Ok(())
+    }"##,
+    );
+    fixed(
+        file,
+        "Buffer::release",
+        r##"{
+        if count > 0 && self.control.0.is_some() {
+            self.held -= count;
+            drop(self.control.step(Work::Release(count)));
+        }
+    }"##,
+    );
+    fixed(
+        file,
+        "Buffer::drop",
+        r##"{
+        self.release(self.held);
+    }"##,
+    );
+    fixed(
+        file,
+        "Buffer::insert",
+        r##"{
+        if self.control.0.is_some() {
+            if seen.contains(&item) {
+                return Ok(false);
+            }
+            self.retain()?;
+        }
+        Ok(seen.insert(item))
+    }"##,
+    );
+    fixed(
+        file,
+        "Buffer::extend",
+        r##"{
+        if self.control.0.is_none() {
+            target.extend(rows);
+            return Ok(());
+        }
+        let mut status = Ok(());
+        target.extend(rows.take_while(|_| {
+            status = self.retain();
+            status.is_ok()
+        }));
+        status
+    }"##,
+    );
+
+    let mut hooks = Vec::new();
+    for path in ["vendor/spareval/src/eval.rs", file] {
+        for (name, methods) in read(path) {
+            for (_, block) in methods {
+                let mut events = Vec::new();
+                for e in Sites::new(&block).exprs {
+                    match e {
+                        Expr::Path(p)
+                            if p.path.segments.len() == 2 && p.path.segments[0].ident == "Work" =>
+                        {
+                            events.push(p.path.segments[1].ident.to_string())
+                        }
+                        Expr::MethodCall(m)
+                            if *m.receiver == parse_quote!(buffer)
+                                || *m.receiver == parse_quote!(self.buffer) =>
+                        {
+                            events.push(m.method.to_string())
+                        }
+                        _ => {}
+                    }
+                }
+                if !events.is_empty() {
+                    hooks.push(format!("{name} {}", events.join(" ")));
+                }
+            }
+        }
+    }
+    assert_eq!(hooks.join("\n"),"AccumulatorWrapper::accumulate insert insert insert
+CartesianProductJoinIterator::next JoinCandidate
+ForLoopLeftJoinIterator::next JoinCandidate
+HashJoinIterator::next release JoinCandidate retain
+HashLeftJoinIterator::next release JoinCandidate retain
+SimpleEvaluator::build_graph_pattern_evaluator Poll Poll JoinCandidate JoinCandidate extend extend JoinCandidate extend JoinCandidate extend JoinCandidate extend extend release insert retain retain release release
+SimpleEvaluator::graph_pattern_evaluator Poll Poll PlanRow
+look_in_transitive_closure PathStep Poll PathStep
+transitive_closure PathStep Poll Poll PathStep
+Buffer::release Release
+Buffer::retain Retain
+Control::sort Poll SortComparison SortComparison Poll Poll SortComparison Poll Poll Poll Poll","review operation, charge and release sites");
+    let file = "vendor/spareval/src/eval.rs";
+    let b = body(file, "SimpleEvaluator::graph_pattern_evaluator");
+    let s = Sites::new(&b);
+    let ok=unique(s.exprs.iter().filter_map(|e|match e {
+        Expr::If(c) if matches!(&*c.cond,Expr::Binary(op) if *op.left==parse_quote!(row.is_ok()))=>Some(&*c.cond),
+        _=>None
+    }),"output event");
+    emit(
+        "planDenied (ok allowed : Bool)",
+        ok,
+        &[
+            (parse_quote!(row.is_ok()), "ok"),
+            (parse_quote!(probe(Work::PlanRow)), "allowed"),
+        ],
+    );
+}

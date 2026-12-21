@@ -18,7 +18,35 @@ NATIVE_CACHE = "ontokiln", "engine::tests::full_shacl_core_runs_on_memory_pack"
 DEFERRED = "ontokiln", "engine::tests::external_pack_validation_defers_graph_until_sparql"
 OVERLAY = {"overlay-skip", "overlay-match", "overlay-overlap", "overlay-external-identity",
            "overlay-build-object", "dataset-overlay-only"}
+PROJECTION = "ontokiln-compiler", "v4::tests::subject_type_filters_use_late_types_and_keep_scoped_blank_nodes"
 EXPECTED = {
+    "decision-01list": ("v4_build_compatibility", "property_chain_lists_across_documents_retain_full_recursive_closure"),
+    "decision-03pair": PROJECTION,
+    "decision-11stop": ("v4_controlled", "inner_scans_cannot_publish_partial_aggregates_or_false_negatives"),
+    "decision-12fp": ("v4_explain", "field_lineage_on_reloaded_pack_is_grounded_and_recipe_bound"),
+    "decision-13axis": ("v4_analysis", "multivalued_inputs_exact_branches_and_local_witnesses"),
+    "decision-16side": ("v4_analysis", "differences_bind_recipes_and_preserve_transitions"),
+    "decision-16flip": ("v4_analysis", "differences_bind_recipes_and_preserve_transitions"),
+    "decision-01": ("v4_build_compatibility", "public_build_and_compile_materialize_paths_keep_the_same_complete_pack"),
+    "decision-02": ("v4_build_compatibility", "invalid_sources_keep_first_source_error_and_existing_rule_admission"),
+    "decision-03": PROJECTION,
+    "decision-04": ("v4_artifact_contract", "inspect_reports_the_digest_and_raw_pack_from_one_image"),
+    "decision-05": ("v4_artifact_contract", "malformed_or_incompatible_public_fields_are_rejected"),
+    "decision-06": ("v4_bindings", "local_query_distinguishes_prefixed_names_from_remote_operators"),
+    "decision-07": ("v4_bindings", "supplied_values_are_rdf_data_even_when_they_look_like_template_slots"),
+    "decision-08": ("v4_analysis", "scenario_rejects_reserved_writes_before_deduplication"),
+    "decision-09": ("v4_shacl", "selected_property_keeps_native_sibling_constraints"),
+    "decision-10focus": ("v4_shacl", "traced_closed_shapes_use_the_value_subject_and_paths_do_not_fake_edges"),
+    "decision-10tag": ("v4_shacl", "traced_reports_keep_definition_scopes_and_exact_physical_sources"),
+    "decision-10": ("v4_shacl", "traced_reports_keep_definition_scopes_and_exact_physical_sources"),
+    "decision-11": ("v4_controlled", "inner_scans_cannot_publish_partial_aggregates_or_false_negatives"),
+    "decision-12": ("v4_explain", "replay_rejects_a_valid_but_unused_assertion"),
+    "decision-13": ("v4_analysis", "multivalued_inputs_exact_branches_and_local_witnesses"),
+    "decision-14": ("v4_incremental", "error_paths_and_relative_iris_do_not_trust_an_apparent_hit"),
+    "decision-16": ("v4_analysis", "differences_bind_recipes_and_preserve_transitions"),
+    **{f"rebuild-{name}": ("v4_incremental", "full_verification_compares_every_field_and_the_last_source")
+       for name in ("metadata", "dictionary", "count", "quad", "bit", "sources", "tail")},
+    "rebuild-ignore-error": ("v4_incremental", "failed_full_verification_never_saves_the_candidate"),
     **{f"api-validate-composed-{name}": (
         "v4_shacl", "composed_parent_reuses_full_property_report_and_rejects_late_cycles")
        for name in ("focus", "forward", "cache")},
@@ -120,7 +148,7 @@ EXPECTED = {
 
 def run(root, env, case, expected):
     suite, name = case
-    target = ["-p", suite, "--lib"] if case in (ADAPTER, PULL, DEFERRED, NATIVE_CACHE) else ["--test", suite]
+    target = ["-p", suite, "--lib"] if case in (ADAPTER, PULL, DEFERRED, NATIVE_CACHE, PROJECTION) else ["--test", suite]
     result = subprocess.run(
         ["cargo", "test", "--locked", *target, "--", "--exact", name],
         cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -135,7 +163,7 @@ def main():
     os.chdir(Path(__file__).resolve().parents[1])
     controls = spec_matrix.validate_rust(Path(spec_matrix.RUST_CONTROLS).read_text())
     prefixes = (
-        "pull-", "dataset-bound-", "rule-constants-", "compact-key", "pack-assemble", "pack-borrow",
+        "decision-", "rebuild-", "pull-", "dataset-bound-", "rule-constants-", "compact-key", "pack-assemble", "pack-borrow",
         "api-", "charge-", "isolation-query-", "ids-expand-", "ids-interval-", "query-iri-", "query-comment-", "eval-solution-",
         "eval-scope", "union-", "constraint-logic-", "constraint-sibling-", "constraint-visit-save", "constraint-visit-cycle",
     )

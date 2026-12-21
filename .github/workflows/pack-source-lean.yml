@@ -12,6 +12,9 @@ on:
       - src/**
       - scripts/**
       - docs/core-coverage.md
+      - docs/core-v4-*.md
+      - docs/ap*.md
+      - tests/v4_acceptance.rs
       - vendor/**
   push:
     branches: [main]
@@ -25,6 +28,9 @@ on:
       - src/**
       - scripts/**
       - docs/core-coverage.md
+      - docs/core-v4-*.md
+      - docs/ap*.md
+      - tests/v4_acceptance.rs
       - vendor/**
 
 permissions:
@@ -111,7 +117,10 @@ jobs:
           scripts/check-lean-source.sh shacl
           scripts/check-lean-lifecycle.sh
           scripts/check-lean-traversal.sh
+          scripts/check-lean-rebuild.sh
+          scripts/check-lean-decisions.sh
           python3 scripts/check-core-coverage.py --compiled
+          python3 -B scripts/check-api-audit.py --require-closed
       - name: Reject Rust-only mutations in the shared registry
         id: mutants
         if: matrix.shard != 0
@@ -121,6 +130,8 @@ jobs:
         with:
           name: ontokiln-kernel-translations
           path: |
+            target/source-rebuild/RebuildRust.lean
+            target/source-decisions/DecisionRust.lean
             target/core-premises.tsv
             target/core-boundaries.tsv
             target/source-lifecycle/GraphProjectionRust.lean

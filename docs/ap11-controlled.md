@@ -1,0 +1,28 @@
+# AP11 受控执行、诊断和取消
+
+同一快照、确定性选择和请求下，执行完整时交付普通答案。取消、超时、工作超限和输出耗尽具有独立结果。仅显式允许的 SELECT 行数超限可返回标记过的前缀。
+
+适用[公共前提和 B2、B3、B5](core-v4-audit.md#b-类可信边界)。[适配器检查](../scripts/ast-edges/src/decisions/meter.rs)与[生产决策证明](../crates/reasoner/src/v4/StopProof.lean)分别核对调用和提取后的语义。
+
+| 必验定理 | 结论 |
+|---|---|
+| `crates/reasoner/src/v4/StopProof#boundary`、`crates/reasoner/src/v4/StopProof#bounded_increment`、`crates/reasoner/src/v4/StopProof#usage`、`crates/reasoner/src/v4/StopProof#poll` | 第 N 次可用，第 N+1 次拒绝。有限上限内不会靠饱和加法绕过拒绝。检查计划行回调及到达截止时刻的判断。 |
+| `crates/reasoner/src/v4/StopProof#frame`、`crates/reasoner/src/v4/StopProof#comparisons`、`crates/reasoner/src/v4/StopProof#ordered` | 缓冲以同时占用计算，显式释放和析构合起来还原其他持有者的用量。归并时每次比较消费一个下标，输出有序并保留两侧全部重数。 |
+| `crates/reasoner/src/v4/StopProof#first_failure`、`crates/reasoner/src/v4/StopProof#one_event`、`crates/reasoner/src/v4/StopProof#sticky`、`crates/reasoner/src/v4/StopProof#stop_wins` | 从首次停止开始，后续成功与其他错误均不能取代原停止原因。 |
+| `crates/reasoner/src/v4/StopProof#collect_rows`、`crates/reasoner/src/v4/StopProof#outcome` | 对任意已观察需求序列、空答案、错误、ASK 和 SELECT，交付结果等于产品发布规格。 |
+
+## 前提如何成立
+
+Q2–Q4 给出绑定、叠加图和读取序列，见 `crates/reasoner/src/v4/RoutedProof#connected`。`src/engine/IsolationProof#derive_correct` 管理逐次输入。检查 Metered 和 Scope 共用本次计量、缓冲成对释放、排序比较点及 eval 中按所属函数排列的回调。排序按同一全序比较，等键间不附加稳定次序要求。AP08 负责链内去重、阶段访问与事实预算。
+
+## 独立对照
+
+在聚合、ASK、排序和子查询中分别超限。即使求值器吞掉中间错误也应停止。关闭首次错误记录会使这类请求泄漏答案。这里的工作单位是实际扫描、计划行、连接候选、路径步、排序比较及缓冲项。线程调度、RSS 和从取消到停止的墙钟时间由 C 类测量。
+
+## 验收标识
+
+- [错误规格](../scripts/core-cases.tsv)对应 `exact_cap`、`sticky_stop`。
+- [单边 Rust 变体](../scripts/check-lean-source-mutants.py)包含 `decision-11`、`decision-11stop`。
+- [原生复验](../scripts/check-api-regressions.py)使用 `inner_scans_cannot_publish_partial_aggregates_or_false_negatives`。
+
+[同一提交的生产证明和反例检查](core-v4-decisions.md#复验)须同时通过。

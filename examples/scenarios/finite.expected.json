@@ -1,0 +1,29 @@
+{
+  "vars": ["branch"],
+  "answers": [
+    {
+      "requires": {"<urn:color>": "\"blue\"", "<urn:region>": "<urn:east>", "<urn:tier>": "\"basic\""},
+      "answer": [{"branch": {"type": "uri", "value": "urn:standard"}}]
+    },
+    {
+      "requires": {"<urn:color>": "\"blue\"", "<urn:region>": "<urn:east>", "<urn:tier>": "\"plus\""},
+      "answer": [{"branch": {"type": "uri", "value": "urn:standard"}}, {"branch": {"type": "uri", "value": "urn:east"}}]
+    },
+    {
+      "requires": {"<urn:color>": "\"blue\"", "<urn:region>": "<urn:west>", "<urn:tier>": "\"basic\""},
+      "answer": [{"branch": {"type": "uri", "value": "urn:standard"}}, {"branch": {"type": "uri", "value": "urn:west"}}]
+    },
+    {
+      "requires": {"<urn:color>": "\"blue\"", "<urn:region>": "<urn:west>", "<urn:tier>": "\"plus\""},
+      "answer": [{"branch": {"type": "uri", "value": "urn:standard"}}, {"branch": {"type": "uri", "value": "urn:west"}}]
+    },
+    {
+      "requires": {"<urn:color>": "\"blue\"", "<urn:region>": "<urn:north>", "<urn:tier>": "\"basic\""},
+      "answer": [{"branch": {"type": "uri", "value": "urn:standard"}}]
+    },
+    {
+      "requires": {"<urn:color>": "\"blue\"", "<urn:region>": "<urn:north>", "<urn:tier>": "\"plus\""},
+      "answer": [{"branch": {"type": "uri", "value": "urn:standard"}}]
+    }
+  ]
+}

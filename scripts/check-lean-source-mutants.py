@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 
-from spec_matrix import check_chain_failure, check_charge_failure, check_pull_failure
+from spec_matrix import check_chain_failure, check_charge_failure, check_failed_goal, check_pull_failure
 
 cases = {
     "api-validate-composed-focus": (
@@ -1407,6 +1407,193 @@ cases = {
         "if !same_triple(self.previous, triple) {",
         "if same_triple(self.previous, triple) {",
     ),
+    "rebuild-metadata": (
+        "src/delivery.rs",
+        "a.metadata() == b.metadata() && ",
+        "",
+    ),
+    "rebuild-dictionary": (
+        "src/delivery.rs",
+        "a.terms() == b.terms() && ",
+        "",
+    ),
+    "rebuild-count": (
+        "src/delivery.rs",
+        " && a.quad_count() == b.quad_count()",
+        "",
+    ),
+    "rebuild-quad": (
+        "src/delivery.rs",
+        "a.quad(i) == b.quad(i)\n                && ",
+        "",
+    ),
+    "rebuild-bit": (
+        "src/delivery.rs",
+        " && a.is_asserted(i) == b.is_asserted(i)",
+        "",
+    ),
+    "rebuild-sources": (
+        "src/delivery.rs",
+        " && a.sources(i) == b.sources(i)",
+        "",
+    ),
+    "rebuild-tail": (
+        "src/delivery.rs",
+        "for i in 0..a.quad_count() {",
+        "for i in 0..a.quad_count().saturating_sub(1) {",
+    ),
+    "rebuild-ignore-error": (
+        "src/main.rs",
+        "delivery::verify_rebuild(&engine, &sources, &profile, &rules)?;",
+        "let _ = delivery::verify_rebuild(&engine, &sources, &profile, &rules);",
+    ),
+    "decision-01": (
+        "crates/compiler/src/v4_materialize.rs",
+        "\"datalog-v1\",\n            \"rdfs-supported-v1\",",
+        "\"other-v1\",\n            \"rdfs-supported-v1\",",
+    ),
+    "decision-02": (
+        "crates/compiler/src/v4.rs",
+        "!source.document_id.is_empty() && seen.insert(source.document_id.as_str())",
+        "!source.document_id.is_empty() || seen.insert(source.document_id.as_str())",
+    ),
+    "decision-03": (
+        "crates/compiler/src/v4_projection.rs",
+        "&& rule.types.as_ref().is_none_or",
+        "|| rule.types.as_ref().is_none_or",
+    ),
+    "decision-04": (
+        "src/identity.rs",
+        "Sha256::digest(bytes)",
+        "Sha256::digest(&bytes[1..])",
+    ),
+    "decision-05": (
+        "src/artifact.rs",
+        "manifest.pack.bytes > 0",
+        "manifest.pack.bytes != 1",
+    ),
+    "decision-06": (
+        "src/query.rs",
+        "self.word.eq_ignore_ascii_case(\"FROM\") || self.word.eq_ignore_ascii_case(\"SERVICE\")",
+        "self.word.eq_ignore_ascii_case(\"FROM\") && self.word.eq_ignore_ascii_case(\"SERVICE\")",
+    ),
+    "decision-07": (
+        "crates/reasoner/src/parameters.rs",
+        ".eq(names.iter().copied())",
+        ".ne(names.iter().copied())",
+    ),
+    "decision-08": (
+        "src/engine.rs",
+        "reserved != Some(&fact[1])",
+        "reserved != Some(&fact[0])",
+    ),
+    "decision-09": (
+        "src/shacl.rs",
+        "t[1] == disjoint && value(&t[2]) == \"true\"",
+        "t[1] == disjoint && value(&t[2]) == \"false\"",
+    ),
+    "decision-10focus": (
+        "src/engine/provenance.rs",
+        "row[\"subject_term\"]\n            .as_str()\n            .or_else(|| row[\"focus_term\"].as_str())",
+        "row[\"focus_term\"].as_str()",
+    ),
+    "decision-10tag": (
+        "src/engine/provenance.rs",
+        "let key = format!(\"shapes:{index}\");",
+        "let key = format!(\"pack:{index}\");",
+    ),
+    "decision-10": (
+        "src/engine/provenance.rs",
+        "pack.matching(Some(s), Some(p), Some(o), None, View::Closure)",
+        "pack.matching(Some(s), Some(p), None, None, View::Closure)",
+    ),
+    "decision-11": (
+        "crates/reasoner/src/v4/controlled.rs",
+        "limit.is_some_and(|max| n >= max)",
+        "limit.is_some_and(|max| n > max)",
+    ),
+    "decision-12": (
+        "crates/compiler/src/v4_materialize/witness.rs",
+        "used[..used.len() - 1].contains(&false)",
+        "used[..0].contains(&false)",
+    ),
+    "decision-13": (
+        "src/scenario.rs",
+        "if seen == bags.len()",
+        "if seen <= bags.len()",
+    ),
+    "decision-14": (
+        "crates/compiler/src/v4/reuse.rs",
+        "&& d.base_iri == s.base_iri",
+        "|| d.base_iri == s.base_iri",
+    ),
+    "decision-16": (
+        "src/diff.rs",
+        "[(a, -1), (b, 1)]",
+        "[(a, 1), (b, -1)]",
+    ),
+    "decision-01list": (
+        "crates/compiler/src/v4_materialize.rs",
+        "values.len() == 1",
+        "values.len() != 1",
+    ),
+    "decision-03pair": (
+        "crates/compiler/src/v4_projection.rs",
+        "if !selected && !all_members.contains(subject)",
+        "if selected && !all_members.contains(subject)",
+    ),
+    "decision-11stop": (
+        "crates/reasoner/src/v4/controlled.rs",
+        "if self.stop.get().is_none()",
+        "if !self.stop.get().is_none()",
+    ),
+    "decision-12fp": (
+        "crates/compiler/src/v4_materialize/witness.rs",
+        "!original && fingerprint != meta.semantic_fingerprint",
+        "!original && fingerprint == meta.semantic_fingerprint",
+    ),
+    "decision-13axis": (
+        "src/scenario.rs",
+        "!values.is_empty() && unique.len() == values.len()",
+        "!values.is_empty() && unique.len() != values.len()",
+    ),
+    "decision-16side": (
+        "src/diff.rs",
+        "&mut delta.removed\n        } else {\n            &mut delta.added",
+        "&mut delta.added\n        } else {\n            &mut delta.removed",
+    ),
+    "decision-16flip": (
+        "src/diff.rs",
+        "if old != new {",
+        "if old == new {",
+    ),
+}
+
+decision_modules = {
+    "decision-01list": "crates/compiler/src/v4_materialize/ProfileSeedProof",
+    "decision-03pair": "crates/compiler/src/v4/ProjectionProof",
+    "decision-11stop": "crates/reasoner/src/v4/StopProof",
+    "decision-12fp": "crates/compiler/src/v4_materialize/ReplayProof",
+    "decision-13axis": "src/scenario/WorldProof",
+    "decision-16side": "src/diff/DeltaProof",
+    "decision-16flip": "src/diff/DeltaProof",
+    "decision-01": "crates/compiler/src/v4_materialize/ProfileSeedProof",
+    "decision-02": "crates/compiler/src/v4/PrefixProof",
+    "decision-03": "crates/compiler/src/v4/ProjectionProof",
+    "decision-04": "src/identity/InspectProof",
+    "decision-05": "src/artifact/InventoryProof",
+    "decision-06": "src/query/LocalProof",
+    "decision-07": "crates/reasoner/src/parameters/TablesProof",
+    "decision-08": "src/engine/ReservationProof",
+    "decision-09": "src/shacl/SiblingsProof",
+    "decision-10focus": "src/engine/EdgeProof",
+    "decision-10tag": "src/engine/EdgeProof",
+    "decision-10": "src/engine/EdgeProof",
+    "decision-11": "crates/reasoner/src/v4/StopProof",
+    "decision-12": "crates/compiler/src/v4_materialize/ReplayProof",
+    "decision-13": "src/scenario/WorldProof",
+    "decision-14": "crates/compiler/src/v4_materialize/ReuseProof",
+    "decision-16": "src/diff/DeltaProof",
 }
 
 rule_cases = {
@@ -1476,6 +1663,10 @@ for kind, (filename, before, after) in list(cases.items())[index - 1::count]:
     if kind.startswith("api-"):
         extra["EXPECTED_ROUTE"] = kind.split("-")[1]
         check = ["scripts/check-lean-api.sh"]
+    if kind.startswith("rebuild-"):
+        check = ["scripts/check-lean-rebuild.sh"]
+    if kind in decision_modules:
+        check = ["scripts/check-lean-decisions.sh", decision_modules[kind]]
     if kind.startswith("walk-"):
         check = ["scripts/check-lean-traversal.sh"]
     print(f"Require rejection of {kind} mutation", flush=True)
@@ -1484,7 +1675,7 @@ for kind, (filename, before, after) in list(cases.items())[index - 1::count]:
         digest = sha256(path.read_bytes()).hexdigest()
         diagnostics = {}
         chain_control = kind in ("isolation-query-replace", "isolation-query-partial")
-        if chain_control or kind.startswith(("pull-", "charge-")):
+        if chain_control or kind in decision_modules or kind.startswith(("pull-", "charge-", "rebuild-")):
             diagnostics = dict(stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         result = subprocess.run(
             check,
@@ -1495,7 +1686,15 @@ for kind, (filename, before, after) in list(cases.items())[index - 1::count]:
             print(result.stdout, end="")
         if result.returncode != 41:
             raise SystemExit(f"{kind}: expected proof rejection (41), got {result.returncode}")
-        if chain_control:
+        if kind.startswith("rebuild-"):
+            check_failed_goal("rejects_changes", result.stdout,
+                              Path("src/delivery/RebuildProof.lean"),
+                              ("Tactic `decide` proved that the proposition",))
+        elif kind in decision_modules:
+            check_failed_goal("counter" + kind.split("-")[1], result.stdout,
+                              Path(decision_modules[kind] + ".lean"),
+                              ("Tactic `decide` proved that the proposition",))
+        elif chain_control:
             check_chain_failure(result.stdout, Path("src/engine/IsolationProof.lean"))
         elif kind.startswith("charge-"):
             check_charge_failure(result.stdout, Path("src/engine/ChargeProof.lean"))

@@ -17,8 +17,8 @@ MINIMUM = {f"{k}{i}" for k, n in dict(C=4, M=7, P=9, Q=4, E=2, S=4).items()
            for i in range(1, n + 1)}
 # These are not extra proofs. Changes here still trigger the production jobs.
 BOUNDARIES = {
-    "src/scenario.rs", "src/diff.rs", "src/delivery.rs",  # v1 replay, comparison and build reporting adapters
-    # Opt-in cross-version cache adapters. Ground model and differential tests only.
+    "src/scenario.rs", "src/diff.rs",  # v1 replay and comparison adapters
+    # Cross-version adapters also have scoped decision proofs.
     "crates/compiler/src/v4/reuse.rs", "crates/compiler/src/v4_materialize/incremental.rs",
     "crates/compiler/src/v4_materialize/witness.rs",  # offline reconstruction and replay
     "src/engine/provenance.rs",  # opt-in post-validation SHACL document diagnostics
@@ -107,6 +107,26 @@ def fresh(output, module, owners, root=ROOT):
     if not output.is_file() or not output.stat().st_size:
         return False
     compiled = output.stat().st_mtime_ns
+    if (root / (module + ".lean")).is_file() and "import DecisionRust" in (
+            root / (module + ".lean")).read_text().splitlines():
+        # Every invocation regenerates one shared module. A change to a
+        # secondary input (including our two local patches) invalidates it.
+        tool = root / "scripts/ast-edges"
+        files = [*tool.glob("src/**/*.rs"), tool / "Cargo.toml", tool / "Cargo.lock",
+                 root / "scripts/check-lean-decisions.sh",
+                 root / "vendor/spareval/src/eval.rs", root / "vendor/spareval/src/control.rs",
+                 root / "vendor/spareval/src/expression.rs", root / "vendor/sparopt/src/optimizer.rs",
+                 *(root / path for path in set(owners.values()) | BOUNDARIES)]
+        if any(path.stat().st_mtime_ns > compiled for path in files):
+            return False
+    if module == "src/delivery/RebuildProof":
+        inputs = ["src/main.rs", "src/engine.rs", "crates/reasoner/src/v4.rs",
+                  "crates/pack/src/v4.rs", "scripts/ast-edges/Cargo.toml",
+                  "scripts/ast-edges/Cargo.lock", "scripts/ast-edges/src/main.rs",
+                  "scripts/ast-edges/src/api.rs", "scripts/ast-edges/src/rebuild.rs",
+                  "scripts/check-lean-rebuild.sh"]
+        if any((root / path).stat().st_mtime_ns > compiled for path in inputs):
+            return False
     if module.endswith(("/WalkProof", "/TraversalProof")):
         extra = ["scripts/ast-edges/Cargo.toml", "scripts/ast-edges/Cargo.lock",
                  "scripts/ast-edges/src/main.rs", "scripts/check-lean-traversal.sh"]
@@ -224,6 +244,23 @@ def main():
         boundaries = set()
         observed, dependencies, premises = obligations.compiled_evidence(entries, boundaries)
         required = {
+            ("rebuild", "rust", "RebuildRust", "Rebuild.extracted"),
+            *(("decisions", "rust", "DecisionRust", "Captured." + name) for name in (
+                "profiles directGuard preparedGuard seed document slot selected "
+                "projectLimit0 projectLimit1 projectLimit2 projectLimit3 projectLimit4 projectLimit5 "
+                "inspect termRange endOfPack inventory metadata compiler version doc publish "
+                "rejectToken localRead add subtract multiply columns badHeader badRow allowDerived assetLimit "
+                "followSibling sameEdge subject object compared shapeTag packTag annotate "
+                "overBudget overRows deliver exhausted source allUsed "
+                "worldBudget everyWorld charge reuse fresh recipeChanged recompute active keep "
+                "balance removed sample complete "
+                "links depth reversePath wholeGraph framed worldRequest domain differences inject "
+                "completeWorld mapped delta restore receipt recipeRejected refusedRule deliverProof "
+                "integer nonNegativeInteger positiveInteger nonPositiveInteger negativeInteger correlate "
+                "rdfRow stageCounts latch timeout peak release planDenied extended schema inverse cursor "
+                "oneEdge endpoints emitBuild skipPair positive termCount fallback u32Width u64Width "
+                "offsets install change gone arrived projection shapes"
+            ).split()),
             *((group, "rust", "ManifestRust", "ontokiln.engine.charge_derived")
               for group in ("manifest", "lifecycle")),
             ("dataset", "rust", "DatasetRust", "ontokiln_reasoner.v4.delivery.names_for"),

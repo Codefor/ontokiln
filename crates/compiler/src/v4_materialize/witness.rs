@@ -330,10 +330,14 @@ impl<'a> Explainer<'a> {
             }
             search.find(root, &self.rules)?;
         }
-        Ok(Proof {
+        let proof = Proof {
             snapshot: self.snapshot.clone(),
             steps: search.render(root, limits.max_steps, &self.rules)?,
-        })
+        };
+        // Search is a producer, never the authority for accepting a proof.
+        // Check the independent target, not a target read from the last step.
+        self.verify(target, &proof, limits.max_steps)?;
+        Ok(proof)
     }
 
     /// Check exactly this proof against an independently supplied target.
