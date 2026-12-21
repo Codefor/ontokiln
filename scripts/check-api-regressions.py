@@ -19,6 +19,9 @@ DEFERRED = "ontokiln", "engine::tests::external_pack_validation_defers_graph_unt
 OVERLAY = {"overlay-skip", "overlay-match", "overlay-overlap", "overlay-external-identity",
            "overlay-build-object", "dataset-overlay-only"}
 EXPECTED = {
+    **{f"rebuild-{name}": ("v4_incremental", "full_verification_compares_every_field_and_the_last_source")
+       for name in ("metadata", "dictionary", "count", "quad", "bit", "sources", "tail")},
+    "rebuild-ignore-error": ("v4_incremental", "failed_full_verification_never_saves_the_candidate"),
     **{f"api-validate-composed-{name}": (
         "v4_shacl", "composed_parent_reuses_full_property_report_and_rejects_late_cycles")
        for name in ("focus", "forward", "cache")},
@@ -135,7 +138,7 @@ def main():
     os.chdir(Path(__file__).resolve().parents[1])
     controls = spec_matrix.validate_rust(Path(spec_matrix.RUST_CONTROLS).read_text())
     prefixes = (
-        "pull-", "dataset-bound-", "rule-constants-", "compact-key", "pack-assemble", "pack-borrow",
+        "rebuild-", "pull-", "dataset-bound-", "rule-constants-", "compact-key", "pack-assemble", "pack-borrow",
         "api-", "charge-", "isolation-query-", "ids-expand-", "ids-interval-", "query-iri-", "query-comment-", "eval-solution-",
         "eval-scope", "union-", "constraint-logic-", "constraint-sibling-", "constraint-visit-save", "constraint-visit-cycle",
     )

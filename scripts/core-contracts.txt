@@ -104,3 +104,4 @@ E1 lifecycle src/engine/IndexedDeliveryProof crates/pack/src/v4.rs paired_answer
 E1 lifecycle src/engine/BudgetDeliveryProof src/engine.rs supply budgeted_answers
 E1 lifecycle src/engine/ApiProof src/engine.rs build save_pack load_pack query query_with_derived save_load_answers query_bound bound_operations_witness rdf_save_load saved_columns
 S4 shacl src/engine/ValidateProof src/engine.rs validate
+E1 rebuild src/delivery/RebuildProof src/delivery.rs comparison required_iff accepts publication product_iff checked_read

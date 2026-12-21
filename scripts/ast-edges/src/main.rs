@@ -6,6 +6,7 @@ use syn::{Expr, ImplItem, Item, Lit, Member, Pat, Stmt};
 
 mod api;
 mod blank_scope;
+mod rebuild;
 
 type Env = BTreeMap<String, String>;
 type Edges = Vec<(String, String)>;
@@ -208,6 +209,10 @@ fn entry(stmts: &[Stmt], receiver: &str, value: &str) -> Edges {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("rebuild") {
+        rebuild::extract();
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("api") {
         api::extract();
         return;

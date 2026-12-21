@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 
-from spec_matrix import check_chain_failure, check_charge_failure, check_pull_failure
+from spec_matrix import check_chain_failure, check_charge_failure, check_failed_goal, check_pull_failure
 
 cases = {
     "api-validate-composed-focus": (
@@ -1407,6 +1407,46 @@ cases = {
         "if !same_triple(self.previous, triple) {",
         "if same_triple(self.previous, triple) {",
     ),
+    "rebuild-metadata": (
+        "src/delivery.rs",
+        "a.metadata() == b.metadata() && ",
+        "",
+    ),
+    "rebuild-dictionary": (
+        "src/delivery.rs",
+        "a.terms() == b.terms() && ",
+        "",
+    ),
+    "rebuild-count": (
+        "src/delivery.rs",
+        " && a.quad_count() == b.quad_count()",
+        "",
+    ),
+    "rebuild-quad": (
+        "src/delivery.rs",
+        "a.quad(i) == b.quad(i)\n                && ",
+        "",
+    ),
+    "rebuild-bit": (
+        "src/delivery.rs",
+        " && a.is_asserted(i) == b.is_asserted(i)",
+        "",
+    ),
+    "rebuild-sources": (
+        "src/delivery.rs",
+        " && a.sources(i) == b.sources(i)",
+        "",
+    ),
+    "rebuild-tail": (
+        "src/delivery.rs",
+        "for i in 0..a.quad_count() {",
+        "for i in 0..a.quad_count().saturating_sub(1) {",
+    ),
+    "rebuild-ignore-error": (
+        "src/main.rs",
+        "delivery::verify_rebuild(&engine, &sources, &profile, &rules)?;",
+        "let _ = delivery::verify_rebuild(&engine, &sources, &profile, &rules);",
+    ),
 }
 
 rule_cases = {
@@ -1476,6 +1516,8 @@ for kind, (filename, before, after) in list(cases.items())[index - 1::count]:
     if kind.startswith("api-"):
         extra["EXPECTED_ROUTE"] = kind.split("-")[1]
         check = ["scripts/check-lean-api.sh"]
+    if kind.startswith("rebuild-"):
+        check = ["scripts/check-lean-rebuild.sh"]
     if kind.startswith("walk-"):
         check = ["scripts/check-lean-traversal.sh"]
     print(f"Require rejection of {kind} mutation", flush=True)
@@ -1484,7 +1526,7 @@ for kind, (filename, before, after) in list(cases.items())[index - 1::count]:
         digest = sha256(path.read_bytes()).hexdigest()
         diagnostics = {}
         chain_control = kind in ("isolation-query-replace", "isolation-query-partial")
-        if chain_control or kind.startswith(("pull-", "charge-")):
+        if chain_control or kind.startswith(("pull-", "charge-", "rebuild-")):
             diagnostics = dict(stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         result = subprocess.run(
             check,
@@ -1495,7 +1537,11 @@ for kind, (filename, before, after) in list(cases.items())[index - 1::count]:
             print(result.stdout, end="")
         if result.returncode != 41:
             raise SystemExit(f"{kind}: expected proof rejection (41), got {result.returncode}")
-        if chain_control:
+        if kind.startswith("rebuild-"):
+            check_failed_goal("rejects_changes", result.stdout,
+                              Path("src/delivery/RebuildProof.lean"),
+                              ("Tactic `decide` proved that the proposition",))
+        elif chain_control:
             check_chain_failure(result.stdout, Path("src/engine/IsolationProof.lean"))
         elif kind.startswith("charge-"):
             check_charge_failure(result.stdout, Path("src/engine/ChargeProof.lean"))

@@ -11,6 +11,8 @@ roots = [
   "src.scenario.Inputs",
   "src.scenario.Cases",
   "src.engine.Product",
+  "src.delivery.Rebuild",
+  "src.delivery.RebuildCases",
   "src.engine.Control",
   "src.engine.Analysis",
   "src.engine.ReadContract",

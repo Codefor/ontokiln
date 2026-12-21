@@ -174,3 +174,7 @@ S3	src/shacl/RdfValidation	ValidationCases	sibling_order	theorem siblings_exact	
 S3	src/shacl/RdfValidation	ValidationCases	sibling_order	theorem siblings_exact	"(graphSiblings g prop child disjoint).mergeSort"	"((graphSiblings g prop child disjoint).take 1).mergeSort"
 S3	src/shacl/RdfPath	PathValueCases	mixed_vector	theorem compose_exact	"if rev then mapped.reverse else mapped"	"if rev then mapped else mapped"
 S3	src/shacl/RdfPath	PathValueCases	mixed_vector	theorem compose_exact	"| .inverse _ => false"	"| .inverse _ => true"
+E1	src/delivery/Rebuild	RebuildCases	changed_metadata		"candidate.metadata = full.metadata"	"True"
+E1	src/delivery/Rebuild	RebuildCases	changed_terms		"candidate.terms = full.terms"	"candidate.terms.length = full.terms.length"
+E1	src/delivery/Rebuild	RebuildCases	last_source		"candidate.rows = full.rows"	"candidate.rows.length = full.rows.length"
+E1	src/delivery/Rebuild	RebuildCases	build_failed		"| none => false\n  | some full"	"| none => true\n  | some full"

@@ -17,7 +17,7 @@ MINIMUM = {f"{k}{i}" for k, n in dict(C=4, M=7, P=9, Q=4, E=2, S=4).items()
            for i in range(1, n + 1)}
 # These are not extra proofs. Changes here still trigger the production jobs.
 BOUNDARIES = {
-    "src/scenario.rs", "src/diff.rs", "src/delivery.rs",  # v1 replay, comparison and build reporting adapters
+    "src/scenario.rs", "src/diff.rs",  # v1 replay and comparison adapters
     # Opt-in cross-version cache adapters. Ground model and differential tests only.
     "crates/compiler/src/v4/reuse.rs", "crates/compiler/src/v4_materialize/incremental.rs",
     "crates/compiler/src/v4_materialize/witness.rs",  # offline reconstruction and replay
@@ -107,6 +107,14 @@ def fresh(output, module, owners, root=ROOT):
     if not output.is_file() or not output.stat().st_size:
         return False
     compiled = output.stat().st_mtime_ns
+    if module == "src/delivery/RebuildProof":
+        inputs = ["src/main.rs", "src/engine.rs", "crates/reasoner/src/v4.rs",
+                  "crates/pack/src/v4.rs", "scripts/ast-edges/Cargo.toml",
+                  "scripts/ast-edges/Cargo.lock", "scripts/ast-edges/src/main.rs",
+                  "scripts/ast-edges/src/api.rs", "scripts/ast-edges/src/rebuild.rs",
+                  "scripts/check-lean-rebuild.sh"]
+        if any((root / path).stat().st_mtime_ns > compiled for path in inputs):
+            return False
     if module.endswith(("/WalkProof", "/TraversalProof")):
         extra = ["scripts/ast-edges/Cargo.toml", "scripts/ast-edges/Cargo.lock",
                  "scripts/ast-edges/src/main.rs", "scripts/check-lean-traversal.sh"]
@@ -224,6 +232,7 @@ def main():
         boundaries = set()
         observed, dependencies, premises = obligations.compiled_evidence(entries, boundaries)
         required = {
+            ("rebuild", "rust", "RebuildRust", "Rebuild.extracted"),
             *((group, "rust", "ManifestRust", "ontokiln.engine.charge_derived")
               for group in ("manifest", "lifecycle")),
             ("dataset", "rust", "DatasetRust", "ontokiln_reasoner.v4.delivery.names_for"),

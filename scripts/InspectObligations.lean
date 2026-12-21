@@ -45,7 +45,7 @@ private def contractDecl (ci : ConstantInfo) : Json :=
 private def boundary (owner : Name) : Option String :=
   if owner ∈ [`ApiRust, `BlankScopeRust, `BlankWalkRust, `CompilerRust, `DatasetRust,
       `DictionaryRust, `FrozenInputRust, `FullPack, `ManifestRust,
-      `PackWireRust, `QueryRust, `RuleRust, `ShaclRust, `VisitorRust] then some "rust"
+      `PackWireRust, `QueryRust, `RebuildRust, `RuleRust, `ShaclRust, `VisitorRust] then some "rust"
   else if owner.getRoot ∈ [`Init, `Lean, `Std, `Aeneas, `Mathlib, `Batteries, `Qq,
       `Plausible, `Aesop] then some "library"
   else none
