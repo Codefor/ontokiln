@@ -24,7 +24,7 @@ probe --scan-rows 700000 > target/scan.jsonl
 probe --cancel-bytes 114760000 > target/cancel.jsonl
 ```
 
-每条记录在释放应答和取消令牌后采样。比较首尾、最大值及变化趋势。
+每条记录在释放应答和取消令牌后采样。比较首尾、最大值及变化趋势。再去掉函数中的 `--analyze`，在新进程中重复两组并单独记录。计划统计也会影响分配顺序，即使扫描行数和存活字节相同，空闲页能否归还也可能不同。
 
 - `live_bytes` 是 Rust 全局分配器尚未释放的请求字节总数，包含常驻 Pack 和程序自身。它不计分配器内部开销及外部库直接分配的内存。`live_delta` 相对预热后第一轮，`peak_extra_bytes` 相对本轮起点。
 - Linux 上 `rss_kib` 来自进程 VmRSS，`loaded_rss_kib` 在正式负载前测量。分别观察首次扩容和预热后的变化。其他系统可能为 null。

@@ -1737,11 +1737,17 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                         child(from).filter_map(|result| match result {
                             Ok(result) => Some(result),
                             Err(error) => {
-                                errors.push(Err(error));
+                                // A latched stop is checked again by sort. Do not
+                                // allocate a deferred error behind all buffered rows.
+                                if control.step(Work::Poll).is_ok() {
+                                    errors.push(Err(error));
+                                }
                                 None
                             }
                         }),
                     ) {
+                        drop(errors);
+                        drop(values);
                         return Box::new(once(Err(error)));
                     }
                     if let Err(error) = control.sort(&mut values, |a, b| {
@@ -1767,6 +1773,8 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                         }
                         Ordering::Equal
                     }) {
+                        drop(errors);
+                        drop(values);
                         return Box::new(once(Err(error)));
                     }
                     Box::new(

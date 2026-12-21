@@ -688,3 +688,32 @@ fn zero_buffer_allows_streaming_and_slice_pulls_one_product_candidate() {
 
 #[path = "v4_controlled/derived.rs"]
 mod derived;
+
+#[test]
+fn aborted_order_by_keeps_the_scan_reason_and_reader_reusable() {
+    let engine = engine();
+    let text = "SELECT ?o WHERE { <urn:a> <urn:p> ?o } ORDER BY ?o";
+    for analyze in [false, true] {
+        let mut options = Options {
+            analyze,
+            max_scan_rows: Some(1),
+            ..Default::default()
+        };
+        let stopped = query(&engine, text, View::Asserted, &options);
+        assert_eq!(stopped.report.status, Status::ScanBudgetExceeded);
+        assert_eq!(stopped.report.scan_rows, 1);
+        assert_eq!(stopped.report.peak_buffered_rows, 1);
+        assert!(stopped.answer.is_none());
+        options.max_scan_rows = None;
+        let next = query(&engine, text, View::Asserted, &options);
+        assert_eq!(next.report.status, Status::Complete);
+        let answer: Value = serde_json::from_slice(&next.answer.unwrap()).unwrap();
+        assert_eq!(
+            answer["results"]["bindings"],
+            json!([
+                {"o":{"type":"uri","value":"urn:b"}},
+                {"o":{"type":"uri","value":"urn:c"}}
+            ])
+        );
+    }
+}
