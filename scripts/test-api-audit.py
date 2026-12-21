@@ -22,6 +22,24 @@ class AuditTests(unittest.TestCase):
         for base in ("", doc):
             audit(doc, product, source, methods, base)
 
+    def test_controlled_reads_block_both_commitments(self):
+        groups, api = audit(open_doc, product, source, methods)
+        for key, row in api.items():
+            if key != "AP11":
+                row[-1] = "reviewed"
+        pending, features = gate["remaining"](groups, api)
+        self.assertEqual(pending, {"AP11"})
+        self.assertEqual({k.split()[0] for k, v in features.items() if v}, {"1", "2"})
+
+    def test_one_gap_per_feature_cannot_be_hidden_by_other_proofs(self):
+        groups, api = audit(open_doc, product, source, methods)
+        one_each = {row[0].split()[0] for row in groups.values()}
+        for key in api.keys() - one_each:
+            api[key][-1] = "reviewed"
+        pending, features = gate["remaining"](groups, api)
+        self.assertEqual(pending, one_each)
+        self.assertTrue(all(features.values()))
+
     def test_missing_product(self):
         extra = {**product, "AP99": ("-", "new", "-", "new_proof")}
         with self.assertRaisesRegex(ValueError, "Unmapped API"):

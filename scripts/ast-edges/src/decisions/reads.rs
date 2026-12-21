@@ -112,7 +112,6 @@ pub(super) fn extract() {
             (parse_quote!(value(&t[2])), "value"),
         ],
     );
-    provenance();
 }
 
 // The integer branches precede the fallback numeric coercions. Extract the
@@ -252,55 +251,5 @@ fn tables() {
     Sites::new(&b).sequence(parse_quote!({
         let next = Self::reorder_joins(original_patterns[next_id].clone(), &output_types,);
         GraphPattern::lateral(output, next)
-    }));
-}
-
-fn provenance() {
-    let b = body("src/engine/provenance.rs", "matches");
-    let s = Sites::new(&b);
-    s.sequence(parse_quote!({
-        let Some(object) = object else {
-            return json!({"status":"no_value","quads":[]});
-        };
-        let Some(predicate) = predicate.filter(|p| p.starts_with('<')) else {
-            return json!({"status":"no_direct_path","quads":[]});
-        };
-    }));
-    let call = unique(
-        s.exprs.iter().filter_map(|e| match e {
-            Expr::ForLoop(f) => Some(&*f.expr),
-            _ => None,
-        }),
-        "physical lookup",
-    );
-    let Expr::MethodCall(m) = call else { panic!() };
-    assert!(
-        *m.receiver == parse_quote!(pack)
-            && m.method == "matching"
-            && m.args.len() == 5
-            && m.args[3] == parse_quote!(None)
-            && m.args[4] == parse_quote!(View::Closure)
-    );
-    let fields = [
-        (parse_quote!(Some(s)), "some s"),
-        (parse_quote!(Some(p)), "some p"),
-        (parse_quote!(Some(o)), "some o"),
-        (parse_quote!(None), "none"),
-    ];
-    let tests = m
-        .args
-        .iter()
-        .zip(["subject", "predicate", "object"])
-        .map(|(e, n)| format!("(({} : Option Nat).all (· == {n}))", term(e, &fields)))
-        .collect::<Vec<_>>();
-    println!(
-        "def sameEdge (s p o subject predicate object : Nat) := {}",
-        tests.join(" && ")
-    );
-    s.sequence(parse_quote!({
-        let graph_term=(graph!=DEFAULT_GRAPH).then(||pack.term(graph).expect("validated graph"));
-        let documents=pack.sources(index).expect("validated row").iter()
-            .map(|&n|reference(pack,n as usize,catalog)).collect::<Vec<_>>();
-        quads.push(json!({"graph_term":graph_term,"asserted":pack.is_asserted(index),"documents":documents,}));
     }));
 }

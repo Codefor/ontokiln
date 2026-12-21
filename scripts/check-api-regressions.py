@@ -29,6 +29,8 @@ EXPECTED = {
     "decision-07": ("v4_bindings", "supplied_values_are_rdf_data_even_when_they_look_like_template_slots"),
     "decision-08": ("v4_analysis", "scenario_rejects_reserved_writes_before_deduplication"),
     "decision-09": ("v4_shacl", "selected_property_keeps_native_sibling_constraints"),
+    "decision-10focus": ("v4_shacl", "traced_closed_shapes_use_the_value_subject_and_paths_do_not_fake_edges"),
+    "decision-10tag": ("v4_shacl", "traced_reports_keep_definition_scopes_and_exact_physical_sources"),
     "decision-10": ("v4_shacl", "traced_reports_keep_definition_scopes_and_exact_physical_sources"),
     "decision-11": ("v4_controlled", "inner_scans_cannot_publish_partial_aggregates_or_false_negatives"),
     "decision-12": ("v4_explain", "replay_rejects_a_valid_but_unused_assertion"),

@@ -115,7 +115,7 @@ Q1 decisions src/query/LocalProof src/query.rs admission operators integer_opera
 Q2 decisions crates/reasoner/src/parameters/TablesProof crates/reasoner/src/parameters.rs table columns
 E2 decisions src/engine/ReservationProof src/engine.rs reservation chain_length
 S3 decisions src/shacl/SiblingsProof src/shacl.rs follow reachable
-S4 decisions src/engine/EdgeProof src/engine/provenance.rs exact_edge physical
+S4 decisions src/engine/EdgeProof src/engine/provenance.rs exact_edge physical select_terms status attribution closed_missing local_identity external_sources embedded_sources preserves comparison
 Q4 decisions crates/reasoner/src/v4/StopProof crates/reasoner/src/v4/controlled.rs boundary bounded_increment stop_wins usage
 M6 decisions crates/compiler/src/v4_materialize/ReplayProof crates/compiler/src/v4_materialize/witness.rs all_used replay connected
 E2 decisions src/scenario/WorldProof src/scenario.rs budget missing_world cumulative all_worlds

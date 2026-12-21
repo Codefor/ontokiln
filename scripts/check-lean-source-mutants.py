@@ -1492,6 +1492,16 @@ cases = {
         "t[1] == disjoint && value(&t[2]) == \"true\"",
         "t[1] == disjoint && value(&t[2]) == \"false\"",
     ),
+    "decision-10focus": (
+        "src/engine/provenance.rs",
+        "row[\"subject_term\"]\n            .as_str()\n            .or_else(|| row[\"focus_term\"].as_str())",
+        "row[\"focus_term\"].as_str()",
+    ),
+    "decision-10tag": (
+        "src/engine/provenance.rs",
+        "let key = format!(\"shapes:{index}\");",
+        "let key = format!(\"pack:{index}\");",
+    ),
     "decision-10": (
         "src/engine/provenance.rs",
         "pack.matching(Some(s), Some(p), Some(o), None, View::Closure)",
@@ -1534,6 +1544,8 @@ decision_modules = {
     "decision-07": "crates/reasoner/src/parameters/TablesProof",
     "decision-08": "src/engine/ReservationProof",
     "decision-09": "src/shacl/SiblingsProof",
+    "decision-10focus": "src/engine/EdgeProof",
+    "decision-10tag": "src/engine/EdgeProof",
     "decision-10": "src/engine/EdgeProof",
     "decision-11": "crates/reasoner/src/v4/StopProof",
     "decision-12": "crates/compiler/src/v4_materialize/ReplayProof",

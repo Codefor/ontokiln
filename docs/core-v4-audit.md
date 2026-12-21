@@ -1,6 +1,6 @@
 # Core v4 的业务承诺与形式化验收
 
-**验收进度**　16 项合同中，[AP02 冻结与追加](ap02-prepared.md)、[AP05 清单交付](ap05-manifest.md)和 [AP15 独立全量核对](ap15-rebuild.md)有按范围复核的证明。另 13 项有[局部生产证据](core-v4-decisions.md)，尚未满足整项关闭条件。七项承诺均涉及待证合同，暂不能作整条业务路径的端到端保证。产品模型、源码合同和业务验收分开计数。
+**验收进度**　16 项合同中，[AP02 冻结与追加](ap02-prepared.md)、[AP05 清单交付](ap05-manifest.md)、[AP10 来源标注](ap10-provenance.md)和 [AP15 独立全量核对](ap15-rebuild.md)有按范围复核的证明。另 12 项有[局部生产证据](core-v4-decisions.md)，尚未满足整项关闭条件。七项承诺均涉及待证合同，暂不能作整条业务路径的端到端保证。产品模型、源码合同和业务验收分开计数。
 
 审计基线为 [v0.2.0 的实现](https://github.com/Codefor/ontokiln/tree/7deb223fb2252634ea069c177f42b59f4b76380d)及 [PR #18 的证明](https://github.com/Codefor/ontokiln/tree/6f47f1c8eed88540542cb09dc4dfe1fd0d662d6c)。目标是 [Core v4](core-v4.md) 已支持的 Rust 引擎与配套接口。CLI 用来对照相同语义。适用范围以[产品合同](product-api.md)、[入口清单](../scripts/product-api.tsv)和下列发布承诺共同确定。保留现有准入限制、失败行为和兼容约定。没有承诺全量 OWL、任意 SPARQL、跨版本二进制 ABI 或未知来源的 Pack 完备性。
 
@@ -51,7 +51,7 @@
 | AP07 | Q2 Q3 Q4 E1 | B2 B3 | [参数和绑定](../crates/reasoner/src/parameters.rs)与[优化补丁](../vendor/sparopt)保持作用域、VALUES 行数、LATERAL 相关求值和公开列 | 参数形状的外部 IRI 被二次替换，隐藏列泄露，OPTIONAL 漏解 | 待证 |
 | AP08 | Q2 Q3 Q4 E1 E2 | B2 B3 | [派生链](../src/engine.rs)按次序传递去重临时事实、模板空白节点和两类预算。单步输出与链内执行一致，错误和请求结束后无残留 | 重复访问只扣一次行预算，临时三元组进入具名图或下一请求 | 待证 |
 | AP09 | C2 Q1 Q4 E2 S1 S2 S3 S4 | B1 B2 B3 B4 | [校验适配](../src/shacl.rs)从内置或外部 Shapes 得到正确的目标、焦点、兄弟依赖、路径、局部图和缓存键。接到完整覆盖、逐值违规与失败传播 | 只选一个 Shape 时漏掉兄弟，或先有违规后出错仍返回合规布尔值 | 待证 |
-| AP10 | C2 P2 P6 P7 S4 | B2 B4 | [来源标注](../src/engine/provenance.rs)将直接边、比较边及 Shape 定义映射到正确图和报告内文档，保持原违规。无值、非直接路径、无匹配分别处理 | 用相同显示文本合并 IRI 和字面量，给不同图套用同一份来源 | 待证 |
+| AP10 | C2 P2 P6 P7 S4 | B2 B4 | [来源标注](../src/engine/provenance.rs)将直接边、比较边及 Shape 定义映射到正确图和报告内文档，保持原违规。无值、非直接路径、无匹配分别处理 | 用相同显示文本合并 IRI 和字面量，给不同图套用同一份来源 | [已证](ap10-provenance.md) |
 | AP11 | Q2 Q3 Q4 E2 | B2 B3 B5 | [实际计量](../crates/reasoner/src/v4/controlled.rs)和[跨阶段执行](../src/engine/controlled.rs)覆盖所有计费点、峰值释放、首次停止和结果交付。诊断不改变答案 | 第 N+1 次访问未停，或排序缓冲超限仍以允许输出截断为由返回前缀 | 待证 |
 | AP12 | C1 M1 M5 M6 P2 P6 P7 E1 | B1 B2 B5 | [回执](../src/delivery.rs)绑定配置与有序规则。[生成与复核](../crates/compiler/src/v4_materialize/witness.rs)核对来源、绑定、后向引用、唯一性、连通性、独立目标和预算。成功生成的证据能以足够步数复核 | 无关有效步骤、错图、过期回执或伪造文档被接受。耗尽预算被解释成事实为假 | 待证 |
 | AP13 | Q2 Q3 Q4 E2 | B2 B3 B5 | [实际推演与回放](../src/scenario.rs)从值域准入、私有输入注入到所有补全、预算、汇总、见证、版本和 trace。回放只忽略 metrics | 一真一假却判必真，漏掉空解补全，或第二个补全重置累计预算 | 待证 |
@@ -92,7 +92,7 @@
 
 1. **AP15 → AP14**。独立全量核对已接通，用它交叉检查[六种重建模式](incremental-build.md#如何阅读构建回执)。依次验证文档命中与重映射、保留集与重算范围、首轮和后续调度、发布与拒绝。未开启全量核对的 AP14 仍需独立证明。
 2. 接通 **AP11 → AP13、AP16**。先验证实际计量和停止，再验证两种分析消费方不会使用部分答案。[直接比较](../src/diff.rs)的 `compare_answers` 只接收结果 JSON。调用方须给出完整答案，`compare` 和 `compare_files` 负责在执行查询时检查两侧状态。
-3. 核对 **AP06、AP07、AP08 → AP09、AP10** 的绑定、局部图、缓存与诊断，再接通 **AP12** 的证据生成与复核。
+3. 核对 **AP06、AP07、AP08 → AP09** 的绑定、局部图、缓存与诊断，再接通 **AP12** 的证据生成与复核。
 4. 对照 **AP01、AP03、AP04** 复查真实构建、投影和重载。AP02 和 AP05 保留回归及边界检查。
 
 ### 复核映射
@@ -100,6 +100,9 @@
 ```bash
 python3 -B scripts/check-api-audit.py
 python3 -B scripts/check-api-audit.py --show AP14
+python3 -B scripts/check-api-audit.py --require-closed
 ```
+
+默认逐项打印每项业务承诺仍待证的合同，稳定查询也检查 AP11。`--require-closed` 在存在待证项时以非零退出，可与 `--show AP02` 等组合以检查单项。默认 CI 允许如实记录未关闭的义务。即使这个检查通过，仍需核实当前提交的生产证明、依赖回归与按需组合的上游合同。
 
 [清单检查](../scripts/check-api-audit.py)将本页与产品、Engine 和源码合同清单交叉核对。按编号可展开模型定理和相关生产证明。它检查引用、遗漏和基线变化。保留业务与源码合同的映射，允许用证明消除外部前提。某项没有额外前提时在该列填 `-`。扩大信任范围或更换合同归属须单独评审并迁移基线。定理是否足以证明承诺仍需审阅命题、真实调用和依赖，不能由字符串匹配决定。

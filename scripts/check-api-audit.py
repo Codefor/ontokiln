@@ -130,10 +130,29 @@ def audit(text, product, source, methods, previous=""):
     return groups, api
 
 
+def remaining(groups, api):
+    """Direct AP requirements and the controlled-read dependency of promise 1.
+
+    Consumers composing several features must also check the features they use.
+    Empty results mean that the listed A obligations have records, never that
+    the current run of the Lean, dependency or performance jobs has succeeded.
+    """
+    pending = {key for key, row in api.items() if row[-1] == "待证"}
+    open_by_feature = {}
+    for title, (keys, *_) in groups.items():
+        required = set(keys.split())
+        if title.split()[0] == "1":
+            required.add("AP11")
+        open_by_feature[title] = sorted(pending & required)
+    return pending, open_by_feature
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", help="Git commit for the previous audit")
     parser.add_argument("--show", help="Print the implementation and proof references for one AP")
+    parser.add_argument("--require-closed", action="store_true",
+                        help="Return nonzero for any open A obligation, or only --show APxx")
     args = parser.parse_args()
     previous = ""
     if args.base and args.base.strip("0"):
@@ -146,6 +165,12 @@ def main():
     groups, api = audit((ROOT / DOC).read_text(), product, source, methods, previous)
     print(f"Audit mapping only: {len(groups)} commitments, {len(api)} API contracts, "
           f"{len(source)} source contracts. No end-to-end proof inferred.")
+    pending, by_feature = remaining(groups, api)
+    print(f"Reviewed A records: {len(api) - len(pending)}/{len(api)}. "
+          f"Commitments with no open A rows: {sum(not items for items in by_feature.values())}/{len(groups)}.")
+    if not args.show:
+        for title, items in by_feature.items():
+            print(title, " ".join(items) if items else "A records complete", sep=" | ")
     if args.show:
         key = args.show
         if key not in api:
@@ -159,6 +184,8 @@ def main():
         for entry in cores.split():
             for module, owner, names in source[entry]:
                 print(entry, owner, module + ".lean", *names)
+    if args.require_closed and (args.show in pending if args.show else pending):
+        raise SystemExit("Open A obligations: " + (args.show or " ".join(sorted(pending))))
 
 
 if __name__ == "__main__":

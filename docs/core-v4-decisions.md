@@ -13,7 +13,7 @@
 | AP07 | [TablesProof](../crates/reasoner/src/parameters/TablesProof.lean) | VALUES 宽度、列唯一性与有序列匹配。检查 LATERAL 重排使用左侧输出作用域 | 相关求值、可选联接、公开列和所有重数 | `supplied_values_are_rdf_data_even_when_they_look_like_template_slots` |
 | AP08 | [ReservationProof](../src/engine/ReservationProof.lean) | 派生链长度和保留谓词保护，使用事实的谓词列判定 | 全链空白节点、覆盖层与累计预算的组合 | `scenario_rejects_reserved_writes_before_deduplication` |
 | AP09 | [SiblingsProof](../src/shacl/SiblingsProof.lean) | 选中属性时兄弟依赖触发条件，核对父属性与兄弟 Shape 的遍历参数 | 递归依赖图、外部 Shape、路径、缓存和错误传播 | `selected_property_keeps_native_sibling_constraints` |
-| AP10 | [EdgeProof](../src/engine/EdgeProof.lean) | 匹配全部三个词项并保持每条物理行。核对图、断言位和来源共用行号 | 直接边与比较边的上游选取、定义来源及完整报告 | `traced_reports_keep_definition_scopes_and_exact_physical_sources` |
+| AP10 | [EdgeProof](../src/engine/EdgeProof.lean) | 匹配全部三个词项并保持每条物理行。核对图、断言位和来源共用行号 | [已证范围](ap10-provenance.md) | `traced_reports_keep_definition_scopes_and_exact_physical_sources` |
 | AP11 | [StopProof](../crates/reasoner/src/v4/StopProof.lean) | 预算等号边界、有限上限内计数不溢出、停止后结果不可见 | 探针调用是否完整、并发停止、缓冲释放及诊断透明性 | `inner_scans_cannot_publish_partial_aggregates_or_false_negatives` |
 | AP12 | [ReplayProof](../crates/compiler/src/v4_materialize/ReplayProof.lean) | 文档与摘要、步数上限、使用标记。在引用严格后向时，每个非末尾步骤被使用可推出全部步骤连通 | 标记与引用关系的生成、所有绑定和规则、搜索及回执 | `replay_rejects_untrusted_sources_bindings_and_disconnected_or_circular_steps` |
 | AP13 | [WorldProof](../src/scenario/WorldProof.lean) | 世界数上限、缺席补全的最小重数、任意多个世界共享单项预算。核对六个扣费字段和回放仅去掉 metrics | 注入、每个世界实际费用、见证和报告拼装 | `multivalued_inputs_exact_branches_and_local_witnesses` |
@@ -30,7 +30,7 @@ AP04 修正了两次打开同一路径的竞争窗口。原子替换文件可能
 
 ## 复验
 
-1. 在[生产工作流](../.github/workflows/pack-source-lean.yml)的固定 Lean 环境中运行 `scripts/check-lean-decisions.sh`。新增 48 个必需定理，归到已有源码合同。检查器核对编译后的命题、依赖和对捕获模块的引用。
+1. 在[生产工作流](../.github/workflows/pack-source-lean.yml)的固定 Lean 环境中运行 `scripts/check-lean-decisions.sh`。新增 57 个必需定理，归到已有源码合同。检查器核对编译后的命题、依赖和对捕获模块的引用。
 2. [独立规格](../src/engine/ContractDecisions.lean)与[命名断言](../src/engine/DecisionCases.lean)由 Lake 构建。每个 AP 对应一个可以编译的错误规格，必须在指定断言失败。
-3. [Rust 变体](../scripts/check-lean-source-mutants.py)的编号为 `decision-NN`，与表中 AP 的两位数字相同。每个变体都要生成可编译的 Lean，并在对应 `counterNN` 处得到确切的反例。[原生检查](../scripts/check-api-regressions.py)再要求同一 Rust 修改可编译，对应测试修改前通过、修改后失败、恢复后通过。
+3. [Rust 变体](../scripts/check-lean-source-mutants.py)的编号为 `decision-NN`，与表中 AP 的两位数字相同。AP10 另有 focus 和 tag 两个带后缀的变体。每个变体都要生成可编译的 Lean，并在对应 `counterNN` 处得到确切的反例。[原生检查](../scripts/check-api-regressions.py)再要求同一 Rust 修改可编译，对应测试修改前通过、修改后失败、恢复后通过。
 4. 规格和变体覆盖的是明确的错误类型。AP12 另构造两条分别有效的断言，使单独删除连通检查就会错误放行。重复行、错误绑定或无效来源不能代替这个反例。

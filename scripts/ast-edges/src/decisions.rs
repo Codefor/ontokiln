@@ -14,6 +14,7 @@ mod build;
 mod manifest;
 mod prefix;
 mod reads;
+mod trace;
 
 fn body(path: &str, name: &str) -> Block {
     let mut items = read(path);
@@ -191,6 +192,7 @@ pub fn extract() {
     manifest::extract();
     prefix::extract();
     reads::extract();
+    trace::extract();
     analysis::extract();
     println!("end Captured");
 }
