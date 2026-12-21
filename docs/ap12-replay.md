@@ -7,7 +7,7 @@
 | 必验定理 | 结论 |
 |---|---|
 | `crates/compiler/src/v4_materialize/ReplayProof#receipt`、`crates/compiler/src/v4_materialize/ReplayProof#recipe_spec`、`crates/compiler/src/v4_materialize/ReplayProof#arity` | 同时核对版本、profile、来源树和指纹，保留原始无规则快照的兼容分支。规则步不得替代断言，引用数必须等于规则体长度。 |
-| `crates/compiler/src/v4_materialize/ReplayProof#replay_lines`、`crates/compiler/src/v4_materialize/ReplayProof#connected`、`crates/compiler/src/v4_materialize/ReplayProof#acceptance` | 按已接受前缀重放。断言匹配文档和摘要，规则只能引用先前步骤，禁止重复事实。除末行外的每一行都被后续步骤使用，严格后向引用推出全部步骤与目标连通。 |
+| `crates/compiler/src/v4_materialize/ReplayProof#replay_lines`、`crates/compiler/src/v4_materialize/ReplayProof#line_iff`、`crates/compiler/src/v4_materialize/ReplayProof#replay`、`crates/compiler/src/v4_materialize/ReplayProof#connected`、`crates/compiler/src/v4_materialize/ReplayProof#all_used`、`crates/compiler/src/v4_materialize/ReplayProof#acceptance` | 按已接受前缀重放。断言匹配文档和摘要，规则只能引用先前步骤，禁止重复事实。除末行外的每一行都被后续步骤使用，严格后向引用推出全部步骤与目标连通。 |
 | `crates/compiler/src/v4_materialize/ReplayProof#generation`、`crates/compiler/src/v4_materialize/ReplayProof#sound` | 交付当且仅当候选存在并通过独立规格。对地面程序归纳，已接受的每个前提都有依据，末行推出调用方指定目标。 |
 
 ## 前提如何成立

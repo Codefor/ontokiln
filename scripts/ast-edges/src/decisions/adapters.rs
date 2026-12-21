@@ -171,46 +171,122 @@ pub(super) fn extract() {
             (parse_quote!(values.len()), "values"),
         ],
     );
-    let b = body(file, "summarize");
-    Sites::new(&b).sequence(
-        syn::parse_str::<Block>(
-            r##"{    let mut bounds = BTreeMap::new();
-    for b in bags {
-        for (key, &count) in b {
-            let entry = bounds.entry(key).or_insert((0_usize, count, count));
-            entry.0 += 1;
-            entry.1 = entry.1.min(count);
-            entry.2 = entry.2.max(count);
-        }
-    }
-    let mut affects = Vec::new();
-    let mut evidence = BTreeMap::<&str, BTreeMap<&str, [usize; 2]>>::new();
-    for name in unknown {
-        let mut groups = BTreeMap::new();
-        let mut changed = false;
-        for (index, (assignment, b)) in worlds.iter().zip(bags).enumerate() {
-            let rest: Vec<_> = assignment.iter().filter(|(key, _)| *key != name).collect();
-            if let Some(previous) = groups.insert(rest, index) {
-                let other = &bags[previous];
-                for key in b.keys().chain(other.keys()) {
-                    if b.get(key) != other.get(key) {
-                        changed = true;
-                        evidence
-                            .entry(key)
-                            .or_default()
-                            .entry(name)
-                            .or_insert([previous, index]);
+    let domain = s.ensure("empty or duplicate domain for {name}");
+    // Preserve the joint punctuation in the macro's raw token stream.
+    let canonical: Stmt = syn::parse_str(
+        r#"ensure!(
+        term(name, true)?.to_string() == *name,
+        "input keys require canonical IRIs"
+    );"#,
+    )
+    .unwrap();
+    assert_eq!(
+        b,
+        parse_quote!({
+            let domains = &request.program.domains;
+            ensure!(
+                domains.len() <= 128 && limit > 0,
+                "invalid input or world limit"
+            );
+            ensure!(
+                request.known.keys().all(|k| domains.contains_key(k)),
+                "undeclared scenario input"
+            );
+            let mut result = vec![Assignments::new()];
+            let mut unknown = Vec::new();
+            for (name, values) in domains {
+                #canonical
+                let values = values
+                    .iter()
+                    .map(|v| term(v, false).map(|t| t.to_string()))
+                    .collect::<Result<Vec<_>>>()?;
+                let unique: BTreeSet<_> = values.iter().collect();
+                ensure!(
+                    #domain,
+                    "empty or duplicate domain for {name}"
+                );
+                let allowed = if let Some(raw) = request.known.get(name) {
+                    let known = term(raw, false)?.to_string();
+                    ensure!(values.contains(&known), "value outside domain for {name}");
+                    vec![known]
+                } else {
+                    unknown.push(name.clone());
+                    values
+                };
+                ensure!(
+                    result.len() <= limit.min(4096) / allowed.len(),
+                    "scenario world limit exceeded"
+                );
+                let mut next = Vec::new();
+                for previous in result {
+                    for value in &allowed {
+                        let mut complete = previous.clone();
+                        complete.insert(name.clone(), value.clone());
+                        next.push(complete);
                     }
                 }
+                result = next;
             }
-        }
-        if changed {
-            affects.push(name);
-        }
-    }
-}"##,
-        )
-        .unwrap(),
+            Ok((result, unknown))
+        }),
+        "review scenario::worlds"
+    );
+    let b = body(file, "summarize");
+    let sites = Sites::new(&b);
+    let select_min = sites.local("min");
+    let publish: Stmt = syn::parse_str(
+        r#"rows.push(
+        json!({"row":serde_json::from_str::<Value>(key)?, "min":min,"max":max,
+        "witnesses":witnesses,"status":if min>0 {"certain"} else {"possible"}}),
+    );"#,
+    )
+    .unwrap();
+    assert_eq!(
+        b,
+        parse_quote!({
+            let mut bounds = BTreeMap::new();
+            for b in bags {
+                for (key, &count) in b {
+                    let entry = bounds.entry(key).or_insert((0_usize, count, count));
+                    entry.0 += 1;
+                    entry.1 = entry.1.min(count);
+                    entry.2 = entry.2.max(count);
+                }
+            }
+            let mut affects = Vec::new();
+            let mut evidence = BTreeMap::<&str, BTreeMap<&str, [usize; 2]>>::new();
+            for name in unknown {
+                let mut groups = BTreeMap::new();
+                let mut changed = false;
+                for (index, (assignment, b)) in worlds.iter().zip(bags).enumerate() {
+                    let rest: Vec<_> = assignment.iter().filter(|(key, _)| *key != name).collect();
+                    if let Some(previous) = groups.insert(rest, index) {
+                        let other = &bags[previous];
+                        for key in b.keys().chain(other.keys()) {
+                            if b.get(key) != other.get(key) {
+                                changed = true;
+                                evidence
+                                    .entry(key)
+                                    .or_default()
+                                    .entry(name)
+                                    .or_insert([previous, index]);
+                            }
+                        }
+                    }
+                }
+                if changed {
+                    affects.push(name);
+                }
+            }
+            let mut rows = Vec::new();
+            for (key, (seen, min, max)) in bounds {
+                let min = #select_min;
+                let witnesses = evidence.remove(key.as_str()).unwrap_or_default();
+                #publish
+            }
+            Ok(json!({"rows":rows,"unknown":unknown,"affects_results":affects}))
+        }),
+        "review scenario::summarize"
     );
     println!("def differences (a b : Option Nat) := decide (a ≠ b)");
     let b = body(file, "evaluate");

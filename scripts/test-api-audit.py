@@ -54,6 +54,24 @@ class AuditTests(unittest.TestCase):
             with self.subTest(token=token), self.assertRaisesRegex(ValueError, "Missing AP14"):
                 gate["reviewed_evidence"](api, source, read=omit)
 
+    def test_initial_inventory_requires_all_registered_decisions(self):
+        _, api = audit(doc, product, source, methods)
+        def omit(path):
+            return path.read_text().replace(",per_key,", ",")
+
+        with self.assertRaisesRegex(ValueError, "registry for AP16"):
+            gate["reviewed_evidence"](api, source, read=omit)
+
+    def test_shared_source_owner_cannot_hide_a_missing_witness(self):
+        # AP11 and AP16 both use Q4. A module's owner alone is insufficient.
+        _, api = audit(open_doc, product, source, methods)
+        for replacement, error in [("", "Unassigned independent"), (",sticky_stop", "reused independent")]:
+            def weaken(path):
+                return path.read_text().replace(",promotion\t", replacement + "\t")
+
+            with self.subTest(replacement=replacement), self.assertRaisesRegex(ValueError, error):
+                gate["reviewed_evidence"](api, source, read=weaken)
+
     def test_no_recycling_acceptance_records(self):
         _, api = audit(doc, product, source, methods)
         api["AP16"][-1] = api["AP14"][-1]
@@ -76,6 +94,8 @@ class AuditTests(unittest.TestCase):
             "| 5 单条事实解释 | AP12 |", "| 5 单条事实解释 | AP12 AP15 |")
         with self.assertRaisesRegex(ValueError, "removed audit bindings"):
             audit(moved, product, source, methods, doc)
+        with self.assertRaisesRegex(ValueError, "Wrong business commitment for AP15"):
+            audit(moved, product, source, methods)
 
     def test_source_evidence_still_exists_elsewhere(self):
         changed = self.change("AP14 | C1 C2", "AP14 | C2")

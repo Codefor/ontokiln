@@ -1557,6 +1557,11 @@ cases = {
         "!values.is_empty() && unique.len() == values.len()",
         "!values.is_empty() && unique.len() != values.len()",
     ),
+    "decision-16side": (
+        "src/diff.rs",
+        "&mut delta.removed\n        } else {\n            &mut delta.added",
+        "&mut delta.added\n        } else {\n            &mut delta.removed",
+    ),
     "decision-16flip": (
         "src/diff.rs",
         "if old != new {",
@@ -1570,6 +1575,7 @@ decision_modules = {
     "decision-11stop": "crates/reasoner/src/v4/StopProof",
     "decision-12fp": "crates/compiler/src/v4_materialize/ReplayProof",
     "decision-13axis": "src/scenario/WorldProof",
+    "decision-16side": "src/diff/DeltaProof",
     "decision-16flip": "src/diff/DeltaProof",
     "decision-01": "crates/compiler/src/v4_materialize/ProfileSeedProof",
     "decision-02": "crates/compiler/src/v4/PrefixProof",

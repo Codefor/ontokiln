@@ -81,6 +81,8 @@ check=.lake/build/bin/ontokiln-check-scenario
 
 [最小充分输入定理](../src/scenario/Inputs.lean) `least_inputs` 还说明，给定当前已知条件，一组输入能决定结果多重集，当且仅当它包含 `affects_results` 的全部成员。即使同时改变多个未列出的输入，结果也不变。这个结论利用各值域可自由组合的前提，不适用于任意删减或带有关联限制的组合子集。它也不承诺每次改变列出的输入都会改变答案。
 
+两种模式都检查报告的视图取值、摘要格式、请求中指定的 `expect_version` 及 SELECT 列与绑定的结构。未绑定的变量允许缺省，答案与汇总一起加入未声明的变量也会被拒绝。离线工具不重新计算 Pack 和请求摘要，未指定版本时无法仅凭汇总判断报告来自哪个快照。
+
 数学定理面向有限列表。示例程序限定为规范 RDF 拼写、对象键唯一的 JSON，最多 8 个输入，每域 64 个值，32 个补全，每侧合计 64 条解。它信任 JSON 解码、调用方选择的请求与答案表，未证明 SPARQL 求值、Rust 生成过程、摘要绑定、trace、计时或失败传播。保留原生重放以核对版本和执行记录。普通构建和查询不依赖 Lean。
 
 [接入回归](../examples/scenarios/test_contract.py)使用实际 CLI 输出，并在临时副本中单独改坏 Rust 的 ASK 判定。运行前先执行 `cargo build --locked --bin ontokiln` 和上面的 Lake 构建，再运行 `python3 -B examples/scenarios/test_contract.py`。

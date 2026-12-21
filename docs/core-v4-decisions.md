@@ -33,8 +33,11 @@ AP04 修正了两次打开同一路径的竞争窗口。原子替换文件可能
 
 1. 在[生产工作流](../.github/workflows/pack-source-lean.yml)的固定 Lean 环境中运行 `scripts/check-lean-decisions.sh`。15 份决策证明共 149 个必需定理，另有 AP15 的 6 个定理，归到已有源码合同。检查器核对编译后的命题、依赖和对捕获模块的引用。
 2. [独立规格](../src/engine/ContractDecisions.lean)与[命名断言](../src/engine/DecisionCases.lean)由 Lake 构建。15 项共 21 个错误规格，AP15 另有 4 个。每个变体均需可编译，必须在指定断言失败。
-3. [Rust 变体](../scripts/check-lean-source-mutants.py)的编号为 `decision-NN`，与表中 AP 的两位数字相同。另有带后缀的变体，共 23 个。AP15 使用 8 个 `rebuild-` 变体。每个变体都要成功提取，并在指定断言处得到确切反例。[原生检查](../scripts/check-api-regressions.py)再要求同一 Rust 修改可编译，对应测试修改前通过、修改后失败、恢复后通过。
+3. [Rust 变体](../scripts/check-lean-source-mutants.py)的编号为 `decision-NN`，与表中 AP 的两位数字相同。含带后缀的变体共 24 个。AP15 使用 8 个 `rebuild-` 变体。每个变体都要成功提取，并在指定断言处得到确切反例。[原生检查](../scripts/check-api-regressions.py)再要求同一 Rust 修改可编译，对应测试修改前通过、修改后失败、恢复后通过。
 4. 规格和变体覆盖的是明确的错误类型。AP12 另构造两条分别有效的断言，使单独删除连通检查就会错误放行。重复行、错误绑定或无效来源不能代替这个反例。
-5. [逐项证据清单](../scripts/api-evidence.tsv)核对专属证明、独立规格与配对 Rust 变体。生产证明、规格控制和变体见 [production Lean proofs](../.github/workflows/pack-source-lean.yml)，原生回归见 [contracts](../.github/workflows/contracts.yml)，产品模型见 [Lean core models](../.github/workflows/lean-core.yml)。复核时只使用同一 head 的[检查记录](https://github.com/Codefor/ontokiln/pull/18/checks)。
+5. [逐项证据清单](../scripts/api-evidence.tsv)逐模块核对全部 155 条必需定理、25 个独立规格反例及配对 Rust 变体。即使两个 API 复用同一源码合同，也不允许用一个反例重复计数。
+6. [结构回归](../scripts/test-lean-decisions.py)单独改变计量与交付、解释复核、场景补全与汇总、差异计数等 7 处代码。每次必须在对应的结构检查处拒绝，源码恢复后投影须逐字节一致。这 7 项不计入 Lean 反例。
+
+生产证明、规格控制和变体见 [production Lean proofs](../.github/workflows/pack-source-lean.yml)，原生回归见 [contracts](../.github/workflows/contracts.yml)，产品模型见 [Lean core models](../.github/workflows/lean-core.yml)。复核时只使用同一 head 的[检查记录](https://github.com/Codefor/ontokiln/pull/18/checks)。
 
 手写语义与实际调用的对应还依赖对受限提取器及各适配器的审阅。AST 模板约束结构，不会自行证明未翻译的 Rust 循环、回调或第三方代码。每份记录把上游定理和此处的连接分开说明。若相关证据失效，先重开该项，再评估受影响的业务路径。

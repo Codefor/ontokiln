@@ -24,3 +24,6 @@ while read -r _ capture module _; do
   fi
 done < scripts/core-contracts.txt
 test "$matched" -gt 0
+if [[ $# == 0 ]]; then
+  python3 -B scripts/test-lean-decisions.py
+fi

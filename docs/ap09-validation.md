@@ -6,9 +6,9 @@
 
 | 必验定理 | 结论 |
 |---|---|
-| `src/shacl/SiblingsProof#follow`、`src/shacl/SiblingsProof#link_set`、`src/shacl/SiblingsProof#dependency_closure` | 从选定根开始按链接追踪依赖。互斥限定计数还要回到父属性寻找兄弟。对结束的工作栈证明结果包含根、对依赖闭合且不加入无关节点。 |
+| `src/shacl/SiblingsProof#follow`、`src/shacl/SiblingsProof#link_set`、`src/shacl/SiblingsProof#dependency_closure`、`src/shacl/SiblingsProof#reachable` | 从选定根开始按链接追踪依赖。互斥限定计数还要回到父属性寻找兄弟。对结束的工作栈证明结果包含根、对依赖闭合且不加入无关节点。 |
 | `src/shacl/SiblingsProof#direct_only`、`src/shacl/SiblingsProof#path_order`、`src/shacl/SiblingsProof#local_values` | 只对满足全部本地条件的直接属性缩小数据图。反向路径既调整方向又调整组合次序，直接取值恰好来自当前焦点和谓词。 |
-| `src/shacl/SiblingsProof#framed_key`、`src/shacl/SiblingsProof#fail_closed` | 可表示的长度前缀使字节段序列可唯一还原。深度耗尽、目标展开或焦点作业错误不能伪装成合规。 |
+| `src/shacl/SiblingsProof#framed_key`、`src/shacl/SiblingsProof#key_injective`、`src/shacl/SiblingsProof#fail_closed` | 可表示的长度前缀使字节段序列可唯一还原。深度耗尽、目标展开或焦点作业错误不能伪装成合规。 |
 
 ## 前提如何成立
 

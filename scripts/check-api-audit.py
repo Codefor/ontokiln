@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import runpy
 import subprocess
+from typing import NamedTuple
 
 import engine_api
 import spec_matrix
@@ -12,6 +13,11 @@ import spec_matrix
 ROOT = Path(__file__).resolve().parents[1]
 DOC = Path("docs/core-v4-audit.md")
 EVIDENCE = Path("scripts/api-evidence.tsv")
+# Also applies to a new audit document, where there is no base map to compare.
+COMMITMENT = {
+    "query": "1", "overlay": "2", "control": "2", "build": "3", "validation": "3",
+    "delivery": "4", "explanation": "5", "scenario": "6", "evolution": "7",
+}
 
 
 def records(path):
@@ -20,12 +26,20 @@ def records(path):
             yield line.split()
 
 
+class Product(NamedTuple):
+    engine: str
+    adapters: str
+    capabilities: str
+    models: str
+    group: str
+
+
 def registries():
     product = {}
-    for key, _, engine, extra, caps, models in records("scripts/product-api.tsv"):
+    for key, group, engine, extra, caps, models in records("scripts/product-api.tsv"):
         if key in product:
             raise ValueError(f"Duplicate product entry {key}")
-        product[key] = (engine, extra, caps, models)
+        product[key] = Product(engine, extra, caps, models, group)
     source = defaultdict(list)
     for key, _, module, owner, *names in records("scripts/core-contracts.txt"):
         source[key].append((module, owner, names))
@@ -89,6 +103,10 @@ def audit(text, product, source, methods, previous=""):
                 raise ValueError(f"Review wider trust assumptions for {key}")
     if set(api) != set(product):
         raise ValueError(f"Unmapped API contracts: {set(api) ^ set(product)}")
+    for title, (keys, *_) in groups.items():
+        for key in keys.split():
+            if COMMITMENT.get(product[key].group) != title.split()[0]:
+                raise ValueError(f"Wrong business commitment for {key}")
     owners = set()
     boundaries = set()
     mapped_methods = []
@@ -119,7 +137,7 @@ def audit(text, product, source, methods, previous=""):
                 raise ValueError(f"Name the registered source theorem for {key}")
         owners.update(ids)
         boundaries.update(trusted)
-        engine = product[key][0]
+        engine = product[key].engine
         for method in ([] if engine == "-" else engine.split(",")):
             mapped_methods.append(method)
             if method not in methods or methods[method][0] not in ids:
@@ -152,7 +170,7 @@ def reviewed_evidence(api, source, previous="", read=Path.read_text):
     This verifies references. Compilation, actual mutations and review of the
     refinement argument remain separate checks.
     """
-    inventory = evidence_inventory((ROOT / EVIDENCE).read_text())
+    inventory = evidence_inventory(read(ROOT / EVIDENCE))
     if set(inventory) != set(api):
         raise ValueError("Expected one decision inventory per API")
     for key, (module, *old) in evidence_inventory(previous).items():
@@ -166,6 +184,11 @@ def reviewed_evidence(api, source, previous="", read=Path.read_text):
     native = runpy.run_path(str(ROOT / "scripts/check-api-regressions.py"))["EXPECTED"]
     decisions = {m: k for k, group, m, *_ in records("scripts/core-contracts.txt")
                  if group in {"decisions", "rebuild"}}
+    modules = [entry[0] for entry in inventory.values()]
+    if len(set(modules)) != len(modules) or set(modules) != decisions.keys():
+        raise ValueError("Each decision module must belong to exactly one API")
+    unused = {case for case in cases if case[1] in {
+        "src/engine/ContractDecisions", "src/delivery/Rebuild"}}
     paths = set()
     for key, (module, names, witnesses, mutations) in inventory.items():
         ids, _, _, _, status = api[key]
@@ -177,10 +200,12 @@ def reviewed_evidence(api, source, previous="", read=Path.read_text):
             ("src/engine/ContractDecisions", f"CoreV4.{key}.", f"decision-{key[2:]}")
         )
         registered = {n for m, _, ns in source[owner] if m == module for n in ns}
-        if not names <= registered or any((module, scope + n) not in types for n in names):
-            raise ValueError(f"Unregistered decision proof for {key}")
-        if any((owner, model, w) not in cases for w in witnesses):
-            raise ValueError(f"Missing independent witness for {key}")
+        if names != registered or any((module, scope + n) not in types for n in names):
+            raise ValueError(f"Decision proofs do not match the registry for {key}")
+        required_cases = {(owner, model, w) for w in witnesses}
+        if not required_cases <= unused:
+            raise ValueError(f"Missing or reused independent witness for {key}")
+        unused -= required_cases
         if (mutations != {k for k in controls if k.startswith(prefix)}
                 or not mutations <= native.keys()):
             raise ValueError(f"Missing paired Rust control for {key}")
@@ -203,6 +228,8 @@ def reviewed_evidence(api, source, previous="", read=Path.read_text):
         invalid = {x for x in cited if re.fullmatch(r"(src|crates)/[\w/]+Proof#\w+", x)} - all_proofs
         if invalid:
             raise ValueError(f"Invalid source citations for {key}: {sorted(invalid)}")
+    if unused:
+        raise ValueError(f"Unassigned independent witnesses: {sorted(unused)}")
 
 
 def remaining(groups, api):
@@ -255,7 +282,9 @@ def main():
         if key not in api:
             parser.error(f"unknown API contract {key}")
         print(key, next(title for title, (keys, _, _) in groups.items() if key in keys.split()))
-        print("Engine / adapters / capabilities / model theorems:", *product[key], sep="\n")
+        item = product[key]
+        print("Engine / adapters / capabilities / model theorems:",
+              item.engine, item.adapters, item.capabilities, item.models, sep="\n")
         cores, trusted, target, control, status = api[key]
         print("External assumptions:", trusted)
         print(target, control, status, sep="\n")

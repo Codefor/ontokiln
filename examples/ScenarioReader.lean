@@ -34,16 +34,37 @@ def axes (request : Json) : Read (List Axis) := do
   return result.reverse
 
 -- The full binding is the row identity, including datatype, language and direction.
-def row (ask : Bool) (j : Json) : Read Row := do
-  if ask then
-    unless ← j.getBool? do throw "ASK supports only the true row"
-  else
-    let _ ← j.getObj?
+def cell (j : Json) : Read Unit := do
+  let kind ← (← j.getObjVal? "type").getStr?
+  let _ ← (← j.getObjVal? "value").getStr?
+  unless ["uri", "bnode", "literal"].contains kind do throw "unknown RDF term kind"
+  let fields ← j.getObj?
+  for (k, v) in fields.toList do
+    if k == "type" || k == "value" then continue
+    unless kind == "literal" do throw "non-literal annotation"
+    let text ← v.getStr?
+    match k with
+    | "datatype" => if fields.contains "xml:lang" then throw "datatype and language"
+    | "xml:lang" => if text.isEmpty then throw "empty language"
+    | "its:dir" =>
+      unless fields.contains "xml:lang" && ["ltr", "rtl"].contains text do
+        throw "invalid literal direction"
+    | _ => throw "unknown binding field"
+
+-- An unbound variable may be absent. A binding outside the projection is invalid
+-- even when the same bad row appears in the summary and every alternative.
+def row (vars : Option (List String)) (j : Json) : Read Row := do
+  match vars with
+  | none => unless ← j.getBool? do throw "ASK supports only the true row"
+  | some names =>
+    for (name, value) in (← j.getObj?).toList do
+      unless names.contains name do throw "unprojected variable"
+      cell value
   return j.compress
 
-def bag (ask : Bool) (j : Json) : Read (List Row) := do
-  if ask then return if ← j.getBool? then ["true"] else []
-  (← j.getArr?).toList.mapM (row false)
+def bag (vars : Option (List String)) (j : Json) : Read (List Row) := do
+  if vars.isNone then return if ← j.getBool? then ["true"] else []
+  (← j.getArr?).toList.mapM (row vars)
 
 -- The trusted key uses null for ASK and an ordered variable list for SELECT.
 -- On the producer side also check the answer kind and projected columns.
@@ -66,25 +87,37 @@ def answers (vars : Option (List String)) (reference : Bool) (j : Json) : Read A
         unless !obj.contains "boolean" && (← strings (← head.getObjVal? "vars")) == names do
           throw "wrong SELECT projection"
         (← a.getObjVal? "results").getObjVal? "bindings"
-    let rows ← bag vars.isNone payload
+    let rows ← bag vars payload
     total := total + rows.length
     if total > 64 then throw "more than 64 rows"
     result := (w, rows) :: result
   return result.reverse
 
-def claim (ask : Bool) (j : Json) : Read Claim := do
+def claim (vars : Option (List String)) (j : Json) : Read Claim := do
   let text ← (← j.getObjVal? "status").getStr?
   unless text == "certain" || text == "possible" do throw "invalid status"
   let pairs ← (← j.getObjVal? "witnesses").getObj?
   let evidence ← pairs.toList.mapM fun (k, pair) => do
     let [i, n] := (← pair.getArr?).toList | throw "expected a pair of indices"
     pure (⟨k, ← i.getNat?, ← n.getNat?⟩ : Witness)
-  return ⟨← row ask (← j.getObjVal? "row"), ← (← j.getObjVal? "min").getNat?,
+  return ⟨← row vars (← j.getObjVal? "row"), ← (← j.getObjVal? "min").getNat?,
     ← (← j.getObjVal? "max").getNat?, text == "certain", evidence⟩
+
+def digest (j : Json) : Read String := do
+  let text ← j.getStr?
+  unless text.length == 64 && text.toList.all (fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')) do
+    throw "invalid digest"
+  return text
 
 def report (vars : Option (List String)) (j : Json) : Read Report := do
   unless (← (← j.getObjVal? "format").getStr?) == "ontokiln-scenario/v1" do
     throw "unknown scenario format"
+  if let some names := vars then
+    unless decide names.Nodup && names.all (fun n => !n.isEmpty) do throw "invalid projection"
+  for key in ["version", "semantic_fingerprint", "request_sha256"] do
+    let _ ← digest (← j.getObjVal? key)
+  unless ["asserted", "inferred", "closure"].contains (← (← j.getObjVal? "view").getStr?) do
+    throw "unknown view"
   let summary ← j.getObjVal? "summary"
   let verdict ← match (← summary.getObj?).get? "ask" with
     | none => pure none
@@ -95,11 +128,15 @@ def report (vars : Option (List String)) (j : Json) : Read Report := do
   let rows ← (← summary.getObjVal? "rows").getArr?
   if rows.size > 64 then throw "too many summary rows"
   return ⟨← answers vars false (← j.getObjVal? "alternatives"),
-    ← rows.toList.mapM (claim vars.isNone), ← strings (← summary.getObjVal? "unknown"),
+    ← rows.toList.mapM (claim vars), ← strings (← summary.getObjVal? "unknown"),
     ← strings (← summary.getObjVal? "affects_results"), verdict⟩
 
 def run (request output : Json) (key : Option Json) : Read Bool := do
   let inputs ← axes request
+  match (← request.getObj?).get? "expect_version" with
+  | none | some .null => pure ()
+  | some pinned =>
+    unless (← digest pinned) == (← digest (← output.getObjVal? "version")) do return false
   let some key := key | do
     let some first := (← (← output.getObjVal? "alternatives").getArr?)[0]? | return false
     let a ← first.getObjVal? "answer"

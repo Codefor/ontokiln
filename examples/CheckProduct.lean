@@ -162,7 +162,7 @@ def delta (label : String) (j : Json) (xs ys : List Json) : Read Unit := do
     throw s!"{label}: wrong delta or samples"
 
 def compare (j : Json) (old new : Engine) (files : Bool)
-    (leftMeta rightMeta : Json) : Read Unit := do
+    (leftMeta rightMeta shapeDigest : Json) : Read Unit := do
   for (side, metadata, n) in [("before", leftMeta, old.length), ("after", rightMeta, new.length)] do
     let snapshot ← get j side
     field snapshot "profile" (← get metadata "profile_id")
@@ -197,14 +197,30 @@ def compare (j : Json) (old new : Engine) (files : Bool)
   let rules ← get j "rules"
   field rules "sequence_changed" (.bool false)
   delta "rules" (← get rules "user_rules") [] []
-  delta "shacl" (← get (← get j "shacl") "violations") (← violations old) (← violations new)
+  let shacl ← get j "shacl"
+  let beforeErrors ← violations old
+  let afterErrors ← violations new
+  for (side, errors) in [("before", beforeErrors), ("after", afterErrors)] do
+    let result ← get shacl side
+    field result "conforms" (toJson errors.isEmpty)
+    field result "violations" (toJson errors.length)
+    field result "targets" (toJson 1)
+    field result "embedded" (.bool false)
+    field result "shape_sha256" (toJson [shapeDigest])
+  delta "shacl" (← get shacl "violations") beforeErrors afterErrors
 
 def projection (j : Json) : Read Unit := do
   let names ← (← items (← get j "terms")).mapM fun t => do
     field t "kind" (.str "named_node")
     (← get t "value").getStr?
+  let subjects ← (← items (← get j "selected_subjects")).mapM fun index => do
+    let some s := names[← index.getNat?]? | throw "bad subject id"
+    pure s
+  unless subjects == ["urn:a"] do throw "wrong projected subjects"
+  field j "direct" (.arr #[])
   let mut actual := []
   for doc in ← items (← get j "documents") do
+    field doc "members" (.arr #[])
     let id ← get (← get doc "document") "document_id"
     for triple in ← items (← get doc "metadata") do
       let values ← (← items triple).mapM fun i => do
@@ -221,6 +237,13 @@ def projection (j : Json) : Read Unit := do
 -- In this fixture, x is in two graphs and y only in the default graph.
 def directEvidence (j metadata : Json) (rows : Engine) : Read Unit := do
   let report ← get j "report"
+  field j "checked_shapes" (toJson 1)
+  field j "conforms" (.bool false)
+  field j "violations" (toJson 2)
+  field report "conforms" (.bool false)
+  field report "target_count" (toJson 1)
+  field report "coverage" (toJson [obj [("focus_nodes", toJson ["<urn:a>"]),
+    ("shape", .str "urn:probe"), ("target_count", toJson 1)]])
   let provenance ← get report "provenance"
   let table ← get provenance "documents"
   for key in ["source_tree_digest", "semantic_fingerprint"] do
@@ -266,8 +289,8 @@ def evidenceCheck (j metadata : Json) : Read Unit := do
   field rule "rule" (.str "link")
   field rule "refs" (toJson [0])
   field rule "fact" (← encode goal)
-  sameBag "evidence bindings" (← items (← get rule "bindings"))
-    [toJson ["?s","<urn:a>"], toJson ["?o","<urn:y>"]]
+  -- Replay compares the ordered substitution in rule slot order.
+  field rule "bindings" (toJson [["?s","<urn:a>"], ["?o","<urn:y>"]])
 
 def run (log : Json) : Read Unit := do
   let some old := full before | throw "bad first reference"
@@ -279,10 +302,21 @@ def run (log : Json) : Read Unit := do
   let inspect ← get log "inspect"
   let manifest ← get log "manifest"
   field (← get log "schema") "title" (.str "pack-artifact-manifest/v1")
+  let files ← get log "files"
+  let image ← get files "before"
+  field manifest "pack" image
+  field manifest "pack_version" (toJson 4)
+  field inspect "pack_version" (toJson 4)
+  -- The fixture uses only IRIs and all dictionary terms occur in the quads.
+  let terms ← old.mapM fun f => do
+    let t := f.quad.triple
+    return [← resource t.subject, t.predicate, ← name t.object] ++
+      (← f.quad.graph.mapM resource).toList
+  field inspect "terms" (toJson terms.flatten.eraseDups.length)
   field inspect "quads" (toJson old.length)
   field inspect "metadata" (← get log "before_metadata")
   field inspect "kernel" (← get log "kernel")
-  field inspect "pack_sha256" (← get (← get manifest "pack") "sha256")
+  field inspect "pack_sha256" (← get image "sha256")
   field manifest "compiler" (← get log "kernel")
   field manifest "metadata" (← get log "before_metadata")
   field log "last" (← encode goal)
@@ -301,10 +335,12 @@ def run (log : Json) : Read Unit := do
     field a "document_id" (.str "data")
     field b "document_id" (.str "other")
   directEvidence (← get log "source_diagnostic") left old
-  compare (← get log "diff") old new false left right
+  let shapeDigest ← get log "shape_digest"
+  compare (← get log "diff") old new false left right shapeDigest
   let fromFiles ← get log "file_diff"
-  field (← get fromFiles "before") "pack_sha256" (← get inspect "pack_sha256")
-  compare fromFiles old new true left right
+  for side in ["before", "after"] do
+    field (← get fromFiles side) "pack_sha256" (← get (← get files side) "sha256")
+  compare fromFiles old new true left right shapeDigest
   let x := (allFacts old).contains goal
   let y := (allFacts new).contains goal
   field log "ask_diff" (obj [("before", toJson x), ("after", toJson y), ("changed", toJson (x != y))])
@@ -318,10 +354,18 @@ def run (log : Json) : Read Unit := do
   field rule "head" (toJson ["?s", "<urn:linked>", "?o"])
   field rule "filters" (.arr #[])
   evidenceCheck (← get log "proof") left
-  field (← get log "scenario") "semantic_fingerprint" (← get left "semantic_fingerprint")
-  field (← get log "scenario") "view" (.str "closure")
-  let report ← ScenarioCLI.report none (← get log "scenario")
   let [axis] := pair | throw "bad fixture"
+  let program := obj [("input_predicate", .str "<urn:input>"), ("derived", .arr #[]),
+    ("domains", obj [(axis.name, toJson axis.domain)]),
+    ("query", .str "ASK { <urn:key> <urn:input> ?s . ?s <urn:linked> <urn:y> }")]
+  field log "request" (obj [("program", program), ("known", obj []), ("facts", .arr #[]),
+    ("expect_version", .null), ("trace", .bool false)])
+  let scenario ← get log "scenario"
+  field scenario "semantic_fingerprint" (← get left "semantic_fingerprint")
+  field scenario "view" (.str "closure")
+  field scenario "version" (← get log "expected_version")
+  field scenario "request_sha256" (← get log "expected_request_digest")
+  let report ← ScenarioCLI.report none scenario
   let subjects ← (bound old).mapM fun row => do
     let some t := row.lookup "s" | throw "unbound scenario subject"
     return spell (← name t)

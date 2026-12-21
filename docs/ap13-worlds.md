@@ -6,9 +6,9 @@
 
 | 必验定理 | 结论 |
 |---|---|
-| `src/scenario/WorldProof#admission`、`src/scenario/WorldProof#domain_spec`、`src/scenario/WorldProof#injection`、`src/scenario/WorldProof#budget` | 检查轴数、值域、固定值和私有输入启用条件。按除法界限检查世界数乘积，最大 4096。 |
-| `src/scenario/WorldProof#every_completion`、`src/scenario/WorldProof#all_worlds`、`src/scenario/WorldProof#complete` | 逐轴展开等于独立的笛卡尔积且无重复。按实际剩余额度扣减等价于总和约束，空答案也占一个世界。 |
-| `src/scenario/WorldProof#truth`、`src/scenario/WorldProof#bounds`、`src/scenario/WorldProof#detects`、`src/scenario/WorldProof#witness_indices`、`src/scenario/WorldProof#witness_exists` | ASK 分类按全部世界判断。SELECT 最小和最大次数均可达到，缺席计零。仅改变一轴的分组里，相邻差异等价于存在差异，见证给出真实的两个索引。 |
+| `src/scenario/WorldProof#admission`、`src/scenario/WorldProof#domain_spec`、`src/scenario/WorldProof#injection`、`src/scenario/WorldProof#budget`、`src/scenario/WorldProof#cumulative` | 检查轴数、值域、固定值和私有输入启用条件。按除法界限检查世界数乘积，最大 4096。 |
+| `src/scenario/WorldProof#every_completion`、`src/scenario/WorldProof#enumerate`、`src/scenario/WorldProof#all_worlds`、`src/scenario/WorldProof#complete` | 逐轴展开等于独立的笛卡尔积且无重复。按实际剩余额度扣减等价于总和约束，空答案也占一个世界。 |
+| `src/scenario/WorldProof#truth`、`src/scenario/WorldProof#bounds`、`src/scenario/WorldProof#missing_world`、`src/scenario/WorldProof#detects`、`src/scenario/WorldProof#witness_indices`、`src/scenario/WorldProof#witness_exists` | ASK 分类按全部世界判断。SELECT 最小和最大次数均可达到，缺席计零。仅改变一轴的分组里，相邻差异等价于存在差异，见证给出真实的两个索引。 |
 | `src/scenario/WorldProof#report` | 将展开结果、八项累计费用、峰值和逐项完整性代入整份报告规格。通过恰好要求预算允许、全部合法补全的对应读取成功且报告正确。 |
 
 ## 前提如何成立

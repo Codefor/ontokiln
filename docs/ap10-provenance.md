@@ -13,7 +13,7 @@
 | `src/engine/EdgeProof#select_terms` | 有明确主语时优先使用它。比较值缺失时复用原 RDF 词项 |
 | `src/engine/EdgeProof#status` | 缺失值、非直接路径、无匹配与有匹配互斥，各有充要条件 |
 | `src/engine/EdgeProof#closed_missing` | 明确主语无词典编号时，不回退到焦点，也不作为通配符 |
-| `src/engine/EdgeProof#physical` | 对所有行逐一筛选，保持行的其余字段和重数 |
+| `src/engine/EdgeProof#physical`、`src/engine/EdgeProof#exact_edge` | 对所有行逐一筛选，保持行的其余字段和重数 |
 | `src/engine/EdgeProof#attribution`、`src/engine/EdgeProof#comparison` | 给定物理行属于直接边或比较边的返回集合，当且仅当主语、直接谓词和对象均解析到该行的编号 |
 | `src/engine/EdgeProof#local_identity` | 外部 Shape 与 Pack 的同号文档不相等。同一命名空间中，编号相同才是同一引用 |
 | `src/engine/EdgeProof#external_sources`、`src/engine/EdgeProof#embedded_sources` | 外部定义取同主语出现的每个文档，内置定义只取断言行实际来源。集合按成员比较 |

@@ -1,0 +1,58 @@
+"""Reject changes to the Rust context surrounding the extracted decisions.
+
+These edits must stop projection at the named structural check. They are not
+counted as Lean counterexamples, which require successful projection.
+"""
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+BINARY = ROOT / "target/ast-edges/debug/ast-edges"
+CONTROL = "crates/reasoner/src/v4/controlled.rs"
+WITNESS = "crates/compiler/src/v4_materialize/witness.rs"
+CASES = [
+    (CONTROL, f"{CONTROL} Execution::run", "scan_rows: scope.scanned.get(),", "scan_rows: 0,"),
+    (CONTROL, "Execution::collect", "writer.serialize(&row)?;", "let _ = row;"),
+    (WITNESS, "Explainer::verify", "validate_target(target)?;\n        if proof.snapshot",
+     "if proof.steps.is_empty() { return Ok(()); }\n        validate_target(target)?;\n        if proof.snapshot"),
+    (WITNESS, "Explainer::new", 'let original = profile == "no-rules-v1"',
+     'let original = true || profile == "no-rules-v1"'),
+    ("src/scenario.rs", "scenario::worlds", "vec![known]", "values"),
+    ("src/scenario.rs", "scenario::summarize", '"min":min,"max":max', '"min":max,"max":min'),
+    ("src/diff.rs", "diff::bag", "for (key, count) in counts {",
+     "for (key, count) in counts.into_iter().take(limit) {"),
+]
+
+
+def check(root):
+    def project():
+        return subprocess.run([BINARY, "decisions"], cwd=root, capture_output=True, text=True)
+
+    baseline = project()
+    baseline.check_returncode()
+    for filename, context, old, new in CASES:
+        path = root / filename
+        original = path.read_text()
+        if original.count(old) != 1:
+            raise ValueError(f"{context} requires a unique mutation site")
+        try:
+            path.write_text(original.replace(old, new))
+            result = project()
+            if not result.returncode or f"failed: review {context}" not in result.stderr:
+                raise RuntimeError(f"{context} missed or unrelated failure\n{result.stderr[:300]}")
+        finally:
+            path.write_text(original)
+    restored = project()
+    restored.check_returncode()
+    if baseline.stdout != restored.stdout:
+        raise RuntimeError("Restored projection changed")
+    print(f"Rejected {len(CASES)} structural changes and restored the original projection.")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        for folder in ("src", "crates", "vendor"):
+            shutil.copytree(ROOT / folder, Path(tmp) / folder)
+        check(Path(tmp))

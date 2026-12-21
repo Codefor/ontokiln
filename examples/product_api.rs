@@ -222,6 +222,12 @@ fn controls(e: &OntologyEngine) -> Result<Vec<Value>> {
     Ok(observations)
 }
 
+// Independent observations of the files, outside inspect, manifest and diff.
+fn image(path: &Path) -> Result<Value> {
+    let bytes = fs::read(path)?;
+    Ok(json!({"bytes": bytes.len(), "sha256": format!("{:x}", Sha256::digest(&bytes))}))
+}
+
 fn main() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path();
@@ -396,7 +402,27 @@ fn main() -> Result<()> {
     ];
     let mut wrong_rules = recipe.clone();
     wrong_rules.rules[0].head[1] = "<urn:other>".into();
+    // Reconstruct the documented identity from the fixture, without reading
+    // either digest out of the scenario result.
+    let version = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&(
+            "ontokiln-scenario/v1",
+            old.pack().metadata(),
+            "closure",
+            &req.program,
+        ))?)
+    );
+    let request_digest = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&(
+            &version, &req.known, &req.facts, req.trace,
+        ))?)
+    );
     let trace = json!({
+        "files": {"before": image(&path)?, "after": image(&new_path)?},
+        "shape_digest": shapes[0].expected_sha256,
+        "expected_version": version, "expected_request_digest": request_digest,
         "scenario_delivery": budgets, "recipe": recipe,
         "source_diagnostic": provenance::validate(&old, Some(&direct_shapes), None, None, 64)?,
         "inspect": identity::inspect(&path)?, "schema": artifact::schema(), "manifest": manifest,

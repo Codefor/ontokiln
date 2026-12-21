@@ -98,9 +98,16 @@ def changes():
     yield "AP01", (*first, "physical"), []
     yield "AP02", ("originals", 2, "answers", 1, "results", "bindings"), []
     yield "AP03", ("projection", "documents", 0, "metadata"), []
+    yield "AP03", ("projection", "selected_subjects"), []
+    yield "AP03", ("projection", "documents", 0, "members"), [0]
+    yield "AP03", ("projection", "direct"), [0]
+    yield "AP04", ("inspect", "pack_version"), 3
+    yield "AP04", ("inspect", "terms"), 0
     yield "AP04", ("originals", 3, "physical", 0, 2), ["unrelated"]
     yield "AP04", ("originals", 5, "physical", 0, 1), False
     yield "AP04", ("inspect", "quads"), 0
+    yield "AP05", ("manifest", "pack_version"), 3
+    yield "AP05", ("manifest", "pack", "bytes"), 0
     yield "AP05", ("manifest", "pack", "sha256"), "0" * 64
     yield "AP05", ("originals", 4, "answers", 2, "results", "bindings"), []
     yield "AP06", (*first, "answers", 0, "results", "bindings"), [{}]
@@ -119,6 +126,10 @@ def changes():
     yield "AP09", (*first, "embedded", "conforms"), False
     yield "AP10", ("rebuilt", 0, "diagnostic", "report", "violations", 0,
                    "provenance", "shape_documents"), []
+    for field, wrong in [("checked_shapes", 0), ("conforms", True), ("violations", 0)]:
+        yield "AP10", ("source_diagnostic", field), wrong
+    for field, wrong in [("coverage", []), ("conforms", True), ("target_count", 0)]:
+        yield "AP10", ("source_diagnostic", "report", field), wrong
     for field, wrong in [("documents", []), ("graph_term", "<urn:other>")]:
         yield "AP10", ("source_diagnostic", "report", "violations", 0,
                        "provenance", "data", "quads", 0, field), wrong
@@ -134,9 +145,14 @@ def changes():
     yield "AP12", ("must_reject", "altered_rules"), True
     yield "AP12", ("last",), None
     yield "AP12", ("proof", "steps", 1, "refs"), [1]
+    yield "AP12", ("proof", "steps", 1, "bindings"), [["?o", "<urn:y>"], ["?s", "<urn:a>"]]
     yield "AP12", ("proof", "steps", 0, "document_id"), "other"
     for i in range(5):
         yield "AP13", ("scenario_delivery", i), i != 0
+    yield "AP13", ("request", "expect_version"), "0" * 64
+    yield "AP13", ("request", "program", "query"), "ASK {}"
+    yield "AP13", ("scenario", "version"), "0" * 64
+    yield "AP13", ("scenario", "request_sha256"), "0" * 64
     yield "AP13", ("scenario", "semantic_fingerprint"), "0" * 64
     yield "AP13", ("scenario", "summary", "ask"), "certain_true"
     yield "AP13", ("scenario", "summary", "affects_results"), []
@@ -147,6 +163,11 @@ def changes():
     yield "AP16", ("diff", "queries", 0, "closure", "rows", "removed", "count"), 1
     yield "AP16", ("diff", "queries", 0, "closure", "sequence_changed"), False
     yield "AP16", ("file_diff", "facts", "inferred", "removed", "count"), 0
+    yield "AP16", ("file_diff", "after", "pack_sha256"), "0" * 64
+    yield "AP16", ("diff", "shacl", "before", "conforms"), False
+    yield "AP16", ("diff", "shacl", "after", "violations"), 0
+    yield "AP16", ("file_diff", "shacl", "after", "targets"), 0
+    yield "AP16", ("file_diff", "shacl", "before", "shape_sha256"), []
     yield "AP16", ("diff", "shacl", "violations", "added", "samples"), []
     yield "AP16", ("diff", "facts", "closure", "added", "samples"), [[None, "x", "y", "z"]]
     yield "AP16", ("diff", "after", "semantic_fingerprint"), "0" * 64

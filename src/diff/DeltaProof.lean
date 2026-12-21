@@ -30,6 +30,8 @@ theorem per_key {α : Type} [DecidableEq α] (a b : List α) (x : α) :
   simp only [ProductDiff.excess_count]
   exact multiplicity _ _
 
+theorem counter16side : Captured.removed (-1) = true ∧ Captured.removed 1 = false := by decide
+
 theorem counter16 : Captured.balance 2 1 = -1 := by decide
 
 open ProductDiff

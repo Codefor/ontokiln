@@ -140,6 +140,34 @@ class ScenarioContract(unittest.TestCase):
         self.verify(0, summary=True)
         self.verify(1)
 
+    def test_pinned_version_and_binding_shape(self):
+        program = request("SELECT ?v WHERE { <urn:k> <urn:input> ?v }", {K: ["<urn:a>"]})
+        row = {"v": {"type": "uri", "value": "urn:a"}}
+        out = self.evaluate(program, key(["v"], [({K: "<urn:a>"}, [row])]))
+        for summary in (False, True):
+            for pin, code in [(None, 0), (out["version"], 0), ("0" * 64, 1), ("bad", 2)]:
+                self.req.write_text(json.dumps(dict(program, expect_version=pin)))
+                self.verify(code, out, summary=summary)
+            self.req.write_text(json.dumps(program))
+            for k in ("version", "semantic_fingerprint", "request_sha256", "view"):
+                bad = copy.deepcopy(out)
+                del bad[k]
+                self.verify(2, bad, summary=summary)
+            for malformed in ({"extra": row["v"]}, {"v": 1}, {"v": {"type": "uri"}},
+                              {"v": dict(row["v"], datatype="urn:bad")},
+                              {"v": {"type": "literal", "value": "x", "its:dir": "rtl"}}):
+                bad = copy.deepcopy(out)
+                bad["alternatives"][0]["answer"]["results"]["bindings"] = [malformed]
+                bad["summary"]["rows"][0]["row"] = malformed
+                self.verify(2, bad, summary=summary)
+        bad = copy.deepcopy(out)
+        bad["alternatives"][0]["answer"]["head"]["vars"] = ["v", "v"]
+        self.verify(2, bad, summary=True)
+
+    def test_unbound_projected_variable(self):
+        program = request("SELECT ?v WHERE { OPTIONAL { <urn:k> <urn:none> ?v } }", {})
+        self.evaluate(program, key(["v"], [({}, [{}])]))
+
     def test_wire_boundary(self):
         program = request("SELECT ?v WHERE { <urn:k> <urn:input> ?v }", {K: ["<urn:a>"]})
         row = {"v": {"type": "uri", "value": "urn:a"}}

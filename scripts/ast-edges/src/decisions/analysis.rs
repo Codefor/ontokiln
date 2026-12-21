@@ -4,30 +4,90 @@ pub(super) fn extract() {
     let file = "crates/reasoner/src/v4/controlled.rs";
     let b = body(file, "Execution::charge");
     let s = Sites::new(&b);
+    let over = s.lambda(parse_quote!(limit), "is_some_and");
     emit(
         "overBudget (used limit : Nat)",
-        s.lambda(parse_quote!(limit), "is_some_and"),
+        over,
         &[(parse_quote!(n), "used"), (parse_quote!(max), "limit")],
     );
-    s.sequence(parse_quote!({
-        used.set(n.saturating_add(1));
-        Ok(())
-    }));
+    assert_eq!(
+        b,
+        parse_quote!({
+            let n = used.get();
+            if limit.is_some_and(|max| #over) {
+                return Err(self.halt(reason));
+            }
+            used.set(n.saturating_add(1));
+            Ok(())
+        }),
+        "review Execution::charge"
+    );
     let b = body(file, "Execution::collect");
     let s = Sites::new(&b);
+    let over = s.lambda(parse_quote!(self.options.max_rows), "is_some_and");
     emit(
         "overRows (used limit : Nat)",
-        s.lambda(parse_quote!(self.options.max_rows), "is_some_and"),
+        over,
         &[(parse_quote!(n), "used"), (parse_quote!(cap), "limit")],
     );
-    s.sequence(parse_quote!({
-        if !self.options.allow_truncation {
-            return Err(self.halt(Status::ResultBudgetExceeded).into());
-        }
-        self.truncated.set(true);
-        break;
-    }));
-    Sites::new(&body(file, "Execution::run")).sequence(parse_quote!({
+    assert_eq!(
+        b,
+        parse_quote!({
+            let mut out = Vec::new();
+            let serializer = QueryResultsSerializer::from_format(QueryResultsFormat::Json);
+            match results {
+                QueryResults::Boolean(value) => {
+                    serializer.serialize_boolean_to_writer(&mut out, value)?;
+                }
+                QueryResults::Solutions(rows) => {
+                    let mut writer = serializer
+                        .serialize_solutions_to_writer(&mut out, rows.variables().to_vec())?;
+                    for row in rows {
+                        self.check()?;
+                        let row = row?;
+                        let n = self.solutions.get();
+                        if self.options.max_rows.is_some_and(|cap| #over) {
+                            if !self.options.allow_truncation {
+                                return Err(self.halt(Status::ResultBudgetExceeded).into());
+                            }
+                            self.truncated.set(true);
+                            break;
+                        }
+                        writer.serialize(&row)?;
+                        self.solutions.set(n.saturating_add(1));
+                    }
+                    writer.finish()?;
+                }
+                QueryResults::Graph(_) => anyhow::bail!("expected SELECT or ASK"),
+            }
+            Ok(out)
+        }),
+        "review Execution::collect"
+    );
+    fixed(
+        file,
+        "Execution::run",
+        r##"{
+        let scope = Self {
+            options,
+            start: Instant::now(),
+            stop: Cell::new(None),
+            requests: Cell::new(0),
+            scanned: Cell::new(0),
+            plan_rows: Cell::new(0),
+            join_candidates: Cell::new(0),
+            path_steps: Cell::new(0),
+            sort_comparisons: Cell::new(0),
+            buffered: Cell::new(0),
+            peak_buffered: Cell::new(0),
+            solutions: Cell::new(0),
+            truncated: Cell::new(false),
+            explanation: Cell::new(None),
+        };
+        let result = scope
+            .check()
+            .map_err(anyhow::Error::from)
+            .and_then(|()| work(&scope));
         let _ = scope.check();
         let (status, answer, error) = match (scope.stop.get(), result) {
             (Some(reason), _) => (reason, None, None),
@@ -42,7 +102,25 @@ pub(super) fn extract() {
                 None,
             ),
         };
-    }));
+        Response {
+            answer,
+            report: Report {
+                status,
+                elapsed_ms: scope.start.elapsed().as_secs_f64() * 1000.,
+                scan_requests: scope.requests.get(),
+                scan_rows: scope.scanned.get(),
+                plan_rows: scope.plan_rows.get(),
+                join_candidates: scope.join_candidates.get(),
+                path_steps: scope.path_steps.get(),
+                sort_comparisons: scope.sort_comparisons.get(),
+                peak_buffered_rows: scope.peak_buffered.get(),
+                solution_rows: scope.solutions.get(),
+                explanation: scope.explanation.take(),
+                error,
+            },
+        }
+    }"##,
+    );
     println!(
         "def deliver {{α : Type}} (stopped : Bool) (result : Option α) : Option α :=
   if stopped then none else result"
@@ -318,18 +396,6 @@ fn diff() {
         panic!()
     };
     assert_eq!(sides.elems.len(), 2);
-    assert_eq!(
-        f.body,
-        parse_quote!({
-            for row in rows {
-                let mut normalized = row.clone();
-                normalized.sort_all_objects();
-                *counts
-                    .entry(serde_json::to_string(&normalized)?)
-                    .or_default() += sign;
-            }
-        })
-    );
     let mut weights = Vec::new();
     for (pair, side) in sides
         .elems
@@ -347,23 +413,61 @@ fn diff() {
     let Expr::If(branch) = s.local("output") else {
         panic!()
     };
+    assert_eq!(
+        b,
+        parse_quote!({
+            let mut counts = BTreeMap::<String, isize>::new();
+            for (rows, sign) in #sides {
+                for row in rows {
+                    let mut normalized = row.clone();
+                    normalized.sort_all_objects();
+                    *counts
+                        .entry(serde_json::to_string(&normalized)?)
+                        .or_default() += sign;
+                }
+            }
+            let mut delta = Delta::default();
+            for (key, count) in counts {
+                let output = #branch;
+                let n = count.unsigned_abs();
+                output.count += n;
+                let take = n.min(limit.saturating_sub(output.samples.len()));
+                if take > 0 {
+                    let row: Value = serde_json::from_str(&key)?;
+                    output.samples.extend(std::iter::repeat_n(row, take));
+                }
+            }
+            Ok(delta)
+        }),
+        "review diff::bag"
+    );
+    // The sign alone does not say which bucket receives the delta.
+    let condition = &branch.cond;
+    let removed: Expr = if *branch
+        == parse_quote!(if #condition {
+            &mut delta.removed
+        } else {
+            &mut delta.added
+        }) {
+        *condition.clone()
+    } else {
+        assert_eq!(
+            *branch,
+            parse_quote!(if #condition {
+                &mut delta.added
+            } else {
+                &mut delta.removed
+            }),
+            "review diff::bag destinations"
+        );
+        parse_quote!(!(#condition))
+    };
     emit(
         "removed (count : Int)",
-        &branch.cond,
+        &removed,
         &[(parse_quote!(count), "count")],
     );
-    s.sequence(parse_quote!({
-        let n = count.unsigned_abs();
-        output.count += n;
-        let take = n.min(limit.saturating_sub(output.samples.len()));
-    }));
     println!("def sample (n limit shown : Nat) := min n (limit-shown)");
-    s.sequence(parse_quote!({
-        if take > 0 {
-            let row: Value = serde_json::from_str(&key)?;
-            output.samples.extend(std::iter::repeat_n(row, take));
-        }
-    }));
     assert_eq!(
         body("src/diff.rs", "Changes::record"),
         parse_quote!({

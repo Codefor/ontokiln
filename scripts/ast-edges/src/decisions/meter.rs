@@ -97,22 +97,54 @@ pub(super) fn extract() {
     let file = "crates/reasoner/src/v4/controlled.rs";
     let b = body(file, "Execution::halt");
     let s = Sites::new(&b);
+    let latch = s.condition(parse_quote!({
+        self.stop.set(Some(status));
+    }));
     emit(
         "latch (empty : Bool)",
-        s.condition(parse_quote!({
-            self.stop.set(Some(status));
-        })),
+        latch,
         &[(parse_quote!(self.stop.get().is_none()), "empty")],
+    );
+    assert_eq!(
+        b,
+        parse_quote!({
+            if #latch {
+                self.stop.set(Some(status));
+            }
+            io::Error::other("query execution stopped")
+        }),
+        "review Execution::halt"
     );
     let b = body(file, "Execution::check");
     let s = Sites::new(&b);
+    let timeout = s.lambda(parse_quote!(self.options.timeout), "is_some_and");
     emit(
         "timeout (elapsed cap : Nat)",
-        s.lambda(parse_quote!(self.options.timeout), "is_some_and"),
+        timeout,
         &[
             (parse_quote!(self.start.elapsed()), "elapsed"),
             (parse_quote!(limit), "cap"),
         ],
+    );
+    assert_eq!(
+        b,
+        parse_quote!({
+            if let Some(status) = self.stop.get() {
+                return Err(self.halt(status));
+            }
+            if self.options.cancellation.is_cancelled() {
+                return Err(self.halt(Status::Cancelled));
+            }
+            if self
+                .options
+                .timeout
+                .is_some_and(|limit| #timeout)
+            {
+                return Err(self.halt(Status::TimedOut));
+            }
+            Ok(())
+        }),
+        "review Execution::check"
     );
     fixed(
         file,

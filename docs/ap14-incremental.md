@@ -8,7 +8,7 @@
 |---|---|
 | `crates/compiler/src/v4_materialize/ReuseProof#hit`、`crates/compiler/src/v4_materialize/ReuseProof#documents`、`crates/compiler/src/v4_materialize/ReuseProof#assertions`、`crates/compiler/src/v4_materialize/ReuseProof#remap` | 按位置检查 ID、格式、预期摘要和基址并重读核验。命中只恢复显式来源，缺失具名图的编号不得当作默认图。 |
 | `crates/compiler/src/v4_materialize/ReuseProof#unchanged_recipe`、`crates/compiler/src/v4_materialize/ReuseProof#mark_changes`、`crates/compiler/src/v4_materialize/ReuseProof#first_delta`、`crates/compiler/src/v4_materialize/ReuseProof#insertion` | 规则变化回退全量。规则不变时区分删除、显式晋升和真正新增。无删除时旧闭包已完成旧旧联接，首轮仅需新增的相关事实。 |
-| `crates/compiler/src/v4_materialize/ReuseProof#fixed`、`crates/compiler/src/v4_materialize/ReuseProof#affected`、`crates/compiler/src/v4_materialize/ReuseProof#deletion`、`crates/compiler/src/v4_materialize/ReuseProof#partition_result` | 删除时从变化谓词出发只增不减，变量体谓词保守激活。稳定一轮后干净头不会依赖脏前提。对任意地面实例，仅保留干净结果并重新饱和受影响规则，推出完整程序的最小闭包。 |
+| `crates/compiler/src/v4_materialize/ReuseProof#fixed`、`crates/compiler/src/v4_materialize/ReuseProof#affected`、`crates/compiler/src/v4_materialize/ReuseProof#sweep_grows`、`crates/compiler/src/v4_materialize/ReuseProof#deletion`、`crates/compiler/src/v4_materialize/ReuseProof#rederive`、`crates/compiler/src/v4_materialize/ReuseProof#partition_result` | 删除时从变化谓词出发只增不减，变量体谓词保守激活。稳定一轮后干净头不会依赖脏前提。对任意地面实例，仅保留干净结果并重新饱和受影响规则，推出完整程序的最小闭包。 |
 | `crates/compiler/src/v4_materialize/ReuseProof#physical` | 两个最小闭包互相包含。用同一份新版断言和文档出现表渲染每个事实时，显式性与来源也相同。 |
 
 ## 前提如何成立
