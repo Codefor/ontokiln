@@ -1,0 +1,2 @@
+PREFIX ex: <urn:example:>
+ASK { ex:total ex:hasEvidence ex:ev }

@@ -183,7 +183,10 @@ pub(super) fn extract() {
         let scope = self.scope;
         let limits = scope.options;
         Some(std::rc::Rc::new(move |work| {
-            if scope.stop.get().is_some() || scope.check().is_err() {
+            // A stopped request denies new work, but dropping its iterators
+            // still has to return their reservations to the same scope.
+            let stopped = scope.stop.get().is_some() || scope.check().is_err();
+            if stopped && !matches!(work, Work::Release(_)) {
                 return false;
             }
             let (used, cap, reason) = match work {
@@ -206,7 +209,7 @@ pub(super) fn extract() {
                 }
                 Work::Release(n) => {
                     scope.buffered.set(scope.buffered.get() - n);
-                    return true;
+                    return !stopped;
                 }
                 Work::PlanRow => (
                     &scope.plan_rows,
@@ -270,7 +273,7 @@ pub(super) fn extract() {
     println!("def peak (prior held : Nat) := max prior (held+1)");
     s.sequence(parse_quote!({
         scope.buffered.set(scope.buffered.get() - n);
-        return true;
+        return !stopped;
     }));
     println!("def release (held n : Nat) := held-n");
     let file = "src/engine/controlled.rs";

@@ -7,7 +7,7 @@
 | 必验定理 | 结论 |
 |---|---|
 | `src/shacl/SiblingsProof#follow`、`src/shacl/SiblingsProof#link_set`、`src/shacl/SiblingsProof#dependency_closure`、`src/shacl/SiblingsProof#reachable` | 从选定根开始按链接追踪依赖。互斥限定计数还要回到父属性寻找兄弟。对结束的工作栈证明结果包含根、对依赖闭合且不加入无关节点。 |
-| `src/shacl/SiblingsProof#direct_only`、`src/shacl/SiblingsProof#path_order`、`src/shacl/SiblingsProof#local_values` | 只对满足全部本地条件的直接属性缩小数据图。反向路径既调整方向又调整组合次序，直接取值恰好来自当前焦点和谓词。 |
+| `src/shacl/SiblingsProof#direct_only`、`src/shacl/SiblingsProof#path_order`、`src/shacl/SiblingsProof#local_values` | 只在路径匹配且所有原生组件均只依赖值时缩小数据图。无路径时以显式焦点为唯一值，直接属性用索引取值。反向路径既调整方向又调整组合次序，直接取值恰好来自当前焦点和谓词。 |
 | `src/shacl/SiblingsProof#framed_key`、`src/shacl/SiblingsProof#key_injective`、`src/shacl/SiblingsProof#fail_closed` | 可表示的长度前缀使字节段序列可唯一还原。深度耗尽、目标展开或焦点作业错误不能伪装成合规。 |
 
 ## 前提如何成立
@@ -15,6 +15,8 @@
 `src/shacl/TargetsProof#choose_correct` 和 `src/shacl/TargetsProof#discover_correct` 给出根与目标。S1 的 `src/shacl/VisitProof#evaluate_restores` 在结束时恢复访问状态。内置配置使用当前引擎的固定图，外部配置纳入三元组数及全部词项，二者均纳入有序可达集。`src/engine/IsolationProof#fetch_sound` 只在相同配置复用。`src/shacl/ComposedProof#qualified_batch_exact`、`src/shacl/ValueReportProof#aggregate_values_exact` 接通逐值和批量结果。第三方解析、编译、求值依 B4，来源标注见 [AP10](ap10-provenance.md)。
 
 ## 独立对照
+
+[数据类型分支对照](../tests/v4_shacl.rs)在新加载的引擎和预先构造全图的引擎间比较五个完整报告与来源。路径分类及组件白名单由 Rust 语法检查固定，Lean 检查布尔准入条件，第三方校验器对单焦点的处理由原生测试核对。
 
 只选择其中一个属性时，其兄弟仍影响计数。改变外部 Shapes、反转组合路径、后续出现环和不同值分别复验。字节分帧证明不对摘要无碰撞作断言。
 

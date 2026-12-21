@@ -31,13 +31,21 @@ pub(super) fn extract() {
         &[(parse_quote!(reversed), "rev")],
     );
     let b = body(file, "value_graph");
+    assert_eq!(
+        *Sites::new(&b).local("wrong_path"),
+        parse_quote!(match (shape.path(), path) {
+            (None, None) => false,
+            (Some(SHACLPath::Predicate { pred }), Some(path)) => path != iri(pred.as_str()),
+            _ => true,
+        })
+    );
     emit(
         "wholeGraph (wrong closed reified nested empty allLocal : Bool)",
         Sites::new(&b).condition(parse_quote!({
             return Ok(None);
         })),
         &[
-            (parse_quote!(path != iri(pred.as_str())), "wrong"),
+            (parse_quote!(wrong_path), "wrong"),
             (parse_quote!(shape.closed()), "closed"),
             (parse_quote!(shape.reifier_info().is_some()), "reified"),
             (parse_quote!(!shape.property_shapes().is_empty()), "nested"),

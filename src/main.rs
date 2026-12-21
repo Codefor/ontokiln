@@ -553,23 +553,31 @@ fn main() -> Result<()> {
                 .map(|(i, path)| source(path, format!("shapes-{i}")))
                 .collect::<Result<Vec<_>>>()?;
             let start = analyze.then(Measurement::start);
-            let report = if provenance {
-                ontokiln::engine::provenance::validate(
-                    &engine,
-                    (!sources.is_empty()).then_some(sources.as_slice()),
-                    selected.as_ref(),
-                    focus.as_deref(),
-                    64,
-                )?
-            } else if sources.is_empty() {
-                engine.validate(None, selected.as_ref(), focus.as_deref(), 64)?
-            } else {
-                engine.validate_shape_sources(&sources, selected.as_ref(), focus.as_deref(), 64)?
+            let validate = || {
+                if provenance {
+                    ontokiln::engine::provenance::validate(
+                        &engine,
+                        (!sources.is_empty()).then_some(sources.as_slice()),
+                        selected.as_ref(),
+                        focus.as_deref(),
+                        64,
+                    )
+                } else if sources.is_empty() {
+                    engine.validate(None, selected.as_ref(), focus.as_deref(), 64)
+                } else {
+                    engine.validate_shape_sources(&sources, selected.as_ref(), focus.as_deref(), 64)
+                }
             };
+            let (result, stages) = if analyze {
+                ontokiln::shacl::measure(validate)
+            } else {
+                (validate(), serde_json::Value::Null)
+            };
+            let report = result?;
             if let Some(m) = start {
                 eprintln!(
                     "{}",
-                    json!({"load":load,"phase":m.finish("validate"),"focus":focus,
+                    json!({"load":load,"phase":m.finish("validate"),"focus":focus, "stages":stages,
                 "targets":report["report"]["target_count"],"violations":report["violations"]})
                 );
             }

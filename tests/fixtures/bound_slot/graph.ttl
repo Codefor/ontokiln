@@ -1,0 +1,13 @@
+@prefix ex: <urn:example:> .
+@prefix dcterms: <http://purl.org/dc/terms/> .
+
+ex:op a ex:Operation ;
+    ex:serviceName "demo.service" ;
+    ex:methodName "GetQuote" ;
+    ex:responseBoundary ex:response .
+ex:response ex:hasField ex:body .
+ex:body a ex:Field ; ex:fieldPath "body" .
+ex:wire a ex:Slot ; ex:alignsField ex:body ; ex:hasEvidence ex:ev .
+ex:total a ex:Slot ; dcterms:isPartOf ex:wire ;
+    ex:accessPath "$.total" ; ex:hasEvidence ex:ev .
+ex:ev a ex:Evidence ; ex:status "confirmed" ; ex:revision "rev1" .

@@ -801,6 +801,15 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                 } else {
                     None
                 };
+                // Only reserve slots this scan actually writes. Cloning an empty
+                // Vec and then setting a single slot otherwise allocates room
+                // for four large terms per buffered row. A query-wide upper
+                // bound would overallocate for narrow scans in wide joins.
+                let width = subject_selector
+                    .width()
+                    .max(predicate_selector.width())
+                    .max(object_selector.width())
+                    .max(graph_name_selector.as_ref().map_or(0, TupleSelector::width));
                 let dataset = self.dataset.clone();
                 Rc::new(move |from| {
                     let input_subject = match subject_selector.get_pattern_value(
@@ -855,7 +864,9 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                     Box::new(
                         iter.map(move |quad| {
                             let quad = quad?;
-                            let mut new_tuple = from.clone();
+                            let mut new_tuple =
+                                InternalTuple::with_capacity(width.max(from.inner.len()));
+                            new_tuple.inner.extend_from_slice(&from.inner);
                             if !put_pattern_value::<D>(
                                 &subject_selector,
                                 quad.subject,
@@ -3002,6 +3013,19 @@ enum TupleSelector<T> {
 }
 
 impl<T> TupleSelector<T> {
+    fn width(&self) -> usize {
+        match self {
+            Self::Constant(_) => 0,
+            Self::Variable(index) => index + 1,
+            #[cfg(feature = "sparql-12")]
+            Self::TriplePattern(t) => t
+                .subject
+                .width()
+                .max(t.predicate.width())
+                .max(t.object.width()),
+        }
+    }
+
     fn from_ground_term_pattern<'a>(
         term_pattern: &GroundTermPattern,
         variables: &mut Vec<Variable>,

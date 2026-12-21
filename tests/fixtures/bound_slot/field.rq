@@ -1,0 +1,40 @@
+PREFIX ex: <urn:example:>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX dcterms: <http://purl.org/dc/terms/>
+
+SELECT DISTINCT ?service ?method ?message ?field_path ?json_path
+                ?entry ?field ?slot ?label ?type ?condition
+WHERE {
+  ?entry a ex:Operation ; ex:serviceName ?service ; ex:methodName ?method .
+  {
+    ?entry ex:requestBoundary ?boundary .
+    FILTER(?message = "request")
+  } UNION {
+    ?entry ex:responseBoundary ?boundary .
+    FILTER(?message = "response")
+  }
+  ?boundary ex:hasField ?field .
+  ?field a ex:Field ; ex:fieldPath ?field_path .
+  ?wire a ex:Slot ; ex:alignsField ?field .
+  OPTIONAL {
+    ?member a ex:Slot ; dcterms:isPartOf ?wire ; ex:accessPath ?json_path .
+    FILTER(?json_path != "")
+  }
+  BIND(COALESCE(?member, ?wire) AS ?slot)
+  FILTER(?json_path = "" || BOUND(?member))
+
+  ?slot ex:hasEvidence ?evidence .
+  ?evidence a ex:Evidence ; ex:status "confirmed" ; ex:revision ?revision .
+  FILTER NOT EXISTS {
+    ?evidence ex:status ?other .
+    FILTER(?other != "confirmed")
+  }
+
+  OPTIONAL { ?slot rdfs:label ?label }
+  OPTIONAL { ?slot ex:sourceType ?type }
+  OPTIONAL {
+    ?slot ex:governedBy ?rule .
+    ?rule ex:expression ?condition .
+  }
+}
+ORDER BY ?entry ?field ?slot

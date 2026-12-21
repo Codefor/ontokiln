@@ -22,6 +22,7 @@ BOUNDARIES = {
     "crates/compiler/src/v4/reuse.rs", "crates/compiler/src/v4_materialize/incremental.rs",
     "crates/compiler/src/v4_materialize/witness.rs",  # offline reconstruction and replay
     "src/engine/provenance.rs",  # opt-in post-validation SHACL document diagnostics
+    "src/shacl/profile.rs",  # optional validation wall-clock measurements only
     "src/engine/controlled.rs", "crates/reasoner/src/v4/controlled.rs",  # SPARQL diagnostics adapters
     "src/main.rs", "src/identity.rs", "src/lib.rs",  # CLI and entry points
     "crates/compiler/src/lib.rs", "crates/pack/src/lib.rs", "crates/reasoner/src/lib.rs",

@@ -1,0 +1,7 @@
+@prefix ex: <urn:example:> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+ex:text ex:sourceUri "file" .
+ex:typed ex:sourceUri "urn:doc"^^xsd:anyURI .
+ex:empty ex:sourceUri "" .
+ex:number ex:sourceUri 7 .
+ex:resource ex:sourceUri ex:doc .
