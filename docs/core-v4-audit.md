@@ -45,14 +45,14 @@
 | AP01 | C1 C2 C3 C4 M1 M2 M3 M4 M5 M6 M7 E1 | B1 B2 B5 | [规则展开和种子选择](../crates/compiler/src/v4_materialize.rs)使四种受支持 profile 的实际程序符合声明。将来源、最小闭包或拒绝接到普通和计时构建 | 只为规则体谓词建索引，遗漏仅在规则头出现的显式事实，或错误发布非法规则头 | [已证](ap01-program.md) |
 | AP02 | C1 C2 C3 C4 E1 | B1 B2 B5 | [冻结前缀和追加源](../crates/compiler/src/v4.rs)按文档顺序拼接。对相同冻结内容，与一次构建的来源、空白节点及首个错误一致 | 两文档同名空白节点串联，重复文档 ID 仍可发布 | [已证](ap02-prepared.md) |
 | AP03 | C1 C2 C3 | B2 | [project](../crates/compiler/src/v4_projection.rs)保留跨文档显式类型、对象筛选、成员和关系选择，按文档去重 SPO，保留文字方向并执行条目上限 | 类型在别的文档时漏选，超限或选中不支持的三元组词项却交付部分投影 | [已证](ap03-projection.md) |
-| AP04 | C3 P1 P2 P3 P4 P5 P6 P7 P8 E1 | B1 B2 B5 | [保存与实际解码](../crates/pack/src/v4.rs)接通字段、索引及发布检查。核对 [inspect](../src/identity.rs) 身份与同一份不可变制品。无覆盖保存，未完成快照不发布 | 计数相同却交换图、断言位或来源，读取器用自身版本重写原元数据 | [已证](ap04-wire.md) |
+| AP04 | C3 P1 P2 P3 P4 P5 P6 P7 P8 E1 K2 | B1 B2 B5 | [保存与实际解码](../crates/pack/src/v4.rs)接通字段、索引及发布检查。核对 [inspect](../src/identity.rs) 身份与同一份不可变制品。无覆盖保存，未完成快照不发布 | 计数相同却交换图、断言位或来源，读取器用自身版本重写原元数据 | [已证](ap04-wire.md) |
 | AP05 | P8 P9 E1 | B1 B2 B5 | [Manifest 适配](../src/artifact.rs)从公开字段校验到同一字节切片解码，长度、摘要、原始 metadata 和完成位共同决定交付 | 重新编码后沿用原清单，仅比较删减字段后的元数据 | [已证](ap05-manifest.md) |
-| AP06 | P2 P3 Q1 Q3 Q4 E1 | B2 B3 | [本地查询](../src/query.rs)从准入、三视图到最终 SELECT 或 ASK 保持图约束、词项身份及重数。核对[本地求值补丁](../vendor/spareval)的算术和绑定行为 | 多图重复一条 SPO 时默认图重复，或大整数运算使投影未绑定 | [已证](ap06-local.md) |
+| AP06 | P2 P3 Q1 Q3 Q4 E1 K1 | B2 B3 | [本地查询](../src/query.rs)从准入、三视图到最终 SELECT 或 ASK 保持图约束、词项身份及重数。核对[本地求值补丁](../vendor/spareval)的算术和绑定行为 | 多图重复一条 SPO 时默认图重复，或大整数运算使投影未绑定 | [已证](ap06-local.md) |
 | AP07 | Q2 Q3 Q4 E1 | B2 B3 | [参数和绑定](../crates/reasoner/src/parameters.rs)与[优化补丁](../vendor/sparopt)保持作用域、VALUES 行数、LATERAL 相关求值和公开列 | 参数形状的外部 IRI 被二次替换，隐藏列泄露，OPTIONAL 漏解 | [已证](ap07-bindings.md) |
 | AP08 | Q2 Q3 Q4 E1 E2 | B2 B3 | [派生链](../src/engine.rs)按次序传递去重临时事实、模板空白节点和两类预算。单步输出与链内执行一致，错误和请求结束后无残留 | 重复访问只扣一次行预算，临时三元组进入具名图或下一请求 | [已证](ap08-overlay.md) |
 | AP09 | C2 Q1 Q4 E2 S1 S2 S3 S4 | B1 B2 B3 B4 | [校验适配](../src/shacl.rs)从内置或外部 Shapes 得到正确的目标、焦点、兄弟依赖、路径、局部图和缓存键。接到完整覆盖、逐值违规与失败传播 | 只选一个 Shape 时漏掉兄弟，或先有违规后出错仍返回合规布尔值 | [已证](ap09-validation.md) |
 | AP10 | C2 P2 P6 P7 S4 | B2 B4 | [来源标注](../src/engine/provenance.rs)将直接边、比较边及 Shape 定义映射到正确图和报告内文档，保持原违规。无值、非直接路径、无匹配分别处理 | 用相同显示文本合并 IRI 和字面量，给不同图套用同一份来源 | [已证](ap10-provenance.md) |
-| AP11 | Q2 Q3 Q4 E2 | B2 B3 B5 | [实际计量](../crates/reasoner/src/v4/controlled.rs)和[跨阶段执行](../src/engine/controlled.rs)覆盖所有计费点、峰值释放、首次停止和结果交付。诊断不改变答案 | 第 N+1 次访问未停，或排序缓冲超限仍以允许输出截断为由返回前缀 | [已证](ap11-controlled.md) |
+| AP11 | Q2 Q3 Q4 E2 K2 K3 | B2 B3 B5 | [实际计量](../crates/reasoner/src/v4/controlled.rs)和[跨阶段执行](../src/engine/controlled.rs)覆盖所有计费点、峰值释放、首次停止和结果交付。诊断不改变答案 | 第 N+1 次访问未停，或排序缓冲超限仍以允许输出截断为由返回前缀 | [已证](ap11-controlled.md) |
 | AP12 | C1 M1 M5 M6 P2 P6 P7 E1 | B1 B2 B5 | [回执](../src/delivery.rs)绑定配置与有序规则。[生成与复核](../crates/compiler/src/v4_materialize/witness.rs)核对来源、绑定、后向引用、唯一性、连通性、独立目标和预算。成功生成的证据能以足够步数复核 | 无关有效步骤、错图、过期回执或伪造文档被接受。耗尽预算被解释成事实为假 | [已证](ap12-replay.md) |
 | AP13 | Q2 Q3 Q4 E2 | B2 B3 B5 | [实际推演与回放](../src/scenario.rs)从值域准入、私有输入注入到所有补全、预算、汇总、见证、版本和 trace。回放只忽略 metrics | 一真一假却判必真，漏掉空解补全，或第二个补全重置累计预算 | [已证](ap13-worlds.md) |
 | AP14 | C1 C2 C3 C4 M1 M6 M7 P6 P7 E1 | B1 B2 B5 | [文档恢复](../crates/compiler/src/v4/reuse.rs)与[增量调度](../crates/compiler/src/v4_materialize/incremental.rs)在六种模式下与独立全量的准入、物理事实、显式性及来源一致 | 删除后循环自证、漏掉替代证明、晋升显式后沿用旧来源，或变更规则仍使用旧推导 | [已证](ap14-incremental.md) |

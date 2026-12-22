@@ -25,3 +25,5 @@ P4–P8 检查长度、词典、断言位、来源及帧，见 `crates/pack/src/
 - [原生复验](../scripts/check-api-regressions.py)使用 `inspect_reports_the_digest_and_raw_pack_from_one_image`。
 
 [同一提交的生产证明和反例检查](core-v4-decisions.md#复验)须同时通过。
+
+K2 的 `crates/pack/src/v4/SpaceCostProof#wire_exact` 另核对 Pack 正文字节数。详见[成本模型与前提](cost-model.md)。

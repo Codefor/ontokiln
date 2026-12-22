@@ -1567,9 +1567,33 @@ cases = {
         "if old != new {",
         "if old == new {",
     ),
+    "cost-cut": (
+        "crates/pack/src/v4/matching_kernel.rs",
+        "let half = size / 2;",
+        "let half = size / 2 / 2 + 1;",
+    ),
+    "cost-page": (
+        "vendor/spareval/src/rows.rs",
+        "const PAGE: usize = 512;",
+        "const PAGE: usize = 1024;",
+    ),
+    "cost-wire": (
+        "crates/pack/src/v4/wire_layout.rs",
+        "+ sources * 4",
+        "+ sources * 8",
+    ),
+    "cost-meter": (
+        "crates/reasoner/src/v4/controlled.rs",
+        "limit.is_some_and(|max| n >= max)",
+        "limit.is_some_and(|max| n >= max / 2)",
+    ),
 }
 
 decision_modules = {
+    "cost-cut": "crates/pack/src/v4/matching_kernel/SearchCostProof",
+    "cost-page": "crates/pack/src/v4/SpaceCostProof",
+    "cost-wire": "crates/pack/src/v4/SpaceCostProof",
+    "cost-meter": "crates/reasoner/src/v4/MeterCostProof",
     "decision-01list": "crates/compiler/src/v4_materialize/ProfileSeedProof",
     "decision-03pair": "crates/compiler/src/v4/ProjectionProof",
     "decision-11stop": "crates/reasoner/src/v4/StopProof",

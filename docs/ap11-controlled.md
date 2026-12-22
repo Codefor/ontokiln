@@ -26,3 +26,5 @@ Q2–Q4 给出绑定、叠加图和读取序列，见 `crates/reasoner/src/v4/Ro
 - [原生复验](../scripts/check-api-regressions.py)使用 `inner_scans_cannot_publish_partial_aggregates_or_false_negatives`。
 
 [同一提交的生产证明和反例检查](core-v4-decisions.md#复验)须同时通过。
+
+K2 的 `crates/pack/src/v4/SpaceCostProof#sort_bound` 和 K3 的 `crates/reasoner/src/v4/MeterCostProof#bounded`、`crates/reasoner/src/v4/MeterCostProof#cleanup` 分别核对分页逻辑空间、有限额度与清理。详见[成本模型与前提](cost-model.md)。

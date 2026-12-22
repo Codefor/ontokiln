@@ -1,0 +1,52 @@
+# v0.3.0 成本模型
+
+一次绑定查询只返回十行，仍可能检查十万条候选。K1 计算访问过的数据，K2 描述这些数据的存储布局，K3 约束受控请求中同时留存的条目。三者共享[独立规格](../src/engine/Cost.lean)与[边界样例](../src/engine/CostCases.lean)。旧版公开接口、Pack v4 字节和执行路径不变。
+
+| 合同 | 生产入口 | 已证明的量 | 另行验证 |
+|---|---|---|---|
+| [K1](../crates/pack/src/v4/matching_kernel/SearchCostProof.lean) | [partition、range、Matches::next](../crates/pack/src/v4/matching_kernel.rs) | 定位探测次数、任意访问前缀和重复绑定的访问上界 | 查询计划、缓存命中、解码与耗时 |
+| [K2](../crates/pack/src/v4/SpaceCostProof.lean) | [正文长度](../crates/pack/src/v4/wire_layout.rs)、[Rows](../vendor/spareval/src/rows.rs)、[受控排序](../vendor/spareval/src/control.rs) | 正文字节数、按页计的行与两个索引数组的逻辑空间 | 词项堆、目录、容器预留、分配器和 RSS |
+| [K3](../crates/reasoner/src/v4/MeterCostProof.lean) | [Execution](../crates/reasoner/src/v4/controlled.rs) 与 [Buffer](../vendor/spareval/src/control.rs) | 有限预算、存活量、峰值、停止后的释放和清理 | 实际事件是否完整、线程调度、回收与停止延迟 |
+
+## K1 · 一次查找的代价
+
+设 N 为索引物理行数，K 为上下界选中的区间长度。一个单位表示一次二分探测或一次物理候选访问。主键前缀有绑定且 N 大于零时，定位需要两次二分查找，每次至多需要 ⌈log₂ N⌉ + 1 次探测。空表成本为零。首列未绑定时跳过定位，最多检查 N 行。
+
+当 K 固定为 100 时，1,000 万行的上界为 150，1 亿行为 156。这个例子只计算索引访问。跨图重复、视图过滤和稀疏匹配均可能使 K 远大于输出行数。现有查询报告的扫描行数与该物理访问口径不同。
+
+`halves` 证明实际缩小量保证进度，`exact_probes` 证明给定对数高度的递归燃料必定够用。`scan_bound` 在每步消耗一个候选时跨多次拉取累计。P1、P2 负责索引与区间语义。`lookup` 合并两项，`repeated` 对 M 次给定的绑定查找得到上界 `2 M × boundProbes(N) + Σ Kᵢ`。联接顺序和 M 由执行计划决定。
+
+## K2 · 哪些字节能够预先计算
+
+对 T 个词项、Q 条物理四元组、R 个来源引用、D 字节词典和 M 字节元数据，Pack v4 正文长度为
+
+```text
+56 + 8T + 36Q + ceil(Q / 8) + 4R + D + M
+```
+
+`wire_exact` 对齐 Rust 算式、[P4](../crates/pack/src/v4/wire_layout/Proof.lean) 使用的布局规格与上式。P4 另行核对生产 Rust 的整数提升和溢出。文件头、常驻堆和解码期间的副本单列。
+
+受控 Rows 先使用一个平坦数组，追加第 513 项时才把首段移入目录。`rows` 与 `page_bound` 对任意次成功追加证明尾段占用与逻辑槽位。令 S(n) = 512 × ceil(n / 512)，则 n ≤ S(n) ≤ n + 511。空数组占零个槽位。两条排序索引各追加至多 n 项时，`sort_bound` 给出行头与索引的逻辑字节上界 S(n) × (行头宽度 + 2 × 机器字宽)。该式按段折算首个数组，不能用作 Vec 实际容量或进程内存上限。假定索引算术可表示，容器按 Rust 接口语义工作。
+
+## K3 · 多个缓冲共享一份有限额度
+
+给定小于 2⁶⁴ 的条目上限 B，请求从空账本开始。`no_wrap` 保证准入的加一不会饱和。`event`、`trace` 和 `bounded` 对每个合法前缀证明投影与独立账本一致，且存活量 ≤ 峰值 ≤ B。申请第 B+1 项会停止，已观察到停止后仍能释放，不能重新申请。`cleanup` 证明按任意顺序释放各缓冲剩余项后只留下其他持有者的份额。若释放全部份额，逻辑存活量为零，峰值和停止标记保持不变。
+
+规格拒绝超额释放。Rust 扣减依赖调用者持有相应额度，证明要求事件序列合法。释放计量不代表操作系统已回收页面。`payload` 仅在另有每项负载宽度上界 W 时推出存活负载至多 B × W。当前实现没有新增按字节拒绝请求的 API。无限预算、未计量的物理分配和不同请求间的全局准入不在此项保证内。
+
+## 如何检查实现与规格的连接
+
+[提取器](../scripts/ast-edges/src/decisions/cost.rs)用 syn 匹配循环、调用、游标、分页与长度计算，复用 [AP11](ap11-controlled.md) 的准入、峰值和释放决策。受支持的表达式进入生成的 DecisionRust。超出语法范围或多出一次调用时，结构检查直接拒绝。Lean 检查的是这套投影的操作语义。投影器、固定语法块到计数步骤的对应、外部库和原生环境保留为信任边界。现有 Aeneas 语义证明继续独立运行。没有把整个编译器、SPARQL、推理闭包或 SHACL 的最坏执行成本纳入这三项合同。
+
+在仓库根目录执行以下检查。普通模型使用仓库固定的 Lean 4.35，生产证明使用 [CI](../.github/workflows/pack-source-lean.yml) 固定的 Lean 4.36。两版应分开构建，源码验证无需将 Lean 链入运行时。
+
+```bash
+lake build
+python3 -B scripts/check-core-coverage.py
+python3 -B scripts/check-api-audit.py --require-closed
+python3 -B scripts/check-cost-native.py
+cargo test --locked --test v4_controlled
+PACK_LEAN_BIN=/path/to/lean-4.36.0/bin scripts/check-lean-decisions.sh
+```
+
+[规格反例](../scripts/core-cases.tsv)覆盖单边探测、位图取整、整页边界、等额拒绝和停止标记复活。[Rust 反例](../scripts/check-lean-source-mutants.py)分别缩小二分步长、翻倍页长、改写来源宽度、提前拒绝申请。每个变体必须先成功提取，再在指定的 Lean 见证处失败。原生探针仅在临时目录加入访问计数，独立检查答案、次数和布局。预算变体由 [SDK 回归](../scripts/check-api-regressions.py)验证。完整 CI 还核对每个登记命题及其依赖，保留原有承诺。

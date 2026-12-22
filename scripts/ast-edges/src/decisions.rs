@@ -14,6 +14,7 @@ mod analysis;
 mod answers;
 mod build;
 mod comparison;
+mod cost;
 mod manifest;
 mod meter;
 mod prefix;
@@ -220,5 +221,6 @@ pub fn extract() {
     projection::extract();
     wire::extract();
     comparison::extract();
+    cost::extract();
     println!("end Captured");
 }
