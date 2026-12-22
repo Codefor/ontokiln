@@ -489,7 +489,7 @@ CartesianProductJoinIterator::next JoinCandidate
 ForLoopLeftJoinIterator::next JoinCandidate
 HashJoinIterator::next release JoinCandidate retain
 HashLeftJoinIterator::next release JoinCandidate retain
-SimpleEvaluator::build_graph_pattern_evaluator Poll Poll JoinCandidate JoinCandidate extend extend JoinCandidate extend JoinCandidate extend JoinCandidate extend extend release insert retain retain release release
+SimpleEvaluator::build_graph_pattern_evaluator Poll Poll JoinCandidate JoinCandidate extend extend JoinCandidate extend JoinCandidate extend JoinCandidate extend extend Poll release insert retain retain release release
 SimpleEvaluator::graph_pattern_evaluator Poll Poll PlanRow
 look_in_transitive_closure PathStep Poll PathStep
 transitive_closure PathStep Poll Poll PathStep
@@ -497,6 +497,16 @@ Buffer::release Release
 Buffer::retain Retain
 Control::sort Poll SortComparison SortComparison Poll Poll SortComparison Poll Poll Poll Poll","review operation, charge and release sites");
     let file = "vendor/spareval/src/eval.rs";
+    // The ORDER BY error path polls without charging a row. The event list
+    // alone cannot distinguish the live branch from an inverted stop guard.
+    let build = body(file, "SimpleEvaluator::build_graph_pattern_evaluator");
+    assert_eq!(
+        *Sites::new(&build).condition(parse_quote!({
+            errors.push(Err(error));
+        })),
+        parse_quote!(control.step(Work::Poll).is_ok()),
+        "review ORDER BY deferred error guard"
+    );
     let b = body(file, "SimpleEvaluator::graph_pattern_evaluator");
     let s = Sites::new(&b);
     let ok=unique(s.exprs.iter().filter_map(|e|match e {
