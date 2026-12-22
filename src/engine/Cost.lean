@@ -54,4 +54,16 @@ def run (cap : Nat) (events : List Event) := events.foldlM (step cap) empty
 
 def Valid (cap : Nat) (s : Ledger) := s.live ≤ s.peak ∧ s.peak ≤ cap
 
+/-- Logical temporary payload in the file adapter. T/D/M are dictionary
+entries, UTF-8 bytes, and raw metadata. Q counts quads. Excludes the
+destination columns, RDF validation, fixed-size scalars and library state. -/
+def window : Nat := 65536
+def saveScratch (t d m : Nat) := 8*(t+1) + d + m + window
+def loadScratch (t q d m : Nat) := saveScratch t d m + (q + 7) / 8
+
+/-- Body bytes are delivered in order. No gap or duplicate may pass. -/
+def sliceSize (left : Nat) := min window left
+def admitStream (sameCounts sameBody exactEnd : Bool) :=
+  sameCounts && sameBody && exactEnd
+
 end Cost

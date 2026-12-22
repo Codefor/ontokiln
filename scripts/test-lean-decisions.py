@@ -17,7 +17,14 @@ ORDER_POLL = "if control.step(Work::Poll).is_ok() {"
 WITNESS = "crates/compiler/src/v4_materialize/witness.rs"
 KERNEL = "crates/pack/src/v4/matching_kernel.rs"
 PAGES = "vendor/spareval/src/rows.rs"
+STREAM = "crates/pack/src/v4/stream.rs"
 CASES = [
+    (STREAM, f"{STREAM} publish", "    temp.send(Event::SyncFile)?;", ""),
+    (STREAM, f"{STREAM} write_body", "\n    out.drain();", ""),
+    (STREAM, f"{STREAM} decode", "digest == checked.digest", "true"),
+    (STREAM, f"{STREAM} verify", "    hash.update(counts);", ""),
+    (STREAM, f"{STREAM} Decoder::check", "wire_layout::matches_body_size(t, q, r, d, m, self.size)",
+     "wire_layout::matches_body_size(t, q, r, m, d, self.size)"),
     (KERNEL, f"{KERNEL} partition", "size -= half;", "let _ = probe(quads, permutation, mid, bound, order, inclusive); size -= half;"),
     (KERNEL, f"{KERNEL} range", "(0, permutation.len())", "(0, 0)"),
     (PAGES, f"{PAGES} Rows::push", "std::mem::take(&mut self.flat)", "std::mem::replace(&mut self.flat, Vec::with_capacity(PAGE))"),

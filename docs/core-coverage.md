@@ -28,8 +28,8 @@
 | P5 | Pack 字典存储拼写与 RDF 编解码器生成的查找键逐字节一致 | [源码](../crates/pack/src/v4/dictionary/Proof.lean) |
 | P6 | 断言位图构造与填充位校验 | [源码](../crates/pack/src/v4/matching_kernel/BitmapProof.lean)，按合并后的断言标志逐位编码、读回并验证字节长度和零填充。[位图交付](../crates/pack/src/v4/matching_kernel/StoredProof.lean)将读回的断言与同一行的四列、来源和查询观察对应起来 |
 | P7 | 来源表区间与文档 ID 的合法性 | [源码](../crates/pack/src/v4/matching_kernel/ProvenanceProof.lean)，验收等价于合法区间、每行来源严格递增、文档序号在范围内且推导行不带来源 |
-| P8 | 字节格式编解码、文件摘要和原子保存 | [源码](../crates/pack/src/v4/BodyProof.lean) · [文件头与发布](../crates/pack/src/v4/FrameProof.lean) · [读区间](../crates/pack/src/v4/wire_layout/Proof.lean)，按小端布局证明合法正文的十个字段往返、长度门槛拒绝、摘要范围和无覆盖发布顺序。依赖数值块读写、切片、SHA-256、文件系统单步语义和足够的容量，字典 UTF-8、metadata JSON 与系统崩溃恢复不在定理内 |
-| P9 | Manifest 字段与同一 Pack 字节的绑定 | [源码](../src/artifact/BindingProof.lean)，生成描述观察同一字节切片，载入返回 Pack 当且仅当长度、摘要及同一切片解析出的元数据一致且解码成功。依赖 SHA-256、Pack 解码和字段相等的适配器；不验证 JSON Schema 或证明编译器身份真实性 |
+| P8 | 字节格式编解码、文件摘要和原子保存 | [源码](../crates/pack/src/v4/BodyProof.lean) · [文件头与发布](../crates/pack/src/v4/FrameProof.lean) · [读区间](../crates/pack/src/v4/wire_layout/Proof.lean)，文件帧定理针对切片路径，流式路径另见 K4。按小端布局证明合法正文的十个字段往返、长度门槛拒绝、摘要范围和无覆盖发布顺序。依赖数值块读写、切片、SHA-256、文件系统单步语义和足够的容量，字典 UTF-8、metadata JSON 与系统崩溃恢复不在定理内 |
+| P9 | Manifest 字段与同一 Pack 字节的绑定 | [源码](../src/artifact/BindingProof.lean)，针对切片入口，流式入口另见 K4。生成描述观察同一字节切片，载入返回 Pack 当且仅当长度、摘要及同一切片解析出的元数据一致且解码成功。依赖 SHA-256、Pack 解码和字段相等的适配器；不验证 JSON Schema 或证明编译器身份真实性 |
 | Q1 | Dataset 图作用域和来源路径的路由决策 | [源码](../crates/reasoner/src/v4/DatasetRouteProof.lean) |
 | Q2 | 词项转换、请求 Overlay 合并与去重 | [源码](../crates/reasoner/src/v4/OverlayProof.lean)，已知词项查 ID 并回读，未知词项保留原值。请求集合由当前输入构建，按 SPO 约束匹配，默认图重合行只保留一份。[按行回读](../crates/reasoner/src/v4/RequestOverlayProof.lean)把实际 Pack 坐标和词典外的请求词项带入筛选，比较合并后的 RDF 三元组。[集合构建](../crates/reasoner/src/v4/InputProof.lean)从三列 RDF 词项调用 Rust 构建器，证明枚举结果恰为去重后的输入事实，允许任意顺序。[派生预算](../src/engine/ChargeProof.lean)按每次访问消耗一行，只有新三元组消耗一条事实，拒绝单行时集合不变。[逐批读取](../src/engine/DerivedReadProof.lean)核对当前可见事实上的投影与结果转换。[模板空白节点](../src/engine/TemplateProof.lean)允许在同一已接受前缀后追加一次带新节点的构造。给定独立作用域，重命名保持两项预算和后续基本图查询的解重数。模板展开由 Lean 提供。依赖规范词典读写、相等、集合及迭代语义 |
 | Q3 | SPARQL 请求准入、参数绑定与结果契约 | [源码](../src/query/RequestProof.lean) · [参数与表格](../crates/reasoner/src/parameters/PolicyProof.lean) · [AST 遍历](../crates/reasoner/src/parameters/TraversalProof.lean)。检查 IRI 候选终点、注释行尾、词元、查询类型和数据集准入、变量位置、表格校验与替换、访问器入口和逐分支参数访问顺序。派生 SELECT 的原始投影须包含 s、p、o。验证绑定项传递给内部查询，只有带绑定的 SELECT 扩展投影，返回结果按原列逐行过滤，错误中止 |
@@ -43,6 +43,7 @@
 | K1 | 索引定位与候选访问成本 | [源码](../crates/pack/src/v4/matching_kernel/SearchCostProof.lean) 从二分区间的缩小量与游标推进量证明空表、全扫、单次与多次绑定探测的工作量。按候选区间计费，图和视图过滤可能减少输出 |
 | K2 | Pack 正文与受控排序的逻辑空间 | [源码](../crates/pack/src/v4/SpaceCostProof.lean) 以 P4 的正文长度合同核对线性字节公式。按分段追加证明逻辑槽位及两个排序索引的上界，不含分配器、指向的数据与目录 |
 | K3 | 有限请求预算及清理 | [源码](../crates/reasoner/src/v4/MeterCostProof.lean) 从 AP11 的计量决策推导合法事件流的峰值、停止与批量释放。前提包括正确发出事件、释放量合法，字节推论另需每项宽度上界 |
+| K4 | 分块交付的额外空间与准入 | [源码](../crates/pack/src/v4/StreamCostProof.lean) 核对文件窗口、追加迭代、逻辑暂存上界及二次读取准入。I/O、摘要、缓冲分配和字段到逻辑空间的映射见[成本模型](cost-model.md)。 |
 
 [三项成本合同](cost-model.md)共用 DecisionRust 的受限语法提取，单独作为 cost 组核对。它们增加 3 项合同，不增加 API 或改变原有语义。运行时间、RSS、实际分配量和容量须独立测量。
 
@@ -70,14 +71,14 @@ E2 的并发结论以标准 Mutex 的互斥性和 OnceLock 的一次初始化语
 
 | 指标 | 数量 | 登记范围与限制 |
 |---|---:|---|
-| 行为合同 | 33 | 每项的必需定理全部通过才计入。未登记需求和完整调用路径仍须单独评审 |
-| 证明模块 | 124 | 同一合同可能涉及多个模块 |
+| 行为合同 | 34 | 每项的必需定理全部通过才计入。未登记需求和完整调用路径仍须单独评审 |
+| 证明模块 | 125 | 同一合同可能涉及多个模块 |
 | Engine 公开方法 | 13 | 默认构建的固有公开方法，每项绑定合同和入口检查组 |
-| 必需定理 | 489 | 逐条检查编译后的命题和公理依赖 |
+| 必需定理 | 494 | 逐条检查编译后的命题和公理依赖 |
 | 其中入口语法检查 | 6 | 属于必需定理，检查调用位置 |
-| 规格依赖声明 | 2705 | 从命题追溯的本地声明去重计数，含辅助定义、构造器等。只检查已审阅的表达式有没有变 |
-| 错误规格 | 205 | 每项合同都有独立断言。未构造的语义错误仍可能遗漏 |
-| Rust 变体 | 315 | 在隔离的检出目录中更改生产代码，要求对应检查拒绝 |
+| 规格依赖声明 | 2710 | 从命题追溯的本地声明去重计数，含辅助定义、构造器等。只检查已审阅的表达式有没有变 |
+| 错误规格 | 207 | 每项合同都有独立断言。未构造的语义错误仍可能遗漏 |
+| Rust 变体 | 317 | 在隔离的检出目录中更改生产代码，要求对应检查拒绝 |
 | 其中 API 接线变体 | 101 | 同一组变体还在原生测试中复验，计数一次 |
 
 其中 15 个 `decisions` 模块对应 AP15 以外的 15 项产品合同。它们共含 149 条必需定理、21 组独立错误规格和 24 个有原生复验的 Rust 变体。每组的提取范围和组合依据见[逐项证据](core-v4-decisions.md)。CI 单独编译生成的 `DecisionRust.lean`，核对每个变体命中的反例定理。提取器出错、Rust 编译错误、测试被过滤或其他证明失败均不能冒充反例通过。
@@ -94,7 +95,7 @@ S3 的 `qualifies_state` 把兄弟判断和扫描状态放在一起核对。S4 �
 
 编译入口检查词项与局部编号、词典写入、文档顺序、串行和并行重映射、来源重复次数及返回列。四项原生对照分别改坏局部编号、元数据顺序、写入的文档编号和来源列顺序。物化入口还核对规则常量的收集与扩表调用、已有 Pack 的逐行复制和累计偏移、`source_statements` 的切片、`PackV4` 的构造字段、`is_asserted` 和 `sources` 的读取位置。原生对照还会改坏扩表顺序、词项映射、位图输入顺序、切片上界和多来源复制。另有反例跳过规则头、漏读后续体原子、忽略宾语常量、用 SPO 优先排序或错接来源列。语法检查无法证明被跳过的 Rust 语句保持字段不变。
 
-[编号一致性对照](rdf-reference.md#编号不变时事实也可能改变)完整匹配 `PackV4::from_statements` 和 `PackV4::decode` 的语句，另核对带元数据的加载入口及词项、编号、文档和四元组的读取。五项变体分别在装配前或加载后反转文档，保存时用字符数作为字节长度，加载时转小写，或按相邻编号取词。每项都须同时触发入口检查和指定的原生测试。语法匹配只约束调用位置与表达式，外部解析器和库函数仍依赖各自约定。
+[编号一致性对照](rdf-reference.md#编号不变时事实也可能改变)完整匹配 `PackV4::from_statements` 、`PackV4::decode` 和共享的 `PackV4::finish` 的语句，另核对带元数据的加载入口及词项、编号、文档和四元组的读取。五项变体分别在装配前或加载后反转文档，保存时用字符数作为字节长度，加载时转小写，或按相邻编号取词。每项都须同时触发入口检查和指定的原生测试。语法匹配只约束调用位置与表达式，外部解析器和库函数仍依赖各自约定。
 
 ## Engine 公开方法如何连接
 

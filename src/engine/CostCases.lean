@@ -20,4 +20,13 @@ theorem drain : run 1 [.retain, .retain, .release 1, .retain] = some ⟨0,1,true
     run 3 [.retain, .retain, .stop, .release 2, .retain] = some ⟨0,2,true⟩ ∧
     run 2 [.retain, .release 2] = none := by decide
 
+theorem stream_edges :
+    sliceSize 0 = 0 ∧ sliceSize 65535 = 65535 ∧ sliceSize 65536 = 65536 ∧
+    sliceSize 65537 = 65536 ∧ saveScratch 2 5 11 = 65576 ∧
+    loadScratch 2 9 5 11 = 65578 := by decide
+
+theorem stream_changed :
+    admitStream true true true ∧ ¬admitStream true false true ∧
+    ¬admitStream false true true ∧ ¬admitStream true true false := by decide
+
 end Cost.Cases

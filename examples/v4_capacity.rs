@@ -328,6 +328,20 @@ fn main() -> Result<()> {
         }
         return emit(json!({"status":"pass","scope":"resident_only"}));
     }
+    // Independent K2 prediction before opening the file. The generator
+    // assigns one origin per explicit fact and none to derived facts.
+    let pack = engine.pack();
+    let terms = pack.term_count() as u64;
+    let quads = pack.quad_count() as u64;
+    let origins = args.facts as u64;
+    let dictionary: u64 = pack.terms().iter().map(|s| s.len() as u64).sum();
+    let metadata = serde_json::to_vec(pack.metadata())?.len() as u64;
+    let predicted =
+        52 + 56 + 8 * terms + 36 * quads + quads.div_ceil(8) + 4 * origins + dictionary + metadata;
+    emit(
+        json!({"predicted_pack_bytes":predicted, "terms":terms, "quads":quads,
+                "origins":origins, "dictionary_bytes":dictionary, "metadata_bytes":metadata}),
+    )?;
     stage("before_save", || probe(&engine))?;
     let path = root.path().join("data.pack");
     stage("save", || engine.save_pack(&path))?;
@@ -341,6 +355,10 @@ fn main() -> Result<()> {
         artifact::describe_pack(&path, &identity::kernel())
     })?;
     emit(json!({"inventory":manifest.pack}))?;
+    ensure!(
+        manifest.pack.bytes == predicted,
+        "Pack file length differs from cost model"
+    );
     let reload = if previous.is_some() {
         "verified_reload_with_old_engine"
     } else {

@@ -25,6 +25,7 @@ mod matching;
 mod matching_kernel;
 #[path = "v4/provenance.rs"]
 mod provenance;
+pub mod stream;
 #[path = "v4/wire_layout.rs"]
 mod wire_layout;
 
@@ -357,8 +358,7 @@ impl PackV4 {
             term_offsets.push(strings.len() as u64);
         }
         let facts = self.fact_columns();
-        // Reserve from validated resident columns, never from wire counts.
-        // Avoid moving a multi-GB prefix while growing the checksum buffer.
+        // Compute the length from validated resident columns, never from wire counts.
         let lengths = [
             std::mem::size_of_val(term_offsets.as_slice()),
             strings.len(),
@@ -375,10 +375,13 @@ impl PackV4 {
             .into_iter()
             .try_fold(5 * 8usize, usize::checked_add)
             .context("Pack v4 body size overflow")?;
-        let mut body = Vec::new();
-        body.try_reserve_exact(bytes)?;
-        body::encode(
-            &mut body,
+        let mut temp = PendingFile {
+            file: Some(NamedTempFile::new_in(directory)?),
+            directory,
+            path,
+        };
+        temp.publish(
+            bytes,
             &body::Fields {
                 offsets: &term_offsets,
                 strings: &strings,
@@ -391,19 +394,28 @@ impl PackV4 {
                 source_ids: facts.source_ids,
                 metadata: &metadata,
             },
-        );
-        ensure!(body.len() == bytes, "inconsistent Pack v4 encoded length");
-        let mut temp = PendingFile {
-            file: Some(NamedTempFile::new_in(directory)?),
-            directory,
-            path,
-        };
-        frame::publish(&mut temp, &body)
+        )
     }
 
     pub fn load(path: &Path) -> Result<Self> {
-        let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
-        Self::from_bytes(&bytes)
+        match stream::open(path).with_context(|| format!("read {}", path.display()))? {
+            stream::Source::Inline(bytes) => Self::from_bytes(&bytes),
+            stream::Source::Large(file) => Ok(file.decode(None)?.pack),
+        }
+    }
+
+    /// Hash and decode the same bytes even when the path is replaced.
+    pub fn load_with_digest(path: &Path) -> Result<(Self, String)> {
+        match stream::open(path).with_context(|| format!("read {}", path.display()))? {
+            stream::Source::Inline(bytes) => Ok((
+                Self::from_bytes(&bytes)?,
+                format!("{:x}", Sha256::digest(&bytes)),
+            )),
+            stream::Source::Large(file) => {
+                let data = file.decode(None)?;
+                Ok((data.pack, data.digest))
+            }
+        }
     }
 
     /// Decode the same verified bytes used by an artifact's digest check.
@@ -427,6 +439,12 @@ impl PackV4 {
             frame::Checked::Body(body) => body,
         };
         let mut input = Input { body, offset: 0 };
+        let fields = body::decode(&mut input)?;
+        ensure!(input.offset == body.len(), "Pack v4 trailing bytes");
+        Self::finish(fields)
+    }
+
+    fn finish(fields: body::Decoded<'_>) -> Result<(Self, &[u8])> {
         let body::Decoded {
             offsets: term_offsets,
             strings,
@@ -438,7 +456,7 @@ impl PackV4 {
             source_offsets,
             source_ids,
             metadata: encoded_metadata,
-        } = body::decode(&mut input)?;
+        } = fields;
         let string_bytes = strings.len();
         ensure!(
             term_offsets.first() == Some(&0) && term_offsets.last() == Some(&(string_bytes as u64)),
@@ -452,7 +470,6 @@ impl PackV4 {
         }
         let asserted = bitmap.to_vec();
         let metadata: Metadata = serde_json::from_slice(encoded_metadata)?;
-        ensure!(input.offset == body.len(), "Pack v4 trailing bytes");
         let pack = Self::assemble(
             terms,
             FactColumns {
@@ -614,6 +631,17 @@ struct PendingFile<'a> {
 }
 
 impl PendingFile<'_> {
+    fn publish(&mut self, bytes: usize, fields: &body::Fields<'_>) -> Result<()> {
+        if bytes > stream::WINDOW - HEADER_BYTES {
+            return stream::publish(self, bytes, fields);
+        }
+        let mut body = Vec::new();
+        body.try_reserve_exact(bytes)?;
+        body::encode(&mut body, fields);
+        ensure!(body.len() == bytes, "inconsistent Pack v4 encoded length");
+        frame::publish(self, &body)
+    }
+
     fn temp(&mut self) -> Result<&mut NamedTempFile> {
         self.file.as_mut().context("Pack already published")
     }

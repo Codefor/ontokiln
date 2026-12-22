@@ -178,7 +178,7 @@ pub(super) fn extract() {
         );
         println!("def {ty}Width : Nat := {lit}");
     }
-    let b = body(file, "PackV4::decode");
+    let b = body(file, "PackV4::finish");
     let s = Sites::new(&b);
     emit(
         "offsets (first last size : Nat)",

@@ -138,8 +138,20 @@ fn inspect() {
     assert_eq!(
         body("src/identity.rs", "inspect"),
         parse_quote!({
-            let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
-            inspect_bytes(&bytes)
+            match stream::open(path).with_context(|| format!("read {}", path.display()))? {
+                stream::Source::Inline(bytes) => inspect_bytes(&bytes),
+                stream::Source::Large(file) => {
+                    let data = file.decode(None)?;
+                    Ok(json!({
+                        "pack_version": FORMAT_VERSION,
+                        "pack_sha256": data.digest,
+                        "terms": data.pack.term_count(),
+                        "quads": data.pack.quad_count(),
+                        "metadata": data.pack.metadata(),
+                        "kernel": kernel()
+                    }))
+                }
+            }
         })
     );
     let b = body("src/identity.rs", "inspect_bytes");
@@ -183,7 +195,7 @@ fn inspect() {
   match decode bytes with
   | none => none
   | some pack => some (pack, digest (bytes.drop {skip}))");
-    let b = body("crates/pack/src/v4.rs", "PackV4::decode");
+    let b = body("crates/pack/src/v4.rs", "PackV4::finish");
     let s = Sites::new(&b);
     emit(
         "termRange (a b size : Nat)",
@@ -194,6 +206,8 @@ fn inspect() {
             (parse_quote!(strings.len()), "size"),
         ],
     );
+    let b = body("crates/pack/src/v4.rs", "PackV4::decode");
+    let s = Sites::new(&b);
     emit(
         "endOfPack (offset size : Nat)",
         s.ensure("Pack v4 trailing bytes"),

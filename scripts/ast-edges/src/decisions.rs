@@ -21,6 +21,7 @@ mod prefix;
 mod program;
 mod projection;
 mod reads;
+mod stream;
 mod trace;
 mod wire;
 mod witness;
@@ -222,5 +223,6 @@ pub fn extract() {
     wire::extract();
     comparison::extract();
     cost::extract();
+    stream::extract();
     println!("end Captured");
 }

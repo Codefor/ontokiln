@@ -80,7 +80,7 @@ let engine = OntologyEngine::load_pack_with_manifest(&path, &value)?;
 ```
 
 `describe_pack` 必须显式传入原始 compiler；不能将当前 reader 的 identity 当成
-文件生产者。带 Manifest 的加载对同一次读取的字节计算文件摘要并解码，核对完整
+文件生产者。大文件使用[分块读写](cost-model.md)，在一个文件句柄上先验摘要，再解码并对实际解码的内容复核摘要。带 Manifest 的加载还比对文件长度、完整文件摘要及原始
 metadata，然后才提供 Engine。兼容的 reader 与 compiler 不要求实现 SHA 相同。
 metadata 比较保留原始 JSON 字段和值，包括显式 `base_iri: null`；不从重新序列化的
 类型对象生成描述，也不静默省略原始 metadata 或 document 中的未知字段。

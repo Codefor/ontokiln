@@ -1,0 +1,447 @@
+//! File adapter for Pack v4. Small files keep the slice codec. A large
+//! file never becomes a second in-memory copy of the fixed-width columns.
+use super::{
+    FORMAT_VERSION, HEADER_BYTES, MAGIC, PackV4, PendingFile, Quad, body, frame, wire_layout,
+};
+use anyhow::{Context, Result, ensure};
+use frame::Sink;
+use sha2::{Digest, Sha256};
+use std::fs::File;
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
+use std::path::Path;
+
+pub(super) const WINDOW: usize = 65536;
+
+fn chunk_size(left: usize) -> usize {
+    left.min(WINDOW)
+}
+
+// Writer's interface is infallible. Latch the first error, stop accepting
+// bytes, and propagate it before patching the digest or installing the file.
+struct Encoder<'a, W> {
+    file: &'a mut W,
+    hash: Sha256,
+    buffer: Vec<u8>,
+    written: usize,
+    failure: Option<io::Error>,
+}
+
+impl<W: Write> Encoder<'_, W> {
+    fn drain(&mut self) {
+        if self.failure.is_some() || self.buffer.is_empty() {
+            return;
+        }
+        if let Err(e) = self.file.write_all(&self.buffer) {
+            self.failure = Some(e);
+            return;
+        }
+        self.hash.update(&self.buffer);
+        self.written += self.buffer.len();
+        self.buffer.clear();
+    }
+
+    #[inline]
+    fn append(&mut self, mut bytes: &[u8]) {
+        while !bytes.is_empty() && self.failure.is_none() {
+            let n = bytes.len().min(WINDOW - self.buffer.len());
+            self.buffer.extend_from_slice(&bytes[..n]);
+            bytes = &bytes[n..];
+            if self.buffer.len() == WINDOW {
+                self.drain();
+            }
+        }
+    }
+}
+
+impl<W: Write> body::Writer for Encoder<'_, W> {
+    fn number(&mut self, n: usize) {
+        self.append(&(n as u64).to_le_bytes());
+    }
+    fn offsets(&mut self, values: &[u64]) {
+        for value in values {
+            self.append(&value.to_le_bytes());
+        }
+    }
+    fn ids(&mut self, values: &[u32]) {
+        for value in values {
+            self.append(&value.to_le_bytes());
+        }
+    }
+    fn quads(&mut self, values: &[Quad]) {
+        for row in values {
+            body::Writer::ids(self, row);
+        }
+    }
+    fn bytes(&mut self, values: &[u8]) {
+        self.append(values);
+    }
+}
+
+fn write_body<W: Write + Seek>(
+    file: &mut W,
+    bytes: usize,
+    fields: &body::Fields<'_>,
+) -> Result<()> {
+    file.write_all(&[0; 32])?;
+    let mut out = Encoder {
+        file,
+        hash: Sha256::new(),
+        buffer: Vec::with_capacity(WINDOW),
+        written: 0,
+        failure: None,
+    };
+    body::encode(&mut out, fields);
+    out.drain();
+    if let Some(e) = out.failure {
+        return Err(e.into());
+    }
+    ensure!(out.written == bytes, "inconsistent Pack v4 encoded length");
+    let digest = out.hash.finalize();
+    file.seek(SeekFrom::Start(20))?;
+    file.write_all(&digest)?;
+    Ok(())
+}
+
+pub(super) fn publish(
+    temp: &mut PendingFile<'_>,
+    bytes: usize,
+    fields: &body::Fields<'_>,
+) -> Result<()> {
+    use frame::Event;
+    temp.send(Event::Magic)?;
+    temp.send(Event::Version(FORMAT_VERSION))?;
+    temp.send(Event::Length(bytes))?;
+    write_body(temp.temp()?.as_file_mut(), bytes, fields)?;
+    temp.send(Event::SyncFile)?;
+    temp.send(Event::InstallNoReplace)?;
+    temp.send(Event::SyncDirectory)
+}
+
+/// A single opened file. No reopen by name between verification and decode.
+pub enum Source {
+    Inline(Vec<u8>),
+    Large(Stream),
+}
+
+pub struct Stream {
+    file: File,
+    size: usize,
+}
+
+/// The original metadata bytes, not a re-encoding of the typed metadata.
+pub struct Verified {
+    pub pack: PackV4,
+    pub metadata: Vec<u8>,
+    pub digest: String,
+    pub bytes: usize,
+}
+
+fn eof(reader: &mut impl Read) -> Result<bool> {
+    Ok(reader.read(&mut [0])? == 0)
+}
+
+pub fn open(path: &Path) -> Result<Source> {
+    let mut file = File::open(path)?;
+    let size = usize::try_from(file.metadata()?.len())?;
+    if size <= WINDOW {
+        let mut bytes = vec![0; size];
+        file.read_exact(&mut bytes)?;
+        ensure!(eof(&mut file)?, "Pack v4 body size mismatch");
+        return Ok(Source::Inline(bytes));
+    }
+    Ok(Source::Large(Stream { file, size }))
+}
+
+impl Stream {
+    pub fn decode(mut self, expected: Option<(usize, &str)>) -> Result<Verified> {
+        let checked = verify(&mut self.file, self.size, expected)?;
+        decode(&mut self.file, checked)
+    }
+}
+
+struct Checked {
+    bytes: usize,
+    header: [u8; HEADER_BYTES],
+    counts: [u8; 40],
+    digest: String,
+}
+
+// Verify the complete body before any count-sized allocation. Retain the
+// header and count prefix so a changed file cannot substitute new dimensions.
+fn verify(file: &mut impl Read, bytes: usize, expected: Option<(usize, &str)>) -> Result<Checked> {
+    let mut header = [0; HEADER_BYTES];
+    file.read_exact(&mut header)?;
+    let mut full = Sha256::new();
+    full.update(header);
+    let mut hash = Sha256::new();
+    let mut counts = [0; 40];
+    file.read_exact(&mut counts)?;
+    full.update(counts);
+    hash.update(counts);
+    let mut left = bytes
+        .checked_sub(HEADER_BYTES + counts.len())
+        .context("truncated Pack v4 body")?;
+    let mut buffer = vec![0; WINDOW];
+    while left > 0 {
+        let n = chunk_size(left);
+        file.read_exact(&mut buffer[..n])?;
+        full.update(&buffer[..n]);
+        hash.update(&buffer[..n]);
+        left -= n;
+    }
+    ensure!(eof(file)?, "Pack v4 body size mismatch");
+    let digest = format!("{:x}", full.finalize());
+    if let Some((size, sha)) = expected {
+        ensure!(
+            bytes == size && digest == sha,
+            "Pack bytes or digest differ"
+        );
+    }
+    ensure!(&header[..8] == MAGIC, "invalid Pack v4 header");
+    let version = u32::from_le_bytes(header[8..12].try_into()?);
+    ensure!(
+        version == FORMAT_VERSION,
+        "unsupported Pack format v{version}"
+    );
+    ensure!(
+        u64::from_le_bytes(header[12..20].try_into()?) == (bytes - HEADER_BYTES) as u64,
+        "Pack v4 body size mismatch"
+    );
+    ensure!(
+        hash.finalize()[..] == header[20..],
+        "Pack v4 checksum mismatch"
+    );
+    Ok(Checked {
+        bytes,
+        header,
+        counts,
+        digest,
+    })
+}
+
+// Hash exactly the data supplying the decoder, including the original
+// header in the inventory. Do not trust a second pass just because it uses
+// the same descriptor. The prefix must agree before any reservation.
+struct HashRead<'a, R> {
+    file: &'a mut R,
+    body: Sha256,
+    full: Sha256,
+    read: usize,
+}
+impl<R: Read> Read for HashRead<'_, R> {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        let n = self.file.read(output)?;
+        self.body.update(&output[..n]);
+        self.full.update(&output[..n]);
+        self.read += n;
+        Ok(n)
+    }
+}
+
+struct Decoder<'a, 'f, R> {
+    input: BufReader<HashRead<'f, R>>,
+    sections: std::array::IntoIter<&'a mut Vec<u8>, 3>,
+    counts: [u8; 40],
+    next: usize,
+    size: usize,
+}
+
+impl<R: Read> Decoder<'_, '_, R> {
+    #[inline]
+    fn take<const N: usize>(&mut self) -> Result<[u8; N]> {
+        let mut b = [0; N];
+        self.input.read_exact(&mut b)?;
+        Ok(b)
+    }
+    fn word(&mut self) -> Result<u32> {
+        Ok(u32::from_le_bytes(self.take()?))
+    }
+}
+
+impl<'a, R: Read> body::Reader<'a, anyhow::Error> for Decoder<'a, '_, R> {
+    fn number(&mut self) -> Result<usize> {
+        let raw = self.take::<8>()?;
+        ensure!(
+            self.counts.get(self.next..self.next + 8) == Some(raw.as_slice()),
+            "Pack v4 counts changed"
+        );
+        self.next += 8;
+        Ok(usize::try_from(u64::from_le_bytes(raw))?)
+    }
+    fn check(&self, t: usize, q: usize, r: usize, d: usize, m: usize) -> Result<()> {
+        ensure!(
+            t < u32::MAX as usize && q < u32::MAX as usize,
+            "Pack v4 ID space exhausted"
+        );
+        ensure!(
+            wire_layout::matches_body_size(t, q, r, d, m, self.size),
+            "Pack v4 section lengths do not match the checksummed body"
+        );
+        Ok(())
+    }
+    fn offsets(&mut self, n: usize) -> Result<Vec<u64>> {
+        let mut out = Vec::new();
+        out.try_reserve_exact(n)?;
+        for _ in 0..n {
+            out.push(u64::from_le_bytes(self.take()?));
+        }
+        Ok(out)
+    }
+    fn ids(&mut self, n: usize) -> Result<Vec<u32>> {
+        let mut out = Vec::new();
+        out.try_reserve_exact(n)?;
+        for _ in 0..n {
+            out.push(self.word()?);
+        }
+        Ok(out)
+    }
+    fn quads(&mut self, n: usize) -> Result<Vec<Quad>> {
+        let mut out = Vec::new();
+        out.try_reserve_exact(n)?;
+        for _ in 0..n {
+            out.push([self.word()?, self.word()?, self.word()?, self.word()?]);
+        }
+        Ok(out)
+    }
+    fn bytes(&mut self, n: usize) -> Result<&'a [u8]> {
+        let section = self
+            .sections
+            .next()
+            .context("unexpected Pack v4 byte section")?;
+        section.try_reserve_exact(n)?;
+        section.resize(n, 0);
+        self.input.read_exact(section)?;
+        Ok(section)
+    }
+}
+
+fn decode(file: &mut (impl Read + Seek), checked: Checked) -> Result<Verified> {
+    file.seek(SeekFrom::Start(HEADER_BYTES as u64))?;
+    let mut full = Sha256::new();
+    full.update(checked.header);
+    let source = HashRead {
+        file,
+        body: Sha256::new(),
+        full,
+        read: 0,
+    };
+    let (mut strings, mut bitmap, mut metadata) = (Vec::new(), Vec::new(), Vec::new());
+    let size = checked.bytes - HEADER_BYTES;
+    let (pack, digest) = {
+        let mut reader = Decoder {
+            input: BufReader::with_capacity(WINDOW, source),
+            sections: [&mut strings, &mut bitmap, &mut metadata].into_iter(),
+            counts: checked.counts,
+            next: 0,
+            size,
+        };
+        let fields = body::decode(&mut reader)?;
+        let exact_end = eof(&mut reader.input)?;
+        let observed = reader.input.into_inner();
+        let digest = format!("{:x}", observed.full.finalize());
+        let same_body =
+            observed.body.finalize()[..] == checked.header[20..] && digest == checked.digest;
+        ensure!(
+            accept(
+                reader.next == checked.counts.len(),
+                same_body,
+                exact_end && observed.read == size
+            ),
+            "Pack v4 file changed during decode"
+        );
+        let (pack, _) = PackV4::finish(fields)?;
+        (pack, digest)
+    };
+    Ok(Verified {
+        pack,
+        metadata,
+        digest,
+        bytes: checked.bytes,
+    })
+}
+
+fn accept(same_counts: bool, same_body: bool, exact_end: bool) -> bool {
+    same_counts && same_body && exact_end
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::v4::Metadata;
+    use std::io::Cursor;
+
+    #[test]
+    fn chunk_boundaries_preserve_bytes_and_latch_write_errors() {
+        assert_eq!(chunk_size(65537), 65536);
+        let bytes: Vec<_> = (0..196_612).map(|i| i as u8).collect();
+        for n in [1, 65535, 65536, 65537, bytes.len()] {
+            let mut output = Vec::new();
+            let mut encoder = Encoder {
+                file: &mut output,
+                hash: Sha256::new(),
+                buffer: Vec::with_capacity(WINDOW),
+                written: 0,
+                failure: None,
+            };
+            for b in bytes.chunks(n) {
+                encoder.append(b);
+                assert!(encoder.buffer.len() < WINDOW);
+                assert_eq!(encoder.buffer.capacity(), WINDOW);
+            }
+            encoder.drain();
+            assert_eq!(encoder.written, bytes.len());
+            assert_eq!(encoder.hash.finalize(), Sha256::digest(&bytes));
+            assert_eq!(output, bytes);
+        }
+        let mut target = [0; 9];
+        let mut out = Encoder {
+            file: &mut &mut target[..],
+            hash: Sha256::new(),
+            buffer: Vec::with_capacity(WINDOW),
+            written: 0,
+            failure: None,
+        };
+        out.append(&bytes);
+        out.append(&[1, 2]);
+        out.drain();
+        assert_eq!(out.failure.unwrap().kind(), io::ErrorKind::WriteZero);
+        assert_eq!(out.written, 0);
+    }
+
+    #[test]
+    fn verification_does_not_authorize_changed_or_malformed_second_pass() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("large.pack");
+        let mut meta = Metadata::new("x".repeat(70000), true);
+        meta.documents.clear();
+        let pack = PackV4::from_statements(vec![], vec![], meta).unwrap();
+        pack.save(&path).unwrap();
+        let bytes = std::fs::read(path).unwrap();
+        let check = || verify(&mut bytes.as_slice(), bytes.len(), None).unwrap();
+        assert!(decode(&mut Cursor::new(&bytes), check()).is_ok());
+        let mut changed = bytes.clone();
+        changed[52..60].fill(255);
+        let error = decode(&mut Cursor::new(&changed), check()).err().unwrap();
+        assert!(error.to_string().contains("counts changed"));
+        // A different but still syntactically valid profile of identical size.
+        changed.clone_from(&bytes);
+        let offset = changed
+            .windows(10)
+            .position(|x| x == b"xxxxxxxxxx")
+            .unwrap();
+        changed[offset] = b'y';
+        let error = decode(&mut Cursor::new(&changed), check()).err().unwrap();
+        assert!(error.to_string().contains("changed during decode"));
+        let mut extra = bytes.clone();
+        extra.push(0);
+        assert!(decode(&mut Cursor::new(extra), check()).is_err());
+        assert!(decode(&mut Cursor::new(&bytes[..bytes.len() - 1]), check()).is_err());
+        let mut malformed = bytes;
+        malformed[60..68].copy_from_slice(&2_000_000_000u64.to_le_bytes());
+        let digest = Sha256::digest(&malformed[52..]);
+        malformed[20..52].copy_from_slice(&digest);
+        let checked = verify(&mut malformed.as_slice(), malformed.len(), None).unwrap();
+        let e = decode(&mut Cursor::new(malformed), checked).err().unwrap();
+        assert!(e.to_string().contains("section lengths"));
+    }
+}

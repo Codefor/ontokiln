@@ -8,7 +8,7 @@
 |---|---|
 | `src/identity/InspectProof#identifiers`、`src/identity/InspectProof#lengths` | 小端 4 字节编号、8 字节长度在可表示区间内解码回原值，读取后恰好留下后缀。 |
 | `src/identity/InspectProof#bounds`、`src/identity/InspectProof#span`、`src/identity/InspectProof#dictionary` | 首尾偏移覆盖字节区。每一非空词项的右界在区内，按累积长度切片精确恢复序列并耗尽数据。 |
-| `src/identity/InspectProof#same_image`、`src/identity/InspectProof#immutable`、`src/identity/InspectProof#publication` | 读取、解码与摘要绑定同一切片。成功返回要求写入、原子安装和目录同步都成功。目录同步在安装之后若失败，完整文件可能已存在。 |
+| `src/identity/InspectProof#same_image`、`src/identity/InspectProof#immutable`、`src/identity/InspectProof#publication` | 切片入口的读取、解码与摘要绑定同一切片。成功返回要求写入、原子安装和目录同步都成功。目录同步在安装之后若失败，完整文件可能已存在。 |
 
 ## 前提如何成立
 

@@ -209,11 +209,7 @@ fn explain_pack(path: &Path, goal: &Path, args: &EvidenceArgs) -> Result<()> {
             .context("missing verified Pack digest")?;
         (pack, digest.to_owned())
     } else {
-        let bytes = fs::read(path)?;
-        (
-            PackV4::from_bytes(&bytes)?,
-            format!("{:x}", Sha256::digest(&bytes)),
-        )
+        PackV4::load_with_digest(path)?
     };
     let engine = if let Some(path) = &args.recipe {
         Recipe::read(path)?.explainer(&pack)?

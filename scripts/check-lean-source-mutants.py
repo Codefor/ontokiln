@@ -1587,9 +1587,21 @@ cases = {
         "limit.is_some_and(|max| n >= max)",
         "limit.is_some_and(|max| n >= max / 2)",
     ),
+    "cost-window": (
+        "crates/pack/src/v4/stream.rs",
+        "const WINDOW: usize = 65536;",
+        "const WINDOW: usize = 131072;",
+    ),
+    "cost-accept": (
+        "crates/pack/src/v4/stream.rs",
+        "same_counts && same_body && exact_end",
+        "same_counts && !same_body && exact_end",
+    ),
 }
 
 decision_modules = {
+    "cost-window": "crates/pack/src/v4/StreamCostProof",
+    "cost-accept": "crates/pack/src/v4/StreamCostProof",
     "cost-cut": "crates/pack/src/v4/matching_kernel/SearchCostProof",
     "cost-page": "crates/pack/src/v4/SpaceCostProof",
     "cost-wire": "crates/pack/src/v4/SpaceCostProof",

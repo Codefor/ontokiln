@@ -752,7 +752,11 @@ fn save(e: &Bodies, r: &Bodies, p: &Bodies) -> bool {
     }) && route!(e, "OntologyEngine::pack", { self.reasoner.pack() })
         && route!(r, "EngineV4::save_pack", { self.pack.save(path) })
         && route!(p, "PackV4::save", {
-            ..;
+            let directory = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            fs::create_dir_all(directory)?;
             let metadata = serde_json::to_vec(&self.metadata)?;
             let mut strings = Vec::new();
             let mut term_offsets = Vec::with_capacity(self.terms.len() + 1);
@@ -762,6 +766,7 @@ fn save(e: &Bodies, r: &Bodies, p: &Bodies) -> bool {
                 term_offsets.push(strings.len() as u64);
             }
             let facts = self.fact_columns();
+            // Compute the length from validated resident columns, never from wire counts.
             let lengths = [
                 std::mem::size_of_val(term_offsets.as_slice()),
                 strings.len(),
@@ -778,10 +783,13 @@ fn save(e: &Bodies, r: &Bodies, p: &Bodies) -> bool {
                 .into_iter()
                 .try_fold(5 * 8usize, usize::checked_add)
                 .context("Pack v4 body size overflow")?;
-            let mut body = Vec::new();
-            body.try_reserve_exact(bytes)?;
-            body::encode(
-                &mut body,
+            let mut temp = PendingFile {
+                file: Some(NamedTempFile::new_in(directory)?),
+                directory,
+                path,
+            };
+            temp.publish(
+                bytes,
                 &body::Fields {
                     offsets: &term_offsets,
                     strings: &strings,
@@ -794,14 +802,17 @@ fn save(e: &Bodies, r: &Bodies, p: &Bodies) -> bool {
                     source_ids: facts.source_ids,
                     metadata: &metadata,
                 },
-            );
+            )
+        })
+        && route!(p, "PendingFile::publish", {
+            if bytes > stream::WINDOW - HEADER_BYTES {
+                return stream::publish(self, bytes, fields);
+            }
+            let mut body = Vec::new();
+            body.try_reserve_exact(bytes)?;
+            body::encode(&mut body, fields);
             ensure!(body.len() == bytes, "inconsistent Pack v4 encoded length");
-            let mut temp = PendingFile {
-                file: Some(NamedTempFile::new_in(directory)?),
-                directory,
-                path,
-            };
-            frame::publish(&mut temp, &body)
+            frame::publish(self, &body)
         })
 }
 
@@ -816,6 +827,10 @@ fn decode(p: &Bodies) -> bool {
             frame::Checked::Body(body) => body,
         };
         let mut input = Input { body, offset: 0 };
+        let fields = body::decode(&mut input)?;
+        ensure!(input.offset == body.len(), "Pack v4 trailing bytes");
+        Self::finish(fields)
+    }) && route!(p, "PackV4::finish", {
         let body::Decoded {
             offsets: term_offsets,
             strings,
@@ -827,7 +842,7 @@ fn decode(p: &Bodies) -> bool {
             source_offsets,
             source_ids,
             metadata: encoded_metadata,
-        } = body::decode(&mut input)?;
+        } = fields;
         let string_bytes = strings.len();
         ensure!(
             term_offsets.first() == Some(&0) && term_offsets.last() == Some(&(string_bytes as u64)),
@@ -841,7 +856,6 @@ fn decode(p: &Bodies) -> bool {
         }
         let asserted = bitmap.to_vec();
         let metadata: Metadata = serde_json::from_slice(encoded_metadata)?;
-        ensure!(input.offset == body.len(), "Pack v4 trailing bytes");
         let pack = Self::assemble(
             terms,
             FactColumns {
@@ -895,8 +909,10 @@ fn load(e: &Bodies, a: &Bodies, p: &Bodies) -> bool {
     }) && route!(e, "OntologyEngine::marked", {
         pack.metadata().fixpoint_reached
     }) && route!(p, "PackV4::load", {
-        let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
-        Self::from_bytes(&bytes)
+        match stream::open(path).with_context(|| format!("read {}", path.display()))? {
+            stream::Source::Inline(bytes) => Self::from_bytes(&bytes),
+            stream::Source::Large(file) => Ok(file.decode(None)?.pack),
+        }
     }) && route!(p, "PackV4::from_bytes", { Ok(Self::decode(bytes)?.0) })
         && route!(p, "PackV4::from_bytes_with_metadata", {
             let (pack, metadata) = Self::decode(bytes)?;

@@ -4,7 +4,7 @@
 
 ## 证明路径
 
-[字段提取](../scripts/ast-edges/src/decisions/build.rs)和[适配检查](../scripts/ast-edges/src/decisions/manifest.rs)核对公开 JSON 字段投影、生产者和文档校验、描述与加载时的读取、原始元数据返回、失败分支和发布入口。它们要求校验、长度转换和读取错误用 `?` 传播，绑定只收到同一切片及清单声明的数据。Rust 的整段匹配限定可翻译的控制流，数值与布尔运算从条件表达式提取。
+[字段提取](../scripts/ast-edges/src/decisions/build.rs)和[适配检查](../scripts/ast-edges/src/decisions/manifest.rs)核对公开 JSON 字段投影、生产者和文档校验、描述与加载时的读取、原始元数据返回、失败分支和发布入口。它们要求校验、长度转换和读取错误用 `?` 传播，切片入口的绑定只收到同一切片及清单声明的数据。大文件复用同一文件句柄，K4 检查计数、摘要与结束条件，原始元数据另行比较。Rust 的整段匹配限定可翻译的控制流，数值与布尔运算从条件表达式提取。
 
 | 登记定理 | 结论 |
 |---|---|
@@ -12,7 +12,7 @@
 | `src/artifact/InventoryProof#inventory` | 长度大于零，摘要恰为 64 字节小写十六进制文本 |
 | `src/artifact/InventoryProof#metadata` | 要求允许的字段、指定语义、非空 profile、完成标记和两个合法摘要 |
 | `src/artifact/InventoryProof#document` | 对每一行核对非空且不重复的文档 ID、格式、文档摘要与键集合 |
-| `src/artifact/BindingProof#bound_iff` | P9 在 Aeneas 生成的绑定函数上给出原字节长度、摘要、解码结果与原始元数据同时相符的充要条件 |
+| `src/artifact/BindingProof#bound_iff` | 切片路径的 P9 在 Aeneas 生成的绑定函数上给出原字节长度、摘要、解码结果与原始元数据同时相符的充要条件 |
 | `src/artifact/InventoryProof#deliver` | 适配器在任何给定的解码函数下交付指定 Pack，当且仅当上述同一份 `ManifestBinding.Binds` 成立且 Pack 已完成 |
 | `src/engine/PublicationProof#publish_correct` | 发布拒绝错误和未完成快照，保留成功且已完成的 Pack |
 
