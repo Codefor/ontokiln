@@ -1,4 +1,7 @@
 //! Run each stop mode in a separate reader. Never install this allocator in the library.
+#[path = "support/allocations.rs"]
+mod allocations;
+use allocations::{LARGEST, LIVE, PEAK};
 use anyhow::{Result, ensure};
 use clap::Parser;
 use ontokiln::engine::{
@@ -8,10 +11,9 @@ use ontokiln::engine::{
 use ontokiln_pack::v4::View;
 use serde_json::{Value, json};
 use std::{
-    alloc::{GlobalAlloc, Layout, System},
     fs,
     path::PathBuf,
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
+    sync::atomic::{AtomicBool, Ordering::Relaxed},
     thread,
 };
 
@@ -44,37 +46,6 @@ struct Args {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     #[arg(long)]
     trim_at_end: bool,
-}
-
-struct Counting;
-#[global_allocator]
-static ALLOCATOR: Counting = Counting;
-static PEAK: AtomicUsize = AtomicUsize::new(0);
-static LIVE: AtomicUsize = AtomicUsize::new(0);
-
-// SAFETY: every pointer and layout is passed through unchanged to System.
-// The counters never allocate or call into application code.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let ptr = unsafe { System.alloc(layout) };
-        if !ptr.is_null() {
-            let before = LIVE.fetch_add(layout.size(), Relaxed);
-            PEAK.fetch_max(before + layout.size(), Relaxed);
-        }
-        ptr
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        LIVE.fetch_sub(layout.size(), Relaxed);
-        unsafe { System.dealloc(ptr, layout) }
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        let new = unsafe { System.realloc(ptr, layout, size) };
-        if !new.is_null() {
-            let before = LIVE.fetch_add(size.wrapping_sub(layout.size()), Relaxed);
-            PEAK.fetch_max(before - layout.size() + size, Relaxed);
-        }
-        new
-    }
 }
 
 fn rss_kib() -> Option<usize> {
@@ -118,6 +89,7 @@ fn main() -> Result<()> {
     for round in 0..rounds {
         let start = LIVE.load(Relaxed);
         PEAK.store(start, Relaxed);
+        LARGEST.store(0, Relaxed);
         let scanned = {
             let options = Options {
                 max_scan_rows: args.scan_rows,
@@ -169,6 +141,7 @@ fn main() -> Result<()> {
             );
             reply.report.scan_rows
         };
+        let largest = LARGEST.load(Relaxed);
         let peak = PEAK.load(Relaxed);
         let live = LIVE.load(Relaxed);
         let rss = rss_kib();
@@ -178,7 +151,7 @@ fn main() -> Result<()> {
             println!(
                 "{}",
                 json!({"round":round-args.warmups+1, "scan_rows":scanned,
-                "loaded_rss_kib":loaded_rss, "live_bytes":live, "peak_extra_bytes":peak.saturating_sub(start), "rss_kib":rss, "live_delta": live as i64 - first as i64})
+                "largest_request_bytes":largest, "loaded_rss_kib":loaded_rss, "live_bytes":live, "peak_extra_bytes":peak.saturating_sub(start), "rss_kib":rss, "live_delta": live as i64 - first as i64})
             );
         }
     }

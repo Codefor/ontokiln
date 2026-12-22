@@ -70,3 +70,6 @@ fn one_million_explicit_facts_build_save_reload_and_count() {
         fs::metadata(&pack).unwrap().len()
     );
 }
+
+#[path = "scale/reader.rs"]
+mod reader;

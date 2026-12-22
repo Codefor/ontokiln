@@ -20,6 +20,10 @@ struct Args {
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    write_fixture(&args.pack, args.facts, args.slots)
+}
+
+pub fn write_fixture(path: &std::path::Path, facts: usize, slots: usize) -> Result<()> {
     let mut sources = vec![];
     for file in ["graph.ttl", "sources.ttl"] {
         let path = PathBuf::from("tests/fixtures/bound_slot").join(file);
@@ -34,14 +38,13 @@ fn main() -> Result<()> {
     let (engine, _) = OntologyEngine::build(&sources, "no-rules-v1", &[])?;
     let seed = engine.pack();
     let base = seed.quad_count();
-    let n = args.slots;
+    let n = slots;
     ensure!(
-        (100..=1_000_000).contains(&n) && (base + 104 * n..=100_000_000).contains(&args.facts),
+        (100..=1_000_000).contains(&n) && (base + 104 * n..=100_000_000).contains(&facts),
         "invalid fixture size"
     );
     let rules = n.min(17_000);
-    let padding = args
-        .facts
+    let padding = facts
         .checked_sub(base + 104 * n + 2 * rules)
         .ok_or_else(|| anyhow::anyhow!("not enough facts for rule edges"))?;
     let mut terms = seed.terms().to_vec();
@@ -68,7 +71,7 @@ fn main() -> Result<()> {
     let extra = 2 * n + rules + padding.div_ceil(100);
     terms.extend((0..extra).map(|i| format!("<urn:zz:row{i:08}>")));
     let mut initial = seed.statements();
-    let rows = (0..args.facts).map(|i| {
+    let rows = (0..facts).map(|i| {
         if i < base {
             let mut row = initial.next().unwrap();
             for id in &mut row.quad[1..] {
@@ -125,6 +128,6 @@ fn main() -> Result<()> {
     let mut metadata = Metadata::new("no-rules-v1", true);
     metadata.documents = seed.metadata().documents.clone();
     let pack = PackV4::from_sorted_statements(terms, rows, metadata)?;
-    ensure!(pack.quad_count() == args.facts, "unexpected deduplication");
-    pack.save(&args.pack)
+    ensure!(pack.quad_count() == facts, "unexpected deduplication");
+    pack.save(path)
 }
