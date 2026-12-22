@@ -116,7 +116,8 @@ def fresh(output, module, owners, root=ROOT):
         files = [*tool.glob("src/**/*.rs"), tool / "Cargo.toml", tool / "Cargo.lock",
                  root / "scripts/check-lean-decisions.sh",
                  root / "vendor/spareval/src/eval.rs", root / "vendor/spareval/src/control.rs",
-                 root / "vendor/spareval/src/expression.rs", root / "vendor/sparopt/src/optimizer.rs",
+                 root / "vendor/spareval/src/rows.rs", root / "vendor/spareval/src/expression.rs",
+                 root / "vendor/sparopt/src/optimizer.rs",
                  *(root / path for path in set(owners.values()) | BOUNDARIES)]
         if any(path.stat().st_mtime_ns > compiled for path in files):
             return False

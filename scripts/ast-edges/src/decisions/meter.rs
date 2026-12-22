@@ -10,7 +10,7 @@ pub(super) fn extract() {
         "Control::sort",
         r##"{
         if self.0.is_none() {
-            rows.sort_unstable_by(compare);
+            rows.flat_mut().sort_unstable_by(compare);
             return Ok(());
         }
         self.step(Work::Poll)?;
@@ -21,9 +21,9 @@ pub(super) fn extract() {
         self.step(Work::SortComparison)?;
         let reverse = compare(&rows[0], &rows[1]) == Ordering::Greater;
         let mut sorted = true;
-        for pair in rows[1..].windows(2) {
+        for i in 2..n {
             self.step(Work::SortComparison)?;
-            if (compare(&pair[0], &pair[1]) == Ordering::Greater) != reverse {
+            if (compare(&rows[i - 1], &rows[i]) == Ordering::Greater) != reverse {
                 sorted = false;
                 break;
             }
@@ -39,46 +39,50 @@ pub(super) fn extract() {
             }
             return Ok(());
         }
-        let mut order = Vec::with_capacity(n);
+        let mut order = Rows::new(true);
+        let mut tmp = Rows::new(true);
         for i in 0..n {
             if i % 1024 == 0 {
                 self.step(Work::Poll)?;
             }
             order.push(i);
+            tmp.push(i);
         }
-        let mut tmp = Vec::with_capacity(n);
         let mut width = 1;
         while width < n {
-            tmp.clear();
             for lo in (0..n).step_by(width * 2) {
                 let mid = (lo + width).min(n);
                 let hi = (mid + width).min(n);
-                let (mut left, mut right) = (lo, mid);
+                let (mut left, mut right, mut out) = (lo, mid, lo);
                 while left < mid && right < hi {
                     self.step(Work::SortComparison)?;
                     if compare(&rows[order[left]], &rows[order[right]]) == Ordering::Greater {
-                        tmp.push(order[right]);
+                        tmp[out] = order[right];
                         right += 1;
                     } else {
-                        tmp.push(order[left]);
+                        tmp[out] = order[left];
                         left += 1;
                     }
+                    out += 1;
                 }
-                for rest in [&order[left..mid], &order[right..hi]] {
-                    for chunk in rest.chunks(1024) {
-                        self.step(Work::Poll)?;
-                        tmp.extend_from_slice(chunk);
+                for rest in [left..mid, right..hi] {
+                    for (offset, source) in rest.enumerate() {
+                        if offset % 1024 == 0 {
+                            self.step(Work::Poll)?;
+                        }
+                        tmp[out] = order[source];
+                        out += 1;
                     }
                 }
             }
             std::mem::swap(&mut order, &mut tmp);
             width *= 2;
         }
-        for (dest, &source) in order.iter().enumerate() {
+        for dest in 0..n {
             if dest % 1024 == 0 {
                 self.step(Work::Poll)?;
             }
-            tmp[source] = dest;
+            tmp[order[dest]] = dest;
         }
         for i in 0..n {
             if i % 1024 == 0 {

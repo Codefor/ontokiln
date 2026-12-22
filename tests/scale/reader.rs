@@ -83,6 +83,8 @@ fn sample(pack: &Path, case: usize) {
         );
         let largest = LARGEST.load(Relaxed);
         let peak = PEAK.load(Relaxed).saturating_sub(start);
+        // Gate individual allocator requests, not OS-dependent resident memory.
+        assert!(largest <= 64 * 1024, "{name}: requested {largest} bytes");
         assert_eq!(reply.report.status, status, "{name}");
         assert_eq!(reply.report.scan_rows, scans, "{name}");
         assert_eq!(reply.report.peak_buffered_rows, rows, "{name}");

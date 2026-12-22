@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BINARY = ROOT / "target/ast-edges/debug/ast-edges"
 CONTROL = "crates/reasoner/src/v4/controlled.rs"
 EVALUATOR = "vendor/spareval/src/eval.rs"
+METER = "vendor/spareval/src/control.rs"
 ORDER_POLL = "if control.step(Work::Poll).is_ok() {"
 WITNESS = "crates/compiler/src/v4_materialize/witness.rs"
 CASES = [
@@ -19,6 +20,8 @@ CASES = [
     (CONTROL, "Execution::collect", "writer.serialize(&row)?;", "let _ = row;"),
     (EVALUATOR, "operation, charge and release sites", ORDER_POLL, "if true {"),
     (EVALUATOR, "ORDER BY deferred error guard", ORDER_POLL, "if control.step(Work::Poll).is_err() {"),
+    (METER, f"{METER} Control::sort", "if offset % 1024 == 0 {", "if offset % 2048 == 0 {"),
+    (METER, f"{METER} Control::sort", "tmp[order[dest]] = dest;", "tmp[dest] = order[dest];"),
     (WITNESS, "Explainer::verify", "validate_target(target)?;\n        if proof.snapshot",
      "if proof.steps.is_empty() { return Ok(()); }\n        validate_target(target)?;\n        if proof.snapshot"),
     (WITNESS, "Explainer::new", 'let original = profile == "no-rules-v1"',

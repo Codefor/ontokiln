@@ -8,6 +8,7 @@ use crate::expression::{
     build_expression_evaluator, partial_cmp_literals, try_build_internal_expression_evaluator,
 };
 use crate::model::{QuerySolutionIter, QueryTripleIter};
+use crate::rows::Rows;
 use crate::service::ServiceHandlerRegistry;
 use crate::{
     AggregateFunctionAccumulator, CustomAggregateFunctionRegistry, QueryDatasetSpecification,
@@ -1360,7 +1361,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                                 // Cartesian product with compatibility checks.
                                 let mut errors = Vec::default();
                                 let mut buffer = control.buffer();
-                                let mut built_values = Vec::new();
+                                let mut built_values = Rows::new(control.0.is_some());
                                 if let Err(error) = buffer.extend(
                                     &mut built_values,
                                     build(from.clone()).filter_map(|result| match result {
@@ -1731,7 +1732,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                 Rc::new(move |from| {
                     let mut errors = Vec::default();
                     let mut buffer = control.buffer();
-                    let mut values = Vec::new();
+                    let mut values = Rows::new(control.0.is_some());
                     if let Err(error) = buffer.extend(
                         &mut values,
                         child(from).filter_map(|result| match result {
@@ -1780,7 +1781,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                     Box::new(
                         errors
                             .into_iter()
-                            .chain(values.into_iter().map(move |value| {
+                            .chain(values.into_rows().map(move |value| {
                                 buffer.release(1);
                                 Ok(value)
                             })),
@@ -4039,7 +4040,7 @@ struct CartesianProductJoinIterator<'a, T> {
     _buffer: Buffer<'a>,
     control: Control<'a>,
     probe_iter: Peekable<InternalTuplesIterator<'a, T>>,
-    built: Vec<InternalTuple<T>>,
+    built: Rows<InternalTuple<T>>,
     pending: Option<(InternalTuple<T>, usize)>,
     errors: Vec<Result<InternalTuple<T>, QueryEvaluationError>>,
 }

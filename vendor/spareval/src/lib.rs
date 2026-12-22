@@ -11,6 +11,7 @@ mod eval;
 mod expression;
 pub mod metrics;
 mod model;
+mod rows;
 mod service;
 mod update;
 
