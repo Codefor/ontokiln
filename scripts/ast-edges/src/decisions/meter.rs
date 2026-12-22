@@ -493,7 +493,7 @@ CartesianProductJoinIterator::next JoinCandidate
 ForLoopLeftJoinIterator::next JoinCandidate
 HashJoinIterator::next release JoinCandidate retain
 HashLeftJoinIterator::next release JoinCandidate retain
-SimpleEvaluator::build_graph_pattern_evaluator Poll Poll JoinCandidate JoinCandidate extend extend JoinCandidate extend JoinCandidate extend JoinCandidate extend extend Poll release insert retain retain release release
+SimpleEvaluator::build_graph_pattern_evaluator Poll Poll JoinCandidate JoinCandidate extend Poll Poll Poll extend JoinCandidate extend JoinCandidate extend JoinCandidate extend extend Poll release insert retain retain release release
 SimpleEvaluator::graph_pattern_evaluator Poll Poll PlanRow
 look_in_transitive_closure PathStep Poll PathStep
 transitive_closure PathStep Poll Poll PathStep
@@ -511,6 +511,39 @@ Control::sort Poll SortComparison SortComparison Poll Poll SortComparison Poll P
         parse_quote!(control.step(Work::Poll).is_ok()),
         "review ORDER BY deferred error guard"
     );
+    // A latched stop on either side must release the build rows before
+    // allocating a stopped iterator, without dropping ordinary live errors.
+    Sites::new(&build).sequence(parse_quote!({
+        if let Err(error) = buffer
+            .extend(
+                &mut built_values,
+                build(from.clone()).filter_map(|result| match result {
+                    Ok(result) => Some(result),
+                    Err(error) => {
+                        control.step(Work::Poll).ok()?;
+                        errors.push(Err(error));
+                        None
+                    }
+                }),
+            )
+            .and_then(|()| control.step(Work::Poll))
+        {
+            drop(errors);
+            drop(built_values);
+            return Box::new(once(Err(error)));
+        }
+        if built_values.is_empty() && errors.is_empty() {
+            return Box::new(empty());
+        }
+        let mut probe_iter = probe(from).peekable();
+        let empty_probe = probe_iter.peek().is_none();
+        if let Err(error) = control.step(Work::Poll) {
+            drop(probe_iter);
+            drop(errors);
+            drop(built_values);
+            return Box::new(once(Err(error)));
+        }
+    }));
     let b = body(file, "SimpleEvaluator::graph_pattern_evaluator");
     let s = Sites::new(&b);
     let ok=unique(s.exprs.iter().filter_map(|e|match e {

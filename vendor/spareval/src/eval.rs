@@ -1362,16 +1362,23 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                                 let mut errors = Vec::default();
                                 let mut buffer = control.buffer();
                                 let mut built_values = Rows::new(control.0.is_some());
-                                if let Err(error) = buffer.extend(
-                                    &mut built_values,
-                                    build(from.clone()).filter_map(|result| match result {
-                                        Ok(result) => Some(result),
-                                        Err(error) => {
-                                            errors.push(Err(error));
-                                            None
-                                        }
-                                    }),
-                                ) {
+                                if let Err(error) = buffer
+                                    .extend(
+                                        &mut built_values,
+                                        build(from.clone()).filter_map(|result| match result {
+                                            Ok(result) => Some(result),
+                                            Err(error) => {
+                                                // Only live errors need deferred storage.
+                                                control.step(Work::Poll).ok()?;
+                                                errors.push(Err(error));
+                                                None
+                                            }
+                                        }),
+                                    )
+                                    .and_then(|()| control.step(Work::Poll))
+                                {
+                                    drop(errors);
+                                    drop(built_values);
                                     return Box::new(once(Err(error)));
                                 }
                                 if built_values.is_empty() && errors.is_empty() {
@@ -1379,7 +1386,16 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                                     return Box::new(empty());
                                 }
                                 let mut probe_iter = probe(from).peekable();
-                                if probe_iter.peek().is_none() {
+                                // The first probe may hit a scan limit. Release both
+                                // sides before allocating the stopped iterator.
+                                let empty_probe = probe_iter.peek().is_none();
+                                if let Err(error) = control.step(Work::Poll) {
+                                    drop(probe_iter);
+                                    drop(errors);
+                                    drop(built_values);
+                                    return Box::new(once(Err(error)));
+                                }
+                                if empty_probe {
                                     // We know it's empty and can discard errors
                                     return Box::new(empty());
                                 }

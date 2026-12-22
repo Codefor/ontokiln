@@ -20,6 +20,8 @@ CASES = [
     (CONTROL, "Execution::collect", "writer.serialize(&row)?;", "let _ = row;"),
     (EVALUATOR, "operation, charge and release sites", ORDER_POLL, "if true {"),
     (EVALUATOR, "ORDER BY deferred error guard", ORDER_POLL, "if control.step(Work::Poll).is_err() {"),
+    (EVALUATOR, "operation, charge and release sites", "control.step(Work::Poll).ok()?;", ""),
+    (EVALUATOR, "operation, charge and release sites", ".and_then(|()| control.step(Work::Poll))", ""),
     (METER, f"{METER} Control::sort", "if offset % 1024 == 0 {", "if offset % 2048 == 0 {"),
     (METER, f"{METER} Control::sort", "tmp[order[dest]] = dest;", "tmp[dest] = order[dest];"),
     (WITNESS, "Explainer::verify", "validate_target(target)?;\n        if proof.snapshot",
