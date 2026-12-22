@@ -140,8 +140,8 @@ fn native_shapes_read_distinct_pack_closure_before_and_after_reload() {
         // Exercise the complete native union even if the property checks
         // below would have qualified for the direct-value projection.
         let seed = r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
-            <urn:Warm> a sh:NodeShape; sh:targetNode <urn:item>; sh:nodeKind sh:IRI ."#;
-        assert_eq!(validate(root.path(), instance, seed)["conforms"], true);
+            <urn:Warm> a sh:NodeShape; sh:targetNode <urn:item>; sh:class <urn:MissingSeedType> ."#;
+        assert_eq!(validate(root.path(), instance, seed)["conforms"], false);
         let accepted = validate(root.path(), instance, shapes);
         assert_eq!(accepted["conforms"], true, "{accepted}");
         assert_eq!(accepted["report"]["target_count"], 1);
@@ -1610,9 +1610,9 @@ fn count_only_projection_matches_the_full_native_graph_at_every_focus() {
             root.path(),
             &full,
             r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
-        <urn:Seed> a sh:NodeShape; sh:targetNode <urn:one>; sh:nodeKind sh:IRI ."#
+        <urn:Seed> a sh:NodeShape; sh:targetNode <urn:one>; sh:class <urn:MissingSeedType> ."#
         )["conforms"],
-        true
+        false
     );
     let roots = source(
         root.path(),
@@ -1682,8 +1682,8 @@ fn mixed_value_projection_matches_native_union_and_keeps_graph_dependencies() {
     engine.save_pack(&path).unwrap();
     let full = OntologyEngine::load_pack(&path).unwrap();
     let seed = r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
-         <urn:Seed> a sh:NodeShape; sh:targetNode <urn:a>; sh:nodeKind sh:IRI ."#;
-    assert_eq!(validate(dir.path(), &full, seed)["conforms"], true);
+         <urn:Seed> a sh:NodeShape; sh:targetNode <urn:a>; sh:class <urn:MissingSeedType> ."#;
+    assert_eq!(validate(dir.path(), &full, seed)["conforms"], false);
     let roots = source(
         dir.path(),
         "roots.ttl",
@@ -1997,4 +1997,67 @@ fn traced_closed_shapes_use_the_value_subject_and_paths_do_not_fake_edges() {
     assert_eq!(closed["provenance"]["data"]["status"], "matched");
     let sequence = rows.iter().find(|r| r["source_shape"] == "urn:Q").unwrap();
     assert_eq!(sequence["provenance"]["data"]["status"], "no_direct_path");
+}
+
+#[test]
+fn logical_datatype_branches_preserve_full_reports_and_provenance() {
+    use ontokiln::{engine::provenance, shacl};
+    let dir = tempdir().unwrap();
+    let engine = build(
+        dir.path(),
+        include_str!("fixtures/bound_slot/sources.ttl"),
+        "turtle",
+        "no-rules-v1",
+    );
+    let pack = dir.path().join("source.pack");
+    engine.save_pack(&pack).unwrap();
+    let projected = OntologyEngine::load_pack(&pack).unwrap();
+    // A non-local component must still use the full data graph, even as
+    // the second branch of an OR whose first branch already passed.
+    let seed = r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:S> a sh:NodeShape; sh:targetNode <urn:example:text>;
+                  sh:or ( [ sh:nodeKind sh:IRI ] [ sh:class <urn:Missing> ] ) ."#;
+    let (out, stats) = shacl::measure(|| validate(dir.path(), &engine, seed));
+    assert_eq!(out["conforms"], true);
+    assert_eq!(stats["native_graph_builds"], 1);
+    let shapes = [source(
+        dir.path(),
+        "or.ttl",
+        "turtle",
+        include_str!("fixtures/bound_slot/shape.ttl"),
+    )];
+    let selected = std::collections::BTreeSet::from(["<urn:example:SourceShape>".to_owned()]);
+    for (name, components) in [
+        ("text", &[][..]),
+        ("typed", &[]),
+        ("empty", &["MinLength"][..]),
+        ("number", &["Or"][..]),
+        ("resource", &["NodeKind", "Or"][..]),
+    ] {
+        let focus = format!("<urn:example:{name}>");
+        let check = |e: &OntologyEngine| {
+            provenance::validate(e, Some(&shapes), Some(&selected), Some(&focus), 64).unwrap()
+        };
+        let (local, stats) = shacl::measure(|| check(&projected));
+        assert_eq!(stats["native_graph_builds"], 0);
+        assert_eq!(local, check(&engine), "{name}");
+        assert_eq!(local["conforms"], components.is_empty());
+        assert_eq!(local["report"]["target_count"], 1);
+        let rows = local["report"]["violations"].as_array().unwrap();
+        assert_eq!(rows.len(), components.len(), "{local}");
+        for component in components {
+            let code = format!("http://www.w3.org/ns/shacl#{component}ConstraintComponent");
+            let row = rows
+                .iter()
+                .find(|r| r["source_constraint_component"] == code)
+                .unwrap();
+            assert_eq!(row["focus_term"], focus);
+            assert_eq!(row["path"], "<urn:example:sourceUri>");
+            assert_eq!(
+                row["provenance"]["shape_documents"],
+                serde_json::json!(["shapes:0"])
+            );
+            assert_eq!(row["provenance"]["data"]["status"], "matched");
+        }
+    }
 }

@@ -1769,10 +1769,12 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
         )
     }) && route!(s, "value_graph", {
         use shacl_ir::compiled::component_ir::ComponentIR;
-        let (Some(SHACLPath::Predicate { pred }), Some(path)) = (shape.path(), path) else {
-            return Ok(None);
+        let wrong_path = match (shape.path(), path) {
+            (None, None) => false,
+            (Some(SHACLPath::Predicate { pred }), Some(path)) => path != iri(pred.as_str()),
+            _ => true,
         };
-        if path != iri(pred.as_str())
+        if wrong_path
             || shape.closed()
             || shape.reifier_info().is_some()
             || !shape.property_shapes().is_empty()
@@ -1798,13 +1800,16 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
         {
             return Ok(None);
         }
-        let predicate = native_term(path)?;
         let mut graph = InMemoryGraph::new();
-        for object in values {
-            add_native(&mut graph, focus, &predicate, &native_term(object)?)?;
+        if let Some(path) = path {
+            let predicate = native_term(path)?;
+            for object in values {
+                add_native(&mut graph, focus, &predicate, &native_term(object)?)?;
+            }
         }
         Ok(Some(graph))
     }) && route!(s, "native_graph", {
+        let _build = profile::native_build();
         let mut graph = InMemoryGraph::new();
         if let ValidationData::Pack {
             pack,

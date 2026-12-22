@@ -1,0 +1,7 @@
+{
+  "service": "\"demo.service\"",
+  "method": "\"GetQuote\"",
+  "message": "\"response\"",
+  "field_path": "\"body\"",
+  "json_path": "\"$.total\""
+}

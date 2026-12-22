@@ -688,3 +688,107 @@ fn zero_buffer_allows_streaming_and_slice_pulls_one_product_candidate() {
 
 #[path = "v4_controlled/derived.rs"]
 mod derived;
+
+#[test]
+fn aborted_order_by_keeps_the_scan_reason_and_reader_reusable() {
+    let engine = engine();
+    let text = "SELECT ?o WHERE { <urn:a> <urn:p> ?o } ORDER BY ?o";
+    for analyze in [false, true] {
+        let mut options = Options {
+            analyze,
+            max_scan_rows: Some(1),
+            ..Default::default()
+        };
+        let stopped = query(&engine, text, View::Asserted, &options);
+        assert_eq!(stopped.report.status, Status::ScanBudgetExceeded);
+        assert_eq!(stopped.report.scan_rows, 1);
+        assert_eq!(stopped.report.peak_buffered_rows, 1);
+        assert!(stopped.answer.is_none());
+        options.max_scan_rows = None;
+        let next = query(&engine, text, View::Asserted, &options);
+        assert_eq!(next.report.status, Status::Complete);
+        let answer: Value = serde_json::from_slice(&next.answer.unwrap()).unwrap();
+        assert_eq!(
+            answer["results"]["bindings"],
+            json!([
+                {"o":{"type":"uri","value":"urn:b"}},
+                {"o":{"type":"uri","value":"urn:c"}}
+            ])
+        );
+    }
+}
+
+#[test]
+fn cartesian_pages_preserve_candidate_order_at_the_build_and_probe_boundaries() {
+    let engine = engine();
+    for count in [511, 512, 513, 1025] {
+        let values = (0..count)
+            .map(|x| x.to_string())
+            .collect::<Vec<_>>()
+            .join(" ");
+        // Equal sides force a multi-page build in either orientation. Read
+        // through one entire fan-out, then resume on the next probe.
+        let limit = count + 2;
+        let text = format!(
+            "SELECT ?a ?b WHERE {{ VALUES ?a {{ {values} }} VALUES ?b {{ {values} }} }} LIMIT {limit}"
+        );
+        let run = |rows, candidates| {
+            query(
+                &engine,
+                &text,
+                View::Asserted,
+                &Options {
+                    max_buffered_rows: Some(rows),
+                    max_join_candidates: Some(candidates),
+                    ..Default::default()
+                },
+            )
+        };
+        let cut = run(count - 1, limit);
+        assert_eq!(cut.report.status, Status::BufferBudgetExceeded);
+        assert_eq!(cut.report.peak_buffered_rows, count - 1);
+        assert!(cut.answer.is_none());
+        let cut = run(count, limit - 1);
+        assert_eq!(cut.report.status, Status::JoinBudgetExceeded);
+        assert_eq!(cut.report.join_candidates, limit - 1);
+        assert!(cut.answer.is_none());
+        let exact = run(count, limit);
+        assert_eq!(exact.report.status, Status::Complete);
+        assert_eq!(exact.report.peak_buffered_rows, count);
+        assert_eq!(exact.report.join_candidates, limit);
+        assert_eq!(exact.report.solution_rows, limit);
+        assert_eq!(
+            exact.answer.unwrap(),
+            engine.query(&text, View::Asserted).unwrap()
+        );
+    }
+}
+
+#[test]
+fn reverse_order_swaps_across_pages_without_extra_comparisons() {
+    let engine = engine();
+    let values = (0..1025)
+        .rev()
+        .map(|x| x.to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let text = format!("SELECT ?x WHERE {{ VALUES ?x {{ {values} }} }} ORDER BY ?x");
+    let reply = query(
+        &engine,
+        &text,
+        View::Asserted,
+        &Options {
+            max_sort_comparisons: Some(1024),
+            max_buffered_rows: Some(1025),
+            ..Default::default()
+        },
+    );
+    assert_eq!(reply.report.status, Status::Complete);
+    assert_eq!(reply.report.sort_comparisons, 1024);
+    let answer: Value = serde_json::from_slice(&reply.answer.unwrap()).unwrap();
+    let rows = answer["results"]["bindings"].as_array().unwrap();
+    assert_eq!(rows.len(), 1025);
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(row["x"]["value"], i.to_string());
+    }
+}

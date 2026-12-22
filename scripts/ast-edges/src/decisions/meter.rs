@@ -10,7 +10,7 @@ pub(super) fn extract() {
         "Control::sort",
         r##"{
         if self.0.is_none() {
-            rows.sort_unstable_by(compare);
+            rows.flat_mut().sort_unstable_by(compare);
             return Ok(());
         }
         self.step(Work::Poll)?;
@@ -21,9 +21,9 @@ pub(super) fn extract() {
         self.step(Work::SortComparison)?;
         let reverse = compare(&rows[0], &rows[1]) == Ordering::Greater;
         let mut sorted = true;
-        for pair in rows[1..].windows(2) {
+        for i in 2..n {
             self.step(Work::SortComparison)?;
-            if (compare(&pair[0], &pair[1]) == Ordering::Greater) != reverse {
+            if (compare(&rows[i - 1], &rows[i]) == Ordering::Greater) != reverse {
                 sorted = false;
                 break;
             }
@@ -39,46 +39,50 @@ pub(super) fn extract() {
             }
             return Ok(());
         }
-        let mut order = Vec::with_capacity(n);
+        let mut order = Rows::new(true);
+        let mut tmp = Rows::new(true);
         for i in 0..n {
             if i % 1024 == 0 {
                 self.step(Work::Poll)?;
             }
             order.push(i);
+            tmp.push(i);
         }
-        let mut tmp = Vec::with_capacity(n);
         let mut width = 1;
         while width < n {
-            tmp.clear();
             for lo in (0..n).step_by(width * 2) {
                 let mid = (lo + width).min(n);
                 let hi = (mid + width).min(n);
-                let (mut left, mut right) = (lo, mid);
+                let (mut left, mut right, mut out) = (lo, mid, lo);
                 while left < mid && right < hi {
                     self.step(Work::SortComparison)?;
                     if compare(&rows[order[left]], &rows[order[right]]) == Ordering::Greater {
-                        tmp.push(order[right]);
+                        tmp[out] = order[right];
                         right += 1;
                     } else {
-                        tmp.push(order[left]);
+                        tmp[out] = order[left];
                         left += 1;
                     }
+                    out += 1;
                 }
-                for rest in [&order[left..mid], &order[right..hi]] {
-                    for chunk in rest.chunks(1024) {
-                        self.step(Work::Poll)?;
-                        tmp.extend_from_slice(chunk);
+                for rest in [left..mid, right..hi] {
+                    for (offset, source) in rest.enumerate() {
+                        if offset % 1024 == 0 {
+                            self.step(Work::Poll)?;
+                        }
+                        tmp[out] = order[source];
+                        out += 1;
                     }
                 }
             }
             std::mem::swap(&mut order, &mut tmp);
             width *= 2;
         }
-        for (dest, &source) in order.iter().enumerate() {
+        for dest in 0..n {
             if dest % 1024 == 0 {
                 self.step(Work::Poll)?;
             }
-            tmp[source] = dest;
+            tmp[order[dest]] = dest;
         }
         for i in 0..n {
             if i % 1024 == 0 {
@@ -183,7 +187,10 @@ pub(super) fn extract() {
         let scope = self.scope;
         let limits = scope.options;
         Some(std::rc::Rc::new(move |work| {
-            if scope.stop.get().is_some() || scope.check().is_err() {
+            // A stopped request denies new work, but dropping its iterators
+            // still has to return their reservations to the same scope.
+            let stopped = scope.stop.get().is_some() || scope.check().is_err();
+            if stopped && !matches!(work, Work::Release(_)) {
                 return false;
             }
             let (used, cap, reason) = match work {
@@ -206,7 +213,7 @@ pub(super) fn extract() {
                 }
                 Work::Release(n) => {
                     scope.buffered.set(scope.buffered.get() - n);
-                    return true;
+                    return !stopped;
                 }
                 Work::PlanRow => (
                     &scope.plan_rows,
@@ -270,7 +277,7 @@ pub(super) fn extract() {
     println!("def peak (prior held : Nat) := max prior (held+1)");
     s.sequence(parse_quote!({
         scope.buffered.set(scope.buffered.get() - n);
-        return true;
+        return !stopped;
     }));
     println!("def release (held n : Nat) := held-n");
     let file = "src/engine/controlled.rs";
@@ -486,7 +493,7 @@ CartesianProductJoinIterator::next JoinCandidate
 ForLoopLeftJoinIterator::next JoinCandidate
 HashJoinIterator::next release JoinCandidate retain
 HashLeftJoinIterator::next release JoinCandidate retain
-SimpleEvaluator::build_graph_pattern_evaluator Poll Poll JoinCandidate JoinCandidate extend extend JoinCandidate extend JoinCandidate extend JoinCandidate extend extend release insert retain retain release release
+SimpleEvaluator::build_graph_pattern_evaluator Poll Poll JoinCandidate JoinCandidate extend Poll Poll Poll extend JoinCandidate extend JoinCandidate extend JoinCandidate extend extend Poll release insert retain retain release release
 SimpleEvaluator::graph_pattern_evaluator Poll Poll PlanRow
 look_in_transitive_closure PathStep Poll PathStep
 transitive_closure PathStep Poll Poll PathStep
@@ -494,6 +501,49 @@ Buffer::release Release
 Buffer::retain Retain
 Control::sort Poll SortComparison SortComparison Poll Poll SortComparison Poll Poll Poll Poll","review operation, charge and release sites");
     let file = "vendor/spareval/src/eval.rs";
+    // The ORDER BY error path polls without charging a row. The event list
+    // alone cannot distinguish the live branch from an inverted stop guard.
+    let build = body(file, "SimpleEvaluator::build_graph_pattern_evaluator");
+    assert_eq!(
+        *Sites::new(&build).condition(parse_quote!({
+            errors.push(Err(error));
+        })),
+        parse_quote!(control.step(Work::Poll).is_ok()),
+        "review ORDER BY deferred error guard"
+    );
+    // A latched stop on either side must release the build rows before
+    // allocating a stopped iterator, without dropping ordinary live errors.
+    Sites::new(&build).sequence(parse_quote!({
+        if let Err(error) = buffer
+            .extend(
+                &mut built_values,
+                build(from.clone()).filter_map(|result| match result {
+                    Ok(result) => Some(result),
+                    Err(error) => {
+                        control.step(Work::Poll).ok()?;
+                        errors.push(Err(error));
+                        None
+                    }
+                }),
+            )
+            .and_then(|()| control.step(Work::Poll))
+        {
+            drop(errors);
+            drop(built_values);
+            return Box::new(once(Err(error)));
+        }
+        if built_values.is_empty() && errors.is_empty() {
+            return Box::new(empty());
+        }
+        let mut probe_iter = probe(from).peekable();
+        let empty_probe = probe_iter.peek().is_none();
+        if let Err(error) = control.step(Work::Poll) {
+            drop(probe_iter);
+            drop(errors);
+            drop(built_values);
+            return Box::new(once(Err(error)));
+        }
+    }));
     let b = body(file, "SimpleEvaluator::graph_pattern_evaluator");
     let s = Sites::new(&b);
     let ok=unique(s.exprs.iter().filter_map(|e|match e {

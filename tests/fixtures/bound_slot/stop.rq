@@ -1,0 +1,2 @@
+PREFIX ex: <urn:example:>
+SELECT ?s ?o WHERE { ?s ex:hasEvidence ?o } ORDER BY ?s

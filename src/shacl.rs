@@ -6,7 +6,9 @@ mod constraints;
 mod evaluation;
 mod pairs;
 mod path;
+mod profile;
 mod report;
+pub use profile::measure;
 pub(crate) mod targets;
 
 use crate::engine::isolation;
@@ -1471,8 +1473,9 @@ fn add_native(
     Ok(())
 }
 
-// Only direct predicates whose native validators use just the value
-// nodes may be projected. The indexed path already read all distinct
+// A node shape sees the explicit singleton focus, even a literal. Its
+// value-local components require no triples. For a direct predicate,
+// the indexed path already read all distinct
 // closure values with the usual budgets. Class membership, closed shapes,
 // reification and unknown components require the original graph.
 // Delegated constraints continue to receive the original ValidationData.
@@ -1483,10 +1486,12 @@ fn value_graph(
     values: &BTreeSet<String>,
 ) -> Result<Option<InMemoryGraph>> {
     use shacl_ir::compiled::component_ir::ComponentIR;
-    let (Some(SHACLPath::Predicate { pred }), Some(path)) = (shape.path(), path) else {
-        return Ok(None);
+    let wrong_path = match (shape.path(), path) {
+        (None, None) => false,
+        (Some(SHACLPath::Predicate { pred }), Some(path)) => path != iri(pred.as_str()),
+        _ => true,
     };
-    if path != iri(pred.as_str())
+    if wrong_path
         || shape.closed()
         || shape.reifier_info().is_some()
         || !shape.property_shapes().is_empty()
@@ -1512,15 +1517,18 @@ fn value_graph(
     {
         return Ok(None);
     }
-    let predicate = native_term(path)?;
     let mut graph = InMemoryGraph::new();
-    for object in values {
-        add_native(&mut graph, focus, &predicate, &native_term(object)?)?;
+    if let Some(path) = path {
+        let predicate = native_term(path)?;
+        for object in values {
+            add_native(&mut graph, focus, &predicate, &native_term(object)?)?;
+        }
     }
     Ok(Some(graph))
 }
 
 fn native_graph(data: &ValidationData<'_>) -> Result<InMemoryGraph> {
+    let _build = profile::native_build();
     let mut graph = InMemoryGraph::new();
     if let ValidationData::Pack {
         pack,
@@ -1579,6 +1587,7 @@ impl report::Row for Value {
         rows.extend(more);
     }
     fn sort(rows: &mut Vec<Self>) {
+        profile::begin_report();
         rows.sort_by_key(Value::to_string);
     }
     fn dedup(rows: &mut Vec<Self>) {

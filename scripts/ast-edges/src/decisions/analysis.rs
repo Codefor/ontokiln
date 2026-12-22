@@ -88,6 +88,7 @@ pub(super) fn extract() {
             .check()
             .map_err(anyhow::Error::from)
             .and_then(|()| work(&scope));
+        debug_assert_eq!(scope.buffered.get(), 0);
         let _ = scope.check();
         let (status, answer, error) = match (scope.stop.get(), result) {
             (Some(reason), _) => (reason, None, None),

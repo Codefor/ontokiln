@@ -576,6 +576,10 @@ fn cli_receipt_replay_comparison_and_atomic_rejection() -> Result<()> {
     assert_eq!(metrics["phase"]["phase"], "validate");
     check_memory(&metrics["load"]);
     check_memory(&metrics["phase"]);
+    assert_eq!(metrics["stages"]["native_graph_builds"], 1);
+    for field in ["evaluation_ms", "native_graph_ms", "report_ms"] {
+        assert!(metrics["stages"][field].as_f64().unwrap() >= 0.);
+    }
     assert_eq!(metrics["targets"], 1);
     assert_eq!(metrics["violations"], 1);
     assert_eq!(metrics["violations"], report["violations"]);

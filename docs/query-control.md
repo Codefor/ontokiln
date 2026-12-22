@@ -21,7 +21,13 @@ ontokiln validate --pack graph.pack --shapes roots.ttl --shapes constraints.ttl 
 
 `validate` 可重复传入外部 Shapes 文件和根 Shape，先加载全部文件，再选根和焦点。文件内的匿名节点各自独立，跨文件链接应使用 IRI。省略焦点时按目标声明选取，显式焦点会覆盖目标选择。
 
+`validate --analyze` 在标准错误的 `stages` 中列出完整 Rudof 数据图的构造次数和耗时（`native_graph_builds`、`native_graph_ms`）、求值（`evaluation_ms`）和报告（`report_ms`）。求值包含 Shapes 解析、局部图和可能的 SPARQL 数据转换。报告从最终排序去重开始，包含可选的来源标注。Pack 加载单列，输出到终端的时间不计入校验。计时只覆盖本线程的一次同步校验。
+
+外部 Shapes 的无路径节点约束若只依赖当前值，直接把显式焦点传给原生校验器。比如 `sh:or` 的两个 `sh:datatype` 分支都能直接检查传入的字面量。每个分支独立判断，保留所有错误传播和访问预算。
+
 外部 Shapes 的简单正向谓词若只需读取当前焦点的属性值，可直接用 Pack 闭包索引取得的去重值构造临时原生图。支持计数、nodeKind、datatype、数值上下界、长度、pattern、uniqueLang、in 及其组合。临时图仅用于这一项原生校验，不进入共享缓存。嵌套形状仍可访问完整数据。需要其他三元组的原生约束（如 class）、复杂路径和未识别的组件走完整图。若完整原生图已缓存则复用它。uniqueLang 消息中同一语言的多个值按 RDF 词项文本排序，便于比对局部与全量结果。
+
+[复测同一 Reader 中的取消、扫描截停、单焦点校验和带绑定的联接](reader-regression.md)。
 
 ## 给整条派生链设置预算
 

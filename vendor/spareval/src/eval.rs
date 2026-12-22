@@ -8,6 +8,7 @@ use crate::expression::{
     build_expression_evaluator, partial_cmp_literals, try_build_internal_expression_evaluator,
 };
 use crate::model::{QuerySolutionIter, QueryTripleIter};
+use crate::rows::Rows;
 use crate::service::ServiceHandlerRegistry;
 use crate::{
     AggregateFunctionAccumulator, CustomAggregateFunctionRegistry, QueryDatasetSpecification,
@@ -801,6 +802,15 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                 } else {
                     None
                 };
+                // Only reserve slots this scan actually writes. Cloning an empty
+                // Vec and then setting a single slot otherwise allocates room
+                // for four large terms per buffered row. A query-wide upper
+                // bound would overallocate for narrow scans in wide joins.
+                let width = subject_selector
+                    .width()
+                    .max(predicate_selector.width())
+                    .max(object_selector.width())
+                    .max(graph_name_selector.as_ref().map_or(0, TupleSelector::width));
                 let dataset = self.dataset.clone();
                 Rc::new(move |from| {
                     let input_subject = match subject_selector.get_pattern_value(
@@ -855,7 +865,9 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                     Box::new(
                         iter.map(move |quad| {
                             let quad = quad?;
-                            let mut new_tuple = from.clone();
+                            let mut new_tuple =
+                                InternalTuple::with_capacity(width.max(from.inner.len()));
+                            new_tuple.inner.extend_from_slice(&from.inner);
                             if !put_pattern_value::<D>(
                                 &subject_selector,
                                 quad.subject,
@@ -1349,17 +1361,24 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                                 // Cartesian product with compatibility checks.
                                 let mut errors = Vec::default();
                                 let mut buffer = control.buffer();
-                                let mut built_values = Vec::new();
-                                if let Err(error) = buffer.extend(
-                                    &mut built_values,
-                                    build(from.clone()).filter_map(|result| match result {
-                                        Ok(result) => Some(result),
-                                        Err(error) => {
-                                            errors.push(Err(error));
-                                            None
-                                        }
-                                    }),
-                                ) {
+                                let mut built_values = Rows::new(control.0.is_some());
+                                if let Err(error) = buffer
+                                    .extend(
+                                        &mut built_values,
+                                        build(from.clone()).filter_map(|result| match result {
+                                            Ok(result) => Some(result),
+                                            Err(error) => {
+                                                // Only live errors need deferred storage.
+                                                control.step(Work::Poll).ok()?;
+                                                errors.push(Err(error));
+                                                None
+                                            }
+                                        }),
+                                    )
+                                    .and_then(|()| control.step(Work::Poll))
+                                {
+                                    drop(errors);
+                                    drop(built_values);
                                     return Box::new(once(Err(error)));
                                 }
                                 if built_values.is_empty() && errors.is_empty() {
@@ -1367,7 +1386,16 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                                     return Box::new(empty());
                                 }
                                 let mut probe_iter = probe(from).peekable();
-                                if probe_iter.peek().is_none() {
+                                // The first probe may hit a scan limit. Release both
+                                // sides before allocating the stopped iterator.
+                                let empty_probe = probe_iter.peek().is_none();
+                                if let Err(error) = control.step(Work::Poll) {
+                                    drop(probe_iter);
+                                    drop(errors);
+                                    drop(built_values);
+                                    return Box::new(once(Err(error)));
+                                }
+                                if empty_probe {
                                     // We know it's empty and can discard errors
                                     return Box::new(empty());
                                 }
@@ -1720,17 +1748,23 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                 Rc::new(move |from| {
                     let mut errors = Vec::default();
                     let mut buffer = control.buffer();
-                    let mut values = Vec::new();
+                    let mut values = Rows::new(control.0.is_some());
                     if let Err(error) = buffer.extend(
                         &mut values,
                         child(from).filter_map(|result| match result {
                             Ok(result) => Some(result),
                             Err(error) => {
-                                errors.push(Err(error));
+                                // A latched stop is checked again by sort. Do not
+                                // allocate a deferred error behind all buffered rows.
+                                if control.step(Work::Poll).is_ok() {
+                                    errors.push(Err(error));
+                                }
                                 None
                             }
                         }),
                     ) {
+                        drop(errors);
+                        drop(values);
                         return Box::new(once(Err(error)));
                     }
                     if let Err(error) = control.sort(&mut values, |a, b| {
@@ -1756,12 +1790,14 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                         }
                         Ordering::Equal
                     }) {
+                        drop(errors);
+                        drop(values);
                         return Box::new(once(Err(error)));
                     }
                     Box::new(
                         errors
                             .into_iter()
-                            .chain(values.into_iter().map(move |value| {
+                            .chain(values.into_rows().map(move |value| {
                                 buffer.release(1);
                                 Ok(value)
                             })),
@@ -3002,6 +3038,19 @@ enum TupleSelector<T> {
 }
 
 impl<T> TupleSelector<T> {
+    fn width(&self) -> usize {
+        match self {
+            Self::Constant(_) => 0,
+            Self::Variable(index) => index + 1,
+            #[cfg(feature = "sparql-12")]
+            Self::TriplePattern(t) => t
+                .subject
+                .width()
+                .max(t.predicate.width())
+                .max(t.object.width()),
+        }
+    }
+
     fn from_ground_term_pattern<'a>(
         term_pattern: &GroundTermPattern,
         variables: &mut Vec<Variable>,
@@ -4007,7 +4056,7 @@ struct CartesianProductJoinIterator<'a, T> {
     _buffer: Buffer<'a>,
     control: Control<'a>,
     probe_iter: Peekable<InternalTuplesIterator<'a, T>>,
-    built: Vec<InternalTuple<T>>,
+    built: Rows<InternalTuple<T>>,
     pending: Option<(InternalTuple<T>, usize)>,
     errors: Vec<Result<InternalTuple<T>, QueryEvaluationError>>,
 }

@@ -22,6 +22,7 @@ BOUNDARIES = {
     "crates/compiler/src/v4/reuse.rs", "crates/compiler/src/v4_materialize/incremental.rs",
     "crates/compiler/src/v4_materialize/witness.rs",  # offline reconstruction and replay
     "src/engine/provenance.rs",  # opt-in post-validation SHACL document diagnostics
+    "src/shacl/profile.rs",  # optional validation wall-clock measurements only
     "src/engine/controlled.rs", "crates/reasoner/src/v4/controlled.rs",  # SPARQL diagnostics adapters
     "src/main.rs", "src/identity.rs", "src/lib.rs",  # CLI and entry points
     "crates/compiler/src/lib.rs", "crates/pack/src/lib.rs", "crates/reasoner/src/lib.rs",
@@ -115,7 +116,8 @@ def fresh(output, module, owners, root=ROOT):
         files = [*tool.glob("src/**/*.rs"), tool / "Cargo.toml", tool / "Cargo.lock",
                  root / "scripts/check-lean-decisions.sh",
                  root / "vendor/spareval/src/eval.rs", root / "vendor/spareval/src/control.rs",
-                 root / "vendor/spareval/src/expression.rs", root / "vendor/sparopt/src/optimizer.rs",
+                 root / "vendor/spareval/src/rows.rs", root / "vendor/spareval/src/expression.rs",
+                 root / "vendor/sparopt/src/optimizer.rs",
                  *(root / path for path in set(owners.values()) | BOUNDARIES)]
         if any(path.stat().st_mtime_ns > compiled for path in files):
             return False

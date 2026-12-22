@@ -131,6 +131,7 @@ impl<'a> Execution<'a> {
             .and_then(|()| work(&scope));
         // EXISTS, ASK or an aggregate can consume a dataset error internally.
         // A latched stop always wins, even if the evaluator returns Ok.
+        debug_assert_eq!(scope.buffered.get(), 0);
         let _ = scope.check();
         let (status, answer, error) = match (scope.stop.get(), result) {
             (Some(reason), _) => (reason, None, None),
@@ -411,7 +412,10 @@ impl<'a> QueryableDataset<'a> for Metered<'a> {
         let scope = self.scope;
         let limits = scope.options;
         Some(std::rc::Rc::new(move |work| {
-            if scope.stop.get().is_some() || scope.check().is_err() {
+            // A stopped request denies new work, but dropping its iterators
+            // still has to return their reservations to the same scope.
+            let stopped = scope.stop.get().is_some() || scope.check().is_err();
+            if stopped && !matches!(work, Work::Release(_)) {
                 return false;
             }
             let (used, cap, reason) = match work {
@@ -434,7 +438,7 @@ impl<'a> QueryableDataset<'a> for Metered<'a> {
                 }
                 Work::Release(n) => {
                     scope.buffered.set(scope.buffered.get() - n);
-                    return true;
+                    return !stopped;
                 }
                 Work::PlanRow => (
                     &scope.plan_rows,
@@ -493,6 +497,31 @@ impl<'a> QueryableDataset<'a> for Metered<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stopping_with_live_sort_rows_releases_the_reservations() {
+        use ontokiln_pack::v4::{Metadata, PackV4};
+        let engine = EngineV4::new(
+            PackV4::from_statements(vec![], vec![], Metadata::new("no-rules-v1", true)).unwrap(),
+        );
+        let query = spargebra::SparqlParser::new()
+            .parse_query("SELECT ?x WHERE { VALUES ?x { 3 2 1 } } ORDER BY ?x")
+            .unwrap();
+        for _ in 0..40 {
+            let opts = Options {
+                max_buffered_rows: Some(2),
+                ..Default::default()
+            };
+            let response = Execution::run(&opts, |scope| {
+                let result = scope.evaluate(&engine, &query, View::Closure, &[]);
+                assert_eq!(scope.buffered.get(), 0);
+                result
+            });
+            assert_eq!(response.report.peak_buffered_rows, 2);
+            assert_eq!(response.report.status, Status::BufferBudgetExceeded);
+            assert!(response.answer.is_none());
+        }
+    }
 
     #[test]
     fn cancellation_during_a_scan_is_sticky_even_if_a_consumer_swallows_the_error() {

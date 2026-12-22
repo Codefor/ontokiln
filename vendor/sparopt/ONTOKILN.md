@@ -6,6 +6,8 @@ Base: published [Sparopt 0.3.9](https://docs.rs/crate/sparopt/0.3.9/source/) fro
 * Restrict input types to the projected variables in all three Project handlers, matching existing type inference and evaluator scope. Hidden variables do not receive an outer binding.
 * When join ordering chooses a lateral RHS, replan that RHS with the LHS output types, matching the existing Lateral handler. Otherwise a nested RHS can scan an unbound leading pattern again for every left row even though a shared term is fixed. The existing lateral admission checks still apply.
 
+* In an initially bound join group of quad patterns and one Extend, prefer an input-anchored producer of a guaranteed subject key (alias or COALESCE). This changes the greedy starting point only. Leave optional-only keys, hidden inputs and ambiguous producers to the normal planner. Remove this change when upstream passes the [fixed answer and budget tests](../../tests/v4_bound_slot.rs), including the [large Pack comparison](../../docs/reader-regression.md).
+
 Spareval has a direct relative dependency on this crate so an embedding workspace that already patches Spareval keeps this planner patch without relying on a transitive workspace patch. The root patch also unifies the crate in OntoKiln's own dependency graph. Keep the existing lockfile's Rand version.
 
 When upgrading, compare against this exact published baseline and reapply only these changes. Run `tests/v4_bindings.rs`, explicit unoptimized differential cases, the complete Pack v4 gates and serial same-host bound-query benchmarks.

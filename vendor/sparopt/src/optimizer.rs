@@ -547,6 +547,10 @@ impl Optimizer {
                     .map(|p| infer_graph_pattern_types(p, input_types.clone()))
                     .collect::<Vec<_>>();
 
+                // A computed key cannot be probed backwards through Extend.
+                // Seed this component from its producer before choosing probes.
+                let seed = bound_key_producer(&to_reorder, &to_reorder_types, input_types);
+
                 // We do greedy join reordering
                 let mut output_cartesian_product_joins = Vec::new();
                 let mut not_yet_reordered_ids = vec![true; to_reorder.len()];
@@ -556,7 +560,12 @@ impl Optimizer {
                     .enumerate()
                     .filter(|(_, v)| **v)
                     .map(|(i, _)| i)
-                    .min_by_key(|i| estimate_graph_pattern_size(&to_reorder[*i], input_types))
+                    .min_by_key(|i| {
+                        (
+                            Some(*i) != seed,
+                            estimate_graph_pattern_size(&to_reorder[*i], input_types),
+                        )
+                    })
                 {
                     not_yet_reordered_ids[next_entry_id] = false; // It's now done
                     let mut output = to_reorder[next_entry_id].clone();
@@ -803,6 +812,81 @@ impl Optimizer {
                 aggregates,
             ),
         }
+    }
+}
+
+/// In a group of simple probes with one BIND, the usual size estimate
+/// multiplies all joins under OPTIONAL, including lookups already anchored
+/// by request inputs. If that subtree supplies a guaranteed subject key,
+/// leading with an independent scan can require buffering the whole branch.
+/// Only change the greedy starting point. Scope, lateral eligibility, and
+/// the runtime expression (including errors and fallback) remain unchanged.
+fn bound_key_producer(
+    patterns: &[GraphPattern],
+    outputs: &[VariableTypes],
+    inputs: &VariableTypes,
+) -> Option<usize> {
+    if !cfg!(feature = "sep-0006") || !inputs.iter().any(|(_, t)| !t.undef) {
+        return None;
+    }
+    let mut producer = None;
+    for (i, pattern) in patterns.iter().enumerate() {
+        match pattern {
+            GraphPattern::QuadPattern { .. } => (),
+            GraphPattern::Extend {
+                inner,
+                variable,
+                expression,
+            } if producer.is_none()
+                && inputs.get(variable) == VariableType::UNDEF
+                && !outputs[i].get(variable).undef
+                && matches!(
+                    expression,
+                    Expression::Variable(_) | Expression::Coalesce(_)
+                )
+                && has_bound_lookup(inner, inputs) =>
+            {
+                producer = Some((i, variable))
+            }
+            _ => return None,
+        }
+    }
+    let (i, key) = producer?;
+    patterns
+        .iter()
+        .any(|p| {
+            matches!(p,
+                GraphPattern::QuadPattern {
+                    subject: GroundTermPattern::Variable(subject),
+                    predicate: NamedNodePattern::NamedNode(_), ..
+                } if subject == key
+            )
+        })
+        .then_some(i)
+}
+
+// A binding mentioned only by a filter, OPTIONAL RHS or hidden subquery
+// does not make the mandatory input selective.
+fn has_bound_lookup(pattern: &GraphPattern, inputs: &VariableTypes) -> bool {
+    match pattern {
+        GraphPattern::QuadPattern {
+            subject,
+            predicate: NamedNodePattern::NamedNode(_),
+            object,
+            ..
+        } => [subject, object]
+            .into_iter()
+            .any(|term| matches!(term, GroundTermPattern::Variable(v) if !inputs.get(v).undef)),
+        GraphPattern::Join { left, right, .. } => {
+            has_bound_lookup(left, inputs) || has_bound_lookup(right, inputs)
+        }
+        #[cfg(feature = "sep-0006")]
+        GraphPattern::Lateral { left, .. } => has_bound_lookup(left, inputs),
+        GraphPattern::LeftJoin { left, .. } => has_bound_lookup(left, inputs),
+        GraphPattern::Filter { inner, .. } | GraphPattern::Extend { inner, .. } => {
+            has_bound_lookup(inner, inputs)
+        }
+        _ => false,
     }
 }
 
