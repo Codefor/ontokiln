@@ -26,6 +26,8 @@ RUSTUP_TOOLCHAIN="$nightly" LD_LIBRARY_PATH="$sysroot/lib${LD_LIBRARY_PATH:+:$LD
   --start-from 'ontokiln_compiler::v4_materialize::head::evaluate' \
   --start-from 'ontokiln_compiler::v4_materialize::join::evaluate' \
   --start-from 'ontokiln_compiler::v4_materialize::join::all_pivots' \
+  --start-from 'ontokiln_compiler::v4_materialize::frontier::seed' \
+  --start-from 'ontokiln_compiler::v4_materialize::index_plan::for_program' \
   --start-from 'ontokiln_compiler::v4_materialize::frontier::advance' \
   --start-from 'ontokiln_compiler::v4_materialize::saturation::checked' \
   --start-from 'ontokiln_compiler::v4_materialize::rule_contract::variable_name' \
@@ -62,7 +64,7 @@ for spec in src/engine/Cost crates/pack/src/v4/Rdf crates/pack/src/v4/RdfImage "
   lean -DwarningAsError=true -o "$out/$spec.olean" "$spec.lean"
 done
 lean -DwarningAsError=true -o "$out/${model%/*}/constants.olean" "$here/constants.lean"
-for proof in ConstantProof RuleBatchProof BindingProof CandidatesProof BucketKeyProof RelationProof FilterProof AtomScanProof BucketsProof HeadProof JoinProof PivotProof FrontierProof RoundProof SaturationProof RuleContractProof SlotPlanProof RuleIRProof RuleNamesProof RuleTextProof RulePlanProof RuleAdmissionProof \
+for proof in ConstantProof RuleBatchProof BindingProof CandidatesProof BucketKeyProof IndexProof RelationProof FilterProof AtomScanProof BucketsProof HeadProof JoinProof PivotProof FrontierProof RoundProof SaturationProof RuleContractProof SlotPlanProof RuleIRProof RuleNamesProof RuleTextProof RulePlanProof RuleAdmissionProof \
     RdfBindingProof RdfGroundProof RdfTerminalProof RdfSaturationProof RdfWitnessProof RdfCodecProof RdfPlanProof; do
   lean -DwarningAsError=true -o "$out/crates/compiler/src/v4_materialize/$proof.olean" \
     "$here/$proof.lean" || exit 41

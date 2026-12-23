@@ -57,6 +57,7 @@ mod frontier;
 #[path = "v4_materialize/head.rs"]
 mod head;
 pub mod incremental;
+mod index_plan;
 #[path = "v4_materialize/join.rs"]
 mod join;
 mod rule_admission;

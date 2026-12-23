@@ -1,6 +1,6 @@
 # v0.3.0 成本模型
 
-一次绑定查询只返回十行，仍可能检查十万条候选。K1 计算访问过的数据，K2 描述这些数据的存储布局，K3 约束受控请求中同时留存的条目。K4 约束文件交付的暂存空间，K5 约束构建中的复制与压实，K6 计算加载时的摘要工作量。K7 计算规则物化的候选访问和轮数上界。七项合同共享[独立规格](../src/engine/Cost.lean)与[边界样例](../src/engine/CostCases.lean)。Engine 公开方法和 Pack v4 字节格式保持兼容。
+一次绑定查询只返回十行，仍可能检查十万条候选。K1 计算访问过的数据，K2 描述这些数据的存储布局，K3 约束受控请求中同时留存的条目。K4 约束文件交付的暂存空间，K5 约束构建中的复制与压实，K6 计算加载时的摘要工作量。K7 计算规则物化的候选访问和轮数上界。K8 计算规则索引中的行号写入量和有效载荷。八项合同共享[独立规格](../src/engine/Cost.lean)与[边界样例](../src/engine/CostCases.lean)。Engine 公开方法和 Pack v4 字节格式保持兼容。
 
 | 合同 | 生产入口 | 已证明的量 | 另行验证 |
 |---|---|---|---|
@@ -11,6 +11,7 @@
 | [K5](../crates/compiler/src/v4/BuildCostProof.lean) | [种子选择](../crates/compiler/src/v4_materialize.rs)、[排序输入](../crates/compiler/src/v4.rs)、[压实和索引](../crates/pack/src/v4.rs) | 复制的四元组上界、消费顺序、请求保留的排序槽位、列有效载荷 | 饱和求值、排序内部工作区和实际分配量 |
 | [K6](../crates/pack/src/v4/ReadCostProof.lean) | [流式加载](../crates/pack/src/v4/stream.rs) | 共同摘要范围、二次校验准入和摘要工作量 | 哈希库和文件系统 |
 | [K7](../crates/compiler/src/v4_materialize/WorkCostProof.lean) | [连接](../crates/compiler/src/v4_materialize/join.rs)、[增量](../crates/compiler/src/v4_materialize/frontier.rs)和[不动点](../crates/compiler/src/v4_materialize/saturation.rs) | 空桶剪枝、给定宽度的候选及连接上界、新增事实数、轮数 | 实际桶宽和访问轨迹、哈希表代价、排序、时间和 RSS |
+| [K8](../crates/compiler/src/v4_materialize/IndexProof.lean) | [索引计划](../crates/compiler/src/v4_materialize/index_plan.rs)和[关系表](../crates/compiler/src/v4_materialize/relation.rs) | 已绑定列、所需索引并集、未建索引的安全回退、给定行数下的行号成本 | 实际追加轨迹、哈希表开销、预留空间和 RSS |
 
 ## K1 · 一次查找的代价
 
@@ -40,7 +41,7 @@
 
 ## 如何检查实现与规格的连接
 
-[提取器](../scripts/ast-edges/src/decisions/cost.rs)用 syn 匹配循环、调用、游标、分页与长度计算，复用 [AP11](ap11-controlled.md) 的准入、峰值和释放决策。受支持的表达式进入生成的 DecisionRust。超出语法范围或多出一次调用时，结构检查直接拒绝。Lean 检查的是这套投影的操作语义。投影器、固定语法块到计数步骤的对应、外部库和原生环境保留为信任边界。现有 Aeneas 语义证明继续独立运行。没有把整个编译器、SPARQL、推理闭包或 SHACL 的最坏执行成本纳入这些合同。
+K1 至 K7 的[提取器](../scripts/ast-edges/src/decisions/cost.rs)用 syn 匹配循环、调用、游标、分页与长度计算，复用 [AP11](ap11-controlled.md) 的准入、峰值和释放决策。受支持的表达式进入生成的 DecisionRust。超出语法范围或多出一次调用时，结构检查直接拒绝。Lean 检查的是这套投影的操作语义。投影器、固定语法块到计数步骤的对应、外部库和原生环境保留为信任边界。现有 Aeneas 语义证明继续独立运行。没有把整个编译器、SPARQL、推理闭包或 SHACL 的最坏执行成本纳入这些合同。
 
 在仓库根目录执行以下检查。普通模型使用仓库固定的 Lean 4.35，生产证明使用 [CI](../.github/workflows/pack-source-lean.yml) 固定的 Lean 4.36。两版应分开构建，源码验证无需将 Lean 链入运行时。
 
@@ -128,3 +129,19 @@ cargo run --release --locked --example v4_capacity -- --facts 100000000 --serial
 COST_CHAINS=100000 python3 -B scripts/check-materialization-cost.py
 RAYON_NUM_THREADS=4 cargo run --locked --release --example v4_capacity -- --facts 100000000 --readers 4 --resident-only
 ```
+
+## K8 · 每条规则需要哪些索引
+
+K7 的递归规则先用谓词 P 查找 `reach(x,y)`，再用已绑定的 y 与谓词组成 SP 查找 `next(y,z)`。这组规则用不到单独的主语 S 和谓词加宾语 PO。把两个条件对调，第二步就会用 PO。计划依据编译后的实际顺序构建，取所有规则和所有位置的需求并集。P 始终保留，供增量剪枝使用。
+
+[计划证明](../crates/compiler/src/v4_materialize/IndexProof.lean)检查从生产 Rust 提取的循环。常量始终可用，变量仅在前面某个条件的四列之一出现过时才可用。同一条件中的重复变量不会提前绑定。[可达性证明](../crates/compiler/src/v4_materialize/RoundProof.lean)从任意成功前缀推导真实匹配模式，证明按这个计划查找时会保留原键。图名列可以绑定变量，但自身不参与索引键。
+
+[关系表证明](../crates/compiler/src/v4_materialize/RelationProof.lean)检查每次写入后所需桶完整、停用的表未改动，可读标记取历次计划的交集。混合写入时，部分构建的桶会回退到完整行扫描，仍须经过原子绑定。[初始和增量表](../crates/compiler/src/v4_materialize/FrontierProof.lean)共用计划，[不动点证明](../crates/compiler/src/v4_materialize/SaturationProof.lean)继续验证最小闭包与失败合同。直接复用旧闭包的增量入口仍可使用全索引。
+
+设去重后的种子有 S 条，成功闭包新增 I 条，所需索引数量为 k，含 P，故 `1 ≤ k ≤ 4`。
+
+- 首轮增量借用完整表。每条新增事实各写入完整表和一次新增量表，按此计数，共追加 `k × (S + 2I)` 个行号。
+- 完整表有 F 行、另存的增量表共 D 行时，行号有效载荷为 `sizeof(usize) × k × (F + D)`。交接期间若两个增量共存，应把两者都计入 D。各轮新增互斥，因而 D 不超过 I。该式不含行本身、哈希表、桶容量、分配器或其他常驻对象。
+- 计划对每个变量最多回看全部前序条件。长度为 b 的规则规划时间上界为 O(b²)，每个程序只规划一次，计划本身为三个布尔值。该时间估计来自循环结构，未对机器指令计费。
+
+Lean 验证计划宽度、给定行数的算式及逐次更新条件。真实运行中的追加次数由[临时副本计数](../scripts/check-materialization-cost.py)独立检查。上节的十节点链每条有 9 条种子和 45 条推导，P 和 SP 各写入 99 个行号，合计 198 个。全建四类索引需写入 396 个。若某组规则需要全部四类索引，写入量保持不变。

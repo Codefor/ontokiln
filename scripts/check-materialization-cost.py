@@ -1,4 +1,4 @@
-"""Count production DFS work in temporary copies, with and without the guard.
+"""Count production DFS work and posting writes in temporary compiler copies.
 
 Set COST_CHAINS=100000 for the relevant seed of v4_capacity --facts 100000000.
 The default small run executes in the production Lean job. No test hooks or
@@ -12,7 +12,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 SOURCE = Path("crates/compiler/src/v4_materialize")
-MODULES = ("binding bucket_key buckets candidates filters frontier head join "
+MODULES = ("binding bucket_key buckets candidates filters frontier head index_plan join "
            "relation rule_contract saturation").split()
 
 DRIVER = r"""
@@ -23,6 +23,10 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::Mutex;
 use v4::{Quad, DEFAULT_GRAPH as G};
 
+static WRITES: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
+fn writes() -> [usize;4] {
+    std::array::from_fn(|i| WRITES[i].swap(0,Relaxed))
+}
 static VISITS: AtomicUsize = AtomicUsize::new(0);
 static PREFIXES: AtomicUsize = AtomicUsize::new(0);
 static LEAVES: AtomicUsize = AtomicUsize::new(0);
@@ -53,7 +57,12 @@ fn main() {
     let mut seed:Vec<_> = (0..next).filter(|i| i%10 != 9).map(|i| [G,i,next,i+1]).collect();
     seed.push(seed[0]); // duplicates must not widen the first delta
     assert_eq!(run(&[],&seed,&kinds).rounds,0);
+    assert_eq!(writes(), [9*chains,0,0,0]); // unique seed, predicate only
     let result = run(&rules,&seed,&kinds);
+    let posted = writes(); // P, S, SP, PO
+    let inserts = (9+2*45)*chains;
+    assert_eq!(posted, [inserts,0,inserts,0]);
+    println!("posting_writes={posted:?} total={} dense={}",posted.iter().sum::<usize>(),4*inserts);
     assert_eq!((result.rounds,result.evaluations,result.inferred.len()),(10,30,45*chains));
     // Each length-d path is generated exactly once. The disabled guard
     // additionally scans all previously known reach rows as first prefixes.
@@ -80,6 +89,7 @@ fn main() {
     let identity = Program { head:repeated,body:vec![repeated],filters:vec![],variables:2 };
     let same = run(&[identity],&[[G,0,next,0],[G,0,next,1]],&kinds);
     assert!(same.inferred.is_empty());
+    assert_eq!(writes(), [2,0,0,0]);
     assert_eq!(*ROUNDS.lock().unwrap(), [[2,1,1,0]]);
 }
 """
@@ -103,6 +113,11 @@ def check(guarded, chains):
         root = Path(tmp)
         for module in MODULES:
             shutil.copy(SOURCE / (module + ".rs"), root)
+        keys = [("p", "predicate"), ("s", "subject"),
+                ("sp", "subject_predicate"), ("po", "predicate_object")]
+        for i, (store, key) in enumerate(keys):
+            instrument(root, "relation", f"self.by_{store}.append(keys.{key}, row);",
+                       f" crate::WRITES[{i}].fetch_add(1,crate::Relaxed);")
         for site, counter in (("for &quad in relation.candidates(bound) {", "VISITS"),
                               ("let status = if compatible {", "PREFIXES"),
                               ("if index == body.len() {", "LEAVES")):

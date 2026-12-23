@@ -1,6 +1,6 @@
 //! Indexed relation used both for the full rule relation and each delta.
 //! BucketStore isolates the collection contract from the rule algorithm.
-use super::{bucket_key, candidates::Candidates};
+use super::{bucket_key, candidates::Candidates, index_plan::Plan};
 use ontokiln_pack::v4::Quad;
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -30,6 +30,7 @@ impl<K: Eq + Hash> super::buckets::Map<K> for HashMap<K, Vec<usize>> {
 
 pub(super) struct IndexedRelation<S, P> {
     rows: Vec<Quad>,
+    available: Plan,
     by_p: S,
     by_s: S,
     by_sp: P,
@@ -44,6 +45,7 @@ impl<S: BucketStore<u32>, P: BucketStore<(u32, u32)>> IndexedRelation<S, P> {
     pub(super) fn new() -> Self {
         Self {
             rows: Vec::new(),
+            available: Plan::full(),
             by_p: S::empty(),
             by_s: S::empty(),
             by_sp: P::empty(),
@@ -61,13 +63,24 @@ impl<S: BucketStore<u32>, P: BucketStore<(u32, u32)>> IndexedRelation<S, P> {
     }
 
     pub(super) fn insert(&mut self, quad: Quad) {
+        self.insert_with(quad, Plan::full());
+    }
+
+    pub(super) fn insert_with(&mut self, quad: Quad, plan: Plan) {
         let row = self.rows.len();
         self.rows.push(quad);
         let keys = bucket_key::for_row(quad);
         self.by_p.append(keys.predicate, row);
-        self.by_s.append(keys.subject, row);
-        self.by_sp.append(keys.subject_predicate, row);
-        self.by_po.append(keys.predicate_object, row);
+        self.available.retain(plan);
+        if plan.subject {
+            self.by_s.append(keys.subject, row);
+        }
+        if plan.sp {
+            self.by_sp.append(keys.subject_predicate, row);
+        }
+        if plan.po {
+            self.by_po.append(keys.predicate_object, row);
+        }
     }
 
     pub(super) fn select<'a>(&'a self, key: bucket_key::Key) -> Candidates<'a> {
@@ -83,7 +96,7 @@ impl<S: BucketStore<u32>, P: BucketStore<(u32, u32)>> IndexedRelation<S, P> {
     }
 
     pub(super) fn candidates(&self, [_, s, p, o]: [Option<u32>; 4]) -> Candidates<'_> {
-        self.select(bucket_key::choose(s, p, o))
+        self.select(self.available.available(bucket_key::choose(s, p, o)))
     }
 }
 

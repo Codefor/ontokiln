@@ -1,6 +1,7 @@
 //! Frontier transition for semi-naive materialization. Collection adapters
 //! expose iteration, membership and ordering, not the frontier algorithm.
 use super::{
+    index_plan::Plan,
     join::Output,
     relation::{BucketStore, IndexedRelation},
 };
@@ -58,13 +59,20 @@ impl FactSet<IntoIter<Quad>> for HashSet<Quad> {
 pub(super) fn seed<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketStore<(u32, u32)>>(
     rows: &[Quad],
 ) -> (F, IndexedRelation<S, P>) {
+    seed_with(rows, Plan::full())
+}
+
+pub(super) fn seed_with<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketStore<(u32, u32)>>(
+    rows: &[Quad],
+    plan: Plan,
+) -> (F, IndexedRelation<S, P>) {
     let mut known = F::with_capacity(rows.len());
     let mut all = IndexedRelation::new();
     let mut i = 0;
     while i < rows.len() {
         let q = rows[i];
         if known.insert(q) {
-            all.insert(q);
+            all.insert_with(q, plan);
         }
         i += 1;
     }
@@ -87,6 +95,7 @@ fn novel<I, F: FactSet<I>>(known: &F, emitted: F) -> Vec<Quad> {
 /// newly inserted rows available to the next round.
 fn install<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketStore<(u32, u32)>>(
     new: &[Quad],
+    plan: Plan,
     known: &mut F,
     all: &mut IndexedRelation<S, P>,
     inferred: &mut Vec<Quad>,
@@ -96,8 +105,8 @@ fn install<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketStore<(u32, u32)>>(
     while i < new.len() {
         let q = new[i];
         known.emit(q);
-        all.insert(q);
-        upcoming.insert(q);
+        all.insert_with(q, plan);
+        upcoming.insert_with(q, plan);
         inferred.push(q);
         i += 1;
     }
@@ -110,9 +119,19 @@ pub(super) fn advance<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketStore<(u32
     inferred: &mut Vec<Quad>,
     emitted: F,
 ) -> Option<IndexedRelation<S, P>> {
+    advance_with(known, all, inferred, emitted, Plan::full())
+}
+
+pub(super) fn advance_with<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketStore<(u32, u32)>>(
+    known: &mut F,
+    all: &mut IndexedRelation<S, P>,
+    inferred: &mut Vec<Quad>,
+    emitted: F,
+    plan: Plan,
+) -> Option<IndexedRelation<S, P>> {
     let new = novel(known, emitted);
     if new.is_empty() {
         return None;
     }
-    Some(install(&new, known, all, inferred))
+    Some(install(&new, plan, known, all, inferred))
 }

@@ -119,4 +119,40 @@ def newFacts {α : Type} [DecidableEq α] (known output : List α) :=
 def roundsLimit (hasRules : Bool) (inferred : Nat) :=
   if hasRules then inferred + 1 else 0
 
+/-- K8. Candidate selection observes the environment *before* matching
+this atom. The predicate index also serves the delta membership guard.
+Graph affects bindings, but is not a component of any of these keys. -/
+structure BoundKeys where
+  subject : Bool
+  predicate : Bool
+  object : Bool
+  deriving DecidableEq, Repr
+
+inductive ExtraIndex where
+  | subject | subjectPredicate | predicateObject
+  deriving DecidableEq, Repr
+
+/-- Which secondary index, if any, has priority for this input? -/
+def demand (b : BoundKeys) : Option ExtraIndex :=
+  match b.subject, b.predicate, b.object with
+  | true,  true,  _    => some .subjectPredicate
+  | false, true,  true => some .predicateObject
+  | true,  false, _    => some .subject
+  | _,     _,     _    => none
+
+def needed (inputs : List BoundKeys) (key : ExtraIndex) :=
+  inputs.any fun input => demand input == some key
+
+/-- Row IDs in postings only. Include the predicate index for every
+relation. A seed row is inserted once. An inference enters two relations. -/
+def postings (inputs : List BoundKeys) :=
+  1 + (needed inputs .subject).toNat + (needed inputs .subjectPredicate).toNat +
+    (needed inputs .predicateObject).toNat
+
+def indexWrites (inputs : List BoundKeys) (seed inferred : Nat) :=
+  postings inputs * (seed + 2 * inferred)
+
+def indexPayload (inputs : List BoundKeys) (wordBytes full delta : Nat) :=
+  wordBytes * (postings inputs * (full + delta))
+
 end Cost

@@ -1627,6 +1627,26 @@ cases = {
         "Cell::Var(_) => true,",
         "Cell::Var(_) => false,",
     ),
+    "index-prior": (
+        "crates/compiler/src/v4_materialize/index_plan.rs",
+        "while i < end {",
+        "while i + 1 < end {",
+    ),
+    "index-po": (
+        "crates/compiler/src/v4_materialize/index_plan.rs",
+        "Key::PredicateObject(_, _) => self.po = true,",
+        "Key::PredicateObject(_, _) => self.po = false,",
+    ),
+    "index-partial": (
+        "crates/compiler/src/v4_materialize/index_plan.rs",
+        "Key::Subject(_) if !self.subject => Key::All,",
+        "Key::Subject(_) if self.subject => Key::All,",
+    ),
+    "index-extra": (
+        "crates/compiler/src/v4_materialize/relation.rs",
+        "if plan.sp {",
+        "if plan.sp || plan.po {",
+    ),
 }
 
 decision_modules = {
@@ -1669,6 +1689,7 @@ decision_modules = {
 }
 
 rule_cases = {
+    "index-prior", "index-po", "index-partial", "index-extra",
     "rule-constants-column",
     "rule-quoted", "rule-subject",
     "rule-admission-size", "rule-plan-arity", "rule-plan-body",

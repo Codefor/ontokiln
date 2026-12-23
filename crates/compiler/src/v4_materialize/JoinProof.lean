@@ -345,13 +345,13 @@ set_option maxHeartbeats 1200000 in
 candidate cursor, unification, rollback, recursion and leaf evaluation.
 The proof assumes well-formed variable slots, valid maintained indices and
 the declared lookup/output laws. It does not require a cap on body length. -/
-theorem evaluate_correct {singles : S → U32 → List Nat}
+theorem evaluate_readable {singles : S → U32 → List Nat}
     {pairs : P → RuleRelation.Pair → List Nat}
     (singleLaws : RuleRelation.StoreContract m singles) (pairLaws : RuleRelation.StoreContract n pairs)
     (store : OutputContract writer contains) (h : Atom) (body : Slice Atom) (fs : Slice Entry)
     (pivot : Usize) (all delta : relation.IndexedRelation S P) (kinds : Slice U8)
-    (allValid : RuleRelation.WellIndexed singles pairs all)
-    (deltaValid : RuleRelation.WellIndexed singles pairs delta)
+    (allValid : RuleRelation.Readable singles pairs all)
+    (deltaValid : RuleRelation.Readable singles pairs delta)
     (index : Usize) (env : Slots) (before : O) (indexValid : index.val ≤ body.val.length)
     (program : ProgramValid h body.val fs.val env) :
     join.evaluate m n writer h body fs index pivot env all delta kinds before ⦃ ret =>
@@ -390,7 +390,7 @@ theorem evaluate_correct {singles : S → U32 → List Nat}
     let selectedRel := if index = pivot then delta else all
     have chooses : (if index = pivot then Result.ok delta else Result.ok all) ⦃ r => r = selectedRel ⦄ := by
       by_cases eq : index = pivot <;> simp [selectedRel, eq]
-    have selectedValid : RuleRelation.WellIndexed singles pairs selectedRel := by
+    have selectedValid : RuleRelation.Readable singles pairs selectedRel := by
       by_cases eq : index = pivot <;> simp [selectedRel, eq, deltaValid, allValid]
     let domain := domains all.rows.val delta.rows.val pivot
     have fullDomain : selectedRel.rows.val = domain index.val := by
@@ -400,7 +400,7 @@ theorem evaluate_correct {singles : S → U32 → List Nat}
         simp [selectedRel, domain, domains, eq, natNe]
     apply Aeneas.Std.WP.spec_bind chooses
     rintro _ rfl
-    apply Aeneas.Std.WP.spec_bind (RuleRelation.candidates_correct singleLaws pairLaws selectedRel pat selectedValid)
+    apply Aeneas.Std.WP.spec_bind (RuleRelation.candidates_readable singleLaws pairLaws selectedRel pat selectedValid)
     rintro cur ⟨sameRows, start, cursorValid, adequate⟩
     have descend (mid : Slots) (output : O) (size : mid.val.length = env.val.length) :
         (do
@@ -410,7 +410,7 @@ theorem evaluate_correct {singles : S → U32 → List Nat}
               (Reaches domain (body.val.drop (index.val + 1)) (index.val + 1) mid) mid ret ⦄ := by
       step as ⟨i, next⟩
       rw [← next]
-      exact evaluate_correct singleLaws pairLaws store h body fs pivot all delta kinds allValid deltaValid
+      exact evaluate_readable singleLaws pairLaws store h body fs pivot all delta kinds allValid deltaValid
         i mid output (by omega) (program.resize size)
     apply Aeneas.Std.WP.spec_mono (loop_correct h body fs index pivot env all delta kinds before atom
       cur valid cursorValid descend)
@@ -433,6 +433,22 @@ theorem evaluate_correct {singles : S → U32 → List Nat}
         (AtomScan.unifiable_follows pat atom row env resolved witness), mid, binds, found⟩
 termination_by body.val.length - index.val
 decreasing_by scalar_decr_tac
+
+theorem evaluate_correct {singles : S → U32 → List Nat}
+    {pairs : P → RuleRelation.Pair → List Nat}
+    (singleLaws : RuleRelation.StoreContract m singles) (pairLaws : RuleRelation.StoreContract n pairs)
+    (store : OutputContract writer contains) (h : Atom) (body : Slice Atom) (fs : Slice Entry)
+    (pivot : Usize) (all delta : relation.IndexedRelation S P) (kinds : Slice U8)
+    (allValid : RuleRelation.WellIndexed singles pairs all)
+    (deltaValid : RuleRelation.WellIndexed singles pairs delta)
+    (index : Usize) (env : Slots) (before : O) (indexValid : index.val ≤ body.val.length)
+    (program : ProgramValid h body.val fs.val env) :
+    join.evaluate m n writer h body fs index pivot env all delta kinds before ⦃ ret =>
+      Post contains before h fs.val kinds
+        (Reaches (domains all.rows.val delta.rows.val pivot) (body.val.drop index.val) index.val env)
+        env ret ⦄ := by
+  exact evaluate_readable singleLaws pairLaws store h body fs pivot all delta kinds
+    (allValid.for_plan _) (deltaValid.for_plan _) index env before indexValid program
 
 /-- info: 'RuleJoin.evaluate_correct' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
@@ -458,7 +474,7 @@ private theorem pivot_witness (domain : Domain) (atoms : List Atom) (i k : Nat)
 
 private theorem active_correct {singles : S → U32 → List Nat} {pairs : P → RuleRelation.Pair → List Nat}
     (singleLaws : RuleRelation.StoreContract m singles)
-    (delta : relation.IndexedRelation S P) (valid : RuleRelation.WellIndexed singles pairs delta)
+    (delta : relation.IndexedRelation S P) (valid : RuleRelation.Readable singles pairs delta)
     (atom : Atom) :
     join.active m n (atCell atom 2) delta ⦃ yes =>
       yes = false → ∀ q ∈ delta.rows.val, ∀ s t, ¬ Binds s t atom q ⦄ := by
@@ -485,12 +501,12 @@ private theorem active_correct {singles : S → U32 → List Nat} {pairs : P →
     scalar_tac
 
 /-- The extracted fast path refines precisely the same exhaustive join as DFS. -/
-theorem evaluate_pivot_correct {singles : S → U32 → List Nat} {pairs : P → RuleRelation.Pair → List Nat}
+theorem evaluate_pivot_readable {singles : S → U32 → List Nat} {pairs : P → RuleRelation.Pair → List Nat}
     (singleLaws : RuleRelation.StoreContract m singles) (pairLaws : RuleRelation.StoreContract n pairs)
     (store : OutputContract writer contains) (h : Atom) (body : Slice Atom) (fs : Slice Entry)
     (env : Slots) (all delta : relation.IndexedRelation S P) (kinds : Slice U8) (before : O)
-    (allValid : RuleRelation.WellIndexed singles pairs all)
-    (deltaValid : RuleRelation.WellIndexed singles pairs delta)
+    (allValid : RuleRelation.Readable singles pairs all)
+    (deltaValid : RuleRelation.Readable singles pairs delta)
     (program : ProgramValid h body.val fs.val env) (pivot : Usize) (inside : pivot.val < body.val.length) :
     join.evaluate_pivot m n writer h body fs pivot env all delta kinds before ⦃ ret =>
       Post contains before h fs.val kinds
@@ -507,7 +523,7 @@ theorem evaluate_pivot_correct {singles : S → U32 → List Nat} {pairs : P →
   | true =>
     have zero : (0#usize).val = 0 := by decide
     simpa only [ite_true, zero, List.drop_zero] using
-      (evaluate_correct singleLaws pairLaws store h body fs pivot all delta kinds allValid deltaValid
+      (evaluate_readable singleLaws pairLaws store h body fs pivot all delta kinds allValid deltaValid
         0#usize env before (by scalar_tac) program)
   | false =>
     simp only [Bool.false_eq_true, ite_false, Aeneas.Std.WP.spec_ok]
@@ -518,13 +534,26 @@ theorem evaluate_pivot_correct {singles : S → U32 → List Nat} {pairs : P →
     obtain ⟨q, mem, u, v, binds⟩ := pivot_witness _ _ 0 pivot.val _ _ atom atK reached
     exact impossible rfl q (by simpa [domains] using mem) u v binds
 
-/-- Actual enumeration of pivot positions, separately from the outer fixpoint. -/
-theorem all_pivots_loop_correct {singles : S → U32 → List Nat} {pairs : P → RuleRelation.Pair → List Nat}
+theorem evaluate_pivot_correct {singles : S → U32 → List Nat} {pairs : P → RuleRelation.Pair → List Nat}
     (singleLaws : RuleRelation.StoreContract m singles) (pairLaws : RuleRelation.StoreContract n pairs)
     (store : OutputContract writer contains) (h : Atom) (body : Slice Atom) (fs : Slice Entry)
     (env : Slots) (all delta : relation.IndexedRelation S P) (kinds : Slice U8) (before : O)
     (allValid : RuleRelation.WellIndexed singles pairs all)
     (deltaValid : RuleRelation.WellIndexed singles pairs delta)
+    (program : ProgramValid h body.val fs.val env) (pivot : Usize) (inside : pivot.val < body.val.length) :
+    join.evaluate_pivot m n writer h body fs pivot env all delta kinds before ⦃ ret =>
+      Post contains before h fs.val kinds
+        (Reaches (domains all.rows.val delta.rows.val pivot) body.val 0 env) env ret ⦄ := by
+  exact evaluate_pivot_readable singleLaws pairLaws store h body fs env all delta kinds before
+    (allValid.for_plan _) (deltaValid.for_plan _) program pivot inside
+
+/-- Actual enumeration of pivot positions, separately from the outer fixpoint. -/
+theorem all_pivots_loop_correct {singles : S → U32 → List Nat} {pairs : P → RuleRelation.Pair → List Nat}
+    (singleLaws : RuleRelation.StoreContract m singles) (pairLaws : RuleRelation.StoreContract n pairs)
+    (store : OutputContract writer contains) (h : Atom) (body : Slice Atom) (fs : Slice Entry)
+    (env : Slots) (all delta : relation.IndexedRelation S P) (kinds : Slice U8) (before : O)
+    (allValid : RuleRelation.Readable singles pairs all)
+    (deltaValid : RuleRelation.Readable singles pairs delta)
     (program : ProgramValid h body.val fs.val env) (pivot : Usize) :
     join.all_pivots_loop m n writer h body fs env all delta kinds before pivot ⦃ ret =>
       Post contains before h fs.val kinds
@@ -535,7 +564,7 @@ theorem all_pivots_loop_correct {singles : S → U32 → List Nat} {pairs : P �
   · rename_i more
     have inside : pivot.val < body.val.length := by scalar_tac
     apply Aeneas.Std.WP.spec_bind
-      (evaluate_pivot_correct singleLaws pairLaws store h body fs env all delta kinds before
+      (evaluate_pivot_readable singleLaws pairLaws store h body fs env all delta kinds before
         allValid deltaValid program pivot inside)
     rintro ⟨status, restored, output⟩ ⟨returned, eff⟩
     change restored = env at returned

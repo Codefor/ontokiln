@@ -56,4 +56,16 @@ theorem frontier :
     roundsLimit false 0 = 0 ∧ roundsLimit true 0 = 1 ∧
     roundsLimit true 9 = 10 := by decide
 
+theorem key_priority :
+    demand ⟨true, true, true⟩ = some .subjectPredicate ∧
+    demand ⟨false, true, true⟩ = some .predicateObject ∧
+    demand ⟨true, false, true⟩ = some .subject ∧
+    demand ⟨false, false, true⟩ = none := by decide
+
+theorem index_cost :
+    let chain := [BoundKeys.mk false true false, ⟨false,true,false⟩, ⟨true,true,false⟩]
+    postings chain = 2 ∧ postings [] = 1 ∧
+    postings (chain ++ [⟨true,false,false⟩, ⟨false,true,true⟩]) = 4 ∧
+    indexWrites chain 9 45 = 198 ∧ indexPayload chain 8 54 1 = 880 := by decide
+
 end Cost.Cases

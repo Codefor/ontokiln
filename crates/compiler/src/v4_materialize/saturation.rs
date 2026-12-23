@@ -2,6 +2,7 @@
 use super::{
     Program,
     frontier::{self, FactSet},
+    index_plan,
     join::{self, Output, Status},
     relation::{BucketStore, IndexedRelation},
 };
@@ -62,6 +63,7 @@ fn close<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketStore<(u32, u32)>>(
     kinds: &[u8],
     mut known: F,
     mut all: IndexedRelation<S, P>,
+    plan: index_plan::Plan,
 ) -> Completed {
     let mut inferred = Vec::new();
     let mut delta = None;
@@ -86,7 +88,8 @@ fn close<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketStore<(u32, u32)>>(
                     };
                 }
             }
-            let Some(upcoming) = frontier::advance(&mut known, &mut all, &mut inferred, output)
+            let Some(upcoming) =
+                frontier::advance_with(&mut known, &mut all, &mut inferred, output, plan)
             else {
                 break;
             };
@@ -106,9 +109,10 @@ pub(super) fn run<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketStore<(u32, u3
     kinds: &[u8],
     initial: &[Quad],
 ) -> (Completed, usize) {
-    let (known, all) = frontier::seed::<I, F, S, P>(initial);
+    let plan = index_plan::for_program(program);
+    let (known, all) = frontier::seed_with::<I, F, S, P>(initial, plan);
     let explicit = all.len();
-    (close(program, kinds, known, all), explicit)
+    (close(program, kinds, known, all, plan), explicit)
 }
 
 pub(super) fn checked<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketStore<(u32, u32)>>(
