@@ -19,9 +19,17 @@ KERNEL = "crates/pack/src/v4/matching_kernel.rs"
 PAGES = "vendor/spareval/src/rows.rs"
 STREAM = "crates/pack/src/v4/stream.rs"
 CASES = [
+    ("crates/compiler/src/v4_materialize.rs", "rule seed allocation",
+     "let mut selected = Vec::with_capacity(count);", "let mut selected = Vec::with_capacity(quads.len());"),
     (STREAM, f"{STREAM} publish", "    temp.send(Event::SyncFile)?;", ""),
     (STREAM, f"{STREAM} write_body", "\n    out.drain();", ""),
-    (STREAM, f"{STREAM} decode", "digest == checked.digest", "true"),
+    (STREAM, f"{STREAM} decode", "checked.digest.as_ref() == Some(&digest)", "true"),
+    (STREAM, f"{STREAM} HashRead::read", "        self.full.update(&output[..n]);", ""),
+    (STREAM, f"{STREAM} decode", "check_body(checked.digest.is_some())", "false"),
+    ("crates/compiler/src/v4.rs", "source rows and index", "order.reverse();", ""),
+    ("crates/compiler/src/v4.rs", "source rows and index", "order.shrink_to_fit();", ""),
+    ("crates/pack/src/v4.rs", "source rows and index", "let mut osp = spo.clone();",
+     "let mut osp = spo.clone().clone();"),
     (STREAM, f"{STREAM} verify", "    hash.update(counts);", ""),
     (STREAM, f"{STREAM} Decoder::check", "wire_layout::matches_body_size(t, q, r, d, m, self.size)",
      "wire_layout::matches_body_size(t, q, r, m, d, self.size)"),

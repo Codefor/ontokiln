@@ -800,6 +800,42 @@ mod tests {
     use ontokiln_pack::v4::{Document, Metadata, Statement, View};
 
     #[test]
+    fn materialization_seed_borrows_dense_predicates() {
+        use std::borrow::Cow;
+        let rule = |predicate| Program {
+            head: [
+                Cell::Fixed(DEFAULT_GRAPH),
+                Cell::Var(0),
+                predicate,
+                Cell::Var(1),
+            ],
+            body: vec![],
+            filters: vec![],
+            variables: 2,
+        };
+        for n in 0..=17 {
+            for hits in 0..=n {
+                let input: Vec<Quad> = (0..n)
+                    .map(|i| [DEFAULT_GRAPH, i, u32::from(i < hits), 0])
+                    .collect();
+                let seed = rule_seed(&[rule(Cell::Fixed(1))], 2, &input);
+                if 2 * hits > n {
+                    assert!(matches!(seed, Cow::Borrowed(_)), "cost-seedcopy");
+                    assert_eq!(&*seed, &input);
+                } else {
+                    assert!(matches!(seed, Cow::Owned(_)), "cost-seedcopy");
+                    assert_eq!(&*seed, &input[..hits as usize]);
+                }
+                assert!(matches!(
+                    rule_seed(&[rule(Cell::Var(2))], 2, &input),
+                    Cow::Borrowed(_)
+                ));
+                assert!(rule_seed(&[], 2, &input).is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn actual_bucket_wiring_never_discards_a_full_scan_match() {
         let quads = [
             [DEFAULT_GRAPH, 1, 2, 3],

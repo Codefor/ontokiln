@@ -1587,6 +1587,26 @@ cases = {
         "limit.is_some_and(|max| n >= max)",
         "limit.is_some_and(|max| n >= max / 2)",
     ),
+    "cost-seedcopy": (
+        "crates/compiler/src/v4_materialize.rs",
+        "if count > quads.len() / 2 {",
+        "if count > quads.len() {",
+    ),
+    "cost-trim": (
+        "crates/compiler/src/v4.rs",
+        "left == count / 2 || left == count / 4",
+        "left == count / 3 || left == count / 4",
+    ),
+    "cost-domain": (
+        "crates/pack/src/v4/stream.rs",
+        "    !manifest\n}",
+        "    manifest\n}",
+    ),
+    "cost-bind": (
+        "crates/pack/src/v4/stream.rs",
+        "(manifest && file_ok) || (!manifest && body_ok)",
+        "(manifest || file_ok) || (!manifest && body_ok)",
+    ),
     "cost-window": (
         "crates/pack/src/v4/stream.rs",
         "const WINDOW: usize = 65536;",
@@ -1600,6 +1620,10 @@ cases = {
 }
 
 decision_modules = {
+    "cost-seedcopy": "crates/compiler/src/v4_materialize/SeedCostProof",
+    "cost-trim": "crates/compiler/src/v4/BuildCostProof",
+    "cost-domain": "crates/pack/src/v4/ReadCostProof",
+    "cost-bind": "crates/pack/src/v4/ReadCostProof",
     "cost-window": "crates/pack/src/v4/StreamCostProof",
     "cost-accept": "crates/pack/src/v4/StreamCostProof",
     "cost-cut": "crates/pack/src/v4/matching_kernel/SearchCostProof",

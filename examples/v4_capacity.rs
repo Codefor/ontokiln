@@ -338,6 +338,14 @@ fn main() -> Result<()> {
     let metadata = serde_json::to_vec(pack.metadata())?.len() as u64;
     let predicted =
         52 + 56 + 8 * terms + 36 * quads + quads.div_ceil(8) + 4 * origins + dictionary + metadata;
+    // K5/K6. This generator has distinct occurrences and no input
+    // offset column. The two reads still cover every byte of the body.
+    emit(json!({
+        "compact_limit_bytes": 33 * quads + 8 * origins + 8,
+        "indexed_payload_bytes": 36 * quads + quads.div_ceil(8) + 4 * origins + 8,
+        "describe_hash_bytes": 3 * (predicted - 52) + 52,
+        "manifest_reload_hash_bytes": 3 * (predicted - 52) + 104
+    }))?;
     emit(
         json!({"predicted_pack_bytes":predicted, "terms":terms, "quads":quads,
                 "origins":origins, "dictionary_bytes":dictionary, "metadata_bytes":metadata}),

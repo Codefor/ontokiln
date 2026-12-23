@@ -19,6 +19,16 @@ pub(super) fn extract() {
         (parse_quote!(same_body), "digest"),
         (parse_quote!(exact_end), "endOK"),
     ]);
+    let b = body(file, "check_body");
+    assert_eq!(b.stmts.len(), 1, "review {file} check_body");
+    emit("checkBody (manifest : Bool) : Bool", tail(&b), &[(parse_quote!(manifest), "manifest")]);
+    let b = body(file, "bind_input");
+    assert_eq!(b.stmts.len(), 1, "review {file} bind_input");
+    emit("bindInput (manifest bodyOK fileOK : Bool) : Bool", tail(&b), &[
+        (parse_quote!(manifest), "manifest"),
+        (parse_quote!(body_ok), "bodyOK"),
+        (parse_quote!(file_ok), "fileOK"),
+    ]);
     fixed(file, "chunk_size", "{ left.min(WINDOW) }");
     println!("def ioNext (left : Nat) := min left ioWindow");
     fixed(file, "Encoder::drain", r##"{
@@ -115,12 +125,14 @@ pub(super) fn extract() {
     fixed(file, "verify", r##"{
     let mut header = [0; HEADER_BYTES];
     file.read_exact(&mut header)?;
-    let mut full = Sha256::new();
-    full.update(header);
+    let mut full = expected.map(|_| Sha256::new());
     let mut hash = Sha256::new();
     let mut counts = [0; 40];
     file.read_exact(&mut counts)?;
-    full.update(counts);
+    if let Some(h) = &mut full {
+        h.update(header);
+        h.update(counts);
+    }
     hash.update(counts);
     let mut left = bytes
         .checked_sub(HEADER_BYTES + counts.len())
@@ -129,15 +141,17 @@ pub(super) fn extract() {
     while left > 0 {
         let n = chunk_size(left);
         file.read_exact(&mut buffer[..n])?;
-        full.update(&buffer[..n]);
+        if let Some(h) = &mut full {
+            h.update(&buffer[..n]);
+        }
         hash.update(&buffer[..n]);
         left -= n;
     }
     ensure!(eof(file)?, "Pack v4 body size mismatch");
-    let digest = format!("{:x}", full.finalize());
+    let digest = full.map(|h| format!("{:x}", h.finalize()));
     if let Some((size, sha)) = expected {
         ensure!(
-            bytes == size && digest == sha,
+            bytes == size && digest.as_deref() == Some(sha),
             "Pack bytes or digest differ"
         );
     }
@@ -164,7 +178,9 @@ pub(super) fn extract() {
 }"##);
     fixed(file, "HashRead::read", r##"{
         let n = self.file.read(output)?;
-        self.body.update(&output[..n]);
+        if let Some(h) = &mut self.body {
+            h.update(&output[..n]);
+        }
         self.full.update(&output[..n]);
         self.read += n;
         Ok(n)
@@ -237,7 +253,7 @@ pub(super) fn extract() {
     full.update(checked.header);
     let source = HashRead {
         file,
-        body: Sha256::new(),
+        body: check_body(checked.digest.is_some()).then(Sha256::new),
         full,
         read: 0,
     };
@@ -255,8 +271,11 @@ pub(super) fn extract() {
         let exact_end = eof(&mut reader.input)?;
         let observed = reader.input.into_inner();
         let digest = format!("{:x}", observed.full.finalize());
-        let same_body =
-            observed.body.finalize()[..] == checked.header[20..] && digest == checked.digest;
+        let same_body = bind_input(
+            checked.digest.is_some(),
+            observed.body.is_some_and(|h| h.finalize()[..] == checked.header[20..]),
+            checked.digest.as_ref() == Some(&digest),
+        );
         ensure!(
             accept(
                 reader.next == checked.counts.len(),

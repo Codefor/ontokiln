@@ -29,4 +29,18 @@ theorem stream_changed :
     admitStream true true true ∧ ¬admitStream true false true ∧
     ¬admitStream false true true ∧ ¬admitStream true true false := by decide
 
+theorem seed_edges :
+    seedRows 0 0 = 0 ∧ seedRows 4 2 = 2 ∧ seedRows 5 3 = 0 ∧
+    seedRows 100000000 900000 = 900000 := by decide
+
+theorem compact_edges :
+    orderSlots 0 0 = 0 ∧ orderSlots 9 5 = 9 ∧ orderSlots 9 4 = 4 ∧
+    orderSlots 9 3 = 4 ∧ orderSlots 9 2 = 2 ∧ orderSlots 9 0 = 2 ∧
+    compactLimit 9 11 10 = 473 ∧ indexedBytes 9 11 = 378 := by decide
+
+theorem digest_edges :
+    sameInput true false true ∧ ¬sameInput true true false ∧
+    sameInput false true false ∧ ¬sameInput false false true ∧
+    hashWork true 70000 = 210104 ∧ hashWork false 70000 = 210052 := by decide
+
 end Cost.Cases

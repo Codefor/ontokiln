@@ -91,6 +91,12 @@ pub(crate) fn source_statements(
     })
 }
 
+// Two geometric cuts bound the remaining key storage during compaction.
+// A relocating allocator copies at most 3/4 of the original row count.
+fn trim_order(count: usize, left: usize) -> bool {
+    left == count / 2 || left == count / 4
+}
+
 impl SourceRows {
     // Only rule output may be appended. MAX cannot be an occurrence index.
     pub(crate) fn extend(&mut self, inferred: impl Iterator<Item = Statement>) {
@@ -107,7 +113,15 @@ impl SourceRows {
             ids,
         } = self;
         order.par_sort_unstable_by_key(|&(quad, _)| quad);
-        order.into_iter().map(move |(quad, row)| {
+        // Pop in the original sorted order, including ties. Keep the exact
+        // remaining length visible to the Pack column builder.
+        order.reverse();
+        let count = order.len();
+        (0..count).map(move |_| {
+            let (quad, row) = order.pop().expect("one occurrence per sorted position");
+            if trim_order(count, order.len()) {
+                order.shrink_to_fit();
+            }
             if row == u32::MAX {
                 return Statement {
                     quad,
@@ -580,6 +594,65 @@ mod tests {
             expected_sha256: format!("{:x}", Sha256::digest(body.as_bytes())),
             base_iri: None,
         }
+    }
+
+    #[test]
+    fn order_budget_and_sorted_occurrences() {
+        assert_eq!(std::mem::size_of::<(Quad, u32)>(), 20);
+        for count in 0..=257 {
+            let mut slots = count;
+            let mut cuts = 0;
+            for left in (0..count).rev() {
+                if trim_order(count, left) {
+                    slots = left;
+                    cuts += 1;
+                }
+                assert!(slots >= left && 20 * slots + 25 * (count - left) <= 33 * count);
+                assert_eq!(
+                    slots,
+                    if 4 * left <= count {
+                        count / 4
+                    } else if 2 * left <= count {
+                        count / 2
+                    } else {
+                        count
+                    },
+                    "cost-trim"
+                );
+            }
+            assert!(cuts <= 2);
+        }
+        let a = [0, 3, 1, 2];
+        let b = [0, 5, 2, 1];
+        let mut input =
+            source_statements(vec![b, a, b], vec![0, 2, 3, 5], vec![2, 1, 7, 6, 4], 2).unwrap();
+        input.extend([a, b].into_iter().map(|quad| Statement {
+            quad,
+            asserted: false,
+            sources: vec![],
+        }));
+        let mut rows = input.sorted();
+        let mut seen = vec![];
+        for (i, expected) in [a, a, b, b, b].into_iter().enumerate() {
+            assert_eq!(rows.len(), 5 - i);
+            let row = rows.next().unwrap();
+            assert_eq!(row.quad, expected);
+            assert_eq!(row.asserted, !row.sources.is_empty());
+            seen.push((row.quad, row.sources));
+        }
+        assert_eq!(rows.len(), 0);
+        assert_eq!(rows.next(), None);
+        seen.sort();
+        assert_eq!(
+            seen,
+            [
+                (a, vec![]),
+                (a, vec![7]),
+                (b, vec![]),
+                (b, vec![2, 1]),
+                (b, vec![6, 4])
+            ]
+        );
     }
 
     #[test]

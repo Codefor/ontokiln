@@ -36,29 +36,39 @@ pub(super) fn extract() {
     }
     let seed = body(file, "rule_seed");
     let s = Sites::new(&seed);
-    s.sequence(parse_quote!({
-        for rule in program {
-            for atom in std::iter::once(&rule.head).chain(&rule.body) {
-                let Cell::Fixed(id) = atom[2] else {
-                    return Cow::Borrowed(quads);
-                };
-                used.push(id);
+    let dense = s.condition(parse_quote!({
+        return Cow::Borrowed(quads);
+    }));
+    // K5 charges one predicate scan, plus one copy scan only on the
+    // sparse branch. Pin the entire loop and allocation context.
+    assert_eq!(
+        seed,
+        parse_quote!({
+            use std::borrow::Cow;
+            let mut used = Vec::new();
+            for rule in program {
+                for atom in std::iter::once(&rule.head).chain(&rule.body) {
+                    let Cell::Fixed(id) = atom[2] else {
+                        return Cow::Borrowed(quads);
+                    };
+                    used.push(id);
+                }
             }
-        }
-    }));
-    s.sequence(parse_quote!({
-        let mut active = vec![false; terms];
-        for id in used {
-            active[id as usize] = true;
-        }
-        let keep = |q: &&Quad| active[q[2] as usize];
-        let count = quads.iter().filter(keep).count();
-    }));
+            if used.is_empty() { return Cow::Borrowed(&[]); }
+            let mut active = vec![false; terms];
+            for id in used { active[id as usize] = true; }
+            let keep = |q: &&Quad| active[q[2] as usize];
+            let count = quads.iter().filter(keep).count();
+            if #dense { return Cow::Borrowed(quads); }
+            let mut selected = Vec::with_capacity(count);
+            selected.extend(quads.iter().filter(keep).copied());
+            Cow::Owned(selected)
+        }),
+        "review rule seed allocation"
+    );
     emit(
         "dense (n total : Nat)",
-        s.condition(parse_quote!({
-            return Cow::Borrowed(quads);
-        })),
+        dense,
         &[
             (parse_quote!(count), "n"),
             (parse_quote!(quads.len()), "total"),

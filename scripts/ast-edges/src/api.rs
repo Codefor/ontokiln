@@ -573,7 +573,14 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
     }) && route!(c, "CompiledSources::into_pack", {
         let rows = source_statements(self.quads, self.source_offsets, self.source_ids, 0)?;
         PackV4::from_sorted_statements(self.terms, rows.sorted(), self.metadata)
-    }) && route!(c, "source_statements", {
+    }) && order_and_index(c, p)
+}
+
+// Shared by the Engine route and K5. In particular, reject new copies of
+// the order, extra row arrays and reordering of the shrink points.
+#[rustfmt::skip]
+pub(super) fn order_and_index(c: &Bodies, p: &Bodies) -> bool {
+    route!(c, "source_statements", {
         let count = quads
             .len()
             .checked_add(additional)
@@ -603,7 +610,15 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
             ids,
         } = self;
         order.par_sort_unstable_by_key(|&(quad, _)| quad);
-        order.into_iter().map(move |(quad, row)| {
+        // Pop in the original sorted order, including ties. Keep the exact
+        // remaining length visible to the Pack column builder.
+        order.reverse();
+        let count = order.len();
+        (0..count).map(move |_| {
+            let (quad, row) = order.pop().expect("one occurrence per sorted position");
+            if trim_order(count, order.len()) {
+                order.shrink_to_fit();
+            }
             if row == u32::MAX {
                 return Statement {
                     quad,

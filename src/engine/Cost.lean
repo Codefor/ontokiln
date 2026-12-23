@@ -66,4 +66,29 @@ def sliceSize (left : Nat) := min window left
 def admitStream (sameCounts sameBody exactEnd : Bool) :=
   sameCounts && sameBody && exactEnd
 
+/-- Fixed predicates. Dense programs borrow the full relation instead
+of making a filtered copy. This quantity excludes the original input. -/
+def seedRows (n hits : Nat) := if 2*hits ≤ n then hits else 0
+
+/-- K5. Logical order slots retained after consuming n-left rows. -/
+def orderSlots (n left : Nat) :=
+  if left ≤ n / 4 then n / 4 else if left ≤ n / 2 then n / 2 else n
+
+/-- Sorted occurrences, emitted columns and flat provenance. Include the
+initial offset. Count both the source and the copied document references. -/
+def compactLimit (n refs offsets : Nat) := 33*n + 8*refs + 8*offsets + 8
+
+/-- Distinct physical rows and their three permutations, after compaction. -/
+def indexedBytes (rows refs : Nat) := 36*rows + (rows+7)/8 + 4*refs + 8
+
+/-- K6. Both passes must cover the decoded body. The shared digest
+domain is the entire file with a manifest, the body otherwise. -/
+def sameInput (manifest bodyOK fileOK : Bool) :=
+  if manifest then fileOK else bodyOK
+
+/-- Input bytes to the digest operations on a valid file, excluding
+finalization. Only the full-file domain includes the retained header. -/
+def hashWork (manifest : Bool) (bytes : Nat) :=
+  3 * bytes + (if manifest then 104 else 52)
+
 end Cost

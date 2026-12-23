@@ -163,7 +163,7 @@ struct Checked {
     bytes: usize,
     header: [u8; HEADER_BYTES],
     counts: [u8; 40],
-    digest: String,
+    digest: Option<String>,
 }
 
 // Verify the complete body before any count-sized allocation. Retain the
@@ -171,12 +171,14 @@ struct Checked {
 fn verify(file: &mut impl Read, bytes: usize, expected: Option<(usize, &str)>) -> Result<Checked> {
     let mut header = [0; HEADER_BYTES];
     file.read_exact(&mut header)?;
-    let mut full = Sha256::new();
-    full.update(header);
+    let mut full = expected.map(|_| Sha256::new());
     let mut hash = Sha256::new();
     let mut counts = [0; 40];
     file.read_exact(&mut counts)?;
-    full.update(counts);
+    if let Some(h) = &mut full {
+        h.update(header);
+        h.update(counts);
+    }
     hash.update(counts);
     let mut left = bytes
         .checked_sub(HEADER_BYTES + counts.len())
@@ -185,15 +187,17 @@ fn verify(file: &mut impl Read, bytes: usize, expected: Option<(usize, &str)>) -
     while left > 0 {
         let n = chunk_size(left);
         file.read_exact(&mut buffer[..n])?;
-        full.update(&buffer[..n]);
+        if let Some(h) = &mut full {
+            h.update(&buffer[..n]);
+        }
         hash.update(&buffer[..n]);
         left -= n;
     }
     ensure!(eof(file)?, "Pack v4 body size mismatch");
-    let digest = format!("{:x}", full.finalize());
+    let digest = full.map(|h| format!("{:x}", h.finalize()));
     if let Some((size, sha)) = expected {
         ensure!(
-            bytes == size && digest == sha,
+            bytes == size && digest.as_deref() == Some(sha),
             "Pack bytes or digest differ"
         );
     }
@@ -224,14 +228,16 @@ fn verify(file: &mut impl Read, bytes: usize, expected: Option<(usize, &str)>) -
 // the same descriptor. The prefix must agree before any reservation.
 struct HashRead<'a, R> {
     file: &'a mut R,
-    body: Sha256,
+    body: Option<Sha256>,
     full: Sha256,
     read: usize,
 }
 impl<R: Read> Read for HashRead<'_, R> {
     fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
         let n = self.file.read(output)?;
-        self.body.update(&output[..n]);
+        if let Some(h) = &mut self.body {
+            h.update(&output[..n]);
+        }
         self.full.update(&output[..n]);
         self.read += n;
         Ok(n)
@@ -321,7 +327,7 @@ fn decode(file: &mut (impl Read + Seek), checked: Checked) -> Result<Verified> {
     full.update(checked.header);
     let source = HashRead {
         file,
-        body: Sha256::new(),
+        body: check_body(checked.digest.is_some()).then(Sha256::new),
         full,
         read: 0,
     };
@@ -339,8 +345,13 @@ fn decode(file: &mut (impl Read + Seek), checked: Checked) -> Result<Verified> {
         let exact_end = eof(&mut reader.input)?;
         let observed = reader.input.into_inner();
         let digest = format!("{:x}", observed.full.finalize());
-        let same_body =
-            observed.body.finalize()[..] == checked.header[20..] && digest == checked.digest;
+        let same_body = bind_input(
+            checked.digest.is_some(),
+            observed
+                .body
+                .is_some_and(|h| h.finalize()[..] == checked.header[20..]),
+            checked.digest.as_ref() == Some(&digest),
+        );
         ensure!(
             accept(
                 reader.next == checked.counts.len(),
@@ -358,6 +369,17 @@ fn decode(file: &mut (impl Read + Seek), checked: Checked) -> Result<Verified> {
         digest,
         bytes: checked.bytes,
     })
+}
+
+// With a manifest both passes hash the retained header and the body.
+// Without one, both check the body against the retained header. Always
+// compute the returned file digest from the actual decoding pass.
+fn check_body(manifest: bool) -> bool {
+    !manifest
+}
+
+fn bind_input(manifest: bool, body_ok: bool, file_ok: bool) -> bool {
+    (manifest && file_ok) || (!manifest && body_ok)
 }
 
 fn accept(same_counts: bool, same_body: bool, exact_end: bool) -> bool {
@@ -409,6 +431,22 @@ mod tests {
     }
 
     #[test]
+    fn one_common_digest_domain_is_required() {
+        for manifest in [false, true] {
+            assert_ne!(check_body(manifest), manifest, "cost-domain");
+            for body in [false, true] {
+                for file in [false, true] {
+                    assert_eq!(
+                        bind_input(manifest, body, file),
+                        if manifest { file } else { body },
+                        "cost-bind"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn verification_does_not_authorize_changed_or_malformed_second_pass() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("large.pack");
@@ -432,6 +470,40 @@ mod tests {
         changed[offset] = b'y';
         let error = decode(&mut Cursor::new(&changed), check()).err().unwrap();
         assert!(error.to_string().contains("changed during decode"));
+        let sha = format!("{:x}", Sha256::digest(&bytes));
+        let manifest = || {
+            verify(
+                &mut bytes.as_slice(),
+                bytes.len(),
+                Some((bytes.len(), &sha)),
+            )
+            .unwrap()
+        };
+        assert!(check().digest.is_none());
+        assert_eq!(manifest().digest.as_ref(), Some(&sha));
+        assert_eq!(
+            decode(&mut Cursor::new(&bytes), manifest()).unwrap().digest,
+            sha
+        );
+        assert_eq!(
+            decode(&mut Cursor::new(&bytes), check()).unwrap().digest,
+            sha
+        );
+        let error = decode(&mut Cursor::new(&changed), manifest())
+            .err()
+            .unwrap();
+        assert!(
+            error.to_string().contains("changed during decode"),
+            "cost-bind"
+        );
+        // Even a manifest matching a corrupt file cannot bypass the body check.
+        let bad_sha = format!("{:x}", Sha256::digest(&changed));
+        let bad = verify(
+            &mut changed.as_slice(),
+            changed.len(),
+            Some((changed.len(), &bad_sha)),
+        );
+        assert!(bad.err().unwrap().to_string().contains("checksum mismatch"));
         let mut extra = bytes.clone();
         extra.push(0);
         assert!(decode(&mut Cursor::new(extra), check()).is_err());

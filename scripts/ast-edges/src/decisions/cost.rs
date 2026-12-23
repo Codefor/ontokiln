@@ -189,4 +189,16 @@ pub(super) fn extract() {
     search();
     pages();
     layout();
+    let file = "crates/compiler/src/v4.rs";
+    assert!(
+        crate::api::order_and_index(&read(file), &read("crates/pack/src/v4.rs")),
+        "failed: review source rows and index"
+    );
+    let b = body(file, "trim_order");
+    assert_eq!(b.stmts.len(), 1, "review {file} trim_order");
+    emit(
+        "trimOrder (n left : Nat) : Bool",
+        tail(&b),
+        &[(parse_quote!(count), "n"), (parse_quote!(left), "left")],
+    );
 }
