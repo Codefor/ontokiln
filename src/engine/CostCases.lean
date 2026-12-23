@@ -68,4 +68,16 @@ theorem index_cost :
     postings (chain ++ [⟨true,false,false⟩, ⟨false,true,true⟩]) = 4 ∧
     indexWrites chain 9 45 = 198 ∧ indexPayload chain 8 54 1 = 880 := by decide
 
+theorem cursor_limit :
+    ¬useBuckets 0 0 ∧ ¬useBuckets 31 4 ∧ useBuckets 32 4 ∧
+    cursorBytes 31 4 = 0 ∧ cursorBytes 32 4 = 16 ∧
+    bucketWork 31 4 = 0 ∧ bucketWork 32 4 = 144 ∧
+    cursorBytes 104500000 1000003 = 4000012 ∧
+    bucketWork 104500000 1000003 = 422000012 := by decide
+
+theorem ties :
+    destination [2,0,2,1,2] [] 2 = 2 ∧ destination [2,0,2,1,2] [2,0] 2 = 3 ∧
+    destination [2,0,2,1,2] [2,0,2] 1 = 1 ∧
+    distribute (fun n : Nat => n % 3) 3 [5,0,2,1,8] = [0,1,5,2,8] := by decide
+
 end Cost.Cases

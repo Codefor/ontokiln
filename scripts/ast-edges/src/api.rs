@@ -735,8 +735,7 @@ pub(super) fn order_and_index(c: &Bodies, p: &Bodies) -> bool {
         {
             spo.par_sort_unstable_by_key(|&i| key(quads[i as usize], 0));
         }
-        pos.par_sort_unstable_by_key(|&i| key(quads[i as usize], 1));
-        osp.par_sort_unstable_by_key(|&i| key(quads[i as usize], 2));
+        index_build::secondary(&quads, terms.len(), &spo, &mut osp, &mut pos);
         let pack = Self::assemble(
             terms,
             FactColumns {

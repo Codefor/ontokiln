@@ -1647,9 +1647,39 @@ cases = {
         "if plan.sp {",
         "if plan.sp || plan.po {",
     ),
+    "cost-dense": (
+        "crates/pack/src/v4/index_build.rs",
+        "terms <= rows / 8",
+        "terms < rows / 8",
+    ),
+    "cost-tick": (
+        "crates/pack/src/v4/index_build.rs",
+        "value + 1",
+        "value + 2",
+    ),
+    "cost-prefix": (
+        "crates/pack/src/v4/index_build.rs",
+        "start + size",
+        "start + size + 1",
+    ),
+    "cost-object": (
+        "crates/pack/src/v4/index_build.rs",
+        "let object = 3;",
+        "let object = 2;",
+    ),
+    "cost-predicate": (
+        "crates/pack/src/v4/index_build.rs",
+        "let predicate = 2;",
+        "let predicate = 1;",
+    ),
 }
 
 decision_modules = {
+    "cost-dense": "crates/pack/src/v4/IndexCostProof",
+    "cost-tick": "crates/pack/src/v4/IndexCostProof",
+    "cost-prefix": "crates/pack/src/v4/IndexCostProof",
+    "cost-object": "crates/pack/src/v4/IndexCostProof",
+    "cost-predicate": "crates/pack/src/v4/IndexCostProof",
     "cost-guard": "crates/compiler/src/v4_materialize/WorkCostProof",
     "cost-variable": "crates/compiler/src/v4_materialize/WorkCostProof",
     "cost-seedcopy": "crates/compiler/src/v4_materialize/SeedCostProof",

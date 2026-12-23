@@ -19,7 +19,13 @@ KERNEL = "crates/pack/src/v4/matching_kernel.rs"
 PAGES = "vendor/spareval/src/rows.rs"
 STREAM = "crates/pack/src/v4/stream.rs"
 JOIN = "crates/compiler/src/v4_materialize/join.rs"
+INDEX = "crates/pack/src/v4/index_build.rs"
 CASES = [
+    (INDEX, f"{INDEX} secondary", "cursors.fill(0);", ""),
+    (INDEX, f"{INDEX} secondary", "quads, osp, pos, &mut cursors", "quads, spo, pos, &mut cursors"),
+    (INDEX, f"{INDEX} secondary", "vec![0u32; terms]", "vec![0u32; quads.len()]"),
+    (INDEX, f"{INDEX} distribute", "output[*slot as usize] = id;", "output[0] = id;"),
+    (INDEX, f"{INDEX} distribute", "let size = *slot;", "let size = start;"),
     (JOIN, f"{JOIN} evaluate_pivot", "if active(body[pivot][2], delta)", "if true"),
     (JOIN, f"{JOIN} evaluate", "if compatible {", "if compatible && false {"),
     ("crates/compiler/src/v4_materialize.rs", "rule seed allocation",

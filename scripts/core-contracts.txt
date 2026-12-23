@@ -131,3 +131,4 @@ K5 cost crates/compiler/src/v4/BuildCostProof crates/compiler/src/v4.rs pop_orde
 K6 cost crates/pack/src/v4/ReadCostProof crates/pack/src/v4/stream.rs domain binding admission work_exact saved
 K7 cost crates/compiler/src/v4_materialize/WorkCostProof crates/compiler/src/v4_materialize/join.rs active_exact level_bound round_bound frontier_count
 K8 rule crates/compiler/src/v4_materialize/IndexProof crates/compiler/src/v4_materialize/index_plan.rs marker_correct plan_exact planned_lookup index_cost
+K9 cost crates/pack/src/v4/IndexCostProof crates/pack/src/v4/index_build.rs budget exclusive permutation counters placement cursor_step scatter_exact secondary

@@ -155,4 +155,40 @@ def indexWrites (inputs : List BoundKeys) (seed inferred : Nat) :=
 def indexPayload (inputs : List BoundKeys) (wordBytes full delta : Nat) :=
   wordBytes * (postings inputs * (full + delta))
 
+/-- K9. Two stable distributions use one shared array of u32 cursors.
+Limit scratch to half a byte per physical row, including the equality case. -/
+def useBuckets (rows terms : Nat) : Bool := decide (0 < terms ∧ 8 * terms ≤ rows)
+
+def cursorBytes (rows terms : Nat) :=
+  if useBuckets rows terms then 4 * terms else 0
+
+/-- Row visits plus table initialization/reset and exclusive prefix steps.
+The three output permutations and any comparison sort are separate. -/
+def bucketWork (rows terms : Nat) :=
+  if useBuckets rows terms then 4 * rows + 4 * terms else 0
+
+/-- Independent destination of a row with key k. The first count ranges over
+the whole input, the second only over the strictly preceding rows. -/
+def destination (keys seen : List Nat) (k : Nat) :=
+  (keys.filter (· < k)).length + (seen.filter (· == k)).length
+
+/-- Stable reference order. Ties retain the complete prior order,
+including the graph as the last tie-breaker. -/
+def distribute {α : Type} (digit : α → Nat) (terms : Nat) (xs : List α) :=
+  (List.range terms).flatMap fun k => xs.filter (fun x => digit x == k)
+
+structure QuadKey where
+  g : Nat
+  s : Nat
+  p : Nat
+  o : Nat
+  deriving DecidableEq, Repr
+
+def before (a b c g x y z h : Nat) : Prop :=
+  a < x ∨ (a = x ∧ (b < y ∨ (b = y ∧ (c < z ∨ (c = z ∧ g < h)))))
+
+def spo (q r : QuadKey) := before q.s q.p q.o q.g r.s r.p r.o r.g
+def osp (q r : QuadKey) := before q.o q.s q.p q.g r.o r.s r.p r.g
+def pos (q r : QuadKey) := before q.p q.o q.s q.g r.p r.o r.s r.g
+
 end Cost

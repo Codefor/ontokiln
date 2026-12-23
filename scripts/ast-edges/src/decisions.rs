@@ -15,6 +15,7 @@ mod answers;
 mod build;
 mod comparison;
 mod cost;
+mod index_build;
 mod manifest;
 mod meter;
 mod prefix;
@@ -223,6 +224,7 @@ pub fn extract() {
     wire::extract();
     comparison::extract();
     cost::extract();
+    index_build::extract();
     stream::extract();
     println!("end Captured");
 }

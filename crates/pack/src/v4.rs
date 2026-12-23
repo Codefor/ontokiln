@@ -21,6 +21,7 @@ mod compile_rows;
 #[path = "v4/dictionary.rs"]
 mod dictionary;
 mod frame;
+mod index_build;
 mod matching;
 mod matching_kernel;
 #[path = "v4/provenance.rs"]
@@ -260,8 +261,7 @@ impl PackV4 {
         {
             spo.par_sort_unstable_by_key(|&i| key(quads[i as usize], 0));
         }
-        pos.par_sort_unstable_by_key(|&i| key(quads[i as usize], 1));
-        osp.par_sort_unstable_by_key(|&i| key(quads[i as usize], 2));
+        index_build::secondary(&quads, terms.len(), &spo, &mut osp, &mut pos);
         let pack = Self::assemble(
             terms,
             FactColumns {
