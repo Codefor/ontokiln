@@ -185,7 +185,98 @@ fn layout() {
     );
 }
 
+// Project the two decisions that determine whether a pivot contributes
+// any candidate visits. Keep the calling position and DFS structure fixed.
+fn materialization() {
+    let file = "crates/compiler/src/v4_materialize/join.rs";
+    let b = body(file, "active");
+    let Expr::Match(m) = tail(&b) else {
+        panic!("review {file} active")
+    };
+    let [a, bv] = &m.arms[..] else {
+        panic!("review {file} active")
+    };
+    let (count, variable) = (&a.body, &bv.body);
+    assert_eq!(
+        b,
+        parse_quote!({
+            match predicate {
+                Cell::Fixed(p) => #count,
+                Cell::Var(_) => #variable,
+            }
+        }),
+        "review {file} active"
+    );
+    emit(
+        "fixedPivot (n : Nat) : Bool",
+        count,
+        &[(parse_quote!(delta.predicate_count(p)), "n")],
+    );
+    emit("variablePivot : Bool", variable, &[]);
+    fixed(
+        "crates/compiler/src/v4_materialize/relation.rs",
+        "IndexedRelation::predicate_count",
+        "{ self.by_p.lookup(predicate).len() }",
+    );
+    fixed(
+        file,
+        "evaluate_pivot",
+        "{
+        if active(body[pivot][2], delta) {
+            evaluate(head, body, checks, 0, pivot, env, all, delta, kinds, output)
+        } else {
+            Status::Done
+        }
+    }",
+    );
+    fixed(
+        file,
+        "all_pivots",
+        "{
+        let mut pivot = 0;
+        while pivot < body.len() {
+            let status = evaluate_pivot(head, body, checks, pivot, env, all, delta, kinds, output);
+            match status {
+                Status::Done => {}
+                error => return error,
+            }
+            pivot += 1;
+        }
+        Status::Done
+    }",
+    );
+    // Only the terminal head expression is outside the candidate traversal.
+    let dfs = body(file, "evaluate");
+    let Stmt::Expr(Expr::If(terminal), _) = &dfs.stmts[0] else {
+        panic!("review {file} evaluate")
+    };
+    let leaf = &terminal.then_branch;
+    assert_eq!(
+        dfs,
+        parse_quote!({
+            if index == body.len() #leaf
+            let atom = &body[index];
+            let bound = atom_pattern(atom, env);
+            let relation = if index == pivot { delta } else { all };
+            for &quad in relation.candidates(bound) {
+                let (compatible, trail) = bind_atom(atom, quad, env);
+                let status = if compatible {
+                    evaluate(head, body, checks, index + 1, pivot, env, all, delta, kinds, output,)
+                } else { Status::Done };
+                undo(trail, env);
+                match status {
+                    Status::Done => {}
+                    error => return error,
+                }
+            }
+            Status::Done
+        }),
+        "review {file} evaluate"
+    );
+}
+
 pub(super) fn extract() {
+    materialization();
     search();
     pages();
     layout();

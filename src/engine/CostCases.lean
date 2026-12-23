@@ -43,4 +43,17 @@ theorem digest_edges :
     sameInput false true false ∧ ¬sameInput false false true ∧
     hashWork true 70000 = 210104 ∧ hashWork false 70000 = 210052 := by decide
 
+theorem pivots :
+    tryPivot none ∧ ¬tryPivot (some 0) ∧ tryPivot (some 1) ∧
+    roundVisits [(some 0, [100,0]), (none, [2,3]), (some 1, [1,0])] = 9 := by decide
+
+theorem fanout :
+    visits [] = 0 ∧ leaves [] = 1 ∧ visits [7,0,100] = 7 ∧
+    leaves [7,0,100] = 0 ∧ visits [3,2,4] = 33 ∧ leaves [3,2,4] = 24 := by decide
+
+theorem frontier :
+    newFacts [1,3] [2,3,5] = [2,5] ∧ newFacts [1,2] [2] = [] ∧
+    roundsLimit false 0 = 0 ∧ roundsLimit true 0 = 1 ∧
+    roundsLimit true 9 = 10 := by decide
+
 end Cost.Cases

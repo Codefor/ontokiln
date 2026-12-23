@@ -438,6 +438,86 @@ decreasing_by scalar_decr_tac
 #guard_msgs in
 #print axioms evaluate_correct
 
+/-- Every completed path, including one ending in an error, must bind the
+row at the designated pivot. No assumption about the earlier joins is needed. -/
+private theorem pivot_witness (domain : Domain) (atoms : List Atom) (i k : Nat)
+    (s f : Slots) (a : Atom) (atK : atoms[k]? = some a) (r : Reaches domain atoms i s f) :
+    ∃ q ∈ domain (i+k), ∃ u v, Binds u v a q := by
+  induction atoms generalizing i k s with
+  | nil => simp at atK
+  | cons b rest ih =>
+    obtain ⟨q, mem, mid, binds, more⟩ := r
+    cases k with
+    | zero =>
+      simp at atK
+      subst b
+      exact ⟨q, mem, s, mid, binds⟩
+    | succ k =>
+      rw [show i + (k+1) = i+1+k by omega]
+      exact ih (i+1) k mid (by simpa using atK) more
+
+private theorem active_correct {singles : S → U32 → List Nat} {pairs : P → RuleRelation.Pair → List Nat}
+    (singleLaws : RuleRelation.StoreContract m singles)
+    (delta : relation.IndexedRelation S P) (valid : RuleRelation.WellIndexed singles pairs delta)
+    (atom : Atom) :
+    join.active m n (atCell atom 2) delta ⦃ yes =>
+      yes = false → ∀ q ∈ delta.rows.val, ∀ s t, ¬ Binds s t atom q ⦄ := by
+  cases eq : atCell atom 2 with
+  | Var => simp [join.active]
+  | Fixed p =>
+    simp only [join.active, relation.IndexedRelation.predicate_count, Aeneas.Std.bind_assoc]
+    apply Aeneas.Std.WP.spec_bind (singleLaws.lookup_ok delta.by_p p)
+    intro ids read
+    simp only [Aeneas.Std.bind_ok, Aeneas.Std.WP.spec_ok]
+    intro no q present s t binds
+    have coord : (decode (atCell atom 2), MaterializationBucket.field q 2) ∈ coordinates atom q := by
+      apply List.mem_iff_getElem?.mpr
+      refine ⟨2, List.getElem?_zip_eq_some.mpr ?_⟩
+      simp [atCell, MaterializationBucket.field]
+    have matchesP := binds.2.2.1 _ coord
+    rw [eq] at matchesP
+    obtain ⟨j, hj⟩ := List.mem_iff_getElem?.mp present
+    have mem := (RuleRelation.expected_mem RuleRelation.p p delta.rows.val j).mpr
+      ⟨q, hj, Eq.symm matchesP⟩
+    rw [← valid.1 p, ← read] at mem
+    have pos : 0 < ids.val.length := by
+      simpa using List.length_pos_of_mem mem
+    scalar_tac
+
+/-- The extracted fast path refines precisely the same exhaustive join as DFS. -/
+theorem evaluate_pivot_correct {singles : S → U32 → List Nat} {pairs : P → RuleRelation.Pair → List Nat}
+    (singleLaws : RuleRelation.StoreContract m singles) (pairLaws : RuleRelation.StoreContract n pairs)
+    (store : OutputContract writer contains) (h : Atom) (body : Slice Atom) (fs : Slice Entry)
+    (env : Slots) (all delta : relation.IndexedRelation S P) (kinds : Slice U8) (before : O)
+    (allValid : RuleRelation.WellIndexed singles pairs all)
+    (deltaValid : RuleRelation.WellIndexed singles pairs delta)
+    (program : ProgramValid h body.val fs.val env) (pivot : Usize) (inside : pivot.val < body.val.length) :
+    join.evaluate_pivot m n writer h body fs pivot env all delta kinds before ⦃ ret =>
+      Post contains before h fs.val kinds
+        (Reaches (domains all.rows.val delta.rows.val pivot) body.val 0 env) env ret ⦄ := by
+  unfold join.evaluate_pivot
+  apply Aeneas.Std.WP.spec_bind (Slice.index_usize_spec body pivot inside)
+  intro atom actual
+  have cell : Aeneas.Std.Array.index_usize atom 2#usize = .ok (atCell atom 2) := by
+    simp [Aeneas.Std.Array.index_usize, atCell]
+  simp only [cell, Aeneas.Std.bind_ok]
+  apply Aeneas.Std.WP.spec_bind (active_correct (n := n) singleLaws delta deltaValid atom)
+  intro yes impossible
+  cases yes with
+  | true =>
+    have zero : (0#usize).val = 0 := by decide
+    simpa only [ite_true, zero, List.drop_zero] using
+      (evaluate_correct singleLaws pairLaws store h body fs pivot all delta kinds allValid deltaValid
+        0#usize env before (by scalar_tac) program)
+  | false =>
+    simp only [Bool.false_eq_true, ite_false, Aeneas.Std.WP.spec_ok]
+    refine ⟨rfl, (Effects.empty before).congrReach ?_⟩
+    intro final
+    refine ⟨False.elim, fun reached => ?_⟩
+    have atK : body.val[pivot.val]? = some atom := by rw [List.getElem?_eq_getElem inside, actual]
+    obtain ⟨q, mem, u, v, binds⟩ := pivot_witness _ _ 0 pivot.val _ _ atom atK reached
+    exact impossible rfl q (by simpa [domains] using mem) u v binds
+
 /-- Actual enumeration of pivot positions, separately from the outer fixpoint. -/
 theorem all_pivots_loop_correct {singles : S → U32 → List Nat} {pairs : P → RuleRelation.Pair → List Nat}
     (singleLaws : RuleRelation.StoreContract m singles) (pairLaws : RuleRelation.StoreContract n pairs)
@@ -455,15 +535,11 @@ theorem all_pivots_loop_correct {singles : S → U32 → List Nat} {pairs : P �
   · rename_i more
     have inside : pivot.val < body.val.length := by scalar_tac
     apply Aeneas.Std.WP.spec_bind
-      (evaluate_correct singleLaws pairLaws store h body fs pivot all delta kinds allValid deltaValid
-        0#usize env before (by scalar_tac) program)
-    rintro ⟨status, restored, output⟩ ⟨returned, effects⟩
+      (evaluate_pivot_correct singleLaws pairLaws store h body fs env all delta kinds before
+        allValid deltaValid program pivot inside)
+    rintro ⟨status, restored, output⟩ ⟨returned, eff⟩
     change restored = env at returned
     subst restored
-    have eff : Effects contains before h fs.val kinds
-        (Reaches (domains all.rows.val delta.rows.val pivot) body.val 0 env) status output := by
-      have zero : (0#usize).val = 0 := by decide
-      simpa only [zero, List.drop_zero] using effects
     let rest := RemainingPivots all.rows.val delta.rows.val body.val (pivot.val+1) env
     have reach (f : Slots) :
         Reaches (domains all.rows.val delta.rows.val pivot) body.val 0 env f ∨ rest f ↔

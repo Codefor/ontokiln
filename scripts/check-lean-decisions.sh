@@ -27,4 +27,5 @@ test "$matched" -gt 0
 if [[ $# == 0 ]]; then
   python3 -B scripts/test-lean-decisions.py
   python3 -B scripts/check-cost-native.py
+  python3 -B scripts/check-materialization-cost.py
 fi

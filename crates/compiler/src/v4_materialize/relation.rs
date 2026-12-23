@@ -55,6 +55,11 @@ impl<S: BucketStore<u32>, P: BucketStore<(u32, u32)>> IndexedRelation<S, P> {
         self.rows.len()
     }
 
+    #[inline]
+    pub(super) fn predicate_count(&self, predicate: u32) -> usize {
+        self.by_p.lookup(predicate).len()
+    }
+
     pub(super) fn insert(&mut self, quad: Quad) {
         let row = self.rows.len();
         self.rows.push(quad);

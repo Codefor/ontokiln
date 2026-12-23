@@ -1,3 +1,4 @@
+import src.engine.Cost
 import crates.compiler.src.v4_materialize.JoinProof
 
 /-! Verify the actual frontier transition. The collection boundary consists of
@@ -337,6 +338,43 @@ theorem advance_correct (facts : FactsContract api members pending)
     exact ⟨by simpa [deltaEq] using spec, by simpa [deltaEq] using nonempty,
       union now knownEq, by simpa [deltaEq] using fullEq, by simpa [deltaEq] using logEq,
       indexed, by simpa using nextIndex⟩
+
+open Classical in
+/-- The exact cost of extending both the full relation and the inference log
+is the cardinality of the emitted set minus its overlap with known rows.
+Any enumeration of the emitted set gives the same count. -/
+theorem advance_cost (facts : FactsContract api members pending)
+    (single : StoreContract m one) (pair : StoreContract n two)
+    (known emitted : F) (all : relation.IndexedRelation S P) (inferred : Rows)
+    (valid : WellIndexed one two all)
+    (room : ∀ it, (pending it).Nodup → (∀ q, q ∈ pending it ↔ members emitted q) → (pending it).length ≤ Usize.max)
+    (roomFull : ∀ rows, Fresh (members known) (members emitted) rows →
+      all.rows.val.length + rows.length ≤ Usize.max)
+    (roomLog : ∀ rows, Fresh (members known) (members emitted) rows →
+      inferred.val.length + rows.length ≤ Usize.max)
+    (output : List Quad) (unique : output.Nodup)
+    (prior : ∀ q, members known q ↔ q ∈ all.rows.val)
+    (outputs : ∀ q, members emitted q ↔ q ∈ output) :
+    frontier.advance api m n known all inferred emitted ⦃ r =>
+      let count := (Cost.newFacts all.rows.val output).length
+      r.2.2.1.rows.val.length = all.rows.val.length + count ∧
+      r.2.2.2.val.length = inferred.val.length + count ∧
+      (r.1 = none ↔ count = 0) ⦄ := by
+  apply Aeneas.Std.WP.spec_mono
+    (advance_correct facts single pair known emitted all inferred valid room roomFull roomLog)
+  rintro ⟨next, now, full, log⟩ transition
+  let delta := next.toList.flatMap (fun r => r.rows.val)
+  have same : delta.Perm (Cost.newFacts all.rows.val output) := by
+    apply (List.perm_ext_iff_of_nodup transition.novel.nodup (unique.filter _)).mpr
+    intro q
+    rw [transition.novel.mem, outputs, prior]
+    simp
+  dsimp only
+  rw [transition.all_eq, transition.log_eq, List.length_append, List.length_append, ← same.length_eq]
+  refine ⟨rfl, rfl, ?_⟩
+  cases next with
+  | none => simp [delta]
+  | some front => simp [delta, transition.progress front rfl]
 
 /-- info: 'RuleFrontier.seed_correct' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in

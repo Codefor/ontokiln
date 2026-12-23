@@ -18,7 +18,10 @@ WITNESS = "crates/compiler/src/v4_materialize/witness.rs"
 KERNEL = "crates/pack/src/v4/matching_kernel.rs"
 PAGES = "vendor/spareval/src/rows.rs"
 STREAM = "crates/pack/src/v4/stream.rs"
+JOIN = "crates/compiler/src/v4_materialize/join.rs"
 CASES = [
+    (JOIN, f"{JOIN} evaluate_pivot", "if active(body[pivot][2], delta)", "if true"),
+    (JOIN, f"{JOIN} evaluate", "if compatible {", "if compatible && false {"),
     ("crates/compiler/src/v4_materialize.rs", "rule seed allocation",
      "let mut selected = Vec::with_capacity(count);", "let mut selected = Vec::with_capacity(quads.len());"),
     (STREAM, f"{STREAM} publish", "    temp.send(Event::SyncFile)?;", ""),

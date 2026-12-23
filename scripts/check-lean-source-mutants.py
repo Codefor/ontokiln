@@ -1617,9 +1617,21 @@ cases = {
         "same_counts && same_body && exact_end",
         "same_counts && !same_body && exact_end",
     ),
+    "cost-guard": (
+        "crates/compiler/src/v4_materialize/join.rs",
+        "delta.predicate_count(p) > 0",
+        "delta.predicate_count(p) > 1",
+    ),
+    "cost-variable": (
+        "crates/compiler/src/v4_materialize/join.rs",
+        "Cell::Var(_) => true,",
+        "Cell::Var(_) => false,",
+    ),
 }
 
 decision_modules = {
+    "cost-guard": "crates/compiler/src/v4_materialize/WorkCostProof",
+    "cost-variable": "crates/compiler/src/v4_materialize/WorkCostProof",
     "cost-seedcopy": "crates/compiler/src/v4_materialize/SeedCostProof",
     "cost-trim": "crates/compiler/src/v4/BuildCostProof",
     "cost-domain": "crates/pack/src/v4/ReadCostProof",

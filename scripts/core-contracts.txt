@@ -32,11 +32,11 @@ M4 rule crates/compiler/src/v4_materialize/AtomScanProof crates/compiler/src/v4_
 M5 rule crates/compiler/src/v4_materialize/BindingProof crates/compiler/src/v4_materialize/binding.rs bind_atom_correct bind_then_undo_correct
 M6 rule crates/compiler/src/v4_materialize/FilterProof crates/compiler/src/v4_materialize/filters.rs accepts_exactly
 M6 rule crates/compiler/src/v4_materialize/HeadProof crates/compiler/src/v4_materialize/head.rs evaluate_correct instantiate_correct
-M6 rule crates/compiler/src/v4_materialize/JoinProof crates/compiler/src/v4_materialize/join.rs evaluate_correct
+M6 rule crates/compiler/src/v4_materialize/JoinProof crates/compiler/src/v4_materialize/join.rs evaluate_correct evaluate_pivot_correct
 M6 rule crates/compiler/src/v4_materialize/PivotProof crates/compiler/src/v4_materialize/join.rs all_pivots_correct
-M7 rule crates/compiler/src/v4_materialize/FrontierProof crates/compiler/src/v4_materialize/frontier.rs seed_correct advance_correct
+M7 rule crates/compiler/src/v4_materialize/FrontierProof crates/compiler/src/v4_materialize/frontier.rs seed_correct advance_correct advance_cost
 M7 rule crates/compiler/src/v4_materialize/RoundProof crates/compiler/src/v4_materialize/saturation.rs round_correct round_checked
-M7 rule crates/compiler/src/v4_materialize/SaturationProof crates/compiler/src/v4_materialize/saturation.rs run_returns_least facts_witness store_witness least_unique least_mono run_checked
+M7 rule crates/compiler/src/v4_materialize/SaturationProof crates/compiler/src/v4_materialize/saturation.rs run_returns_least facts_witness store_witness least_unique least_mono run_checked run_cost
 M6 rule crates/compiler/src/v4_materialize/RdfBindingProof crates/compiler/src/v4_materialize/binding.rs encode_inj trace_of_reaches reaches_of_trace
 M6 rule crates/compiler/src/v4_materialize/RdfGroundProof crates/compiler/src/v4_materialize/join.rs readback realize
 M6 rule crates/compiler/src/v4_materialize/RdfTerminalProof crates/compiler/src/v4_materialize/head.rs completion
@@ -129,3 +129,4 @@ K4 cost crates/pack/src/v4/StreamCostProof crates/pack/src/v4/stream.rs progress
 K5 cost crates/compiler/src/v4_materialize/SeedCostProof crates/compiler/src/v4_materialize.rs selected copy_bound seed_work
 K5 cost crates/compiler/src/v4/BuildCostProof crates/compiler/src/v4.rs pop_order schedule at_most_two compact_bound indexed
 K6 cost crates/pack/src/v4/ReadCostProof crates/pack/src/v4/stream.rs domain binding admission work_exact saved
+K7 cost crates/compiler/src/v4_materialize/WorkCostProof crates/compiler/src/v4_materialize/join.rs active_exact level_bound round_bound frontier_count

@@ -313,11 +313,13 @@ fn main() -> Result<()> {
         stats.explicit_facts == args.facts
             && stats.inferred_facts == inferred
             && pack.quad_count() == args.facts + inferred
-            && pack.metadata().fixpoint_reached,
+            && pack.metadata().fixpoint_reached
+            && stats.fixpoint_iterations == if args.plain { 0 } else { 10 }
+            && stats.executed_rule_evaluations == if args.plain { 0 } else { 30 },
         "closure mismatch: {stats:?}"
     );
     emit(
-        json!({"explicit":stats.explicit_facts,"inferred":stats.inferred_facts,"closure":pack.quad_count(),"terms":pack.term_count(),"iterations":stats.fixpoint_iterations}),
+        json!({"explicit":stats.explicit_facts,"inferred":stats.inferred_facts,"closure":pack.quad_count(),"terms":pack.term_count(),"iterations":stats.fixpoint_iterations,"logical_pivots":stats.executed_rule_evaluations}),
     )?;
     let engine = stage("init", || OntologyEngine::from_pack(pack))?;
     if args.resident_only {

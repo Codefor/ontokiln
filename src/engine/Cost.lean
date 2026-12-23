@@ -91,4 +91,32 @@ finalization. Only the full-file domain includes the retained header. -/
 def hashWork (manifest : Bool) (bytes : Nat) :=
   3 * bytes + (if manifest then 104 else 52)
 
+/-- K7. None means a variable predicate. Only a fixed predicate with an
+empty delta bucket permits pruning, including for non-leading pivots. -/
+def tryPivot (bucket : Option Nat) : Bool := bucket != some 0
+
+/-- A width bounds the number of physical candidates per incoming binding
+at this position. Charge every visited prefix, including rejected rows. -/
+def visits : List Nat → Nat
+  | [] => 0
+  | w :: ws => w + w * visits ws
+
+/-- Complete bindings before terminal filters and output deduplication. -/
+def leaves : List Nat → Nat
+  | [] => 1
+  | w :: ws => w * leaves ws
+
+/-- One width vector per pivot of each rule. The optional bucket controls
+whether its DFS is entered. This counts candidates, not bucket lookups. -/
+def roundVisits (plan : List (Option Nat × List Nat)) :=
+  (plan.map fun (b, ws) => if tryPivot b then visits ws else 0).sum
+
+/-- Count facts absent from the prior relation. The output set is represented
+by a list without duplicates. The final empty delta is still a round. -/
+def newFacts {α : Type} [DecidableEq α] (known output : List α) :=
+  output.filter (fun q => decide (q ∉ known))
+
+def roundsLimit (hasRules : Bool) (inferred : Nat) :=
+  if hasRules then inferred + 1 else 0
+
 end Cost
