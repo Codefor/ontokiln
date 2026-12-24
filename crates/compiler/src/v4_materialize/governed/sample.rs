@@ -29,6 +29,25 @@ fn raise(uniform: u64, observed: u64) -> bool {
     observed > uniform
 }
 
+// Price endpoint work per lookup, but round expected output once for the
+// whole input. Rounding each sparse probe up to one inflates later joins.
+#[expect(
+    clippy::manual_div_ceil,
+    reason = "extract widened arithmetic for Lean"
+)]
+fn scaled(incoming: u128, total: u128) -> u128 {
+    (incoming * total + 31) / 32
+}
+impl Sample {
+    pub(super) fn rows(&self, incoming: u64) -> u64 {
+        if incoming == 0 {
+            return 0;
+        }
+        let batch = scaled(incoming.into(), self.total_width.into());
+        u64::try_from(batch.max(1)).unwrap_or(u64::MAX)
+    }
+}
+
 impl Task<'_> {
     // Reordering may move an observed candidate later in the group. Its
     // sample is usable only until a new coordinate becomes bound.

@@ -167,4 +167,9 @@ theorem sampled_skew :
     calibrated 2 0 = 2 ∧ calibrated 1 33 = 2 ∧
     calibrated 0 0 = 0 ∧ calibrated 1 (32 * 256) = 256 := by decide
 
+theorem sparse_probe :
+    sampleOutput 0 100 = 0 ∧ sampleOutput 1024 0 = 1 ∧
+    sampleOutput 128 1 = 4 ∧ sampleOutput 11 3 = 2 ∧
+    sampleOutput 20 32 = 20 := by decide
+
 end Cost.Cases

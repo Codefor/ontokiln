@@ -24,7 +24,7 @@
 | [K18](../crates/compiler/src/v4_materialize/governed/OptionalProof.lean) | [可选连接](../crates/compiler/src/v4_materialize/governed.rs) | 完整匹配、无匹配回退、重数和给定右侧宽度时的解数量上界 | 实际连接遍历、终端事件的完整性 |
 | [K19](../crates/compiler/src/v4_materialize/governed/DistinctProof.lean) | [去重](../crates/compiler/src/v4_materialize/governed/reduction.rs)及计划组合 | 有序首键的相邻比较、未绑定处理、位图寻址与最少槽数、表行宽和三选一的最低可行报价 | 有序性来源、实际位操作、哈希碰撞和计划枚举 |
 | [K20](../crates/compiler/src/v4_materialize/governed/PredicateProof.lean) | [过滤](../crates/compiler/src/v4_materialize/governed/predicate.rs) | 三值布尔逻辑、仅真值通过、可选分支回退、过滤操作数 | 原子语义、编译和固定栈接线、索引绑定 |
-| [K21](../crates/compiler/src/v4_materialize/governed/SampleProof.lean) | [采样](../crates/compiler/src/v4_materialize/governed/sample.rs) | 区间内互异中点、均值向上取整、估计边界、同宽时精确 | 输入区间、取样及命中分布，不能保证任意数据上的准确度 |
+| [K21](../crates/compiler/src/v4_materialize/governed/SampleProof.lean) | [采样](../crates/compiler/src/v4_materialize/governed/sample.rs) | 区间内互异中点、均值与批量行数分别取整、估计边界、同宽时精确 | 输入区间、取样及命中分布，不能保证任意数据上的准确度 |
 
 ## 三类规格如何使用
 

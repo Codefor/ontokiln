@@ -341,7 +341,11 @@ impl Task<'_> {
         } else {
             n
         };
-        let predicted_matches = multiply(parents, fan).min(demand);
+        let predicted_matches = match sample {
+            Some(observation) => observation.rows(parents),
+            None => multiply(parents, fan),
+        }
+        .min(demand);
         let each = access_cost(self.probes, fan);
         let use_key = index != Access::Scan && keyed(each, n);
         let reads = if use_key { each } else { n };

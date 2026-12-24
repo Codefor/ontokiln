@@ -255,7 +255,8 @@ def main():
                 "firstWidth growth mergeMore span increment requestsDelta scansDelta planDelta "
                 "joinsDelta pathsDelta sortsDelta badRelease outstanding deliver hashSlot hashResume hashFallback "
                 "frontierLimit accessCost repeatCost hashWords room useKey preferHash "
-                "leftFallback needsFloor bitmapWords entryWords preferBits keepKey"
+                "leftFallback needsFloor bitmapWords entryWords preferBits keepKey "
+                "trueAnd falseAnd evalCharge stratum ceilSample useSample scaleSample"
             ).split()),
             ("rebuild", "rust", "RebuildRust", "Rebuild.extracted"),
             *(("decisions", "rust", "DecisionRust", "Captured." + name) for name in (

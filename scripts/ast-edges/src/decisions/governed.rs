@@ -44,6 +44,13 @@ pub(super) fn extract() {
         &[(parse_quote!(sum),"sum")]);
     emit("useSample (prior observed : Nat) : Bool",tail(&body(sample,"raise")),
         &[(parse_quote!(uniform),"prior"),(parse_quote!(observed),"observed")]);
+    emit("scaleSample (incoming total : Nat) : Nat",tail(&body(sample,"scaled")),
+        &[(parse_quote!(incoming),"incoming"),(parse_quote!(total),"total")]);
+    fixed(sample,"Sample::rows","{
+        if incoming==0 {return 0;}
+        let batch=scaled(incoming.into(),self.total_width.into());
+        u64::try_from(batch.max(1)).unwrap_or(u64::MAX)
+    }");
     let observe=body(sample,"Task::sample");
     Sites::new(&observe).sequence(parse_quote!({
         let (id,mut q)=rows.physical_at(position(size,i) as usize)?;
@@ -191,6 +198,10 @@ pub(super) fn extract() {
     }));
     let step=body(plan,"Task::step");
     Sites::new(&step).sequence(parse_quote!({
+        let predicted_matches=match sample{
+            Some(observation)=>observation.rows(parents),
+            None=>multiply(parents,fan),
+        }.min(demand);
         let each=access_cost(self.probes,fan);
         let use_key=index!=Access::Scan && keyed(each,n);
         let reads=if use_key {each}else{n};

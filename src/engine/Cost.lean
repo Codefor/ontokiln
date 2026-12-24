@@ -343,4 +343,9 @@ def midpoint (width i : Nat) := (i * width + width / 2) / 32
 def sampledMean (sum : Nat) := (sum + 31) / 32
 def calibrated (prior sum : Nat) := max prior (sampledMean sum)
 
+/-- Expected continuations for a nonempty right interval. A sample with
+no observed hits is not proof of emptiness. Round the whole batch once. -/
+def sampleOutput (incoming total : Nat) :=
+  if incoming = 0 then 0 else max 1 (sampledMean (incoming * total))
+
 end Cost

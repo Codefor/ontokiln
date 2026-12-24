@@ -30,7 +30,7 @@ def verify(path, facts):
                     "indexed_work", "ordered_work", "ordered_reads", "optional_rows", "optional_misses",
                     "unique_ends", "optional_bytes", "optional_work", "pinned_refs", "pin_reads",
                     "pin_ops", "pin_work", "filter_misses", "filter_ops", "filter_work",
-                    "sample_probes", "sample_total", "sample_peak", "sample_fanout"):
+                    "sample_probes", "sample_total", "sample_peak", "sample_fanout", "sample_rows"):
             changed = copy.deepcopy(rows)
             row, = (r for r in changed if key in r)
             row[key] += 1

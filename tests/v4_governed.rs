@@ -687,6 +687,13 @@ fn skew_sampling() {
         }
     }
     data += ":k002 :d :oneMore .\n";
+    for i in 0..129 {
+        data += &format!(":x{i:03} :wide :k{i:03} .\n");
+        if i < 128 {
+            data += &format!(":pad{i:03} :one :v . :pad{i:03} :sparse :v .\n");
+        }
+    }
+    data += ":k002 :one :v . :x000 :sparse :v .\n";
     // Only key zero has extra matches. The 32 midpoint probes miss it.
     for i in 0..128 {
         data += &format!(":k{i:03} :rare :base . :k000 :rare :rare{i:03} .\n");
@@ -758,6 +765,46 @@ fn skew_sampling() {
         .count(),
         16384
     );
+    // No sample sees x000, which is the sole survivor before the hot key.
+    // Price a probe for each input but don't multiply the entire first
+    // relation by 128 again. Actual execution remains guarded independently.
+    let sparse = "PREFIX : <urn:> SELECT ?z WHERE { ?x :a ?y . ?y :b ?z . ?x :sparse ?v }";
+    let p = query(&e, sparse, Closure).unwrap();
+    let plan = &p.estimate().bind;
+    let probe = plan.steps[0][1];
+    assert_eq!(
+        (
+            probe.atom,
+            probe.sample.unwrap().total_width,
+            probe.predicted_matches
+        ),
+        (2, 0, 1)
+    );
+    assert_eq!((plan.estimated_rows, plan.estimated_bytes), (128, 512));
+    let u = compare_read(
+        &e,
+        sparse,
+        Limits {
+            bytes: 512,
+            work: plan.work,
+        },
+    );
+    assert_eq!(
+        (u.solutions, u.peak_bytes, u.work + 127),
+        (128, 512, plan.work)
+    );
+    let thin = "PREFIX : <urn:> SELECT ?x WHERE { ?x :wide ?y . ?y :one ?z }";
+    let p = query(&e, thin, Closure).unwrap();
+    let probe = p.estimate().bind.steps[0][1];
+    assert_eq!(
+        (
+            probe.incoming,
+            probe.sample.unwrap().total_width,
+            probe.predicted_matches
+        ),
+        (129, 1, 5)
+    );
+    assert_eq!(compare_read(&e, thin, BIG).solutions, 1);
     let varied = "PREFIX : <urn:> SELECT ?x WHERE { ?x :left ?y . ?y :d ?z }";
     let p = query(&e, varied, Closure).unwrap();
     let s = p.estimate().bind.steps[0][1].sample.unwrap();

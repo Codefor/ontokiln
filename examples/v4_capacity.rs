@@ -546,7 +546,8 @@ fn filter_and_sample(engine: &OntologyEngine, edges: u64, work: u64) -> Result<(
         "pin_ops":a.usage().filter_ops,"pin_work":a.usage().work,
         "filter_misses":b.count(),"filter_ops":b.usage().filter_ops,"filter_work":b.usage().work,
         "sample_probes":sample.probes,"sample_total":sample.total_width,
-        "sample_peak":sample.max_width,"sample_fanout":sample.fanout}),
+        "sample_peak":sample.max_width,"sample_fanout":sample.fanout,
+        "sample_rows":stat.estimate().bind.estimated_rows}),
     )
 }
 

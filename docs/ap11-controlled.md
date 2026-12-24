@@ -20,7 +20,7 @@
 | `crates/compiler/src/v4_materialize/governed/OptionalProof#complete`、`crates/compiler/src/v4_materialize/governed/OptionalProof#bagBound` | 在右侧已完整求值的前提下，无匹配时补一行，有匹配时保留重数。 |
 | `crates/compiler/src/v4_materialize/governed/DistinctProof#runs`、`crates/compiler/src/v4_materialize/governed/DistinctProof#address`、`crates/compiler/src/v4_materialize/governed/DistinctProof#portfolio` | 在首键有序或词典有效的前提下验证去重判断及位图地址，三个候选按可行性选择最低报价。 |
 | `crates/compiler/src/v4_materialize/governed/PredicateProof#scope`、`crates/compiler/src/v4_materialize/governed/PredicateProof#charge` | 按三值语义保留满足条件的可选解，右侧为空时补左行。给定指令序列时按每次求值计费。 |
-| `crates/compiler/src/v4_materialize/governed/SampleProof#inside`、`crates/compiler/src/v4_materialize/governed/SampleProof#bounded` | 采样位置在物理区间内，校准扇出位于均摊估计与区间上限之间。实际命中数需独立计量。 |
+| `crates/compiler/src/v4_materialize/governed/SampleProof#inside`、`crates/compiler/src/v4_materialize/governed/SampleProof#bounded`、`crates/compiler/src/v4_materialize/governed/SampleProof#sparse` | 采样位置在物理区间内，校准扇出位于均摊估计与区间上限之间。稀疏样本整批估算匹配数，实际命中数需独立计量。 |
 
 [预算执行](governed.md)是独立入口。限定代数内，计划可改变未排序的枚举顺序，公开结果按 SPARQL 多重集合同判定。固定工作区含紧凑结果，不含准备和序列化。
 

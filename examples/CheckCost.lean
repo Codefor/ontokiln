@@ -105,6 +105,7 @@ def check (facts : Nat) (rows : List Json) : Read Nat := do
   expect filtered "sample_probes" (toJson 32)
   expect filtered "sample_total" (toJson (32*99))
   expect filtered "sample_peak" (toJson 99)
+  expect filtered "sample_rows" (toJson (Cost.sampleOutput edges (32*99)))
   let uniform := (facts - edges + terms - 1) / terms
   expect filtered "sample_fanout" (toJson (Cost.calibrated uniform (32*99)))
   let anchor ← one rows "anchor_reads"

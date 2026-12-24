@@ -62,4 +62,30 @@ theorem constant (prior fan : Nat) (h : prior ≤ fan) :
   unfold calibrated sampledMean
   omega
 
+theorem counterscale : Captured.scaleSample 11 3 = 2 := by decide
+
+def continuations (incoming total : Nat) :=
+  if incoming = 0 then 0 else max 1 (Captured.scaleSample incoming total)
+
+theorem batch_eq (incoming total : Nat) :
+    continuations incoming total = sampleOutput incoming total := by rfl
+
+theorem sparse (incoming total : Nat) (positive : 0 < incoming) (thin : total ≤ 32) :
+    1 ≤ continuations incoming total ∧ continuations incoming total ≤ incoming := by
+  have h := Nat.mul_le_mul_left incoming thin
+  unfold continuations Captured.scaleSample
+  split <;> omega
+
+theorem batch_machine (incoming total : Nat) (h : incoming < 2^64) (s : total < 2^37) :
+    incoming * total + 31 < 2^128 := by
+  have lim := Nat.mul_le_mul_left incoming (Nat.le_of_lt s)
+  omega
+
+theorem dense (incoming fan : Nat) (h : 0 < fan) :
+    continuations incoming (32 * fan) = incoming * fan := by
+  unfold continuations Captured.scaleSample
+  rw [Nat.mul_left_comm incoming 32 fan]
+  have bound := Nat.mul_le_mul_left incoming h
+  split <;> simp_all <;> omega
+
 end Cost.Sample

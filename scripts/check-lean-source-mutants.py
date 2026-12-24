@@ -1667,6 +1667,11 @@ cases = {
         "(2 * i + 1) * width / 64",
         "(2 * i) * width / 64",
     ),
+    "cost-scale": (
+        "crates/compiler/src/v4_materialize/governed/sample.rs",
+        "(incoming * total + 31) / 32",
+        "(incoming * total + 30) / 32",
+    ),
     "cost-mean": (
         "crates/compiler/src/v4_materialize/governed/sample.rs",
         "(sum + 31) / 32",
@@ -1844,6 +1849,7 @@ decision_modules = {
     "cost-either": "crates/compiler/src/v4_materialize/governed/PredicateProof",
     "cost-ops": "crates/compiler/src/v4_materialize/governed/PredicateProof",
     "cost-position": "crates/compiler/src/v4_materialize/governed/SampleProof",
+    "cost-scale": "crates/compiler/src/v4_materialize/governed/SampleProof",
     "cost-mean": "crates/compiler/src/v4_materialize/governed/SampleProof",
     "cost-raise": "crates/compiler/src/v4_materialize/governed/SampleProof",
     "cost-outer": "crates/compiler/src/v4_materialize/governed/OptionalProof",

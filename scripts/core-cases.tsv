@@ -273,3 +273,5 @@ K20	src/engine/Cost	CostCases	filter_scope		"instructions * mappings"	"instructi
 K21	src/engine/Cost	CostCases	sampled_skew		"(i * width + width / 2) / 32"	"(i * width) / 32"
 K21	src/engine/Cost	CostCases	sampled_skew		"(sum + 31) / 32"	"sum / 32"
 K21	src/engine/Cost	CostCases	sampled_skew		"max prior (sampledMean sum)"	"min prior (sampledMean sum)"
+K21	src/engine/Cost	CostCases	sparse_probe		"max 1 (sampledMean (incoming * total))"	"sampledMean (incoming * total)"
+K21	src/engine/Cost	CostCases	sparse_probe		"sampledMean (incoming * total)"	"incoming * sampledMean total"
