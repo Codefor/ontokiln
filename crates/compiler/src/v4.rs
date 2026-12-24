@@ -7,6 +7,7 @@
 mod blank_scope;
 #[path = "v4/frozen_input.rs"]
 mod frozen_input;
+mod recent;
 pub(crate) mod reuse;
 mod source_ids;
 #[path = "v4/term_remap.rs"]
@@ -313,6 +314,8 @@ fn parse_snapshot(
         });
         scoped.clone()
     };
+    let mut subjects = recent::Recent::new();
+    let mut predicates = recent::Recent::new();
     for quad in parser.for_slice(bytes) {
         let quad = quad
             .map_err(oxrdfio::RdfParseError::Syntax)
@@ -333,8 +336,8 @@ fn parse_snapshot(
                 .map(|value| intern(&mut terms, value))
                 .transpose()?
                 .unwrap_or(DEFAULT_GRAPH),
-            intern(&mut terms, subject)?,
-            intern(&mut terms, predicate)?,
+            subjects.resolve(&mut terms, subject)?,
+            predicates.resolve(&mut terms, predicate)?,
             intern(&mut terms, object)?,
         ]);
     }
@@ -594,6 +597,65 @@ mod tests {
             expected_sha256: format!("{:x}", Sha256::digest(body.as_bytes())),
             base_iri: None,
         }
+    }
+
+    #[test]
+    fn recent_iris_preserve_local_ids_in_each_graph_and_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = file(
+            dir.path(),
+            "a.nq",
+            concat!(
+                "<urn:ab> <urn:pp> <urn:o> <urn:g> .\n",
+                "<urn:a> <urn:p> <urn:ab> .\n",
+                "<urn:b> <urn:q> <urn:a> <urn:g> .\n",
+                "<urn:b> <urn:q> <urn:a> <urn:h> .\n",
+                "_:b <urn:q> _:b .\n",
+                "<urn:b> <urn:q> <urn:q> .\n",
+            ),
+            "nquads",
+        );
+        let b = file(
+            dir.path(),
+            "b.nt",
+            "<urn:b> <urn:q> <urn:b> .\n",
+            "ntriples",
+        );
+        let parsed = prepare_sources(&[a, b]).unwrap().parsed_sources;
+        let g = DEFAULT_GRAPH;
+        // Independent first-occurrence numbering, graph before subject.
+        assert_eq!(
+            parsed[0].quads,
+            [
+                [0, 1, 2, 3],
+                [g, 4, 5, 1],
+                [0, 6, 7, 4],
+                [8, 6, 7, 4],
+                [g, 9, 7, 9],
+                [g, 6, 7, 7],
+            ]
+        );
+        assert_eq!(parsed[0].terms.len(), 10);
+        assert_eq!(parsed[1].quads, [[g, 0, 1, 0]]);
+        assert_eq!(parsed[1].terms.len(), 2);
+    }
+
+    #[test]
+    fn recent_iri_boundary_and_parser_retry_start_with_fresh_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        // A multibyte IRI of exactly 128 bytes and its 129-byte extension.
+        let key = format!("urn:{}x", "界".repeat(41));
+        assert_eq!(key.len(), 128);
+        let body = format!(
+            "<{key}> <urn:p> <{key}> .\n<{key}z> <urn:p> <{key}> .\n\
+             <{key}> <urn:p> <relative> .\n"
+        );
+        let input = file(dir.path(), "retry.ttl", &body, "turtle");
+        let parsed = parse_source(&input, 0).unwrap();
+        assert!(parsed.document.base_iri.is_some());
+        let g = DEFAULT_GRAPH;
+        assert_eq!(parsed.quads, [[g, 0, 1, 0], [g, 2, 1, 0], [g, 0, 1, 3]]);
+        assert_eq!(parsed.terms.len(), 4);
     }
 
     #[test]

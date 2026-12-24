@@ -1,4 +1,4 @@
-"""Run the Pack search, layout and Rows bodies in isolated Rust copies.
+"""Run Pack search, layout, Rows and compiler IRI slots in isolated Rust copies.
 
 Only add counters at the two access sites. The meter control uses the full
 SDK test in check-api-regressions.py. A compile failure never counts.
@@ -54,6 +54,48 @@ pub fn verify() {
     }
 }
 """
+# Exercise the unchanged slot code with an observable dictionary. Real
+# oxrdf terms and parser retries are checked in the compiler crate.
+RECENT = Path("crates/compiler/src/v4/recent.rs")
+RECENT_DRIVER = r"""
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+mod recent;
+type Result<T> = std::result::Result<T, ()>;
+#[derive(PartialEq,Eq,Hash,Clone)]
+enum Term { NamedNode(String), Blank }
+static CALLS: AtomicUsize = AtomicUsize::new(0);
+fn intern(table: &mut HashMap<Term,u32>, term: Term) -> Result<u32> {
+    CALLS.fetch_add(1,Relaxed);
+    if term == iri("urn:fail") { return Err(()); }
+    let n = table.len() as u32;
+    Ok(*table.entry(term).or_insert(n))
+}
+fn iri(s: &str) -> Term { Term::NamedNode(s.to_owned()) }
+fn main() {
+    let mut table = HashMap::new();
+    let mut recent = recent::Recent::new();
+    let mut get = |t| recent.resolve(&mut table,t);
+    let limit = iri(&format!("urn:{}", "a".repeat(124)));
+    assert_eq!(get(limit.clone()),Ok(0));
+    assert_eq!(get(limit.clone()),Ok(0));
+    assert_eq!(CALLS.swap(0,Relaxed),1,"cost-width");
+    assert_eq!(get(iri("urn:ab")),Ok(1));
+    assert_eq!(get(iri("urn:a")),Ok(2),"cost-length");
+    assert_eq!(get(iri("urn:b")),Ok(3),"cost-content");
+    assert_eq!(get(Term::Blank),Ok(4));
+    let long = iri(&format!("urn:{}", "a".repeat(125)));
+    assert_eq!(get(long.clone()),Ok(5));
+    assert_eq!(get(long),Ok(5));
+    assert_eq!(get(iri("urn:b")),Ok(3));
+    assert_eq!(CALLS.swap(0,Relaxed),6);
+    assert_eq!(get(iri("urn:fail")),Err(()));
+    assert_eq!(get(iri("urn:fail")),Err(()));
+    assert_eq!(get(iri("urn:b")),Ok(3));
+    assert_eq!(CALLS.swap(0,Relaxed),3);
+}
+"""
+
 DRIVER = r"""
 mod matching_kernel;
 mod rows;
@@ -81,20 +123,22 @@ def replace_once(src, old, new):
 def run(kind, change):
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
-        for path in SOURCES:
+        slot = kind == "recent" or (change and change[0] == str(RECENT))
+        for path in ([RECENT] if slot else SOURCES):
             shutil.copyfile(path, root / path.name)
         if change:
             source, old, new = change
             target = root / Path(source).name
             target.write_text(replace_once(target.read_text(), old, new))
-        module = root / KERNEL.name
-        code = replace_once(module.read_text(), "    before(\n        key(quads",
-                            "    PROBES.fetch_add(1, Relaxed);\n    before(\n        key(quads")
-        code = replace_once(code, "self.cursor += 1;",
-                            "VISITS.fetch_add(1, Relaxed); self.cursor += 1;")
-        module.write_text(code + SEARCH)
-        (root / ROWS.name).write_text((root / ROWS.name).read_text() + PAGES)
-        (root / "main.rs").write_text(DRIVER)
+        if not slot:
+            module = root / KERNEL.name
+            code = replace_once(module.read_text(), "    before(\n        key(quads",
+                                "    PROBES.fetch_add(1, Relaxed);\n    before(\n        key(quads")
+            code = replace_once(code, "self.cursor += 1;",
+                                "VISITS.fetch_add(1, Relaxed); self.cursor += 1;")
+            module.write_text(code + SEARCH)
+            (root / ROWS.name).write_text((root / ROWS.name).read_text() + PAGES)
+        (root / "main.rs").write_text(RECENT_DRIVER if slot else DRIVER)
         subprocess.run(["rustc", "--edition=2024", "-Adead_code", "main.rs"], cwd=root, check=True)
         out = subprocess.run([root / "main"], timeout=15, capture_output=True, text=True)
         if change:
@@ -108,5 +152,6 @@ def run(kind, change):
 if __name__ == "__main__":
     controls = spec_matrix.validate_rust(Path(spec_matrix.RUST_CONTROLS).read_text())
     run("original", None)
-    for item in ("cost-cut", "cost-page", "cost-wire"):
+    run("recent", None)
+    for item in ("cost-cut", "cost-page", "cost-wire", "cost-width", "cost-length", "cost-content"):
         run(item, controls[item])

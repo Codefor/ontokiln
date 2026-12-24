@@ -1647,6 +1647,21 @@ cases = {
         "if plan.sp {",
         "if plan.sp || plan.po {",
     ),
+    "cost-width": (
+        "crates/compiler/src/v4/recent.rs",
+        "width != 0 && width <= 128",
+        "width != 0 && width < 128",
+    ),
+    "cost-length": (
+        "crates/compiler/src/v4/recent.rs",
+        "usize::from(self.used) == key.len()",
+        "usize::from(self.used) >= key.len()",
+    ),
+    "cost-content": (
+        "crates/compiler/src/v4/recent.rs",
+        "key.len() && &self.bytes[..key.len()] == key",
+        "key.len()",
+    ),
     "cost-dense": (
         "crates/pack/src/v4/index_build.rs",
         "terms <= rows / 8",
@@ -1675,6 +1690,9 @@ cases = {
 }
 
 decision_modules = {
+    "cost-width": "crates/compiler/src/v4/RecentCostProof",
+    "cost-length": "crates/compiler/src/v4/RecentCostProof",
+    "cost-content": "crates/compiler/src/v4/RecentCostProof",
     "cost-dense": "crates/pack/src/v4/IndexCostProof",
     "cost-tick": "crates/pack/src/v4/IndexCostProof",
     "cost-prefix": "crates/pack/src/v4/IndexCostProof",

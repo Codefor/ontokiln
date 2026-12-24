@@ -191,4 +191,27 @@ def spo (q r : QuadKey) := before q.s q.p q.o q.g r.s r.p r.o r.g
 def osp (q r : QuadKey) := before q.o q.s q.p q.g r.o r.s r.p r.g
 def pos (q r : QuadKey) := before q.p q.o q.s q.g r.p r.o r.s r.g
 
+/-! K10. A lane is the subject or predicate sequence of ONE parser
+attempt. Natural numbers name complete RDF terms, not hashes. The width
+function returns the UTF-8 length of an IRI, zero for all other terms. -/
+def shortIri (n : Nat) : Bool := decide (1 ≤ n ∧ n ≤ 128)
+
+/-- Count runs after dropping uncacheable terms. Bypasses cost one lookup
+each but do not break the run in the remaining subsequence. -/
+def runsFrom : Option Nat → List Nat → Nat
+  | _, [] => 0
+  | prev, x :: xs => (if prev = some x then 0 else 1) + runsFrom (some x) xs
+
+def laneCalls (width : Nat → Nat) (prev : Option Nat) (xs : List Nat) :=
+  (xs.filter fun k => !shortIri (width k)).length +
+  runsFrom prev (xs.filter fun k => shortIri (width k))
+
+/-- Objects always use the dictionary. Only non-default graphs do. -/
+def sourceCalls (width : Nat → Nat) (subjects predicates : List Nat) (graphs : Nat) :=
+  subjects.length + graphs + laneCalls width none subjects + laneCalls width none predicates
+
+/-- Two inline keys, two u32 IDs and two one-byte lengths per parse attempt.
+Logical payload excludes alignment and the parser's own input and result. -/
+def recentBytes (active : Nat) := 266 * active
+
 end Cost

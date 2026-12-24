@@ -80,4 +80,14 @@ theorem ties :
     destination [2,0,2,1,2] [2,0,2] 1 = 1 ∧
     distribute (fun n : Nat => n % 3) 3 [5,0,2,1,8] = [0,1,5,2,8] := by decide
 
+theorem iri_edges :
+    ¬shortIri 0 ∧ shortIri 1 ∧ shortIri 128 ∧ ¬shortIri 129 ∧
+    recentBytes 0 = 0 ∧ recentBytes 4 = 1064 := by decide
+
+theorem source_runs :
+    laneCalls id none [] = 0 ∧ laneCalls id none [7,7,0,7,129,7] = 3 ∧
+    laneCalls id none [1,2,1] = 3 ∧ laneCalls id none [128,128] = 1 ∧
+    sourceCalls id [1,1,1] [2,2,2] 0 = 5 ∧
+    sourceCalls id [1,1,2] [1,1,1] 2 = 8 := by decide
+
 end Cost.Cases

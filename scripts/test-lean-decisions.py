@@ -20,7 +20,18 @@ PAGES = "vendor/spareval/src/rows.rs"
 STREAM = "crates/pack/src/v4/stream.rs"
 JOIN = "crates/compiler/src/v4_materialize/join.rs"
 INDEX = "crates/pack/src/v4/index_build.rs"
+RECENT = "crates/compiler/src/v4/recent.rs"
+SOURCE = "crates/compiler/src/v4.rs"
 CASES = [
+    (RECENT, f"{RECENT} storage", "bytes: [u8; 128]", "bytes: [u8; 256]"),
+    (RECENT, f"{RECENT} Recent::resolve", "self.used = 0;", ""),
+    (RECENT, f"{RECENT} Recent::resolve", "self.id = intern(terms, term)?;", "self.id = 0;"),
+    (RECENT, f"{RECENT} Recent::resolve", "self.used = width as u8;", "self.used = 1;"),
+    (RECENT, f"{RECENT} Recent::resolve", "return Ok(self.id);", "return Ok(0);"),
+    (SOURCE, f"{SOURCE} parse_snapshot", "predicates.resolve(&mut terms, predicate)?",
+     "subjects.resolve(&mut terms, predicate)?"),
+    (SOURCE, f"{SOURCE} parse_snapshot", "subjects.resolve(&mut terms, subject)?",
+     "intern(&mut terms, subject)?"),
     (INDEX, f"{INDEX} secondary", "cursors.fill(0);", ""),
     (INDEX, f"{INDEX} secondary", "quads, osp, pos, &mut cursors", "quads, spo, pos, &mut cursors"),
     (INDEX, f"{INDEX} secondary", "vec![0u32; terms]", "vec![0u32; quads.len()]"),
