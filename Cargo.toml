@@ -51,3 +51,8 @@ sparesults = "0.3"
 [patch.crates-io]
 spareval = { path = "vendor/spareval" }
 sparopt = { path = "vendor/sparopt" }
+
+# Keep allocator measurements isolated from libtest and other test threads.
+[[test]]
+name = "v4_governed_memory"
+harness = false

@@ -99,7 +99,7 @@ impl<'a> Prepared<'a> {
             "expected a nonempty read"
         );
         if let Output::Select(names) = &output {
-            ensure!(names.len() <= 64, "projection exceeds 64 columns");
+            ensure!((1..=64).contains(&names.len()), "expected 1..64 columns");
         }
         let rule = Rule {
             rule_id: "read".into(),
@@ -378,10 +378,13 @@ impl Task<'_> {
         })
     }
     fn kind(&self, id: u32) -> u8 {
-        match self.term(id).and_then(|t| t.as_bytes().first()) {
-            Some(b'<') => b'I',
-            Some(b'_') => b'B',
-            Some(b'"') => b'L',
+        // The Pack validates canonical spellings. Triple terms start with
+        // two angle brackets and must not satisfy isIRI or isResource.
+        match self.term(id).map(str::as_bytes) {
+            Some([b'<', b'<', ..]) => b'T',
+            Some([b'<', ..]) => b'I',
+            Some([b'_', ..]) => b'B',
+            Some([b'"', ..]) => b'L',
             _ => b'D',
         }
     }

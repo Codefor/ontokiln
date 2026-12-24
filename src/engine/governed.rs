@@ -8,6 +8,8 @@ pub use ontokiln_compiler::v4_materialize::governed::{
     Step, Stop, Usage,
 };
 use ontokiln_pack::v4::{DEFAULT_GRAPH, View};
+use oxigraph::sparql::results::{QueryResultsFormat, QueryResultsSerializer};
+use oxrdf::{Term, Variable};
 use serde_json::json;
 use spargebra::{
     Query,
@@ -136,36 +138,25 @@ pub fn write_answer(answer: &Answer<'_, '_>, mut out: impl Write) -> Result<()> 
             "results":{"bindings":[{(name):{"type":"literal","datatype":"http://www.w3.org/2001/XMLSchema#integer","value":answer.count().to_string()}}]}}),
         )?,
         Output::Select(names) => {
-            write!(
-                out,
-                "{{\"head\":{},\"results\":{{\"bindings\":[",
-                json!({"vars":names})
-            )?;
-            for (i, row) in answer.rows().enumerate() {
-                if i != 0 {
-                    out.write_all(b",")?;
+            // Use the same SPARQL Results codec as the classic reader.
+            // Reuse a single decoded row, including RDF 1.2 triple terms.
+            let vars = names
+                .iter()
+                .map(Variable::new)
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut writer = QueryResultsSerializer::from_format(QueryResultsFormat::Json)
+                .serialize_solutions_to_writer(out, vars.clone())?;
+            let mut fields = Vec::with_capacity(vars.len());
+            for row in answer.rows() {
+                fields.clear();
+                for (var, &id) in vars.iter().zip(row) {
+                    if id != u32::MAX {
+                        fields.push((var, term(id)?.parse::<Term>()?));
+                    }
                 }
-                out.write_all(b"{")?;
-                let mut comma = false;
-                for (name, &id) in names.iter().zip(row) {
-                    if id == u32::MAX {
-                        continue;
-                    }
-                    if comma {
-                        out.write_all(b",")?;
-                    }
-                    comma = true;
-                    serde_json::to_writer(&mut out, name)?;
-                    out.write_all(b":")?;
-                    let mut value = crate::query::term_json(&term(id)?.parse()?);
-                    if value["datatype"] == "http://www.w3.org/2001/XMLSchema#string" {
-                        value.as_object_mut().unwrap().remove("datatype");
-                    }
-                    serde_json::to_writer(&mut out, &value)?;
-                }
-                out.write_all(b"}")?;
+                writer.serialize(fields.iter().map(|(v, t)| (*v, t)))?;
             }
-            out.write_all(b"]}}")?;
+            writer.finish()?;
         }
         Output::Inferred => {
             out.write_all(b"[")?;

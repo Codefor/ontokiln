@@ -68,3 +68,19 @@ fn run(engine: &OntologyEngine, pool: &Governor, text: &str) -> anyhow::Result<(
 ## 验证边界
 
 [Lean 规格](../src/engine/Cost.lean)与[语法提取](../scripts/ast-edges/src/decisions/governed.rs)核对计价算术、收费序列和可行计划选择。依赖有效的区间上界、不可变输入、有效的原子操作、每笔额度只归还一次，以及实际调用完整上报。解析器、完整递归执行器、贪心枚举、堆分配器及并发实现未获端到端证明。[原生回归](../tests/v4_governed.rs)另核对偏斜输入、精确预算、同池并发、失败后恢复、三视图和规则闭包。[容量实测](../examples/v4_capacity.rs)与[独立核算](../examples/CheckCost.lean)约束真实计划的行数和费用。
+
+### 独立核对实际分配
+
+运行 `cargo test --locked --test v4_governed_memory`。[单进程回归](../tests/v4_governed_memory.rs)复用仓库的 [System 分配器计数](../examples/support/allocations.rs)，在准备完成后单独测量 `execute`。32 条左行和 32 条右行命中同一键。每组重复 16 次，对照最大单次分配、活跃分配峰值、答复持有量与释放后的余额。
+
+| 请求 | 预期结果 | 新增分配峰值（字节） |
+|---|---|---:|
+| 索引 COUNT | 1,024 | 0 |
+| 哈希 COUNT | 1,024 | 768 |
+| SELECT，127 字节 | 准入拒绝 | 0 |
+| SELECT，128 字节 | 运行中空间耗尽 | 128 |
+| SELECT，4,864 字节，500 个工作单位 | 运行中工作量耗尽 | 4,864 |
+| SELECT，4,864 字节，充足工作量 | 1,024 行 | 4,864 |
+| 单步规则 | 32 条新增事实 | 768 |
+
+成功时保留的字节数等于预留量，失败或释放答复后回到基线。计数器观测 Rust 向分配器请求的大小，不含底层分配器的对齐、页和缓存开销。

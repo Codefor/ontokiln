@@ -360,3 +360,45 @@ fn cli_shows_choices_and_no_partial_output() {
         18
     );
 }
+
+#[test]
+fn triple_objects_keep_their_kind_in_results_and_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = r#"@prefix : <urn:> . :a :p <<( :s :r :o )>>, :i, "label"@en ."#;
+    let path = dir.path().join("terms.ttl");
+    fs::write(&path, data).unwrap();
+    let src = Source {
+        path,
+        document_id: "terms".into(),
+        format: "turtle".into(),
+        base_iri: None,
+        expected_sha256: format!("{:x}", Sha256::digest(data)),
+    };
+    let e = OntologyEngine::build(&[src], "no-rules-v1", &[]).unwrap().0;
+    let pool = Governor::new(BIG.bytes);
+    let program: Vec<Rule> = serde_json::from_value(json!([
+        {"rule_id":"iri","body":[["?x","<urn:p>","?v"]],"head":["?x","<urn:iri>","?v"],
+        "filters":[{"op":"isIRI","var":"?v"}]},
+        {"rule_id":"resource","body":[["?x","<urn:p>","?v"]],"head":["?x","<urn:resource>","?v"],
+        "filters":[{"op":"isResource","var":"?v"}]}
+    ]))
+    .unwrap();
+    let prepared = rules(&e, Closure, &program).unwrap();
+    let a = prepared.execute(&pool, BIG).unwrap();
+    assert_eq!(a.count(), 2);
+    assert!(a.facts().all(|q| prepared.term(q[3]) == Some("<urn:i>")));
+    drop(a);
+
+    let text = "SELECT ?v WHERE { <urn:a> <urn:p> ?v }";
+    let q = query(&e, text, Closure).unwrap();
+    let a = q.execute(&pool, BIG).unwrap();
+    let expected = bag(serde_json::from_slice(&e.query(text, Closure).unwrap()).unwrap());
+    assert!(
+        expected["results"]["bindings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["v"]["type"] == "triple")
+    );
+    assert_eq!(bag(answer(&a)), expected);
+}
