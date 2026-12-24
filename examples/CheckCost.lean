@@ -74,6 +74,25 @@ def check (facts : Nat) (rows : List Json) : Read Nat := do
   expect pairs "bind_work" (toJson bind)
   let hashed ← (← pairs.getObjVal? "hash_work").getNat?
   unless 0 < hashed && hashed < bind do throw "hash work outside expected interval"
+  -- The first key of POS is fixed, so the object varies first. DISTINCT
+  -- subject needs a bitmap, or a complete subject-ordered SPO scan.
+  let unique ← one rows "unique_subjects"
+  let words := Cost.seenWords terms
+  expect unique "unique_subjects" (toJson edges)
+  expect unique "ordered_subjects" (toJson edges)
+  expect unique "bitmap_bytes" (toJson (4 * words))
+  expect unique "ordered_bytes" (toJson 0)
+  expect unique "indexed_work" (toJson (Cost.work true q edges + 2 * edges + words))
+  expect unique "ordered_work" (toJson (q + 2 * edges))
+  expect unique "ordered_reads" (toJson q)
+  -- Exactly the last edge in each chain has no successor. Its unbound
+  -- OPTIONAL cell contributes a solution but not a distinct bound value.
+  expect unique "optional_rows" (toJson (Cost.leftCeiling edges 1))
+  expect unique "optional_misses" (toJson (n / 10))
+  expect unique "unique_ends" (toJson matches₂)
+  expect unique "optional_bytes" (toJson (4 * words))
+  expect unique "optional_work"
+    (toJson (Cost.work true q edges + Cost.seekBatch q edges 0 + matches₂ + 3 * edges + words))
   let anchor ← one rows "anchor_reads"
   expect anchor "anchor_reads" (toJson 101)
   expect anchor "anchor_rows" (toJson 99)
@@ -86,7 +105,8 @@ def check (facts : Nat) (rows : List Json) : Read Nat := do
   expect final "status" (.str "pass")
   expect final "scope" (.str "serial_reload")
   unless rows.getLast? == some final do throw "trailing events"
-  for name in ["save","describe","verified_serial_reload","concurrent_queries","governed","governed_hash","governed_bind"] do
+  for name in ["save","describe","verified_serial_reload","concurrent_queries","governed","governed_hash","governed_bind",
+      "distinct_index","distinct_ordered","optional_distinct"] do
     let [stage] := rows.filter fun j => (j.getObjVal? "end").toOption == some (.str name)
       | throw s!"missing or repeated {name}"
     expect stage "success" (toJson true)

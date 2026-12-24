@@ -140,3 +140,5 @@ K14 cost crates/reasoner/src/v4/HashJoinCostProof vendor/spareval/src/eval.rs cu
 K15 cost crates/compiler/src/v4_materialize/governed/ForecastProof crates/compiler/src/v4_materialize/governed.rs interval batch hash_bytes machine widened fixpoint rounds
 K16 cost crates/compiler/src/v4_materialize/governed/GovernorProof crates/compiler/src/v4_materialize/governed/budget.rs boundary exact representable sequence_eq trace pool
 K17 cost crates/compiler/src/v4_materialize/governed/StrategyProof crates/compiler/src/v4_materialize/governed/plan.rs access cheapest_access equivalent optimal
+K18 cost crates/compiler/src/v4_materialize/governed/OptionalProof crates/compiler/src/v4_materialize/governed.rs complete fallback nonempty envelope bagBound
+K19 cost crates/compiler/src/v4_materialize/governed/DistinctProof crates/compiler/src/v4_materialize/governed/reduction.rs accept bitmap minimal address width machine choice runs compare_min portfolio

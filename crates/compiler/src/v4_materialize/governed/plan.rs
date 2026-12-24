@@ -1,6 +1,6 @@
 //! Planning uses interval endpoints only. No row sampling or speculative joins.
 use super::{
-    Cell, Program, Task, access_cost,
+    Cell, Program, Reduction, Task, access_cost,
     budget::{Limits, Stop, room},
     hash_words,
 };
@@ -11,6 +11,7 @@ use serde::Serialize;
 pub enum Choice {
     Bind,
     Hash,
+    Ordered,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -25,6 +26,8 @@ pub enum Access {
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct Step {
     pub atom: usize,
+    /// Exclusive end of an OPTIONAL group, only present on its first step.
+    pub optional_until: Option<usize>,
     pub access: Access,
     pub physical_width: u64,
     pub incoming: u64,
@@ -36,6 +39,7 @@ pub struct Step {
 #[derive(Debug, Serialize)]
 pub struct Plan {
     pub steps: Vec<Vec<Step>>,
+    pub reduction: Reduction,
     pub work: u64,
     pub scratch_bytes: u64,
     pub estimated_bytes: u64,
@@ -47,6 +51,7 @@ pub struct Plan {
 pub struct Forecast {
     pub bind: Plan,
     pub hash: Option<Plan>,
+    pub ordered: Option<Plan>,
     pub recursive: bool,
     pub probe_bound: u64,
 }
@@ -72,6 +77,7 @@ impl Forecast {
         match choice {
             Choice::Bind => &self.bind,
             Choice::Hash => self.hash.as_ref().expect("selected hash plan"),
+            Choice::Ordered => self.ordered.as_ref().expect("selected ordered plan"),
         }
     }
     pub fn choose(&self, limits: Limits) -> Result<Choice, Stop> {
@@ -79,20 +85,28 @@ impl Forecast {
         let fits = |plan: &Plan| {
             room(0, plan.estimated_bytes, available) && room(0, plan.work, limits.work)
         };
-        let bind = fits(&self.bind);
-        if let Some(other) = &self.hash
-            && prefer_hash(bind, fits(other), self.bind.work, other.work)
-        {
-            return Ok(Choice::Hash);
+        let mut best = fits(&self.bind).then_some(Choice::Bind);
+        for (kind, candidate) in [(Choice::Hash, &self.hash), (Choice::Ordered, &self.ordered)] {
+            if let Some(other) = candidate
+                && prefer_hash(
+                    best.is_some(),
+                    fits(other),
+                    best.map_or(0, |choice| self.plan(choice).work),
+                    other.work,
+                )
+            {
+                best = Some(kind);
+            }
         }
-        if bind {
-            return Ok(Choice::Bind);
+        if let Some(choice) = best {
+            return Ok(choice);
         }
         if self.bind.estimated_bytes > available
             && self
                 .hash
-                .as_ref()
-                .is_none_or(|p| p.estimated_bytes > available)
+                .iter()
+                .chain(&self.ordered)
+                .all(|p| p.estimated_bytes > available)
         {
             Err(Stop::AdmissionBytes)
         } else {
@@ -116,18 +130,31 @@ fn multiply(a: u64, b: u64) -> u64 {
 
 impl Task<'_> {
     pub(super) fn forecast(&self) -> Forecast {
-        let bind = self.cost(false);
-        let hash = self.cost(true);
+        let bind = self.cost(false, false);
+        let hash = self.cost(true, false);
+        // If the prefix index does not group this key, an SPO pass may
+        // eliminate all DISTINCT scratch at the expense of extra reads.
+        let ordered = if self.distinct
+            && self.slots.len() == 1
+            && bind.reduction != Reduction::Runs
+            && bind.steps[0][0].access != Access::Scan
+        {
+            let scan = self.cost(false, true);
+            (scan.reduction == Reduction::Runs).then_some(scan)
+        } else {
+            None
+        };
         let any = hash.steps.iter().flatten().any(|s| s.hash_slot.is_some());
         Forecast {
             bind,
             hash: any.then_some(hash),
+            ordered,
             recursive: self.dynamic.iter().flatten().any(|&b| b),
             probe_bound: self.probes,
         }
     }
 
-    fn cost(&self, hashed: bool) -> Plan {
+    fn cost(&self, hashed: bool, ordered: bool) -> Plan {
         let mut steps = Vec::new();
         let mut scratch = 0u64;
         let mut total = 0u64;
@@ -137,33 +164,66 @@ impl Task<'_> {
             let widths = &self.widths[rule];
             let mut order = Vec::new();
             let mut used = [false; 16];
-            let mut bound = [false; 64];
+            let mut mandatory = [false; 64];
             let mut parents = 1u64;
             let mut maximum = 1u64;
             // Greedy left-deep order. Compare every remaining input under
             // the current bindings. Break ties by fanout and source order.
-            for _ in &p.body {
-                let step = (0..p.body.len())
-                    .filter(|&i| !used[i])
-                    .map(|i| self.step(p, i, widths[i], &bound, parents, hashed))
-                    .min_by_key(|s| (s.work, s.predicted_matches, s.physical_width, s.atom))
-                    .unwrap();
-                let i = step.atom;
-                used[i] = true;
-                for c in p.body[i] {
-                    if let Cell::Var(slot) = c {
-                        bound[slot] = true;
-                    }
+            // No reordering across a left join. A previous OPTIONAL may
+            // have left every one of its new variables unbound.
+            for (group, start) in std::iter::once(0)
+                .chain(self.optional_starts.iter().copied())
+                .enumerate()
+            {
+                let end = self
+                    .optional_starts
+                    .get(group)
+                    .copied()
+                    .unwrap_or(p.body.len());
+                let mut bound = mandatory;
+                let incoming = parents;
+                let top = maximum;
+                if start != 0 {
+                    total = total.saturating_add(incoming);
                 }
-                total = total.saturating_add(step.work);
-                parents = step.predicted_matches;
-                maximum = multiply(maximum, widths[i]);
-                order.push(step);
+                for level in start..end {
+                    let mut step = (start..end)
+                        .filter(|&i| !used[i])
+                        .map(|i| self.step(p, i, widths[i], &bound, parents, hashed))
+                        .min_by_key(|s| (s.work, s.predicted_matches, s.physical_width, s.atom))
+                        .unwrap();
+                    if ordered && level == 0 {
+                        step.access = Access::Scan;
+                        step.work = self.pack.quad_count() as u64;
+                    }
+                    if level == start && start != 0 {
+                        step.optional_until = Some(end);
+                    }
+                    let i = step.atom;
+                    used[i] = true;
+                    for c in p.body[i] {
+                        if let Cell::Var(slot) = c {
+                            bound[slot] = true;
+                        }
+                    }
+                    total = total.saturating_add(step.work);
+                    parents = step.predicted_matches;
+                    maximum = multiply(maximum, widths[i]);
+                    order.push(step);
+                }
+                if start == 0 {
+                    mandatory = bound;
+                } else {
+                    parents = super::left_extent(incoming, parents);
+                    maximum = super::left_extent(top, maximum);
+                }
             }
             // A rule emits a checked head, looks up existing physical
             // assertions and probes the output set. Later rounds are data-dependent.
             let terminal = if self.is_rules() {
                 3 + 2 * self.probes + p.filters.len() as u64
+            } else if self.distinct {
+                2
             } else {
                 1
             };
@@ -172,11 +232,7 @@ impl Task<'_> {
             upper = upper.saturating_add(maximum);
             steps.push(order);
         }
-        let heads = if self.is_rules() {
-            output.clamp(1, 65536) as usize
-        } else {
-            0
-        };
+        let (reduction, heads) = self.reduction(&steps, output);
         scratch += heads as u64;
         total = total.saturating_add(heads as u64);
         for step in steps.iter_mut().flatten().filter(|s| s.hash_slot.is_some()) {
@@ -184,17 +240,16 @@ impl Task<'_> {
             scratch = scratch.saturating_add(hash_words(step.physical_width));
         }
         let scratch_bytes = scratch.saturating_mul(4);
-        let possible = |rows: u64| rows.saturating_sub(self.skip).min(self.limit);
-        let estimated_rows = possible(output);
-        let row_bytes = self.row_words() as u64 * 4;
-        let estimated_bytes = scratch_bytes.saturating_add(multiply(row_bytes, estimated_rows));
+        let estimated_rows = self.key_limit(output).saturating_sub(self.skip);
+        let estimated_bytes = scratch_bytes.saturating_add(self.payload(reduction, output));
         let maximum_bytes = if self.is_rules() {
             MAX_BYTES
         } else {
-            scratch_bytes.saturating_add(multiply(row_bytes, possible(upper)))
+            scratch_bytes.saturating_add(self.payload(reduction, upper))
         };
         Plan {
             steps,
+            reduction,
             work: if self.limit == 0 { 0 } else { total },
             scratch_bytes,
             estimated_bytes,
@@ -236,7 +291,11 @@ impl Task<'_> {
         // A slice can stop early. Clip an unfiltered full scan only when
         // there is no fresh join key. Visibility and skew can still cause
         // extra work, so the runtime guard remains mandatory.
-        let demand = self.limit.saturating_add(self.skip);
+        let demand = if self.limit == 0 {
+            0
+        } else {
+            self.limit.saturating_add(self.skip)
+        };
         let fan = fan.min(demand);
         let n = if slot.is_none() && width == n {
             n.min(demand)
@@ -250,6 +309,7 @@ impl Task<'_> {
         let work = multiply(parents, reads);
         let mut step = Step {
             atom: i,
+            optional_until: None,
             access: if use_key { index } else { Access::Scan },
             physical_width: width,
             incoming: parents,

@@ -3,8 +3,10 @@
 //! atoms additionally distinguish the default union from a physical graph.
 mod budget;
 mod plan;
+mod reduction;
 pub use budget::{Governor, Limits, Rejected, Stop, Usage};
 pub use plan::{Access, Choice, Forecast, Plan, Step};
+pub use reduction::Reduction;
 
 use super::{
     Cell, Program, Rule,
@@ -50,6 +52,20 @@ pub enum Output {
     Inferred,
 }
 
+/// DISTINCT over projected columns, or the bound values of a COUNT variable.
+pub enum Distinct {
+    Projection,
+    Count(String),
+}
+
+#[derive(Default)]
+pub struct ReadOptions {
+    /// Offsets of nonempty right operands after a nonempty mandatory BGP.
+    /// Each group is a conjunction and ends at the next offset or body end.
+    pub optional_starts: Vec<usize>,
+    pub distinct: Option<Distinct>,
+}
+
 pub struct Task<'a> {
     pack: &'a PackV4,
     view: View,
@@ -58,6 +74,8 @@ pub struct Task<'a> {
     dynamic: Vec<Vec<bool>>,
     widths: Vec<Vec<u64>>,
     slots: Vec<Option<usize>>,
+    optional_starts: Vec<usize>,
+    distinct: bool,
     output: Output,
     skip: u64,
     limit: u64,
@@ -82,7 +100,15 @@ impl<'a> Prepared<'a> {
     /// The base Pack and its vocabulary are never modified.
     pub fn rules(pack: &'a PackV4, view: View, rules: &[Rule]) -> Result<Self> {
         ensure!(!rules.is_empty(), "expected a nonempty rule program");
-        Self::prepare(pack, view, rules, Output::Inferred, 0, u64::MAX)
+        Self::prepare(
+            pack,
+            view,
+            rules,
+            Output::Inferred,
+            0,
+            u64::MAX,
+            ReadOptions::default(),
+        )
     }
     /// Canonical GSPO patterns. DEFAULT selects the SPARQL union. The
     /// first atom is only a safe placeholder head for the slot compiler.
@@ -94,6 +120,43 @@ impl<'a> Prepared<'a> {
         skip: u64,
         limit: u64,
     ) -> Result<Self> {
+        Self::read_with(
+            pack,
+            view,
+            patterns,
+            output,
+            skip,
+            limit,
+            ReadOptions::default(),
+        )
+    }
+
+    pub fn read_with(
+        pack: &'a PackV4,
+        view: View,
+        patterns: Vec<Vec<String>>,
+        output: Output,
+        skip: u64,
+        limit: u64,
+        options: ReadOptions,
+    ) -> Result<Self> {
+        ensure!(
+            options
+                .optional_starts
+                .iter()
+                .all(|&i| i > 0 && i < patterns.len())
+                && options.optional_starts.windows(2).all(|w| w[0] < w[1]),
+            "invalid OPTIONAL boundaries"
+        );
+        ensure!(
+            matches!(
+                (&output, &options.distinct),
+                (_, None)
+                    | (Output::Select(_), Some(Distinct::Projection))
+                    | (Output::Count(_), Some(Distinct::Count(_)))
+            ),
+            "invalid DISTINCT projection"
+        );
         ensure!(
             !patterns.is_empty() && !matches!(output, Output::Inferred),
             "expected a nonempty read"
@@ -112,7 +175,7 @@ impl<'a> Prepared<'a> {
         } else {
             limit
         };
-        Self::prepare(pack, view, &[rule], output, skip, limit)
+        Self::prepare(pack, view, &[rule], output, skip, limit, options)
     }
 
     fn prepare(
@@ -122,6 +185,7 @@ impl<'a> Prepared<'a> {
         output: Output,
         skip: u64,
         limit: u64,
+        options: ReadOptions,
     ) -> Result<Self> {
         let normalized = normalize_rules(rules)?;
         // Intern missing head constants locally. Never clone the Pack dictionary.
@@ -151,18 +215,16 @@ impl<'a> Prepared<'a> {
             rule_contract::accepts(&program) && program.iter().all(|p| p.variables <= 64),
             "invalid encoded program"
         );
-        let slots = if let Output::Select(names) = &output {
-            names
+        let slot = |v: &String| {
+            normalized[0]
+                .slots
                 .iter()
-                .map(|v| {
-                    normalized[0]
-                        .slots
-                        .iter()
-                        .position(|x| x.strip_prefix('?') == Some(v))
-                })
-                .collect()
-        } else {
-            vec![]
+                .position(|x| x.strip_prefix('?') == Some(v))
+        };
+        let slots = match (&output, &options.distinct) {
+            (Output::Select(names), _) => names.iter().map(slot).collect(),
+            (_, Some(Distinct::Count(name))) => vec![slot(name)],
+            _ => vec![],
         };
         let n = pack.quad_count() as u64;
         let probes = if n == 0 {
@@ -178,6 +240,8 @@ impl<'a> Prepared<'a> {
             dynamic: vec![],
             widths: vec![],
             slots,
+            optional_starts: options.optional_starts,
+            distinct: options.distinct.is_some(),
             output,
             skip,
             limit,
@@ -261,6 +325,7 @@ impl<'a> Prepared<'a> {
             plan,
             memory,
             count: 0,
+            last_key: None,
             skip: self.task.skip,
             front: 0,
             end: 0,
@@ -276,8 +341,24 @@ impl<'a> Prepared<'a> {
             task: self,
             choice,
             count: state.count,
-            start: (plan.scratch_bytes / 4) as usize,
-            width: self.task.row_words(),
+            // Linked DISTINCT keys include skipped rows. Scalar aggregates
+            // do not expose their key storage through rows().
+            start: if self.task.row_words() == 0 {
+                state.memory.data().len()
+            } else {
+                (plan.scratch_bytes / 4) as usize
+                    + if plan.reduction == Reduction::Table {
+                        (self.task.skip - state.skip) as usize * (1 + self.task.slots.len())
+                    } else {
+                        0
+                    }
+            },
+            linked: self.task.is_rules() || plan.reduction == Reduction::Table,
+            width: if plan.reduction == Reduction::Table {
+                1 + self.task.slots.len()
+            } else {
+                self.task.row_words()
+            },
             memory: state.memory,
         })
     }
@@ -291,6 +372,7 @@ pub struct Answer<'t, 'g> {
     count: u64,
     width: usize,
     start: usize,
+    linked: bool,
     memory: Memory<'g>,
 }
 impl Answer<'_, '_> {
@@ -303,11 +385,14 @@ impl Answer<'_, '_> {
     pub fn count(&self) -> u64 {
         self.count
     }
+    pub fn reduction(&self) -> Reduction {
+        self.task.forecast.plan(self.choice).reduction
+    }
     pub fn usage(&self) -> Usage {
         self.memory.usage
     }
     pub fn rows(&self) -> impl Iterator<Item = &[u32]> {
-        let skip = usize::from(self.task.task.is_rules());
+        let skip = usize::from(self.linked);
         self.memory.data()[self.start..]
             .chunks_exact(self.width.max(1))
             .map(move |r| &r[skip..])
@@ -337,7 +422,12 @@ impl Task<'_> {
         for (r, steps) in plan.steps.iter().enumerate() {
             let mut parents = 1u64;
             let mut per_pass = 0u64;
-            for step in steps {
+            let mut boundary = None;
+            for (level, step) in steps.iter().enumerate() {
+                if let Some(end) = step.optional_until {
+                    per_pass = per_pass.checked_add(parents)?;
+                    boundary = Some((end, parents));
+                }
                 let scan = if step.access == Access::Scan {
                     n
                 } else {
@@ -356,10 +446,19 @@ impl Task<'_> {
                 };
                 per_pass = per_pass.checked_add(parents.checked_mul(probe + delta)?)?;
                 parents = parents.checked_mul(step.physical_width + delta)?;
+                if let Some((end, floor)) = boundary
+                    && end == level + 1
+                {
+                    parents = left_extent(floor, parents);
+                }
             }
             let terminal = if self.is_rules() {
                 (self.program[r].filters.len() as u64)
                     .checked_add(2 + access_cost(self.probes, n) + inferred)?
+            } else if plan.reduction == Reduction::Table {
+                2u64.checked_add(self.key_limit(parents))?
+            } else if self.distinct {
+                2
             } else {
                 1
             };
@@ -412,6 +511,7 @@ struct Execution<'t, 'g> {
     plan: &'t Plan,
     memory: Memory<'g>,
     count: u64,
+    last_key: Option<u32>,
     skip: u64,
     front: usize,
     end: usize,
@@ -420,9 +520,27 @@ struct Execution<'t, 'g> {
 fn bucket(value: u32, len: usize) -> usize {
     (value.wrapping_mul(0x9e3779b1) as usize) % len
 }
-fn hash(q: Quad) -> u32 {
+fn hash(q: impl IntoIterator<Item = u32>) -> u32 {
     q.into_iter()
         .fold(0u32, |h, x| h.wrapping_mul(16777619) ^ x)
+}
+
+// K18. A completed right operand contributes its left row exactly when
+// it yielded no solutions, including solutions later skipped or duplicated.
+fn left_fallback(before: u64, after: u64) -> bool {
+    before == after
+}
+
+fn needs_floor(incoming: u64, joined: u64) -> bool {
+    joined < incoming
+}
+
+fn left_extent(incoming: u64, joined: u64) -> u64 {
+    if needs_floor(incoming, joined) {
+        incoming
+    } else {
+        joined
+    }
 }
 
 impl Execution<'_, '_> {
@@ -529,6 +647,30 @@ impl Execution<'_, '_> {
         let Some(step) = self.plan.steps[r].get(level) else {
             return self.emit(r, env);
         };
+        if let Some(end) = step.optional_until {
+            self.memory.charge(1)?;
+            self.memory.usage.optional_probes += 1;
+            let before = self.memory.usage.solutions;
+            if self.expand(r, level, pivot, step, env)? {
+                return Ok(true);
+            }
+            if left_fallback(before, self.memory.usage.solutions) {
+                self.memory.usage.optional_misses += 1;
+                return self.join(r, end, pivot, env);
+            }
+            return Ok(false);
+        }
+        self.expand(r, level, pivot, step, env)
+    }
+
+    fn expand(
+        &mut self,
+        r: usize,
+        level: usize,
+        pivot: Option<usize>,
+        step: &Step,
+        env: &mut Env,
+    ) -> Run<bool> {
         let pattern = atom_pattern(&self.task.program[r].body[step.atom], env);
         let probe_key = step.hash_slot.map(|slot| env[slot].unwrap());
         let mut accept = |this: &mut Self, q| -> Run<bool> {
@@ -582,15 +724,22 @@ impl Execution<'_, '_> {
         self.memory.charge(1)?;
         if self.task.is_rules() {
             self.derive(r, env)?;
-        } else if self.skip > 0 {
-            self.skip -= 1;
         } else {
-            let mut row = [NIL; 64];
-            for (target, slot) in row.iter_mut().zip(&self.task.slots) {
-                *target = slot.and_then(|i| env[i]).unwrap_or(NIL);
+            self.memory.usage.solutions += 1;
+            if self.task.distinct {
+                if !self.retain_key(env)? {
+                    return Ok(false);
+                }
+            } else if self.skip == 0 && !self.task.slots.is_empty() {
+                let mut row = [NIL; 64];
+                self.project(env, &mut row);
+                self.memory.push(&row[..self.task.slots.len()])?;
             }
-            self.memory.push(&row[..self.task.slots.len()])?;
-            self.count += 1;
+            if self.skip > 0 {
+                self.skip -= 1;
+            } else {
+                self.count += 1;
+            }
         }
         Ok(self.count >= self.task.limit)
     }

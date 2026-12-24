@@ -26,7 +26,9 @@ def verify(path, facts):
                     "indexed_payload_bytes", "describe_hash_bytes", "manifest_reload_hash_bytes",
                     "probe_bound", "hash_bytes", "hash_count", "bind_count", "hash_scans", "bind_scans",
                     "bind_work", "anchor_reads", "anchor_rows", "governed_derived", "governed_rounds",
-                    "rule_peak_bytes"):
+                    "rule_peak_bytes", "unique_subjects", "ordered_subjects", "bitmap_bytes", "ordered_bytes",
+                    "indexed_work", "ordered_work", "ordered_reads", "optional_rows", "optional_misses",
+                    "unique_ends", "optional_bytes", "optional_work"):
             changed = copy.deepcopy(rows)
             row, = (r for r in changed if key in r)
             row[key] += 1

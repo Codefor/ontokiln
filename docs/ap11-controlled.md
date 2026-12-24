@@ -17,6 +17,8 @@
 | `crates/compiler/src/v4_materialize/governed/ForecastProof#batch`、`crates/compiler/src/v4_materialize/governed/ForecastProof#rounds` | 给定扇出和容量后，预算入口按区间价格计算批量查找并约束成功的闭包轮次。 |
 | `crates/compiler/src/v4_materialize/governed/GovernorProof#trace`、`crates/compiler/src/v4_materialize/governed/GovernorProof#pool` | 所有收费事件都通过时累计值不超过上限。归还一份预留保留其他持有者的份额。 |
 | `crates/compiler/src/v4_materialize/governed/StrategyProof#optimal`、`crates/compiler/src/v4_materialize/governed/StrategyProof#cheapest_access` | 按给定代价及可行性，在两个候选中选出较便宜的可行方案。 |
+| `crates/compiler/src/v4_materialize/governed/OptionalProof#complete`、`crates/compiler/src/v4_materialize/governed/OptionalProof#bagBound` | 在右侧已完整求值的前提下，无匹配时补一行，有匹配时保留重数。 |
+| `crates/compiler/src/v4_materialize/governed/DistinctProof#runs`、`crates/compiler/src/v4_materialize/governed/DistinctProof#address`、`crates/compiler/src/v4_materialize/governed/DistinctProof#portfolio` | 在首键有序或词典有效的前提下验证去重判断及位图地址，三个候选按可行性选择最低报价。 |
 
 [预算执行](governed.md)是独立入口。限定代数内，计划可改变未排序的枚举顺序，公开结果按 SPARQL 多重集合同判定。固定工作区含紧凑结果，不含准备和序列化。
 

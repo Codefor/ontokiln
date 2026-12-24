@@ -23,7 +23,12 @@ INDEX = "crates/pack/src/v4/index_build.rs"
 RECENT = "crates/compiler/src/v4/recent.rs"
 SOURCE = "crates/compiler/src/v4.rs"
 ARENA = "crates/compiler/src/v4_materialize/governed/budget.rs"
+GOVERNED = "crates/compiler/src/v4_materialize/governed.rs"
+REDUCTION = "crates/compiler/src/v4_materialize/governed/reduction.rs"
 CASES = [
+    (GOVERNED, f"{GOVERNED} left_extent", "if needs_floor(incoming, joined)", "if needs_floor(joined, incoming)"),
+    (REDUCTION, f"{REDUCTION} Execution::contains_key", "self.memory.usage.distinct_visits += 1;",
+     "self.memory.usage.distinct_visits += 2;"),
     (ARENA, f"{ARENA} Memory::charge", "self.usage.work += amount;", "self.usage.work += 1;"),
     (ARENA, f"{ARENA} Memory::check", "let bytes = words as u64 * 4;", "let bytes = words as u64 * 2;"),
     (ARENA, f"{ARENA} Memory::push", "self.check(row.len())?;", ""),

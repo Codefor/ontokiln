@@ -1647,6 +1647,36 @@ cases = {
         "if plan.sp {",
         "if plan.sp || plan.po {",
     ),
+    "cost-outer": (
+        "crates/compiler/src/v4_materialize/governed.rs",
+        "before == after",
+        "before != after",
+    ),
+    "cost-floor": (
+        "crates/compiler/src/v4_materialize/governed.rs",
+        "joined < incoming",
+        "joined > incoming",
+    ),
+    "cost-bitmap": (
+        "crates/compiler/src/v4_materialize/governed/reduction.rs",
+        "(terms + 32) / 32",
+        "(terms + 64) / 32",
+    ),
+    "cost-entry": (
+        "crates/compiler/src/v4_materialize/governed/reduction.rs",
+        "1 + columns",
+        "2 + columns",
+    ),
+    "cost-bits": (
+        "crates/compiler/src/v4_materialize/governed/reduction.rs",
+        "bitmap <= linked",
+        "bitmap > linked",
+    ),
+    "cost-absent": (
+        "crates/compiler/src/v4_materialize/governed/reduction.rs",
+        "!seen && (!count || bound)",
+        "!seen && (count || bound)",
+    ),
     "cost-turns": (
         "crates/compiler/src/v4_materialize/governed.rs",
         "free / 20 + 1",
@@ -1780,6 +1810,12 @@ cases = {
 }
 
 decision_modules = {
+    "cost-outer": "crates/compiler/src/v4_materialize/governed/OptionalProof",
+    "cost-floor": "crates/compiler/src/v4_materialize/governed/OptionalProof",
+    "cost-bitmap": "crates/compiler/src/v4_materialize/governed/DistinctProof",
+    "cost-entry": "crates/compiler/src/v4_materialize/governed/DistinctProof",
+    "cost-bits": "crates/compiler/src/v4_materialize/governed/DistinctProof",
+    "cost-absent": "crates/compiler/src/v4_materialize/governed/DistinctProof",
     "cost-turns": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-price": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-repeat": "crates/compiler/src/v4_materialize/governed/ForecastProof",

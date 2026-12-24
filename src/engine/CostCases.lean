@@ -138,4 +138,20 @@ theorem strategy :
 theorem frontier_space : frontierLimit 19 = 1 ∧ frontierLimit 20 = 2 ∧
     frontierLimit 180 = 10 := by decide
 
+theorem optional_bag :
+    leftBag 3 [] = [3] ∧ leftBag 3 [4, 4] = [4, 4] ∧
+    leftCeiling 7 0 = 7 ∧ leftCeiling 2 3 = 6 := by decide
+
+theorem distinct_budget :
+    keepDistinct false false false ∧ ¬keepDistinct true false false ∧
+    keepDistinct true true false ∧ ¬keepDistinct false true true ∧
+    seenWords 0 = 1 ∧ seenWords 31 = 1 ∧ seenWords 32 = 2 ∧
+    linkedWords 2 = 3 ∧ useBits 7 7 ∧ ¬useBits 9 8 := by decide
+
+theorem portfolio :
+    cheaper (cheaper none none) (some 8) = some 8 ∧
+    cheaper (cheaper (some 5) (some 3)) (some 10) = some 3 ∧
+    cheaper (cheaper (some 9) (some 6)) (some 5) = some 5 ∧
+    cheaper (cheaper none none) none = none := by decide
+
 end Cost.Cases

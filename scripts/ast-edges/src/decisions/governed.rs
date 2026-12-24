@@ -1,4 +1,4 @@
-//! K15–K17. Translate the arithmetic and predicates. Require the exact
+//! K15–K19. Translate the arithmetic and predicates. Require the exact
 //! accumulator and allocation protocol and the critical call sites. This
 //! does not translate the parser, allocator or recursive join implementation.
 use super::*;
@@ -8,6 +8,67 @@ pub(super) fn extract() {
     let core = "crates/compiler/src/v4_materialize/governed.rs";
     let budget = "crates/compiler/src/v4_materialize/governed/budget.rs";
     let plan = "crates/compiler/src/v4_materialize/governed/plan.rs";
+    let reduction = "crates/compiler/src/v4_materialize/governed/reduction.rs";
+    emit("leftFallback (prior current : Nat) : Bool",tail(&body(core,"left_fallback")),
+        &[(parse_quote!(before),"prior"),(parse_quote!(after),"current")]);
+    emit("needsFloor (incoming joined : Nat) : Bool",tail(&body(core,"needs_floor")),
+        &[(parse_quote!(incoming),"incoming"),(parse_quote!(joined),"joined")]);
+    emit("bitmapWords (terms : Nat) : Nat",tail(&body(reduction,"bitmap_words")),
+        &[(parse_quote!(terms),"terms")]);
+    emit("entryWords (columns : Nat) : Nat",tail(&body(reduction,"entry_words")),
+        &[(parse_quote!(columns),"columns")]);
+    emit("preferBits (bitmap linked : Nat) : Bool",tail(&body(reduction,"prefer_bits")),
+        &[(parse_quote!(bitmap),"bitmap"),(parse_quote!(linked),"linked")]);
+    emit("keepKey (count bound seen : Bool) : Bool",tail(&body(reduction,"keep_key")),
+        &[(parse_quote!(count),"count"),(parse_quote!(bound),"bound"),(parse_quote!(seen),"seen")]);
+
+    fixed(core,"left_extent","{
+        if needs_floor(incoming,joined) {incoming} else {joined}
+    }");
+    let join=body(core,"Execution::join");
+    Sites::new(&join).sequence(parse_quote!({
+        self.memory.charge(1)?;
+        self.memory.usage.optional_probes += 1;
+        let before=self.memory.usage.solutions;
+        if self.expand(r,level,pivot,step,env)? {return Ok(true);}
+        if left_fallback(before,self.memory.usage.solutions) {
+            self.memory.usage.optional_misses += 1;
+            return self.join(r,end,pivot,env);
+        }
+        return Ok(false);
+    }));
+    let visit=body(core,"Execution::emit");
+    Sites::new(&visit).sequence(parse_quote!({
+        self.memory.usage.solutions+=1;
+        if self.task.distinct {
+            if !self.retain_key(env)? {return Ok(false);}
+        } else if self.skip == 0 && !self.task.slots.is_empty() {
+            let mut row=[NIL;64];
+            self.project(env,&mut row);
+            self.memory.push(&row[..self.task.slots.len()])?;
+        }
+        if self.skip>0 {self.skip-=1;} else {self.count+=1;}
+    }));
+    let retain=body(reduction,"Execution::retain_key");
+    Sites::new(&retain).sequence(parse_quote!({
+        self.memory.charge(1)?;
+        self.memory.usage.distinct_probes+=1;
+    }));
+    Sites::new(&retain).sequence(parse_quote!({
+        if !keep_key(count,bound,seen) {return Ok(false);}
+        if self.plan.reduction==Reduction::Runs {self.last_key=Some(key);}
+    }));
+    fixed(reduction, "Execution::contains_key", "{
+        while next!=NIL {
+            self.memory.charge(1)?;
+            self.memory.usage.distinct_visits+=1;
+            let start=next as usize;
+            let cells=self.memory.data();
+            if &cells[start+1..start+1+key.len()]==key {return Ok(true);}
+            next=cells[start];
+        }
+        Ok(false)
+    }");
     emit("frontierLimit (free : Nat) : Nat",tail(&body(core,"frontier_limit")),&[(parse_quote!(free),"free")]);
     emit("accessCost (probes rows : Nat) : Nat", tail(&body(core, "access_cost")),
         &[(parse_quote!(probes), "probes"),(parse_quote!(rows),"rows")]);
@@ -67,11 +128,14 @@ pub(super) fn extract() {
     Sites::new(&choose).sequence(parse_quote!({
         let available=limits.bytes.min(MAX_BYTES);
         let fits=|plan:&Plan|{room(0,plan.estimated_bytes,available)&&room(0,plan.work,limits.work)};
-        let bind=fits(&self.bind);
-        if let Some(other)=&self.hash && prefer_hash(bind,fits(other),self.bind.work,other.work){
-            return Ok(Choice::Hash);
+        let mut best=fits(&self.bind).then_some(Choice::Bind);
+        for (kind,candidate) in [(Choice::Hash,&self.hash),(Choice::Ordered,&self.ordered)] {
+            if let Some(other)=candidate &&
+                prefer_hash(best.is_some(),fits(other),best.map_or(0,|choice| self.plan(choice).work),other.work,) {
+                best=Some(kind);
+            }
         }
-        if bind{return Ok(Choice::Bind);}
+        if let Some(choice)=best {return Ok(choice);}
     }));
     let step=body(plan,"Task::step");
     Sites::new(&step).sequence(parse_quote!({

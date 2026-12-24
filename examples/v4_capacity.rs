@@ -440,6 +440,7 @@ fn governed(engine: &OntologyEngine, nodes: u64) -> Result<()> {
     drop((hash, bind));
     ensure!(pool.live_bytes() == 0, "retained lease");
 
+    distinct_queries(engine, nodes, edges, work)?;
     let narrow = query(
         engine,
         "PREFIX : <urn:scale:> SELECT ?v WHERE { ?x :ref ?v . ?x :next ?y . :n0 :next ?y }",
@@ -490,6 +491,80 @@ fn governed(engine: &OntologyEngine, nodes: u64) -> Result<()> {
         json!({"anchor_reads":answer.usage().physical_rows,"anchor_rows":answer.count(),
         "governed_derived":inferred.count(),"governed_rounds":inferred.usage().rounds,
         "rule_peak_bytes":inferred.usage().peak_bytes,"rule_work":inferred.usage().work}),
+    )
+}
+
+// The same request first uses a compact bitmap, then must do without
+// any heap scratch while the first answer still owns the whole pool.
+fn distinct_queries(engine: &OntologyEngine, nodes: u64, edges: u64, work: u64) -> Result<()> {
+    use ontokiln::engine::governed::{Choice, Governor, Limits, Reduction, Stop, query};
+    let bytes = (engine.pack().term_count() as u64 + 1).div_ceil(32) * 4;
+    let pool = Governor::new(bytes);
+    let limits = Limits { work, bytes };
+    let subjects = query(
+        engine,
+        "PREFIX : <urn:scale:> SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE { ?s :next ?mid }",
+        View::Closure,
+    )?;
+    let indexed = stage("distinct_index", || Ok(subjects.execute(&pool, limits)?))?;
+    let ordered = stage("distinct_ordered", || Ok(subjects.execute(&pool, limits)?))?;
+    let dense = indexed.usage();
+    let scan = ordered.usage();
+    ensure!(
+        indexed.choice() == Choice::Bind
+            && indexed.reduction() == Reduction::Bitmap
+            && indexed.count() == edges
+            && dense.reserved_bytes == bytes
+            && dense.peak_bytes == bytes,
+        "indexed DISTINCT mismatch"
+    );
+    ensure!(
+        ordered.choice() == Choice::Ordered
+            && ordered.reduction() == Reduction::Runs
+            && ordered.count() == edges
+            && scan.reserved_bytes == 0
+            && dense.work < scan.work,
+        "ordered DISTINCT mismatch"
+    );
+    ensure!(
+        subjects.estimate().choose(Limits {
+            bytes: bytes - 1,
+            work
+        }) == Ok(Choice::Ordered)
+            && subjects.estimate().choose(Limits {
+                bytes: 0,
+                work: scan.work - 1
+            }) == Err(Stop::AdmissionWork),
+        "ordered DISTINCT budget boundary"
+    );
+    let (indexed_count, ordered_count) = (indexed.count(), ordered.count());
+    drop((ordered, indexed));
+    ensure!(pool.live_bytes() == 0, "DISTINCT lease retained");
+    let two = query(
+        engine,
+        "PREFIX : <urn:scale:> SELECT (COUNT(DISTINCT ?end) AS ?n) WHERE { ?s :next ?mid OPTIONAL { ?mid :next ?end } }",
+        View::Closure,
+    )?;
+    let optional = stage("optional_distinct", || Ok(two.execute(&pool, limits)?))?;
+    let measured = optional.usage();
+    ensure!(
+        optional.count() == 8 * (nodes / 10)
+            && optional.choice() == Choice::Bind
+            && optional.reduction() == Reduction::Bitmap
+            && measured.optional_probes == edges
+            && measured.solutions == edges
+            && measured.optional_misses == nodes / 10
+            && measured.distinct_probes == edges
+            && measured.reserved_bytes == bytes,
+        "OPTIONAL DISTINCT mismatch"
+    );
+    emit(
+        json!({"unique_subjects":indexed_count,"ordered_subjects":ordered_count,
+        "bitmap_bytes":dense.peak_bytes,"ordered_bytes":scan.peak_bytes,
+        "indexed_work":dense.work,"ordered_work":scan.work,"ordered_reads":scan.physical_rows,
+        "optional_rows":measured.solutions,"optional_misses":measured.optional_misses,
+        "unique_ends":optional.count(),"optional_bytes":measured.peak_bytes,
+        "optional_work":measured.work}),
     )
 }
 

@@ -501,7 +501,7 @@ fn main() -> Result<()> {
                         eprintln!(
                             "{}",
                             json!({"status":"complete","limits":limits,"selected":answer.choice(),
-                            "usage":answer.usage(),"forecast":analyze.then_some(costs)})
+                            "usage":answer.usage(),"reduction":answer.reduction(),"forecast":analyze.then_some(costs)})
                         );
                         let mut out = io::stdout().lock();
                         governed::write_answer(&answer, &mut out)?;

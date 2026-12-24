@@ -295,4 +295,26 @@ def preferSeek (seek scan : Nat) := decide (seek < scan)
 nonempty round appends at least one row. Include the final empty round. -/
 def frontierLimit (freeBytes : Nat) := roundsLimit true (freeBytes / 20)
 
+/-- K18. Each incoming binding contributes its entire bag of compatible
+solutions or a single unextended binding. Projection and slicing follow. -/
+def leftBag (probe : Nat) (matchesFound : List Nat) :=
+  if matchesFound.isEmpty then [probe] else matchesFound
+
+def leftCeiling (parents width : Nat) := parents * max 1 width
+
+/-- K19. A projected unbound cell is a real key. Counting a variable
+ignores absent values. A seen key never consumes a slice position. -/
+def keepDistinct (count present seen : Bool) :=
+  if seen then false else if count then present else true
+
+def seenWords (terms : Nat) := (terms + 1 + 31) / 32
+def linkedWords (columns : Nat) := columns + 1
+def useBits (dense sparse : Nat) := decide (dense ≤ sparse)
+
+/-- Only feasible prices enter this minimum. No feasible plan means denial. -/
+def cheaper : Option Nat → Option Nat → Option Nat
+  | none, other => other
+  | first, none => first
+  | some a, some b => some (min a b)
+
 end Cost

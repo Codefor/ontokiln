@@ -281,6 +281,7 @@ fn governed_results_preserve_rdf_and_fail_closed() {
     let pool = Governor::new(BIG.bytes);
     for text in [
         "SELECT ?x WHERE { ?x <urn:same> ?x }",
+        "SELECT DISTINCT ?x WHERE { ?x ?p ?o }",
         "SELECT ?x ?missing WHERE { ?x <urn:e> ?y }",
         "SELECT ?x ?v WHERE { ?x <urn:title> ?v }",
         "SELECT ?g ?x ?y WHERE { GRAPH ?g { ?x <urn:e> ?y } }",
@@ -301,7 +302,7 @@ fn governed_results_preserve_rdf_and_fail_closed() {
         "SELECT ?x WHERE { ?x <urn:e>+ ?y }",
         "ASK { SERVICE <urn:x> { ?a ?b ?c } }",
         "ASK FROM <urn:x> { ?x ?y ?z }",
-        "SELECT DISTINCT ?x WHERE { ?x ?p ?o }",
+        "SELECT DISTINCT ?x WHERE { ?x ?p ?o } ORDER BY ?x",
     ] {
         assert!(query(&e, text, Closure).is_err());
     }
@@ -401,4 +402,204 @@ fn triple_objects_keep_their_kind_in_results_and_rules() {
             .any(|r| r["v"]["type"] == "triple")
     );
     assert_eq!(bag(answer(&a)), expected);
+}
+
+fn compare_read(e: &OntologyEngine, text: &str, limits: Limits) -> Usage {
+    let p = query(e, text, Closure).unwrap();
+    let pool = Governor::new(limits.bytes);
+    let a = p.execute(&pool, limits).unwrap();
+    let expected = bag(serde_json::from_slice(&e.query(text, Closure).unwrap()).unwrap());
+    assert_eq!(bag(answer(&a)), expected, "{text}");
+    let u = a.usage();
+    let bounds = p.envelope(limits).unwrap();
+    assert_eq!(u.reserved_bytes, bounds.reservation);
+    assert!(u.peak_bytes <= u.reserved_bytes && u.reserved_bytes <= limits.bytes);
+    assert!(u.work <= limits.work && bounds.work_upper.is_none_or(|max| u.work <= max));
+    drop(a);
+    assert_eq!(pool.live_bytes(), 0);
+    u
+}
+
+#[test]
+fn optional_preserves_left_bags() {
+    let e = engine(false);
+    let empty = "SELECT ?x ?z WHERE { ?x <urn:p> ?y OPTIONAL { ?y <urn:empty> ?z } }";
+    let u = compare_read(&e, empty, BIG);
+    assert_eq!(
+        (u.optional_probes, u.optional_misses, u.solutions),
+        (48, 48, 48)
+    );
+    assert_eq!(u.peak_bytes, 384);
+    let complete = "SELECT ?x ?z WHERE { ?x <urn:p> ?y OPTIONAL { ?y <urn:q> ?z } }";
+    let p = query(&e, complete, Closure).unwrap();
+    assert_eq!(p.estimate().bind.steps[0][1].optional_until, Some(2));
+    assert_eq!(p.estimate().choose(BIG), Ok(Choice::Hash));
+    for bytes in [384, BIG.bytes] {
+        let u = compare_read(&e, complete, Limits { bytes, ..BIG });
+        assert_eq!(
+            (u.optional_probes, u.optional_misses, u.solutions),
+            (48, 0, 48)
+        );
+    }
+    let skipped = compare_read(
+        &e,
+        "SELECT ?z WHERE { <urn:a> <urn:e> ?y OPTIONAL { ?y <urn:e> ?z } } OFFSET 1",
+        BIG,
+    );
+    assert_eq!((skipped.solutions, skipped.optional_misses), (1, 0));
+    for text in [
+        "SELECT ?x ?y ?z WHERE { ?x <urn:e> ?y OPTIONAL { ?y <urn:e> ?z } }",
+        "SELECT ?x ?y ?z WHERE { ?x <urn:e> ?y OPTIONAL { ?y <urn:e> ?z . ?z <urn:empty> ?w } }",
+        "SELECT ?x ?z ?w WHERE { ?x <urn:e> ?y OPTIONAL { ?y <urn:e> ?z } OPTIONAL { ?z <urn:e> ?w } }",
+        "SELECT ?x ?g ?z WHERE { ?x <urn:e> ?y OPTIONAL { GRAPH ?g { ?y <urn:e> ?z } } }",
+        "SELECT ?x ?v WHERE { ?x <urn:e> ?y OPTIONAL { ?x <urn:title> ?v } OPTIONAL { ?z <urn:title> ?v } }",
+        "SELECT (COUNT(*) AS ?n) WHERE { ?x <urn:e> ?y OPTIONAL { ?y <urn:e> ?z . ?z <urn:e> ?w } }",
+        "ASK { ?x <urn:e> ?y OPTIONAL { ?y <urn:empty> ?z } }",
+    ] {
+        compare_read(&e, text, BIG);
+    }
+    for text in [
+        "SELECT * WHERE { ?x <urn:e> ?y OPTIONAL { ?y <urn:e> ?z FILTER(?z != ?x) } }",
+        "SELECT * WHERE { ?x <urn:e> ?y OPTIONAL { ?y <urn:e> ?z OPTIONAL { ?z <urn:e> ?w } } }",
+        "SELECT * WHERE { ?x <urn:e> ?y OPTIONAL { ?y <urn:e> ?z } ?z <urn:e> ?w }",
+    ] {
+        assert!(query(&e, text, Closure).is_err(), "{text}");
+    }
+
+    let skew = engine(true);
+    let runtime = query(&skew, complete, Closure).unwrap();
+    let pool = Governor::new(384);
+    let stopped = runtime.execute(&pool, BIG).err().unwrap();
+    assert_eq!(stopped.reason, Stop::Bytes);
+    assert_eq!((stopped.usage.optional_misses, pool.live_bytes()), (0, 0));
+    assert_eq!(compare_read(&skew, complete, BIG).solutions, 2304);
+}
+
+#[test]
+fn distinct_chooses_bounded_storage() {
+    let e = engine(true);
+    let ordered = "SELECT (COUNT(DISTINCT ?y) AS ?n) WHERE { ?x <urn:p> ?y }";
+    let bitmap = "SELECT (COUNT(DISTINCT ?x) AS ?n) WHERE { ?x <urn:p> ?y }";
+    let table = "SELECT DISTINCT ?x ?y WHERE { ?x <urn:p> ?y }";
+    let bytes = (e.pack().term_count() as u64 + 1).div_ceil(32) * 4;
+    for (text, mode, rows, size) in [
+        (ordered, Reduction::Runs, 1, 0),
+        (bitmap, Reduction::Bitmap, 48, bytes),
+        (table, Reduction::Table, 48, 48 * 16),
+    ] {
+        let p = query(&e, text, Closure).unwrap();
+        let plan = &p.estimate().bind;
+        assert_eq!(plan.reduction, mode);
+        assert_eq!(plan.estimated_bytes, size);
+        let pool = Governor::new(size);
+        let limits = Limits { bytes: size, ..BIG };
+        let a = p.execute(&pool, limits).unwrap();
+        assert_eq!(a.count(), rows);
+        assert_eq!(a.usage().distinct_probes, 48);
+        assert_eq!(a.usage().peak_bytes, size);
+        if text != table {
+            assert_eq!(a.rows().count(), 0);
+        }
+        if text == bitmap {
+            let scan = p.estimate().ordered.as_ref().unwrap();
+            assert_eq!(scan.reduction, Reduction::Runs);
+            assert_eq!(scan.steps[0][0].access, Access::Scan);
+            assert_eq!(scan.estimated_bytes, 0);
+            assert_eq!(scan.work, e.pack().quad_count() as u64 + 2 * 48);
+            assert_eq!(
+                p.estimate().choose(Limits {
+                    bytes: size - 1,
+                    ..BIG
+                }),
+                Ok(Choice::Ordered)
+            );
+            let alt = p.execute(&pool, limits).unwrap();
+            assert_eq!(alt.choice(), Choice::Ordered);
+            assert_eq!(alt.usage().peak_bytes, 0);
+            assert_eq!(alt.usage().work, scan.work);
+            assert_eq!(answer(&a), answer(&alt));
+            assert_eq!(
+                p.estimate().choose(Limits {
+                    work: scan.work - 1,
+                    bytes: 0
+                }),
+                Err(Stop::AdmissionWork)
+            );
+        } else if size > 0 {
+            assert_eq!(
+                p.estimate().choose(Limits {
+                    bytes: size - 1,
+                    ..BIG
+                }),
+                Err(Stop::AdmissionBytes)
+            );
+        }
+        drop(a);
+        compare_read(&e, text, limits);
+    }
+    let text = "SELECT DISTINCT ?v WHERE { ?x <urn:p> ?y OPTIONAL { ?y <urn:absent> ?v } }";
+    let u = compare_read(&e, text, BIG);
+    assert_eq!((u.solutions, u.optional_misses), (48, 48));
+    assert_eq!(
+        query(&e, text, Closure)
+            .unwrap()
+            .execute(&Governor::new(BIG.bytes), BIG)
+            .unwrap()
+            .count(),
+        1
+    );
+    let count =
+        "SELECT (COUNT(DISTINCT ?v) AS ?n) WHERE { ?x <urn:p> ?y OPTIONAL { ?y <urn:absent> ?v } }";
+    let p = query(&e, count, Closure).unwrap();
+    let pool = Governor::new(BIG.bytes);
+    assert_eq!(p.execute(&pool, BIG).unwrap().count(), 0);
+    compare_read(&e, count, BIG);
+    for text in [
+        "SELECT DISTINCT ?x WHERE { ?x <urn:p> ?y OPTIONAL { ?y <urn:q> ?z } }",
+        "SELECT DISTINCT ?x ?y WHERE { ?x <urn:p> ?y OPTIONAL { ?y <urn:q> ?z } }",
+        "SELECT (COUNT(DISTINCT ?z) AS ?n) WHERE { ?x <urn:p> ?y OPTIONAL { ?y <urn:q> ?z } }",
+        "SELECT DISTINCT ?x ?z WHERE { ?x <urn:e> ?y OPTIONAL { ?y <urn:e> ?z } }",
+        "SELECT DISTINCT ?g WHERE { GRAPH ?g { ?x <urn:e> ?y } }",
+    ] {
+        compare_read(&e, text, BIG);
+    }
+    // Forty-eight equal mappings must use one OFFSET slot, including table mode.
+    for projection in ["?y", "?y ?missing"] {
+        let text =
+            format!("SELECT DISTINCT {projection} WHERE {{ ?x <urn:p> ?y }} LIMIT 1 OFFSET 1");
+        let u = compare_read(&e, &text, BIG);
+        assert_eq!(u.solutions, 48);
+    }
+    let z = "SELECT DISTINCT ?x ?z WHERE { ?x <urn:p> ?y OPTIONAL { ?y <urn:q> ?z } } LIMIT 0 OFFSET 12";
+    compare_read(&e, z, Limits { work: 0, bytes: 0 });
+    let p = query(
+        &e,
+        "SELECT DISTINCT ?x ?y WHERE { ?x <urn:p> ?y OPTIONAL { ?y <urn:q> ?z } }",
+        Closure,
+    )
+    .unwrap();
+    let a = p.execute(&pool, BIG).unwrap();
+    assert_eq!(a.count(), 48);
+    assert!(a.usage().distinct_visits >= 2304 - 48);
+    assert_eq!(a.usage().optional_misses, 0);
+    let work = a.usage().work;
+    drop(a);
+    assert_eq!(
+        p.execute(
+            &pool,
+            Limits {
+                work: work - 1,
+                ..BIG
+            }
+        )
+        .err()
+        .unwrap()
+        .reason,
+        Stop::Work
+    );
+    assert_eq!(pool.live_bytes(), 0);
+    assert_eq!(
+        p.execute(&pool, Limits { work, ..BIG }).unwrap().count(),
+        48
+    );
 }

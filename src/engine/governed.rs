@@ -4,8 +4,8 @@ use super::OntologyEngine;
 use anyhow::{Context, Result, bail, ensure};
 use ontokiln_compiler::v4_materialize::Rule;
 pub use ontokiln_compiler::v4_materialize::governed::{
-    Access, Answer, Choice, Envelope, Forecast, Governor, Limits, Output, Plan, Prepared, Rejected,
-    Step, Stop, Usage,
+    Access, Answer, Choice, Distinct, Envelope, Forecast, Governor, Limits, Output, Plan, Prepared,
+    ReadOptions, Reduction, Rejected, Step, Stop, Usage,
 };
 use ontokiln_pack::v4::{DEFAULT_GRAPH, View};
 use oxigraph::sparql::results::{QueryResultsFormat, QueryResultsSerializer};
@@ -13,7 +13,7 @@ use oxrdf::{Term, Variable};
 use serde_json::json;
 use spargebra::{
     Query,
-    algebra::{AggregateExpression, Expression, GraphPattern as G},
+    algebra::{AggregateExpression, AggregateFunction, Expression, GraphPattern as G},
     term::TermPattern,
 };
 use std::io::Write;
@@ -81,6 +81,12 @@ pub fn query<'a>(engine: &'a OntologyEngine, text: &str, view: View) -> Result<P
         limit = length.map_or(u64::MAX, |n| n as u64);
         body = inner;
     }
+    let mut options = ReadOptions::default();
+    if let G::Distinct { inner } = body {
+        ensure!(!ask, "unexpected ASK projection");
+        options.distinct = Some(Distinct::Projection);
+        body = inner;
+    }
     let output = if ask {
         if let G::Project { inner, .. } = body {
             body = inner;
@@ -98,8 +104,7 @@ pub fn query<'a>(engine: &'a OntologyEngine, text: &str, view: View) -> Result<P
                 variables: keys,
                 aggregates,
             } = inner.as_ref()
-            && let [(alias, AggregateExpression::CountSolutions { distinct: false })] =
-                aggregates.as_slice()
+            && let [(alias, aggregate)] = aggregates.as_slice()
             && keys.is_empty()
             && alias == source
             && variables.as_slice() == [variable.clone()]
@@ -108,6 +113,16 @@ pub fn query<'a>(engine: &'a OntologyEngine, text: &str, view: View) -> Result<P
                 skip == 0 && limit == u64::MAX,
                 "sliced aggregation outside governed profile"
             );
+            // Outer DISTINCT of a single aggregate row is redundant.
+            options.distinct = match aggregate {
+                AggregateExpression::CountSolutions { distinct: false } => None,
+                AggregateExpression::FunctionCall {
+                    name: AggregateFunction::Count,
+                    expr: Expression::Variable(v),
+                    distinct: true,
+                } => Some(Distinct::Count(v.as_str().to_owned())),
+                _ => bail!("expected COUNT(*) or COUNT(DISTINCT ?variable)"),
+            };
             body = inner;
             Output::Count(variable.as_str().to_owned())
         } else {
@@ -120,9 +135,26 @@ pub fn query<'a>(engine: &'a OntologyEngine, text: &str, view: View) -> Result<P
     } else {
         bail!("unsupported governed projection")
     };
+    // Only the left spine may contain OPTIONAL. Flattening a right-nested
+    // left join or moving a group across a FILTER would change its meaning.
+    let mut optional = vec![];
+    while let G::LeftJoin {
+        left,
+        right,
+        expression: None,
+    } = body
+    {
+        ensure!(optional.len() < 15, "governed body exceeds 16 atoms");
+        optional.push(right);
+        body = left;
+    }
     let mut atoms = vec![];
     pattern(body, None, &mut atoms)?;
-    Prepared::read(engine.pack(), view, atoms, output, skip, limit)
+    for right in optional.into_iter().rev() {
+        options.optional_starts.push(atoms.len());
+        pattern(right, None, &mut atoms)?;
+    }
+    Prepared::read_with(engine.pack(), view, atoms, output, skip, limit, options)
 }
 
 /// Serialize only after successful execution. JSON output and term decoding
