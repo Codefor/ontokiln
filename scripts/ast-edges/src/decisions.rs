@@ -15,6 +15,7 @@ mod answers;
 mod build;
 mod comparison;
 mod cost;
+mod hash_join;
 mod index_build;
 mod manifest;
 mod meter;

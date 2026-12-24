@@ -1647,6 +1647,21 @@ cases = {
         "if plan.sp {",
         "if plan.sp || plan.po {",
     ),
+    "cost-bucket": (
+        "vendor/spareval/src/eval.rs",
+        "let slot = remaining - 1;",
+        "let slot = remaining / 2;",
+    ),
+    "cost-resume": (
+        "vendor/spareval/src/eval.rs",
+        "if slot > 0 {",
+        "if slot > 1 {",
+    ),
+    "cost-fallback": (
+        "vendor/spareval/src/eval.rs",
+        "if self.optional && resume.is_none() {",
+        "if self.optional || resume.is_none() {",
+    ),
     "cost-growth": (
         "vendor/spareval/src/control.rs",
         "width *= 2;",
@@ -1730,6 +1745,9 @@ cases = {
 }
 
 decision_modules = {
+    "cost-bucket": "crates/reasoner/src/v4/HashJoinCostProof",
+    "cost-resume": "crates/reasoner/src/v4/HashJoinCostProof",
+    "cost-fallback": "crates/reasoner/src/v4/HashJoinCostProof",
     "cost-growth": "crates/reasoner/src/v4/SortCostProof",
     "cost-pass": "crates/reasoner/src/v4/SortCostProof",
     "cost-span": "crates/reasoner/src/v4/SortCostProof",

@@ -111,4 +111,15 @@ theorem readers :
     requestWork 8 [1,2] [1,3] = (19,8) ∧ residentBytes 2 1 8 8 [] = 85 ∧
     residentBytes 2 1 8 8 [[1,513],[],[0,512]] = 49237 := by decide
 
+theorem hash_order :
+    let bucket := [none, some 7, some 7, none, some 8]
+    hashRows false 5 bucket = [8,7,7] ∧ hashRows true 5 bucket = [8,7,7] ∧
+    hashRows false 5 [none] = [] ∧ hashRows true 5 [none] = [5] ∧
+    hashRows true 6 [] = [6] := by decide
+
+theorem hash_demand :
+    let bucket := [some 7, none, some 8, none]
+    enough bucket 0 0 ∧ ¬enough bucket 1 1 ∧ enough bucket 1 2 ∧
+    ¬enough bucket 2 3 ∧ enough bucket 3 4 ∧ enough [] 1 0 := by decide
+
 end Cost.Cases

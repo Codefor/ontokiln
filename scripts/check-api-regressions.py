@@ -20,6 +20,9 @@ OVERLAY = {"overlay-skip", "overlay-match", "overlay-overlap", "overlay-external
            "overlay-build-object", "dataset-overlay-only"}
 PROJECTION = "ontokiln-compiler", "v4::tests::subject_type_filters_use_late_types_and_keep_scoped_blank_nodes"
 EXPECTED = {
+    "cost-bucket": ("v4_controlled", "streaming_hash_bucket_keeps_multiplicity_order_and_optional_fallback"),
+    "cost-resume": ("v4_controlled", "streaming_hash_bucket_keeps_multiplicity_order_and_optional_fallback"),
+    "cost-fallback": ("v4_controlled", "streaming_hash_bucket_keeps_multiplicity_order_and_optional_fallback"),
     "cost-meter": ("v4_controlled", "buffered_rows_are_live_across_nested_operators_and_released_on_early_drop"),
     "decision-01list": ("v4_build_compatibility", "property_chain_lists_across_documents_retain_full_recursive_closure"),
     "decision-03pair": PROJECTION,
@@ -168,8 +171,9 @@ def main():
         "api-", "charge-", "isolation-query-", "ids-expand-", "ids-interval-", "query-iri-", "query-comment-", "eval-solution-",
         "eval-scope", "union-", "constraint-logic-", "constraint-sibling-", "constraint-visit-save", "constraint-visit-cycle",
     )
-    entries = {k for k in controls if k.startswith(prefixes) or k in OVERLAY or k == "cost-meter" or k in
-               ("dataset-graph", "dataset-dispatch", "dataset-project")}
+    entries = {k for k in controls if k.startswith(prefixes) or k in OVERLAY or k in
+               ("cost-meter", "cost-bucket", "cost-resume", "cost-fallback",
+                "dataset-graph", "dataset-dispatch", "dataset-project")}
     if entries != EXPECTED.keys():
         raise ValueError(f"Review API controls {entries ^ EXPECTED.keys()}")
     # Keep the checkout intact even on interruption. Use the same revision

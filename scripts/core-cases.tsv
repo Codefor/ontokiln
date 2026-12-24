@@ -247,3 +247,8 @@ K13	src/engine/Cost	CostCases	readers		"indexedBytes q refs + (readers.map"	"ind
 K13	src/engine/Cost	CostCases	readers		"sortBytes n row word).sum"	"sortBytes n row 0).sum"
 K13	src/engine/Cost	CostCases	readers		"(2 * boundProbes q) + ranges.sum"	"(1 * boundProbes q) + ranges.sum"
 K13	src/engine/Cost	CostCases	readers		"comparisons n false).sum"	"comparisons n true).sum"
+K14	src/engine/Cost	CostCases	hash_order		"(bucket.filterMap id).reverse"	"bucket.filterMap id"
+K14	src/engine/Cost	CostCases	hash_order		"outer && matchesInOrder.isEmpty"	"outer || matchesInOrder.isEmpty"
+K14	src/engine/Cost	CostCases	hash_demand		"bucket.length ≤ checked"	"bucket.length < checked"
+K14	src/engine/Cost	CostCases	hash_demand		"bucket.reverse.take checked"	"bucket.take checked"
+K14	src/engine/Cost	CostCases	hash_demand		"want ≤ ((bucket.reverse.take checked)"	"want < ((bucket.reverse.take checked)"

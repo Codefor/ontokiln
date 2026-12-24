@@ -541,7 +541,7 @@ pub(super) fn extract() {
     assert_eq!(hooks.join("\n"),"AccumulatorWrapper::accumulate insert insert insert
 CartesianProductJoinIterator::next JoinCandidate
 ForLoopLeftJoinIterator::next JoinCandidate
-HashJoinIterator::next release JoinCandidate retain
+HashJoinIterator::next JoinCandidate
 HashLeftJoinIterator::next release JoinCandidate retain
 SimpleEvaluator::build_graph_pattern_evaluator Poll Poll JoinCandidate JoinCandidate extend Poll Poll Poll extend JoinCandidate extend JoinCandidate extend JoinCandidate extend extend Poll release insert retain retain release release
 SimpleEvaluator::graph_pattern_evaluator Poll Poll PlanRow
@@ -554,6 +554,7 @@ Control::sort Poll SortComparison SortComparison Poll Poll SortComparison Poll P
     // The ORDER BY error path polls without charging a row. The event list
     // alone cannot distinguish the live branch from an inverted stop guard.
     let build = body(file, "SimpleEvaluator::build_graph_pattern_evaluator");
+    super::hash_join::extract(&build);
     assert_eq!(
         *Sites::new(&build).condition(parse_quote!({
             errors.push(Err(error));

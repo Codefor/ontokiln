@@ -13,7 +13,7 @@ import spec_matrix
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = "scripts/core-contracts.txt"
-MINIMUM = {f"{k}{i}" for k, n in dict(C=4, M=7, P=9, Q=4, E=2, S=4, K=13).items()
+MINIMUM = {f"{k}{i}" for k, n in dict(C=4, M=7, P=9, Q=4, E=2, S=4, K=14).items()
            for i in range(1, n + 1)}
 # These are not extra proofs. Changes here still trigger the production jobs.
 BOUNDARIES = {
@@ -197,6 +197,8 @@ def main():
     previous = inventory(from_base(args.base, REGISTRY))
     roots = [Path("src"), *Path("crates").glob("*/src")]
     rust = {str(p) for root in roots for p in root.rglob("*.rs")}
+    # K14 covers the patched evaluator cursor in the vendored crate.
+    rust.add("vendor/spareval/src/eval.rs")
     proofs = {str(p.with_suffix("")) for root in roots for p in root.rglob("*Proof.lean")}
     document = Path("docs/core-coverage.md").read_text()
     ids = validate(entries, document, rust, proofs, previous)
@@ -250,7 +252,7 @@ def main():
                 "cut stride bodySize pageSize newPage overBudget peak release fixedPivot variablePivot "
                 "bucketRoute bucketTick bucketEnd ospColumn posColumn iriEligible iriHit "
                 "firstWidth growth mergeMore span increment requestsDelta scansDelta planDelta "
-                "joinsDelta pathsDelta sortsDelta badRelease outstanding deliver"
+                "joinsDelta pathsDelta sortsDelta badRelease outstanding deliver hashSlot hashResume hashFallback"
             ).split()),
             ("rebuild", "rust", "RebuildRust", "Rebuild.extracted"),
             *(("decisions", "rust", "DecisionRust", "Captured." + name) for name in (

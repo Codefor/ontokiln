@@ -1440,11 +1440,13 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                                     return Box::new(empty());
                                 }
                                 Box::new(HashJoinIterator {
-                                    buffer,
+                                    _buffer: buffer,
                                     control: control.clone(),
                                     probe_iter,
                                     built: built_values,
-                                    buffered_results: errors,
+                                    pending: None,
+                                    errors,
+                                    optional: false,
                                 })
                             })
                         }
@@ -1597,6 +1599,10 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                 stat_children.push(right_stats);
                 let left = left?;
                 let right = right?;
+                // A nontrivial expression may observe evaluation order or run a
+                // subquery. Keep the original forward evaluation for such joins.
+                let unconditional =
+                    matches!(expression, Expression::Literal(l) if l == &Literal::from(true));
                 let expression = self.effective_boolean_value_expression_evaluator(
                     expression,
                     encoded_variables,
@@ -1628,6 +1634,17 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                             }
                             if right_values.is_empty() && errors.is_empty() {
                                 return left(from);
+                            }
+                            if unconditional {
+                                return Box::new(HashJoinIterator {
+                                    _buffer: buffer,
+                                    control: control.clone(),
+                                    probe_iter: left(from).peekable(),
+                                    built: right_values,
+                                    pending: None,
+                                    errors,
+                                    optional: true,
+                                });
                             }
                             Box::new(HashLeftJoinIterator {
                                 buffer,
@@ -4101,50 +4118,69 @@ impl<T: Clone + Eq> Iterator for CartesianProductJoinIterator<'_, T> {
     }
 }
 
+// A hash bucket was previously materialized in insertion order, then
+// popped in reverse. Reproduce that order without building a second bag.
+// Only a resumed probe has already produced a match.
 struct HashJoinIterator<'a, T> {
-    buffer: Buffer<'a>,
+    _buffer: Buffer<'a>,
     control: Control<'a>,
     probe_iter: Peekable<InternalTuplesIterator<'a, T>>,
     built: InternalTupleSet<T>,
-    buffered_results: Vec<Result<InternalTuple<T>, QueryEvaluationError>>,
+    pending: Option<(InternalTuple<T>, u64, usize)>,
+    errors: Vec<Result<InternalTuple<T>, QueryEvaluationError>>,
+    optional: bool,
 }
 
 impl<T: Clone + Eq + Hash> Iterator for HashJoinIterator<'_, T> {
     type Item = Result<InternalTuple<T>, QueryEvaluationError>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        if let Some(error) = self.errors.pop() {
+            return Some(error);
+        }
         loop {
-            if let Some(result) = self.buffered_results.pop() {
-                if result.is_ok() {
-                    self.buffer.release(1);
+            let (probe, key, resume) = match self.pending.take() {
+                Some((probe, key, rest)) => (probe, key, Some(rest)),
+                None => {
+                    let probe = match self.probe_iter.next()? {
+                        Ok(row) => row,
+                        Err(error) => return Some(Err(error)),
+                    };
+                    let key = self.built.tuple_key(&probe);
+                    (probe, key, None)
                 }
-                return Some(result);
-            }
-            let probe_tuple = match self.probe_iter.next()? {
-                Ok(probe_tuple) => probe_tuple,
-                Err(error) => return Some(Err(error)),
             };
-            for built_tuple in self.built.get(&probe_tuple) {
+            let bucket = self.built.map.get(&key).map_or(&[][..], Vec::as_slice);
+            let mut remaining = resume.unwrap_or(bucket.len());
+            while remaining > 0 {
+                let slot = remaining - 1;
                 if let Err(error) = self.control.step(Work::JoinCandidate) {
                     return Some(Err(error));
                 }
-                if let Some(row) = probe_tuple.combine_with(built_tuple) {
-                    if let Err(error) = self.buffer.retain() {
-                        return Some(Err(error));
+                if let Some(row) = probe.combine_with(&bucket[slot]) {
+                    if slot > 0 {
+                        self.pending = Some((probe, key, slot));
                     }
-                    self.buffered_results.push(Ok(row));
+                    return Some(Ok(row));
                 }
+                remaining = slot;
+            }
+            if self.optional && resume.is_none() {
+                return Some(Ok(probe));
             }
         }
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
+        let pending = self.pending.as_ref().map_or(0, |(_, _, n)| *n);
+        let per_probe = self.built.len().max(usize::from(self.optional));
         (
             0,
-            self.probe_iter
-                .size_hint()
-                .1
-                .map(|v| v.saturating_mul(self.built.len())),
+            self.probe_iter.size_hint().1.and_then(|n| {
+                n.checked_mul(per_probe)?
+                    .checked_add(pending)?
+                    .checked_add(self.errors.len())
+            }),
         )
     }
 }

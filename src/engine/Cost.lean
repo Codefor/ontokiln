@@ -254,4 +254,20 @@ def requestWork (q : Nat) (ranges sorts : List Nat) :=
   (ranges.length * (2 * boundProbes q) + ranges.sum,
    (sorts.map fun n => comparisons n false).sum)
 
+/-- A hash collision or incompatible binding is none. Payload IDs denote
+complete solutions, so two equal IDs must both survive. The existing
+iterator popped a stack of matches for each probe. An unconditional
+left join emits the probe itself only if the whole bucket had no match. -/
+def hashRows (outer : Bool) (probe : Nat) (bucket : List (Option Nat)) :=
+  let matchesInOrder := (bucket.filterMap id).reverse
+  if outer && matchesInOrder.isEmpty then [probe] else matchesInOrder
+
+/-- Inspect just enough of the bucket, from the end, to satisfy the
+consumer. A missing match requires exhaustion even for a left join. -/
+def enough (bucket : List (Option Nat)) (want checked : Nat) : Prop :=
+  bucket.length ≤ checked ∨ want ≤ ((bucket.reverse.take checked).filterMap id).length
+
+instance (bucket : List (Option Nat)) (want checked : Nat) :
+    Decidable (enough bucket want checked) := by unfold enough; infer_instance
+
 end Cost

@@ -23,6 +23,12 @@ INDEX = "crates/pack/src/v4/index_build.rs"
 RECENT = "crates/compiler/src/v4/recent.rs"
 SOURCE = "crates/compiler/src/v4.rs"
 CASES = [
+    (EVALUATOR, f"{EVALUATOR} HashJoinIterator::next", "probe.combine_with(&bucket[slot])",
+     "probe.combine_with(&bucket[0])"),
+    (EVALUATOR, f"{EVALUATOR} HashJoinIterator::next", "let mut remaining = resume.unwrap_or(bucket.len());",
+     "let mut remaining = bucket.len();"),
+    (EVALUATOR, f"{EVALUATOR} unconditional left join", "l == &Literal::from(true)",
+     "l == &Literal::from(false)"),
     (CONTROL, f"{CONTROL} Execution::measure", "let plan = self.plan_rows.get();",
      "let plan = self.scanned.get();"),
     (CONTROL, f"{CONTROL} Execution::release", "self.buffered.set(live - n);",

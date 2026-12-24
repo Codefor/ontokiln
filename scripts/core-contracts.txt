@@ -136,3 +136,4 @@ K10 cost crates/compiler/src/v4/RecentCostProof crates/compiler/src/v4/recent.rs
 K11 cost crates/reasoner/src/v4/SortCostProof crates/reasoner/src/v4/controlled.rs prescan merge pass rounds progress bound
 K12 cost crates/reasoner/src/v4/StageCostProof crates/reasoner/src/v4/controlled.rs exact boundary marginal telescope total
 K13 cost crates/reasoner/src/v4/RequestCostProof crates/reasoner/src/v4/controlled.rs checked all_events delivery sort_sum work reader reserved resident
+K14 cost crates/reasoner/src/v4/HashJoinCostProof vendor/spareval/src/eval.rs cursor step prefix_exact minimal visits first
