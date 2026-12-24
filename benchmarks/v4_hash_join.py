@@ -14,8 +14,11 @@ def workload(n, op, mode):
     left, right = "?x <urn:probe> ?k", "?v <urn:build> ?k"
     if mode == "unique":
         left, right = "?k <urn:probe> ?x", "?k <urn:build> ?v"
-    body = (f"{{ SELECT ?k ?x WHERE {{ {left} }} LIMIT {5*n} }} {op} "
-            f"{{ SELECT ?k ?v WHERE {{ {right} }} LIMIT {n} }}")
+    probe = f"{{ SELECT ?k ?x WHERE {{ {left} }} LIMIT {5*n} }}"
+    build = f"{{ SELECT ?k ?v WHERE {{ {right} }} LIMIT {n} }}"
+    # Equal cardinality estimates pick the first input for an inner join.
+    # Put the build there even when the planner caps both estimates.
+    body = f"{probe} {op} {build}" if op else f"{build} {probe}"
     query = f"SELECT ?x ?v WHERE {{ {body} }} LIMIT {1 if mode == 'first' else n}"
     if mode == "first":
         def uri(value):
@@ -42,8 +45,9 @@ def compare(root, args):
     binaries = {"before": args.before, "after": args.after}
     result = {"pack": digest(pack), "binaries": {k: digest(v) for k, v in binaries.items()},
               "bucket_rows": args.rows, "cases": {}}
+    modes = ("first",) if args.first_only else ("first", "all", "unique")
     for op in ("", "OPTIONAL"):
-        for mode in ("first", "all", "unique"):
+        for mode in modes:
             query, expected = workload(args.rows, op, mode)
             rq.write_text(query)
             case = result["cases"][f"{op or 'inner'}-{mode}"] = {}
@@ -75,6 +79,8 @@ if __name__ == "__main__":
     cli.add_argument("--after", type=Path, required=True)
     cli.add_argument("--rows", type=int, default=100000)
     cli.add_argument("--samples", type=int, default=5)
+    cli.add_argument("--first-only", action="store_true",
+                     help="run just the two LIMIT 1 queries for large buckets")
     args = cli.parse_args()
     if not sys.platform.startswith("linux") or args.samples < 3 or not 2 <= args.rows <= 10000000:
         cli.error("requires Linux, at least three samples and 2..10000000 rows per side")
