@@ -38,6 +38,7 @@ pub struct Usage {
     pub solutions: u64,
     pub optional_probes: u64,
     pub optional_misses: u64,
+    pub filter_ops: u64,
     pub distinct_probes: u64,
     pub distinct_visits: u64,
     pub rounds: u64,

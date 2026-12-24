@@ -1,5 +1,5 @@
 //! Reproducible vertical scaling probe. Each JSON line survives a later stage failure.
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use ontokiln::{artifact, engine::OntologyEngine, identity};
 use ontokiln_compiler::{
@@ -441,6 +441,9 @@ fn governed(engine: &OntologyEngine, nodes: u64) -> Result<()> {
     ensure!(pool.live_bytes() == 0, "retained lease");
 
     distinct_queries(engine, nodes, edges, work)?;
+    stage("filter_and_sample", || {
+        filter_and_sample(engine, edges, work)
+    })?;
     let narrow = query(
         engine,
         "PREFIX : <urn:scale:> SELECT ?v WHERE { ?x :ref ?v . ?x :next ?y . :n0 :next ?y }",
@@ -491,6 +494,59 @@ fn governed(engine: &OntologyEngine, nodes: u64) -> Result<()> {
         json!({"anchor_reads":answer.usage().physical_rows,"anchor_rows":answer.count(),
         "governed_derived":inferred.count(),"governed_rounds":inferred.usage().rounds,
         "rule_peak_bytes":inferred.usage().peak_bytes,"rule_work":inferred.usage().work}),
+    )
+}
+
+fn filter_and_sample(engine: &OntologyEngine, edges: u64, work: u64) -> Result<()> {
+    use ontokiln::engine::governed::{Access, Governor, Limits, Stop, query};
+    let pool = Governor::new(0);
+    // Only node zero is required. Its 99 refs form a single SPO interval.
+    let direct = query(
+        engine,
+        "PREFIX : <urn:scale:> SELECT (COUNT(*) AS ?n) WHERE { ?s :ref ?v FILTER(?s=:n0 && isIRI(?v)) }",
+        View::Closure,
+    )?;
+    let forecast = direct.estimate();
+    let limits = Limits {
+        bytes: 0,
+        work: forecast.bind.work,
+    };
+    ensure!(forecast.pinned_variables == 1 && forecast.bind.steps[0][0].access == Access::Spo);
+    ensure!(
+        forecast.choose(Limits {
+            work: limits.work - 1,
+            ..limits
+        }) == Err(Stop::AdmissionWork)
+    );
+    let a = direct.execute(&pool, limits)?;
+    ensure!(a.count() == 99 && a.usage().work == limits.work);
+
+    // Preserve only missing successors. An outer FILTER must not turn
+    // a successful right match into an OPTIONAL miss.
+    let last = query(
+        engine,
+        "PREFIX : <urn:scale:> SELECT (COUNT(*) AS ?n) WHERE { ?s :next ?mid OPTIONAL { ?mid :next ?end } FILTER(!BOUND(?end)) }",
+        View::Closure,
+    )?;
+    let b = last.execute(&pool, Limits { bytes: 0, work })?;
+    ensure!(b.count() == edges / 9 && b.usage().solutions == edges && pool.live_bytes() == 0);
+    // Every subject with :next has exactly 99 :ref rows, independently
+    // of the Pack's global ratio and the position in the index.
+    let stat = query(
+        engine,
+        "PREFIX : <urn:scale:> SELECT (COUNT(*) AS ?n) WHERE { ?s :next ?mid . ?s :ref ?v }",
+        View::Closure,
+    )?;
+    let sample = stat.estimate().bind.steps[0][1]
+        .sample
+        .context("missing fanout sample")?;
+    ensure!(sample.probes == 32 && sample.total_width == 32 * 99);
+    emit(
+        json!({"pinned_refs":a.count(),"pin_reads":a.usage().physical_rows,
+        "pin_ops":a.usage().filter_ops,"pin_work":a.usage().work,
+        "filter_misses":b.count(),"filter_ops":b.usage().filter_ops,"filter_work":b.usage().work,
+        "sample_probes":sample.probes,"sample_total":sample.total_width,
+        "sample_peak":sample.max_width,"sample_fanout":sample.fanout}),
     )
 }
 

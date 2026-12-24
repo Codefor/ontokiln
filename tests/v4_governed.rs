@@ -603,3 +603,182 @@ fn distinct_chooses_bounded_storage() {
         48
     );
 }
+#[test]
+fn filter_scope_and_truth() {
+    let e = engine(false);
+    // An error propagates through NOT. Only true OR error and false AND
+    // error suppress it. Missing variables are not absent RDF constants.
+    for (expr, n) in [
+        ("BOUND(?missing)", 0),
+        ("!BOUND(?missing)", 48),
+        ("!isIRI(?missing)", 0),
+        ("!sameTerm(?missing,?x)", 0),
+        ("!sameTerm(?x,<urn:absent>)", 48),
+        ("isIRI(?x) && isLiteral(?y)", 0),
+        ("isIRI(?missing) || isIRI(?x)", 48),
+        ("!(isBlank(?x) && isIRI(?missing))", 48),
+        ("sameTerm(?x,?x) && !sameTerm(?x,?y)", 48),
+        ("?x=<urn:x3> || ?x=<urn:x5>", 2),
+        ("?x!=<urn:x3>", 47),
+        ("?x=<urn:x3> && ?x=<urn:x5>", 0),
+        ("<urn:x3>=?x && isIRI(?x)", 1),
+    ] {
+        let text = format!("SELECT ?x WHERE {{ ?x <urn:p> ?y FILTER({expr}) }}");
+        let p = query(&e, &text, Closure).unwrap();
+        let pool = Governor::new(BIG.bytes);
+        assert_eq!(p.execute(&pool, BIG).unwrap().count(), n, "{expr}");
+        compare_read(&e, &text, BIG);
+    }
+    let outer = "SELECT ?x WHERE { ?x <urn:p> ?y OPTIONAL { ?y <urn:q> ?z } FILTER(!BOUND(?z)) }";
+    let u = compare_read(&e, outer, BIG);
+    assert_eq!((u.solutions, u.optional_misses, u.filter_ops), (48, 0, 96));
+    let inner = "SELECT ?x WHERE { ?x <urn:p> ?y OPTIONAL { ?y <urn:q> ?z FILTER(isLiteral(?z)) } FILTER(!BOUND(?z)) }";
+    let u = compare_read(&e, inner, BIG);
+    assert_eq!(
+        (u.solutions, u.optional_misses, u.filter_ops),
+        (48, 48, 144)
+    );
+    for text in [
+        "SELECT ?x ?z WHERE { ?x <urn:p> ?y OPTIONAL { ?y <urn:q> ?z FILTER(sameTerm(?z,<urn:z1>)) } }",
+        "SELECT ?x ?z WHERE { ?x <urn:p> ?y OPTIONAL { ?y <urn:q> ?z } FILTER(sameTerm(?z,<urn:z1>)) }",
+        "SELECT ?x ?z WHERE { ?x <urn:p> ?y OPTIONAL { ?y <urn:q> ?z FILTER(sameTerm(?z,?x)) } OPTIONAL { ?y <urn:q> ?z FILTER(BOUND(?z)) } }",
+        "SELECT DISTINCT ?v WHERE { ?s <urn:title> ?v FILTER(sameTerm(?v,\"alpha\")) }",
+        "SELECT ?g WHERE { GRAPH ?g { ?x <urn:e> ?y } FILTER(?g=<urn:g>) }",
+        "SELECT (COUNT(DISTINCT ?x) AS ?n) WHERE { ?x <urn:e> ?y FILTER(!sameTerm(?x,?y)) }",
+    ] {
+        compare_read(&e, text, BIG);
+    }
+    let pin = "SELECT (COUNT(*) AS ?n) WHERE { ?x <urn:p> ?y FILTER(sameTerm(?x,<urn:x1>) && isIRI(?y)) }";
+    let p = query(&e, pin, Closure).unwrap();
+    let cost = p.estimate();
+    assert_eq!((cost.pinned_variables, cost.filter_nodes), (1, 3));
+    assert_eq!(cost.bind.steps[0][0].access, Access::Spo);
+    assert_eq!(cost.bind.steps[0][0].physical_width, 1);
+    assert_eq!(cost.bind.work, 21);
+    let limits = Limits { bytes: 0, work: 21 };
+    let u = compare_read(&e, pin, limits);
+    assert_eq!((u.work, u.physical_rows, u.filter_ops), (21, 1, 3));
+    assert_eq!(
+        cost.choose(Limits { work: 20, ..limits }),
+        Err(Stop::AdmissionWork)
+    );
+    for expr in [
+        "?x=?y",
+        "?y=1",
+        "regex(str(?x),'a')",
+        "EXISTS { ?x ?p ?y }",
+        &format!("{}bound(?x){}", "!(".repeat(65), ")".repeat(65)),
+    ] {
+        assert!(query(&e, &format!("ASK {{ ?x ?p ?y FILTER({expr}) }}"), Closure).is_err());
+    }
+}
+
+#[test]
+fn skew_sampling() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("skew.ttl");
+    let mut data = String::from("@prefix : <urn:> .\n");
+    for i in 0..128 {
+        data += &format!(
+            ":x{i:03} :a :hub ; :c :v{i:03} ; :left :k{i:03} . :hub :b :z{i:03} . :k{i:03} :d :base .\n"
+        );
+        if i % 4 == 2 {
+            data += &format!(":k{i:03} :d :extra .\n");
+        }
+    }
+    data += ":k002 :d :oneMore .\n";
+    // Only key zero has extra matches. The 32 midpoint probes miss it.
+    for i in 0..128 {
+        data += &format!(":k{i:03} :rare :base . :k000 :rare :rare{i:03} .\n");
+    }
+    fs::write(&path, &data).unwrap();
+    let e = OntologyEngine::build(
+        &[Source {
+            path,
+            document_id: "skew".into(),
+            format: "turtle".into(),
+            base_iri: None,
+            expected_sha256: format!("{:x}", Sha256::digest(data)),
+        }],
+        "no-rules-v1",
+        &[],
+    )
+    .unwrap()
+    .0;
+    let read = "PREFIX : <urn:> SELECT ?x WHERE { ?x :a ?y . ?y :b ?z }";
+    let p = query(&e, read, Closure).unwrap();
+    let plan = &p.estimate().bind;
+    let stats = plan.steps[0][1].sample.unwrap();
+    assert_eq!(
+        (stats.probes, stats.uniform, stats.fanout, stats.max_width),
+        (32, 1, 128, 128)
+    );
+    assert_eq!((plan.estimated_rows, plan.estimated_bytes), (16384, 65536));
+    let pool = Governor::new(65536);
+    let short = p
+        .execute(
+            &pool,
+            Limits {
+                bytes: 65535,
+                ..BIG
+            },
+        )
+        .err()
+        .unwrap();
+    assert_eq!(
+        (short.reason, short.usage.work, short.usage.reserved_bytes),
+        (Stop::AdmissionBytes, 0, 0)
+    );
+    let a = p.execute(&pool, BIG).unwrap();
+    assert_eq!((a.count(), a.usage().work), (16384, plan.work));
+    drop(a);
+    let ordered =
+        "PREFIX : <urn:> SELECT (COUNT(*) AS ?n) WHERE { ?x :a ?y . ?y :b ?z . ?x :c ?v }";
+    let q = query(&e, ordered, Closure).unwrap();
+    for plan in [&q.estimate().bind, q.estimate().hash.as_ref().unwrap()] {
+        assert_eq!(
+            plan.steps[0].iter().map(|s| s.atom).collect::<Vec<_>>(),
+            [0, 2, 1]
+        );
+        assert_eq!(plan.estimated_rows, 16384);
+    }
+    assert_eq!(compare_read(&e, ordered, BIG).solutions, 16384);
+    let program: Vec<Rule> = serde_json::from_value(json!([{"rule_id":"r","body":[["?x","<urn:a>","?y"],["?y","<urn:b>","?z"]],"head":["?x","<urn:reach>","?z"]}])).unwrap();
+    let r = rules(&e, Asserted, &program).unwrap();
+    assert_eq!(r.estimate().bind.estimated_rows, 16384);
+    assert_eq!(
+        r.execute(
+            &Governor::new(500000),
+            Limits {
+                bytes: 500000,
+                work: 5_000_000
+            }
+        )
+        .unwrap()
+        .count(),
+        16384
+    );
+    let varied = "PREFIX : <urn:> SELECT ?x WHERE { ?x :left ?y . ?y :d ?z }";
+    let p = query(&e, varied, Closure).unwrap();
+    let s = p.estimate().bind.steps[0][1].sample.unwrap();
+    assert_eq!((s.probes, s.total_width, s.fanout), (32, 65, 3));
+    assert_eq!(compare_read(&e, varied, BIG).solutions, 161);
+    let missed = "PREFIX : <urn:> SELECT ?x WHERE { ?x :left ?y . ?y :rare ?z }";
+    let p = query(&e, missed, Closure).unwrap();
+    let estimate = &p.estimate().bind;
+    assert_eq!(estimate.steps[0][1].sample.unwrap().max_width, 1);
+    assert_eq!(estimate.estimated_rows, 128);
+    let stopped = p
+        .execute(&pool, Limits { bytes: 512, ..BIG })
+        .err()
+        .unwrap();
+    assert_eq!(stopped.reason, Stop::Bytes);
+    assert_eq!((stopped.usage.peak_bytes, pool.live_bytes()), (512, 0));
+    assert_eq!(compare_read(&e, missed, BIG).solutions, 256);
+    let mut rows = e.pack().matching(None, None, None, None, Inferred);
+    assert!(rows.physical_at(0).is_none() && rows.physical_at(usize::MAX).is_none());
+    assert!(rows.next().is_none());
+    let mut rows = e.pack().matching(None, None, None, None, Closure);
+    assert_eq!(rows.physical_at(0), rows.next());
+    assert_eq!(rows.physical_at(0), rows.next());
+}

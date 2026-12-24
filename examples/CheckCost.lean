@@ -93,6 +93,20 @@ def check (facts : Nat) (rows : List Json) : Read Nat := do
   expect unique "optional_bytes" (toJson (4 * words))
   expect unique "optional_work"
     (toJson (Cost.work true q edges + Cost.seekBatch q edges 0 + matches₂ + 3 * edges + words))
+  let filtered ← one rows "pinned_refs"
+  expect filtered "pinned_refs" (toJson 99)
+  expect filtered "pin_reads" (toJson 99)
+  expect filtered "pin_ops" (toJson (Cost.evalCost 3 99))
+  expect filtered "pin_work" (toJson (Cost.work true q 99 + 99 + Cost.evalCost 3 99))
+  expect filtered "filter_misses" (toJson (n / 10))
+  expect filtered "filter_ops" (toJson (Cost.evalCost 2 edges))
+  expect filtered "filter_work"
+    (toJson (Cost.work true q edges + Cost.seekBatch q edges 0 + matches₂ + 2 * edges + Cost.evalCost 2 edges))
+  expect filtered "sample_probes" (toJson 32)
+  expect filtered "sample_total" (toJson (32*99))
+  expect filtered "sample_peak" (toJson 99)
+  let uniform := (facts - edges + terms - 1) / terms
+  expect filtered "sample_fanout" (toJson (Cost.calibrated uniform (32*99)))
   let anchor ← one rows "anchor_reads"
   expect anchor "anchor_reads" (toJson 101)
   expect anchor "anchor_rows" (toJson 99)
@@ -106,7 +120,7 @@ def check (facts : Nat) (rows : List Json) : Read Nat := do
   expect final "scope" (.str "serial_reload")
   unless rows.getLast? == some final do throw "trailing events"
   for name in ["save","describe","verified_serial_reload","concurrent_queries","governed","governed_hash","governed_bind",
-      "distinct_index","distinct_ordered","optional_distinct"] do
+      "distinct_index","distinct_ordered","optional_distinct","filter_and_sample"] do
     let [stage] := rows.filter fun j => (j.getObjVal? "end").toOption == some (.str name)
       | throw s!"missing or repeated {name}"
     expect stage "success" (toJson true)

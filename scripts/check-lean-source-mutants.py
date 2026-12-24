@@ -1647,6 +1647,36 @@ cases = {
         "if plan.sp {",
         "if plan.sp || plan.po {",
     ),
+    "cost-both": (
+        "crates/compiler/src/v4_materialize/governed/predicate.rs",
+        "a && b",
+        "a || b",
+    ),
+    "cost-either": (
+        "crates/compiler/src/v4_materialize/governed/predicate.rs",
+        "a || b",
+        "a && b",
+    ),
+    "cost-ops": (
+        "crates/compiler/src/v4_materialize/governed/predicate.rs",
+        "nodes * bindings",
+        "nodes + bindings",
+    ),
+    "cost-position": (
+        "crates/compiler/src/v4_materialize/governed/sample.rs",
+        "(2 * i + 1) * width / 64",
+        "(2 * i) * width / 64",
+    ),
+    "cost-mean": (
+        "crates/compiler/src/v4_materialize/governed/sample.rs",
+        "(sum + 31) / 32",
+        "(sum + 30) / 32",
+    ),
+    "cost-raise": (
+        "crates/compiler/src/v4_materialize/governed/sample.rs",
+        "observed > uniform",
+        "observed < uniform",
+    ),
     "cost-outer": (
         "crates/compiler/src/v4_materialize/governed.rs",
         "before == after",
@@ -1810,6 +1840,12 @@ cases = {
 }
 
 decision_modules = {
+    "cost-both": "crates/compiler/src/v4_materialize/governed/PredicateProof",
+    "cost-either": "crates/compiler/src/v4_materialize/governed/PredicateProof",
+    "cost-ops": "crates/compiler/src/v4_materialize/governed/PredicateProof",
+    "cost-position": "crates/compiler/src/v4_materialize/governed/SampleProof",
+    "cost-mean": "crates/compiler/src/v4_materialize/governed/SampleProof",
+    "cost-raise": "crates/compiler/src/v4_materialize/governed/SampleProof",
     "cost-outer": "crates/compiler/src/v4_materialize/governed/OptionalProof",
     "cost-floor": "crates/compiler/src/v4_materialize/governed/OptionalProof",
     "cost-bitmap": "crates/compiler/src/v4_materialize/governed/DistinctProof",

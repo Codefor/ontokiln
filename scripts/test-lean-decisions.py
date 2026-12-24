@@ -25,7 +25,10 @@ SOURCE = "crates/compiler/src/v4.rs"
 ARENA = "crates/compiler/src/v4_materialize/governed/budget.rs"
 GOVERNED = "crates/compiler/src/v4_materialize/governed.rs"
 REDUCTION = "crates/compiler/src/v4_materialize/governed/reduction.rs"
+PREDICATE = "crates/compiler/src/v4_materialize/governed/predicate.rs"
 CASES = [
+    (PREDICATE, f"{PREDICATE} Truth::negate", "yes: self.no,", "yes: self.yes,"),
+    (KERNEL, f"{KERNEL} Matches::physical_at", "self.cursor + offset", "self.cursor + 0"),
     (GOVERNED, f"{GOVERNED} left_extent", "if needs_floor(incoming, joined)", "if needs_floor(joined, incoming)"),
     (REDUCTION, f"{REDUCTION} Execution::contains_key", "self.memory.usage.distinct_visits += 1;",
      "self.memory.usage.distinct_visits += 2;"),

@@ -28,7 +28,9 @@ def verify(path, facts):
                     "bind_work", "anchor_reads", "anchor_rows", "governed_derived", "governed_rounds",
                     "rule_peak_bytes", "unique_subjects", "ordered_subjects", "bitmap_bytes", "ordered_bytes",
                     "indexed_work", "ordered_work", "ordered_reads", "optional_rows", "optional_misses",
-                    "unique_ends", "optional_bytes", "optional_work"):
+                    "unique_ends", "optional_bytes", "optional_work", "pinned_refs", "pin_reads",
+                    "pin_ops", "pin_work", "filter_misses", "filter_ops", "filter_work",
+                    "sample_probes", "sample_total", "sample_peak", "sample_fanout"):
             changed = copy.deepcopy(rows)
             row, = (r for r in changed if key in r)
             row[key] += 1

@@ -317,4 +317,30 @@ def cheaper : Option Nat → Option Nat → Option Nat
   | first, none => first
   | some a, some b => some (min a b)
 
+/-- K20. An error is neither true nor false. False dominates AND and
+true dominates OR. A FILTER passes only true. -/
+def filterAnd : Option Bool → Option Bool → Option Bool
+  | some false, _ | _, some false => some false
+  | some true, some true => some true
+  | _, _ => none
+
+def filterOr : Option Bool → Option Bool → Option Bool
+  | some true, _ | _, some true => some true
+  | some false, some false => some false
+  | _, _ => none
+
+def retainFilter (result : Option Bool) := result.getD false
+
+def checkedExtension (left : Nat) (right : List (Nat × Option Bool)) :=
+  leftBag left ((right.filter (fun row => retainFilter row.2)).map Prod.fst)
+
+def evalCost (instructions mappings : Nat) := instructions * mappings
+
+/-- K21. Divide a physical prefix interval into 32 equal strata and
+probe the midpoint of each. Retain the old estimate as a lower limit
+on the quote, not on the true fanout. -/
+def midpoint (width i : Nat) := (i * width + width / 2) / 32
+def sampledMean (sum : Nat) := (sum + 31) / 32
+def calibrated (prior sum : Nat) := max prior (sampledMean sum)
+
 end Cost

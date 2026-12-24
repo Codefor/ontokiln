@@ -3,10 +3,15 @@
 //! atoms additionally distinguish the default union from a physical graph.
 mod budget;
 mod plan;
+mod predicate;
 mod reduction;
+mod sample;
 pub use budget::{Governor, Limits, Rejected, Stop, Usage};
 pub use plan::{Access, Choice, Forecast, Plan, Step};
+use predicate::Conditions;
+pub use predicate::{Kind, Predicate};
 pub use reduction::Reduction;
+pub use sample::Sample;
 
 use super::{
     Cell, Program, Rule,
@@ -69,6 +74,7 @@ pub struct ReadOptions {
 pub struct Task<'a> {
     pack: &'a PackV4,
     view: View,
+    conditions: Conditions,
     extra: Vec<String>,
     program: Vec<Program>,
     dynamic: Vec<Vec<bool>>,
@@ -105,9 +111,9 @@ impl<'a> Prepared<'a> {
             view,
             rules,
             Output::Inferred,
-            0,
-            u64::MAX,
+            (0, u64::MAX),
             ReadOptions::default(),
+            vec![],
         )
     }
     /// Canonical GSPO patterns. DEFAULT selects the SPARQL union. The
@@ -139,6 +145,19 @@ impl<'a> Prepared<'a> {
         skip: u64,
         limit: u64,
         options: ReadOptions,
+    ) -> Result<Self> {
+        Self::read_filtered(pack, view, patterns, output, (skip, limit), options, vec![])
+    }
+
+    /// Outer filter at group 0, OPTIONAL conditions numbered from 1.
+    pub fn read_filtered(
+        pack: &'a PackV4,
+        view: View,
+        patterns: Vec<Vec<String>>,
+        output: Output,
+        (skip, limit): (u64, u64),
+        options: ReadOptions,
+        predicates: Vec<(usize, Predicate)>,
     ) -> Result<Self> {
         ensure!(
             options
@@ -175,7 +194,15 @@ impl<'a> Prepared<'a> {
         } else {
             limit
         };
-        Self::prepare(pack, view, &[rule], output, skip, limit, options)
+        Self::prepare(
+            pack,
+            view,
+            &[rule],
+            output,
+            (skip, limit),
+            options,
+            predicates,
+        )
     }
 
     fn prepare(
@@ -183,9 +210,9 @@ impl<'a> Prepared<'a> {
         view: View,
         rules: &[Rule],
         output: Output,
-        skip: u64,
-        limit: u64,
+        (skip, limit): (u64, u64),
         options: ReadOptions,
+        predicates: Vec<(usize, Predicate)>,
     ) -> Result<Self> {
         let normalized = normalize_rules(rules)?;
         // Intern missing head constants locally. Never clone the Pack dictionary.
@@ -232,7 +259,26 @@ impl<'a> Prepared<'a> {
         } else {
             1 + u64::from((n - 1).checked_ilog2().map_or(0, |b| b + 1))
         };
+        let mut mandatory = [false; 64];
+        let end = options
+            .optional_starts
+            .first()
+            .copied()
+            .unwrap_or(program[0].body.len());
+        for cell in program[0].body[..end].iter().flatten() {
+            if let Cell::Var(i) = cell {
+                mandatory[*i] = true;
+            }
+        }
+        let conditions = Conditions::compile(
+            pack,
+            &normalized[0].slots,
+            &mandatory,
+            options.optional_starts.len(),
+            predicates,
+        )?;
         let mut task = Task {
+            conditions,
             pack,
             view,
             extra,
@@ -264,7 +310,7 @@ impl<'a> Prepared<'a> {
                 p.body
                     .iter()
                     .map(|atom| {
-                        let [_, s, p, o] = atom_pattern(atom, &[None; 64]);
+                        let [_, s, p, o] = atom_pattern(atom, &task.conditions.seed);
                         pack.matching(s, p, o, None, View::Closure)
                             .size_hint()
                             .1
@@ -446,6 +492,10 @@ impl Task<'_> {
                 };
                 per_pass = per_pass.checked_add(parents.checked_mul(probe + delta)?)?;
                 parents = parents.checked_mul(step.physical_width + delta)?;
+                if let Some(group) = step.filter_group {
+                    per_pass =
+                        per_pass.checked_add(parents.checked_mul(self.conditions.nodes(group))?)?;
+                }
                 if let Some((end, floor)) = boundary
                     && end == level + 1
                 {
@@ -462,7 +512,9 @@ impl Task<'_> {
             } else {
                 1
             };
-            per_pass = per_pass.checked_add(parents.checked_mul(terminal)?)?;
+            per_pass = per_pass.checked_add(
+                parents.checked_mul(terminal.checked_add(self.conditions.nodes(0))?)?,
+            )?;
             let pivots = self.dynamic[r].iter().filter(|&&b| b).count() as u64;
             total = total.checked_add(per_pass.checked_mul(1 + pivots * inferred)?)?;
         }
@@ -550,7 +602,7 @@ impl Execution<'_, '_> {
         }
         self.memory.init((self.plan.scratch_bytes / 4) as usize)?;
         self.end = self.memory.data().len();
-        let mut env = [None; 64];
+        let mut env = self.task.conditions.seed;
         for (r, steps) in self.plan.steps.iter().enumerate() {
             for step in steps {
                 if let Some(slot) = step.hash_slot {
@@ -675,7 +727,12 @@ impl Execution<'_, '_> {
         let probe_key = step.hash_slot.map(|slot| env[slot].unwrap());
         let mut accept = |this: &mut Self, q| -> Run<bool> {
             let (ok, trail) = bind_atom(&this.task.program[r].body[step.atom], q, env);
-            let done = ok && this.join(r, level + 1, pivot, env)?;
+            let matched = ok
+                && match step.filter_group {
+                    Some(group) => this.passes(group, env)?,
+                    None => true,
+                };
+            let done = matched && this.join(r, level + 1, pivot, env)?;
             undo(trail, env);
             Ok(done)
         };
@@ -725,7 +782,11 @@ impl Execution<'_, '_> {
         if self.task.is_rules() {
             self.derive(r, env)?;
         } else {
+            // Even an outer FILTER rejection is a match for OPTIONAL.
             self.memory.usage.solutions += 1;
+            if !self.passes(0, env)? {
+                return Ok(false);
+            }
             if self.task.distinct {
                 if !self.retain_key(env)? {
                     return Ok(false);

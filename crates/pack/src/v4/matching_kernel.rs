@@ -174,6 +174,20 @@ pub struct Matches<'a> {
     query: Query,
 }
 
+impl Matches<'_> {
+    /// Inspect one position in the remaining physical interval in constant
+    /// time. A hidden row is a miss, not a request to find the next match.
+    /// Does not change the iterator or expose an ineligible row.
+    pub fn physical_at(&self, offset: usize) -> Option<(usize, Quad)> {
+        if offset >= self.end - self.cursor {
+            return None;
+        }
+        let id = self.permutation[self.cursor + offset] as usize;
+        let row = self.quads[id];
+        eligible(self.query, row, self.asserted, id).then_some((id, row))
+    }
+}
+
 impl Iterator for Matches<'_> {
     type Item = (usize, Quad);
 

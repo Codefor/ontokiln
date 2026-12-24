@@ -1,4 +1,4 @@
-//! K15–K19. Translate the arithmetic and predicates. Require the exact
+//! K15–K21. Translate the arithmetic and predicates. Require the exact
 //! accumulator and allocation protocol and the critical call sites. This
 //! does not translate the parser, allocator or recursive join implementation.
 use super::*;
@@ -9,6 +9,57 @@ pub(super) fn extract() {
     let budget = "crates/compiler/src/v4_materialize/governed/budget.rs";
     let plan = "crates/compiler/src/v4_materialize/governed/plan.rs";
     let reduction = "crates/compiler/src/v4_materialize/governed/reduction.rs";
+    let predicate = "crates/compiler/src/v4_materialize/governed/predicate.rs";
+    let sample = "crates/compiler/src/v4_materialize/governed/sample.rs";
+    for (rust,lean) in [("both","trueAnd"),("either","falseAnd")] {
+        emit(&format!("{lean} (a b : Bool) : Bool"),tail(&body(predicate,rust)),
+            &[(parse_quote!(a),"a"),(parse_quote!(b),"b")]);
+    }
+    emit("evalCharge (nodes bindings : Nat) : Nat",tail(&body(predicate,"evaluation_cost")),
+        &[(parse_quote!(nodes),"nodes"),(parse_quote!(bindings),"bindings")]);
+    fixed(predicate,"Truth::and","{Self{yes:both(self.yes,other.yes), no:either(self.no,other.no),}}");
+    fixed(predicate,"Truth::negate","{Self{yes:self.no,no:self.yes,}}");
+    let evaluate=body(predicate,"Execution::passes");
+    Sites::new(&evaluate).sequence(parse_quote!({
+        let charge=evaluation_cost(code.len() as u64,1);
+        self.memory.charge(charge)?;
+        self.memory.usage.filter_ops+=charge;
+    }));
+    Sites::new(&evaluate).sequence(parse_quote!({
+        if matches!(op, Op::And) {a.and(b)} else {a.negate().and(b.negate()).negate()}
+    }));
+    let expand=body(core,"Execution::expand");
+    Sites::new(&expand).sequence(parse_quote!({
+        let matched=ok && match step.filter_group{
+            Some(group)=>this.passes(group,env)?,
+            None=>true,
+        };
+        let done=matched && this.join(r,level+1,pivot,env)?;
+        undo(trail,env);
+    }));
+
+    emit("stratum (width i : Nat) : Nat",tail(&body(sample,"position")),
+        &[(parse_quote!(width),"width"),(parse_quote!(i),"i")]);
+    emit("ceilSample (sum : Nat) : Nat",tail(&body(sample,"rounded")),
+        &[(parse_quote!(sum),"sum")]);
+    emit("useSample (prior observed : Nat) : Bool",tail(&body(sample,"raise")),
+        &[(parse_quote!(uniform),"prior"),(parse_quote!(observed),"observed")]);
+    let observe=body(sample,"Task::sample");
+    Sites::new(&observe).sequence(parse_quote!({
+        let (id,mut q)=rows.physical_at(position(size,i) as usize)?;
+    }));
+    Sites::new(&observe).sequence(parse_quote!({
+        let observed=rounded(sum);
+        let fanout=if raise(uniform,observed){observed}else{uniform};
+    }));
+    let kernel="crates/pack/src/v4/matching_kernel.rs";
+    fixed(kernel,"Matches::physical_at","{
+        if offset>=self.end-self.cursor {return None;}
+        let id=self.permutation[self.cursor+offset] as usize;
+        let row=self.quads[id];
+        eligible(self.query,row,self.asserted,id).then_some((id,row))
+    }");
+
     emit("leftFallback (prior current : Nat) : Bool",tail(&body(core,"left_fallback")),
         &[(parse_quote!(before),"prior"),(parse_quote!(after),"current")]);
     emit("needsFloor (incoming joined : Nat) : Bool",tail(&body(core,"needs_floor")),
@@ -40,6 +91,7 @@ pub(super) fn extract() {
     let visit=body(core,"Execution::emit");
     Sites::new(&visit).sequence(parse_quote!({
         self.memory.usage.solutions+=1;
+        if !self.passes(0,env)? {return Ok(false);}
         if self.task.distinct {
             if !self.retain_key(env)? {return Ok(false);}
         } else if self.skip == 0 && !self.task.slots.is_empty() {

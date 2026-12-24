@@ -154,4 +154,17 @@ theorem portfolio :
     cheaper (cheaper (some 9) (some 6)) (some 5) = some 5 ∧
     cheaper (cheaper none none) none = none := by decide
 
+theorem filter_scope :
+    filterAnd none (some false) = some false ∧ filterAnd none (some true) = none ∧
+    filterOr none (some true) = some true ∧ filterOr none (some false) = none ∧
+    ¬retainFilter none ∧ ¬retainFilter (some false) ∧ retainFilter (some true) ∧
+    checkedExtension 7 [(1, none), (2, some false)] = [7] ∧
+    checkedExtension 7 [(1, some true), (1, some true), (3, none)] = [1,1] ∧
+    evalCost 4 3 = 12 := by decide
+
+theorem sampled_skew :
+    midpoint 128 0 = 2 ∧ midpoint 129 31 = 126 ∧
+    calibrated 2 0 = 2 ∧ calibrated 1 33 = 2 ∧
+    calibrated 0 0 = 0 ∧ calibrated 1 (32 * 256) = 256 := by decide
+
 end Cost.Cases

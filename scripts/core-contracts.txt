@@ -142,3 +142,5 @@ K16 cost crates/compiler/src/v4_materialize/governed/GovernorProof crates/compil
 K17 cost crates/compiler/src/v4_materialize/governed/StrategyProof crates/compiler/src/v4_materialize/governed/plan.rs access cheapest_access equivalent optimal
 K18 cost crates/compiler/src/v4_materialize/governed/OptionalProof crates/compiler/src/v4_materialize/governed.rs complete fallback nonempty envelope bagBound
 K19 cost crates/compiler/src/v4_materialize/governed/DistinctProof crates/compiler/src/v4_materialize/governed/reduction.rs accept bitmap minimal address width machine choice runs compare_min portfolio
+K20 cost crates/compiler/src/v4_materialize/governed/PredicateProof crates/compiler/src/v4_materialize/governed/predicate.rs invert conjunction disjunction accepts scope charge bounded
+K21 cost crates/compiler/src/v4_materialize/governed/SampleProof crates/compiler/src/v4_materialize/governed/sample.rs position inside separated machine rounded ceiling calibrated_eq bounded constant

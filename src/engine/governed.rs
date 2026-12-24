@@ -4,8 +4,8 @@ use super::OntologyEngine;
 use anyhow::{Context, Result, bail, ensure};
 use ontokiln_compiler::v4_materialize::Rule;
 pub use ontokiln_compiler::v4_materialize::governed::{
-    Access, Answer, Choice, Distinct, Envelope, Forecast, Governor, Limits, Output, Plan, Prepared,
-    ReadOptions, Reduction, Rejected, Step, Stop, Usage,
+    Access, Answer, Choice, Distinct, Envelope, Forecast, Governor, Kind, Limits, Output, Plan,
+    Predicate, Prepared, ReadOptions, Reduction, Rejected, Sample, Step, Stop, Usage,
 };
 use ontokiln_pack::v4::{DEFAULT_GRAPH, View};
 use oxigraph::sparql::results::{QueryResultsFormat, QueryResultsSerializer};
@@ -13,7 +13,7 @@ use oxrdf::{Term, Variable};
 use serde_json::json;
 use spargebra::{
     Query,
-    algebra::{AggregateExpression, AggregateFunction, Expression, GraphPattern as G},
+    algebra::{AggregateExpression, AggregateFunction, Expression, Function, GraphPattern as G},
     term::TermPattern,
 };
 use std::io::Write;
@@ -58,6 +58,47 @@ fn pattern(g: &G, graph: Option<&str>, rows: &mut Vec<Vec<String>>) -> Result<()
         _ => bail!("unsupported governed algebra: expected a conjunction of triple patterns"),
     }
     Ok(())
+}
+
+// RDF identity can be tested on IDs. General SPARQL "=" can require
+// datatype promotion, so only equality with a constant IRI uses this path.
+fn predicate(expr: &Expression, remaining: &mut usize) -> Result<Predicate> {
+    use Expression as E;
+    ensure!(*remaining > 0, "FILTER exceeds 64 nodes");
+    *remaining -= 1;
+    let mut lower = |e: &Expression| predicate(e, remaining).map(Box::new);
+    Ok(match expr {
+        E::Bound(v) => Predicate::Bound(v.as_str().to_owned()),
+        E::Not(e) => Predicate::Not(lower(e)?),
+        E::And(a, b) => Predicate::And(lower(a)?, lower(b)?),
+        E::Or(a, b) => Predicate::Or(lower(a)?, lower(b)?),
+        E::SameTerm(a, b) | E::Equal(a, b) => {
+            let identity = matches!(expr, E::SameTerm(..));
+            match (&**a, &**b) {
+                (E::Variable(v), E::NamedNode(n)) | (E::NamedNode(n), E::Variable(v)) => {
+                    Predicate::Term(v.as_str().to_owned(), n.to_string())
+                }
+                (E::Variable(v), E::Literal(l)) | (E::Literal(l), E::Variable(v)) if identity => {
+                    Predicate::Term(v.as_str().to_owned(), l.to_string())
+                }
+                (E::Variable(a), E::Variable(b)) if identity => {
+                    Predicate::Same(a.as_str().to_owned(), b.as_str().to_owned())
+                }
+                _ => bail!("expected sameTerm on variables or equality to an IRI"),
+            }
+        }
+        E::FunctionCall(f, args) if let [E::Variable(v)] = args.as_slice() => Predicate::Is(
+            match f {
+                Function::IsIri => Kind::Iri,
+                Function::IsBlank => Kind::Blank,
+                Function::IsLiteral => Kind::Literal,
+                Function::IsTriple => Kind::Triple,
+                _ => bail!("unsupported governed FILTER function"),
+            },
+            v.as_str().to_owned(),
+        ),
+        _ => bail!("unsupported governed FILTER expression"),
+    })
 }
 
 /// Compile local SELECT/ASK on the chosen view. No evaluation takes place.
@@ -135,26 +176,46 @@ pub fn query<'a>(engine: &'a OntologyEngine, text: &str, view: View) -> Result<P
     } else {
         bail!("unsupported governed projection")
     };
+    let mut remaining = 64;
+    let mut filters = vec![];
+    if let G::Filter { expr, inner } = body {
+        filters.push((0, predicate(expr, &mut remaining)?));
+        body = inner;
+    }
     // Only the left spine may contain OPTIONAL. Flattening a right-nested
     // left join or moving a group across a FILTER would change its meaning.
     let mut optional = vec![];
     while let G::LeftJoin {
         left,
         right,
-        expression: None,
+        expression,
     } = body
     {
         ensure!(optional.len() < 15, "governed body exceeds 16 atoms");
-        optional.push(right);
+        optional.push((right, expression));
         body = left;
     }
     let mut atoms = vec![];
     pattern(body, None, &mut atoms)?;
-    for right in optional.into_iter().rev() {
+    for (right, expression) in optional.into_iter().rev() {
         options.optional_starts.push(atoms.len());
+        if let Some(expr) = expression {
+            filters.push((
+                options.optional_starts.len(),
+                predicate(expr, &mut remaining)?,
+            ));
+        }
         pattern(right, None, &mut atoms)?;
     }
-    Prepared::read_with(engine.pack(), view, atoms, output, skip, limit, options)
+    Prepared::read_filtered(
+        engine.pack(),
+        view,
+        atoms,
+        output,
+        (skip, limit),
+        options,
+        filters,
+    )
 }
 
 /// Serialize only after successful execution. JSON output and term decoding

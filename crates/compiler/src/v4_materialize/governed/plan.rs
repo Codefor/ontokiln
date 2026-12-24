@@ -1,4 +1,4 @@
-//! Planning uses interval endpoints only. No row sampling or speculative joins.
+//! Planning uses interval widths and bounded probes of the first join.
 use super::{
     Cell, Program, Reduction, Task, access_cost,
     budget::{Limits, Stop, room},
@@ -28,8 +28,10 @@ pub struct Step {
     pub atom: usize,
     /// Exclusive end of an OPTIONAL group, only present on its first step.
     pub optional_until: Option<usize>,
+    pub filter_group: Option<usize>,
     pub access: Access,
     pub physical_width: u64,
+    pub sample: Option<super::Sample>,
     pub incoming: u64,
     pub predicted_matches: u64,
     pub work: u64,
@@ -54,6 +56,8 @@ pub struct Forecast {
     pub ordered: Option<Plan>,
     pub recursive: bool,
     pub probe_bound: u64,
+    pub pinned_variables: usize,
+    pub filter_nodes: u64,
 }
 
 fn keyed(index: u64, scan: u64) -> bool {
@@ -130,8 +134,10 @@ fn multiply(a: u64, b: u64) -> u64 {
 
 impl Task<'_> {
     pub(super) fn forecast(&self) -> Forecast {
-        let bind = self.cost(false, false);
-        let hash = self.cost(true, false);
+        // The first input has no join key and is the same in every plan.
+        let mut samples = vec![[None; 16]; self.program.len()];
+        let bind = self.cost(false, false, &mut samples);
+        let hash = self.cost(true, false, &mut samples);
         // If the prefix index does not group this key, an SPO pass may
         // eliminate all DISTINCT scratch at the expense of extra reads.
         let ordered = if self.distinct
@@ -139,7 +145,7 @@ impl Task<'_> {
             && bind.reduction != Reduction::Runs
             && bind.steps[0][0].access != Access::Scan
         {
-            let scan = self.cost(false, true);
+            let scan = self.cost(false, true, &mut samples);
             (scan.reduction == Reduction::Runs).then_some(scan)
         } else {
             None
@@ -151,10 +157,19 @@ impl Task<'_> {
             ordered,
             recursive: self.dynamic.iter().flatten().any(|&b| b),
             probe_bound: self.probes,
+            pinned_variables: self.conditions.seed.iter().flatten().count(),
+            filter_nodes: (0..=self.optional_starts.len())
+                .map(|g| self.conditions.nodes(g))
+                .sum(),
         }
     }
 
-    fn cost(&self, hashed: bool, ordered: bool) -> Plan {
+    fn cost(
+        &self,
+        hashed: bool,
+        ordered: bool,
+        samples: &mut [[Option<super::Sample>; 16]],
+    ) -> Plan {
         let mut steps = Vec::new();
         let mut scratch = 0u64;
         let mut total = 0u64;
@@ -162,7 +177,7 @@ impl Task<'_> {
         let mut upper = 0u64;
         for (rule, p) in self.program.iter().enumerate() {
             let widths = &self.widths[rule];
-            let mut order = Vec::new();
+            let mut order: Vec<Step> = Vec::new();
             let mut used = [false; 16];
             let mut mandatory = [false; 64];
             let mut parents = 1u64;
@@ -187,9 +202,23 @@ impl Task<'_> {
                     total = total.saturating_add(incoming);
                 }
                 for level in start..end {
+                    // Sample only when at least two rows per stratum are
+                    // expected. Tiny inputs and short slices keep the cheap quote.
+                    if level == 1 && !hashed && !ordered && parents >= 64 {
+                        for i in start..end {
+                            if !used[i] {
+                                samples[rule][i] = self.sample(p, order[0].atom, i, widths[i]);
+                            }
+                        }
+                    }
                     let mut step = (start..end)
                         .filter(|&i| !used[i])
-                        .map(|i| self.step(p, i, widths[i], &bound, parents, hashed))
+                        .map(|i| {
+                            let sample = samples[rule][i].filter(|_| {
+                                level > 0 && self.same_keys(p, order[0].atom, i, &bound)
+                            });
+                            self.step(p, i, (widths[i], sample), &bound, parents, hashed)
+                        })
                         .min_by_key(|s| (s.work, s.predicted_matches, s.physical_width, s.atom))
                         .unwrap();
                     if ordered && level == 0 {
@@ -208,6 +237,11 @@ impl Task<'_> {
                     }
                     total = total.saturating_add(step.work);
                     parents = step.predicted_matches;
+                    if start != 0 && level + 1 == end && self.conditions.nodes(group) > 0 {
+                        step.filter_group = Some(group);
+                        total =
+                            total.saturating_add(multiply(parents, self.conditions.nodes(group)));
+                    }
                     maximum = multiply(maximum, widths[i]);
                     order.push(step);
                 }
@@ -227,7 +261,7 @@ impl Task<'_> {
             } else {
                 1
             };
-            total = total.saturating_add(multiply(parents, terminal));
+            total = total.saturating_add(multiply(parents, terminal + self.conditions.nodes(0)));
             output = output.saturating_add(parents);
             upper = upper.saturating_add(maximum);
             steps.push(order);
@@ -263,27 +297,32 @@ impl Task<'_> {
         &self,
         p: &Program,
         i: usize,
-        width: u64,
+        (width, sample): (u64, Option<super::Sample>),
         bound: &[bool; 64],
         parents: u64,
         hashed: bool,
     ) -> Step {
         let atom = p.body[i];
         let n = self.pack.quad_count() as u64;
-        let fixed = |c: Cell| matches!(c, Cell::Fixed(_));
+        let fixed = |c: Cell| match c {
+            Cell::Fixed(_) => true,
+            Cell::Var(v) => self.conditions.seed[v].is_some(),
+        };
         let known = |c: Cell| match c {
             Cell::Fixed(_) => true,
-            Cell::Var(v) => bound[v],
+            Cell::Var(v) => bound[v] || fixed(c),
         };
         let mask = |f: &dyn Fn(Cell) -> bool| [f(atom[1]), f(atom[2]), f(atom[3])];
         let index = access(mask(&known));
         let slot = atom[1..].iter().find_map(|c| match *c {
-            Cell::Var(v) if bound[v] => Some(v),
+            Cell::Var(v) if bound[v] && !fixed(*c) => Some(v),
             _ => None,
         });
         // Uniform independent values are only an estimate. The execution
         // guard below the planner checks each real interval and collision.
-        let fan = if slot.is_some() {
+        let fan = if let Some(observation) = sample {
+            observation.fanout
+        } else if slot.is_some() {
             width.div_ceil((self.pack.term_count() as u64).max(1))
         } else {
             width
@@ -310,8 +349,10 @@ impl Task<'_> {
         let mut step = Step {
             atom: i,
             optional_until: None,
+            filter_group: None,
             access: if use_key { index } else { Access::Scan },
             physical_width: width,
+            sample,
             incoming: parents,
             predicted_matches,
             work,

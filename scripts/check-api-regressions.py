@@ -20,6 +20,10 @@ OVERLAY = {"overlay-skip", "overlay-match", "overlay-overlap", "overlay-external
            "overlay-build-object", "dataset-overlay-only"}
 PROJECTION = "ontokiln-compiler", "v4::tests::subject_type_filters_use_late_types_and_keep_scoped_blank_nodes"
 EXPECTED = {
+    **{"cost-" + name: ("v4_governed", "filter_scope_and_truth")
+       for name in ("both", "either", "ops")},
+    **{"cost-" + name: ("v4_governed", "skew_sampling")
+       for name in ("position", "mean", "raise")},
     **{"cost-" + name: ("v4_governed", "optional_preserves_left_bags")
        for name in ("outer", "floor")},
     **{"cost-" + name: ("v4_governed", "distinct_chooses_bounded_storage")
@@ -180,6 +184,7 @@ def main():
     )
     entries = {k for k in controls if k.startswith(prefixes) or k in OVERLAY or k in
                ("cost-meter", "cost-bucket", "cost-resume", "cost-fallback",
+                "cost-both", "cost-either", "cost-ops", "cost-position", "cost-mean", "cost-raise",
                 "cost-outer", "cost-floor", "cost-bitmap", "cost-entry", "cost-bits", "cost-absent",
                 "cost-turns", "cost-price", "cost-repeat", "cost-words", "cost-room", "cost-seek", "cost-choice",
                 "dataset-graph", "dataset-dispatch", "dataset-project")}
