@@ -55,4 +55,5 @@ sparopt = { path = "vendor/sparopt" }
 # Keep allocator measurements isolated from libtest and other test threads.
 [[test]]
 name = "v4_governed_memory"
+path = "tests/v4_governed_memory.rs"
 harness = false
