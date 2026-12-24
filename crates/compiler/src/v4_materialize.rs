@@ -54,6 +54,7 @@ mod filters;
 use filters::Check;
 #[path = "v4_materialize/frontier.rs"]
 mod frontier;
+pub mod governed;
 #[path = "v4_materialize/head.rs"]
 mod head;
 pub mod incremental;

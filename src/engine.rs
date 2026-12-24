@@ -2,6 +2,7 @@
 //! Compilation returns a live Reasoner and a persistable Pack, not a service.
 //! SHACL shares a lazily built validation graph across requests.
 pub mod controlled;
+pub mod governed;
 /// On-demand evidence for materialized Pack facts.
 pub use ontokiln_compiler::v4_materialize::witness as explain;
 pub(crate) mod isolation;

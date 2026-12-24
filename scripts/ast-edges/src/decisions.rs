@@ -15,6 +15,7 @@ mod answers;
 mod build;
 mod comparison;
 mod cost;
+mod governed;
 mod hash_join;
 mod index_build;
 mod manifest;
@@ -226,6 +227,7 @@ pub fn extract() {
     wire::extract();
     comparison::extract();
     cost::extract();
+    governed::extract();
     index_build::extract();
     recent::extract();
     stream::extract();

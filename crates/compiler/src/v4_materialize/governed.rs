@@ -1,0 +1,648 @@
+//! Budgeted joins on a borrowed Pack. Preparation is separated from admission.
+//! Both source modes reuse the Rule IR slot compiler and atom unifier. Query
+//! atoms additionally distinguish the default union from a physical graph.
+mod budget;
+mod plan;
+pub use budget::{Governor, Limits, Rejected, Stop, Usage};
+pub use plan::{Access, Choice, Forecast, Plan, Step};
+
+use super::{
+    Cell, Program, Rule,
+    binding::{atom_pattern, bind_atom, undo},
+    compile_rules, filters, normalize_rules, rule_contract,
+};
+use anyhow::{Result, ensure};
+use budget::Memory;
+use ontokiln_pack::v4::{DEFAULT_GRAPH, PackV4, Quad, View};
+use std::collections::HashMap;
+
+// K15. A validated Pack has at most u32::MAX rows and at most 33
+// probes per endpoint. Repeated levels widen operands before multiplying.
+fn access_cost(probes: u64, rows: u64) -> u64 {
+    2 * probes + rows
+}
+fn repeat_cost(inputs: u128, step: u128) -> u128 {
+    inputs * step
+}
+fn hash_words(rows: u64) -> u64 {
+    6 * rows
+}
+
+fn frontier_limit(free: u64) -> u64 {
+    free / 20 + 1
+}
+
+/// A conservative envelope conditioned on the granted slab. None denotes
+/// overflow of the work bound, never a prediction of zero cost.
+#[derive(Debug, serde::Serialize)]
+pub struct Envelope {
+    pub choice: Choice,
+    pub reservation: u64,
+    pub max_rounds: u64,
+    pub work_upper: Option<u64>,
+}
+
+#[derive(Debug)]
+pub enum Output {
+    Select(Vec<String>),
+    Ask,
+    Count(String),
+    Inferred,
+}
+
+pub struct Task<'a> {
+    pack: &'a PackV4,
+    view: View,
+    extra: Vec<String>,
+    program: Vec<Program>,
+    dynamic: Vec<Vec<bool>>,
+    widths: Vec<Vec<u64>>,
+    slots: Vec<Option<usize>>,
+    output: Output,
+    skip: u64,
+    limit: u64,
+    probes: u64,
+}
+
+pub struct Prepared<'a> {
+    task: Task<'a>,
+    forecast: Forecast,
+}
+
+type Run<T> = Result<T, Stop>;
+const NIL: u32 = u32::MAX;
+type Env = [Option<u32>; 64];
+
+fn could_feed(head: Cell, body: Cell) -> bool {
+    !matches!((head,body),(Cell::Fixed(a),Cell::Fixed(b)) if a!=b)
+}
+
+impl<'a> Prepared<'a> {
+    /// Compute only consequences not already present in the chosen view.
+    /// The base Pack and its vocabulary are never modified.
+    pub fn rules(pack: &'a PackV4, view: View, rules: &[Rule]) -> Result<Self> {
+        ensure!(!rules.is_empty(), "expected a nonempty rule program");
+        Self::prepare(pack, view, rules, Output::Inferred, 0, u64::MAX)
+    }
+    /// Canonical GSPO patterns. DEFAULT selects the SPARQL union. The
+    /// first atom is only a safe placeholder head for the slot compiler.
+    pub fn read(
+        pack: &'a PackV4,
+        view: View,
+        patterns: Vec<Vec<String>>,
+        output: Output,
+        skip: u64,
+        limit: u64,
+    ) -> Result<Self> {
+        ensure!(
+            !patterns.is_empty() && !matches!(output, Output::Inferred),
+            "expected a nonempty read"
+        );
+        if let Output::Select(names) = &output {
+            ensure!(names.len() <= 64, "projection exceeds 64 columns");
+        }
+        let rule = Rule {
+            rule_id: "read".into(),
+            head: patterns[0].clone(),
+            body: patterns,
+            filters: vec![],
+        };
+        let limit = if matches!(output, Output::Ask) {
+            limit.min(1)
+        } else {
+            limit
+        };
+        Self::prepare(pack, view, &[rule], output, skip, limit)
+    }
+
+    fn prepare(
+        pack: &'a PackV4,
+        view: View,
+        rules: &[Rule],
+        output: Output,
+        skip: u64,
+        limit: u64,
+    ) -> Result<Self> {
+        let normalized = normalize_rules(rules)?;
+        // Intern missing head constants locally. Never clone the Pack dictionary.
+        let mut dictionary = HashMap::new();
+        let mut extra = Vec::new();
+        for rule in &normalized {
+            for word in rule.head.iter().chain(rule.body.iter().flatten()) {
+                if word == "DEFAULT"
+                    || word.starts_with('?')
+                    || dictionary.contains_key(word.as_str())
+                {
+                    continue;
+                }
+                let id = if let Some(known) = pack.term_id(word) {
+                    known
+                } else {
+                    let pos = pack.term_count() + extra.len();
+                    ensure!(pos < u32::MAX as usize, "term ID space exhausted");
+                    extra.push(word.clone());
+                    pos as u32
+                };
+                dictionary.insert(word.as_str(), id);
+            }
+        }
+        let program = compile_rules(&normalized, &dictionary)?;
+        ensure!(
+            rule_contract::accepts(&program) && program.iter().all(|p| p.variables <= 64),
+            "invalid encoded program"
+        );
+        let slots = if let Output::Select(names) = &output {
+            names
+                .iter()
+                .map(|v| {
+                    normalized[0]
+                        .slots
+                        .iter()
+                        .position(|x| x.strip_prefix('?') == Some(v))
+                })
+                .collect()
+        } else {
+            vec![]
+        };
+        let n = pack.quad_count() as u64;
+        let probes = if n == 0 {
+            0
+        } else {
+            1 + u64::from((n - 1).checked_ilog2().map_or(0, |b| b + 1))
+        };
+        let mut task = Task {
+            pack,
+            view,
+            extra,
+            program,
+            dynamic: vec![],
+            widths: vec![],
+            slots,
+            output,
+            skip,
+            limit,
+            probes,
+        };
+        for p in &task.program {
+            task.dynamic.push(
+                p.body
+                    .iter()
+                    .map(|atom| {
+                        task.is_rules()
+                            && task
+                                .program
+                                .iter()
+                                .any(|other| could_feed(other.head[2], atom[2]))
+                    })
+                    .collect(),
+            );
+            task.widths.push(
+                p.body
+                    .iter()
+                    .map(|atom| {
+                        let [_, s, p, o] = atom_pattern(atom, &[None; 64]);
+                        pack.matching(s, p, o, None, View::Closure)
+                            .size_hint()
+                            .1
+                            .expect("Pack interval") as u64
+                    })
+                    .collect(),
+            );
+        }
+        let forecast = task.forecast();
+        Ok(Self { task, forecast })
+    }
+
+    pub fn estimate(&self) -> &Forecast {
+        &self.forecast
+    }
+    /// Include the entire fixpoint, even if uniform cardinality estimates
+    /// are wrong. Admission uses the estimate, execution enforces the limits.
+    pub fn envelope(&self, limits: Limits) -> Run<Envelope> {
+        let choice = self.forecast.choose(limits)?;
+        let plan = self.forecast.plan(choice);
+        let reservation = self.forecast.reservation(choice, limits);
+        let max_rounds = if self.task.is_rules() {
+            frontier_limit(reservation - plan.scratch_bytes)
+        } else {
+            1
+        };
+        let work_upper = self.task.work_upper(plan, max_rounds - 1);
+        Ok(Envelope {
+            choice,
+            reservation,
+            max_rounds,
+            work_upper,
+        })
+    }
+
+    pub fn output(&self) -> &Output {
+        &self.task.output
+    }
+    pub fn term(&self, id: u32) -> Option<&str> {
+        self.task.term(id)
+    }
+
+    pub fn execute<'t, 'g>(
+        &'t self,
+        pool: &'g Governor,
+        limits: Limits,
+    ) -> Result<Answer<'t, 'g>, Rejected> {
+        let (choice, memory) = pool
+            .admit(&self.forecast, limits)
+            .map_err(|reason| Rejected {
+                reason,
+                plan: None,
+                usage: Usage::default(),
+            })?;
+        let plan = self.forecast.plan(choice);
+        let mut state = Execution {
+            task: &self.task,
+            plan,
+            memory,
+            count: 0,
+            skip: self.task.skip,
+            front: 0,
+            end: 0,
+        };
+        if let Err(reason) = state.run() {
+            return Err(Rejected {
+                reason,
+                plan: Some(choice),
+                usage: state.memory.usage,
+            });
+        }
+        Ok(Answer {
+            task: self,
+            choice,
+            count: state.count,
+            start: (plan.scratch_bytes / 4) as usize,
+            width: self.task.row_words(),
+            memory: state.memory,
+        })
+    }
+}
+
+/// Compact rows refer to the original snapshot plus task-local constants.
+/// Unbound SELECT cells and the physical default graph use u32::MAX.
+pub struct Answer<'t, 'g> {
+    task: &'t Prepared<'t>,
+    choice: Choice,
+    count: u64,
+    width: usize,
+    start: usize,
+    memory: Memory<'g>,
+}
+impl Answer<'_, '_> {
+    pub fn prepared(&self) -> &Prepared<'_> {
+        self.task
+    }
+    pub fn choice(&self) -> Choice {
+        self.choice
+    }
+    pub fn count(&self) -> u64 {
+        self.count
+    }
+    pub fn usage(&self) -> Usage {
+        self.memory.usage
+    }
+    pub fn rows(&self) -> impl Iterator<Item = &[u32]> {
+        let skip = usize::from(self.task.task.is_rules());
+        self.memory.data()[self.start..]
+            .chunks_exact(self.width.max(1))
+            .map(move |r| &r[skip..])
+    }
+    /// Only inferred answers contain facts.
+    pub fn facts(&self) -> impl Iterator<Item = Quad> + '_ {
+        self.rows()
+            .take(if self.task.task.is_rules() {
+                usize::MAX
+            } else {
+                0
+            })
+            .map(|r| r.try_into().unwrap())
+    }
+}
+
+impl Task<'_> {
+    // For each position, charge even failed candidates. At most the
+    // original interval plus the entire inferred set can match. Each
+    // later round has at most one traversal per dynamic pivot.
+    fn work_upper(&self, plan: &Plan, inferred: u64) -> Option<u64> {
+        if self.limit == 0 {
+            return Some(0);
+        }
+        let n = self.pack.quad_count() as u64;
+        let mut total = plan.scratch_bytes / 4;
+        for (r, steps) in plan.steps.iter().enumerate() {
+            let mut parents = 1u64;
+            let mut per_pass = 0u64;
+            for step in steps {
+                let scan = if step.access == Access::Scan {
+                    n
+                } else {
+                    access_cost(self.probes, step.physical_width)
+                };
+                let probe = if step.hash_slot.is_some() {
+                    total = total.checked_add(scan)?;
+                    1 + step.physical_width
+                } else {
+                    scan
+                };
+                let delta = if self.dynamic[r][step.atom] {
+                    inferred
+                } else {
+                    0
+                };
+                per_pass = per_pass.checked_add(parents.checked_mul(probe + delta)?)?;
+                parents = parents.checked_mul(step.physical_width + delta)?;
+            }
+            let terminal = if self.is_rules() {
+                (self.program[r].filters.len() as u64)
+                    .checked_add(2 + access_cost(self.probes, n) + inferred)?
+            } else {
+                1
+            };
+            per_pass = per_pass.checked_add(parents.checked_mul(terminal)?)?;
+            let pivots = self.dynamic[r].iter().filter(|&&b| b).count() as u64;
+            total = total.checked_add(per_pass.checked_mul(1 + pivots * inferred)?)?;
+        }
+        Some(total)
+    }
+
+    fn term(&self, id: u32) -> Option<&str> {
+        self.pack.term(id).or_else(|| {
+            self.extra
+                .get((id as usize).checked_sub(self.pack.term_count())?)
+                .map(String::as_str)
+        })
+    }
+    fn kind(&self, id: u32) -> u8 {
+        match self.term(id).and_then(|t| t.as_bytes().first()) {
+            Some(b'<') => b'I',
+            Some(b'_') => b'B',
+            Some(b'"') => b'L',
+            _ => b'D',
+        }
+    }
+    fn is_rules(&self) -> bool {
+        matches!(self.output, Output::Inferred)
+    }
+    fn row_words(&self) -> usize {
+        match &self.output {
+            Output::Inferred => 5,
+            Output::Select(v) => v.len(),
+            _ => 0,
+        }
+    }
+    fn visible(&self, row: usize) -> bool {
+        match self.view {
+            View::Asserted => self.pack.is_asserted(row),
+            View::Inferred => !self.pack.is_asserted(row),
+            View::Closure => true,
+        }
+    }
+}
+
+struct Execution<'t, 'g> {
+    task: &'t Task<'t>,
+    plan: &'t Plan,
+    memory: Memory<'g>,
+    count: u64,
+    skip: u64,
+    front: usize,
+    end: usize,
+}
+
+fn bucket(value: u32, len: usize) -> usize {
+    (value.wrapping_mul(0x9e3779b1) as usize) % len
+}
+fn hash(q: Quad) -> u32 {
+    q.into_iter()
+        .fold(0u32, |h, x| h.wrapping_mul(16777619) ^ x)
+}
+
+impl Execution<'_, '_> {
+    fn run(&mut self) -> Run<()> {
+        if self.task.limit == 0 {
+            return Ok(());
+        }
+        self.memory.init((self.plan.scratch_bytes / 4) as usize)?;
+        self.end = self.memory.data().len();
+        let mut env = [None; 64];
+        for (r, steps) in self.plan.steps.iter().enumerate() {
+            for step in steps {
+                if let Some(slot) = step.hash_slot {
+                    self.build(r, step, slot, &mut env)?;
+                }
+            }
+        }
+        loop {
+            self.memory.usage.rounds += 1;
+            for (r, steps) in self.plan.steps.iter().enumerate() {
+                if self.front == 0 {
+                    self.join(r, 0, None, &mut env)?;
+                } else {
+                    for (level, step) in steps.iter().enumerate() {
+                        if self.task.dynamic[r][step.atom] {
+                            self.join(r, 0, Some(level), &mut env)?;
+                        }
+                    }
+                }
+            }
+            if !self.task.is_rules() || self.memory.data().len() == self.end {
+                return Ok(());
+            }
+            // Freeze the frontier for the next round. New rows become visible
+            // together. Every later grounding uses at least one frontier atom.
+            self.front = self.end;
+            self.end = self.memory.data().len();
+        }
+    }
+
+    fn visit_pack(
+        &mut self,
+        r: usize,
+        step: &Step,
+        pattern: [Option<u32>; 4],
+        mut visit: impl FnMut(&mut Self, Quad) -> Run<bool>,
+    ) -> Run<()> {
+        let atom = &self.task.program[r].body[step.atom];
+        let [_, s, p, o] = pattern;
+        let pack = self.task.pack;
+        let mut rows = if step.access == Access::Scan {
+            pack.matching(None, None, None, None, View::Closure)
+        } else {
+            self.memory.charge(access_cost(self.task.probes, 0))?;
+            self.memory.usage.intervals += 1;
+            pack.matching(s, p, o, None, View::Closure)
+        };
+        let union = !self.task.is_rules() && matches!(atom[0], Cell::Fixed(DEFAULT_GRAPH));
+        let mut previous = None;
+        // Closure with no graph filter exposes every physical row, including
+        // rows later rejected by visibility, compatibility or union dedup.
+        for _ in 0..rows.size_hint().1.expect("physical bound") {
+            self.memory.charge(1)?;
+            self.memory.usage.physical_rows += 1;
+            let (id, mut q) = rows.next().expect("full index prefix");
+            if !self.task.visible(id) {
+                continue;
+            }
+            if union {
+                q[0] = DEFAULT_GRAPH;
+                if previous == Some(q) {
+                    continue;
+                }
+                previous = Some(q);
+            } else if !self.task.is_rules() && q[0] == DEFAULT_GRAPH {
+                continue;
+            }
+            if visit(self, q)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn build(&mut self, r: usize, step: &Step, slot: usize, env: &mut Env) -> Run<()> {
+        let mut next = step.offset + step.physical_width as usize;
+        let pattern = atom_pattern(&self.task.program[r].body[step.atom], env);
+        self.visit_pack(r, step, pattern, |this, q| {
+            let (ok, trail) = bind_atom(&this.task.program[r].body[step.atom], q, env);
+            if ok {
+                let index = step.offset + bucket(env[slot].unwrap(), step.physical_width as usize);
+                let cells = this.memory.slots();
+                cells[next] = cells[index];
+                cells[next + 1..next + 5].copy_from_slice(&q);
+                cells[index] = next as u32;
+                next += 5;
+            }
+            undo(trail, env);
+            Ok(false)
+        })
+    }
+
+    fn join(&mut self, r: usize, level: usize, pivot: Option<usize>, env: &mut Env) -> Run<bool> {
+        let Some(step) = self.plan.steps[r].get(level) else {
+            return self.emit(r, env);
+        };
+        let pattern = atom_pattern(&self.task.program[r].body[step.atom], env);
+        let probe_key = step.hash_slot.map(|slot| env[slot].unwrap());
+        let mut accept = |this: &mut Self, q| -> Run<bool> {
+            let (ok, trail) = bind_atom(&this.task.program[r].body[step.atom], q, env);
+            let done = ok && this.join(r, level + 1, pivot, env)?;
+            undo(trail, env);
+            Ok(done)
+        };
+        if pivot != Some(level) {
+            if step.hash_slot.is_some() {
+                self.memory.charge(1)?;
+                let index = step.offset + bucket(probe_key.unwrap(), step.physical_width as usize);
+                let mut next = self.memory.data()[index];
+                while next != NIL {
+                    self.memory.charge(1)?;
+                    self.memory.usage.hash_visits += 1;
+                    let i = next as usize;
+                    next = self.memory.data()[i];
+                    if accept(self, self.quad(i))? {
+                        return Ok(true);
+                    }
+                }
+            } else {
+                self.visit_pack(r, step, pattern, &mut accept)?;
+                if self.count >= self.task.limit {
+                    return Ok(true);
+                }
+            }
+        }
+        if self.front != 0 && self.task.dynamic[r][step.atom] {
+            let begin = if pivot == Some(level) {
+                self.front
+            } else {
+                (self.plan.scratch_bytes / 4) as usize
+            };
+            for i in (begin..self.end).step_by(5) {
+                self.memory.charge(1)?;
+                self.memory.usage.delta_visits += 1;
+                if accept(self, self.quad(i))? {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    fn quad(&self, i: usize) -> Quad {
+        self.memory.data()[i + 1..i + 5].try_into().unwrap()
+    }
+    fn emit(&mut self, r: usize, env: &Env) -> Run<bool> {
+        self.memory.charge(1)?;
+        if self.task.is_rules() {
+            self.derive(r, env)?;
+        } else if self.skip > 0 {
+            self.skip -= 1;
+        } else {
+            let mut row = [NIL; 64];
+            for (target, slot) in row.iter_mut().zip(&self.task.slots) {
+                *target = slot.and_then(|i| env[i]).unwrap_or(NIL);
+            }
+            self.memory.push(&row[..self.task.slots.len()])?;
+            self.count += 1;
+        }
+        Ok(self.count >= self.task.limit)
+    }
+
+    fn derive(&mut self, r: usize, env: &Env) -> Run<()> {
+        let p = &self.task.program[r];
+        for &(filter, slot) in &p.filters {
+            self.memory.charge(1)?;
+            let term = env[slot].ok_or(Stop::InvalidHead)?;
+            if !filters::holds(filter, self.task.kind(term)) {
+                return Ok(());
+            }
+        }
+        let [Some(g), Some(s), Some(pred), Some(o)] = atom_pattern(&p.head, env) else {
+            return Err(Stop::InvalidHead);
+        };
+        let resource = |id| matches!(self.task.kind(id), b'I' | b'B');
+        if !resource(s)
+            || self.task.kind(pred) != b'I'
+            || o == DEFAULT_GRAPH
+            || (g != DEFAULT_GRAPH && !resource(g))
+        {
+            return Err(Stop::InvalidHead);
+        }
+        let q = [g, s, pred, o];
+        self.memory.charge(access_cost(self.task.probes, 0))?;
+        self.memory.usage.intervals += 1;
+        let mut rows = self
+            .task
+            .pack
+            .matching(Some(s), Some(pred), Some(o), None, View::Closure);
+        for _ in 0..rows.size_hint().1.unwrap() {
+            self.memory.charge(1)?;
+            self.memory.usage.physical_rows += 1;
+            let (id, existing) = rows.next().unwrap();
+            if existing == q && self.task.visible(id) {
+                return Ok(());
+            }
+        }
+        self.memory.charge(1)?;
+        let index = bucket(hash(q), self.plan.heads);
+        let first = self.memory.data()[index];
+        let mut next = first;
+        while next != NIL {
+            self.memory.charge(1)?;
+            let i = next as usize;
+            if self.quad(i) == q {
+                return Ok(());
+            }
+            next = self.memory.data()[i];
+        }
+        let pos = self.memory.data().len();
+        self.memory.push(&[first, g, s, pred, o])?;
+        self.memory.slots()[index] = pos as u32;
+        self.count += 1;
+        Ok(())
+    }
+}

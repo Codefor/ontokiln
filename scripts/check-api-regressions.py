@@ -20,6 +20,9 @@ OVERLAY = {"overlay-skip", "overlay-match", "overlay-overlap", "overlay-external
            "overlay-build-object", "dataset-overlay-only"}
 PROJECTION = "ontokiln-compiler", "v4::tests::subject_type_filters_use_late_types_and_keep_scoped_blank_nodes"
 EXPECTED = {
+    "cost-turns": ("v4_governed", "rules_reach_verified_closure_or_publish_nothing"),
+    **{"cost-" + name: ("v4_governed", "price_and_choose")
+       for name in ("price", "repeat", "words", "room", "seek", "choice")},
     "cost-bucket": ("v4_controlled", "streaming_hash_bucket_keeps_multiplicity_order_and_optional_fallback"),
     "cost-resume": ("v4_controlled", "streaming_hash_bucket_keeps_multiplicity_order_and_optional_fallback"),
     "cost-fallback": ("v4_controlled", "streaming_hash_bucket_keeps_multiplicity_order_and_optional_fallback"),
@@ -173,6 +176,7 @@ def main():
     )
     entries = {k for k in controls if k.startswith(prefixes) or k in OVERLAY or k in
                ("cost-meter", "cost-bucket", "cost-resume", "cost-fallback",
+                "cost-turns", "cost-price", "cost-repeat", "cost-words", "cost-room", "cost-seek", "cost-choice",
                 "dataset-graph", "dataset-dispatch", "dataset-project")}
     if entries != EXPECTED.keys():
         raise ValueError(f"Review API controls {entries ^ EXPECTED.keys()}")

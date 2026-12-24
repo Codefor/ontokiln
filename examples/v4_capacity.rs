@@ -382,11 +382,114 @@ fn main() -> Result<()> {
         stage("old_engine_after_reload", || probe(&engine))?;
     }
     exercise(&loaded, &args, root.path(), nodes, inferred)?;
+    stage("governed", || governed(&loaded, nodes as u64))?;
     if !args.plain {
         explanations(&loaded, nodes, &rules, &sources)?;
     }
     emit(
         json!({"status":"pass","scope":if args.serial_reload { "serial_reload" } else { "overlapping_reload" }}),
+    )
+}
+
+// Same BGP on both sides of an exact byte boundary. A second query puts
+// two broad patterns before a selective anchor. Check the plan and the
+// independent cardinalities, then derive the first chain to a fixpoint.
+fn governed(engine: &OntologyEngine, nodes: u64) -> Result<()> {
+    use ontokiln::engine::governed::{Choice, Governor, Limits, query, rules};
+    let edges = 9 * (nodes / 10);
+    let bytes = 24 * edges;
+    let work = 200 * nodes;
+    let pool = Governor::new(bytes);
+    let request = query(
+        engine,
+        "PREFIX : <urn:scale:> SELECT (COUNT(*) AS ?n) WHERE { ?s :next ?mid . ?mid :next ?end }",
+        View::Closure,
+    )?;
+    let limits = Limits { work, bytes };
+    let hash = stage("governed_hash", || Ok(request.execute(&pool, limits)?))?;
+    ensure!(
+        hash.choice() == Choice::Hash && hash.count() == 8 * (nodes / 10),
+        "hash mismatch"
+    );
+    let measured = hash.usage();
+    // Keep the answer alive: a concurrent zero-scratch COUNT must replan.
+    let bind = stage("governed_bind", || Ok(request.execute(&pool, limits)?))?;
+    ensure!(
+        bind.choice() == Choice::Bind && bind.count() == hash.count(),
+        "bind mismatch"
+    );
+    ensure!(
+        measured.work < bind.usage().work
+            && measured.reserved_bytes == bytes
+            && bind.usage().reserved_bytes == 0,
+        "workspace mismatch"
+    );
+    ensure!(
+        request.estimate().choose(Limits {
+            work,
+            bytes: bytes - 1
+        }) == Ok(Choice::Bind),
+        "wrong budget boundary"
+    );
+    emit(
+        json!({"governed_edges":edges,"hash_bytes":measured.peak_bytes,"hash_count":hash.count(),
+        "bind_count":bind.count(),"bind_work":bind.usage().work,"hash_work":measured.work,
+        "hash_scans":measured.physical_rows,"bind_scans":bind.usage().physical_rows,
+        "probe_bound":request.estimate().probe_bound}),
+    )?;
+    drop((hash, bind));
+    ensure!(pool.live_bytes() == 0, "retained lease");
+
+    let narrow = query(
+        engine,
+        "PREFIX : <urn:scale:> SELECT ?v WHERE { ?x :ref ?v . ?x :next ?y . :n0 :next ?y }",
+        View::Closure,
+    )?;
+    let answer = narrow.execute(
+        &pool,
+        Limits {
+            work: 1024,
+            bytes: 400,
+        },
+    )?;
+    ensure!(
+        narrow.estimate().bind.steps[0][0].atom == 2
+            && answer.count() == 99
+            && answer.usage().physical_rows == 101,
+        "anchor mismatch"
+    );
+    let got: BTreeSet<_> = answer
+        .rows()
+        .map(|r| narrow.term(r[0]).unwrap().to_owned())
+        .collect();
+    ensure!(
+        got == (1..100).map(|j| format!("<urn:scale:n{j}>")).collect(),
+        "wrong indexed rows"
+    );
+    let program: Vec<Rule> = serde_json::from_value(json!([
+        {"rule_id":"start","body":[["<urn:scale:n0>","<urn:scale:next>","?y"]],"head":["<urn:scale:n0>","<urn:scale:seen>","?y"]},
+        {"rule_id":"step","body":[["<urn:scale:n0>","<urn:scale:seen>","?x"],["?x","<urn:scale:next>","?y"]],"head":["<urn:scale:n0>","<urn:scale:seen>","?y"]}
+    ]))?;
+    let task = rules(engine, View::Asserted, &program)?;
+    let inferred = task.execute(
+        &pool,
+        Limits {
+            work: 4096,
+            bytes: 256,
+        },
+    )?;
+    let hits: BTreeSet<_> = inferred
+        .facts()
+        .map(|q| task.term(q[3]).unwrap().to_owned())
+        .collect();
+    ensure!(
+        hits == (1..10).map(|j| format!("<urn:scale:n{j}>")).collect(),
+        "governed rule mismatch"
+    );
+    emit(
+        json!({"anchor_reads":answer.usage().physical_rows,"anchor_rows":answer.count(),
+        "governed_derived":inferred.count(),"governed_rounds":inferred.usage().rounds,
+        "rule_peak_bytes":inferred.usage().peak_bytes,"rule_work":inferred.usage().work}),
     )
 }
 

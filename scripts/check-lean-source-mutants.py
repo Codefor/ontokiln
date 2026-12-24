@@ -1647,6 +1647,41 @@ cases = {
         "if plan.sp {",
         "if plan.sp || plan.po {",
     ),
+    "cost-turns": (
+        "crates/compiler/src/v4_materialize/governed.rs",
+        "free / 20 + 1",
+        "free / 16 + 1",
+    ),
+    "cost-price": (
+        "crates/compiler/src/v4_materialize/governed.rs",
+        "2 * probes + rows",
+        "1 * probes + rows",
+    ),
+    "cost-repeat": (
+        "crates/compiler/src/v4_materialize/governed.rs",
+        "inputs * step",
+        "inputs + step",
+    ),
+    "cost-words": (
+        "crates/compiler/src/v4_materialize/governed.rs",
+        "6 * rows",
+        "7 * rows",
+    ),
+    "cost-room": (
+        "crates/compiler/src/v4_materialize/governed/budget.rs",
+        "used <= cap && increment <= cap - used",
+        "used <= cap && increment < cap - used",
+    ),
+    "cost-seek": (
+        "crates/compiler/src/v4_materialize/governed/plan.rs",
+        "index < scan",
+        "index > scan",
+    ),
+    "cost-choice": (
+        "crates/compiler/src/v4_materialize/governed/plan.rs",
+        "hash && (!bind || b < a)",
+        "hash && (!bind || b > a)",
+    ),
     "cost-bucket": (
         "vendor/spareval/src/eval.rs",
         "let slot = remaining - 1;",
@@ -1745,6 +1780,13 @@ cases = {
 }
 
 decision_modules = {
+    "cost-turns": "crates/compiler/src/v4_materialize/governed/ForecastProof",
+    "cost-price": "crates/compiler/src/v4_materialize/governed/ForecastProof",
+    "cost-repeat": "crates/compiler/src/v4_materialize/governed/ForecastProof",
+    "cost-words": "crates/compiler/src/v4_materialize/governed/ForecastProof",
+    "cost-room": "crates/compiler/src/v4_materialize/governed/GovernorProof",
+    "cost-seek": "crates/compiler/src/v4_materialize/governed/StrategyProof",
+    "cost-choice": "crates/compiler/src/v4_materialize/governed/StrategyProof",
     "cost-bucket": "crates/reasoner/src/v4/HashJoinCostProof",
     "cost-resume": "crates/reasoner/src/v4/HashJoinCostProof",
     "cost-fallback": "crates/reasoner/src/v4/HashJoinCostProof",

@@ -23,11 +23,18 @@ def verify(path, facts):
             print("Rejected:", reason)
 
         for key in ("closure", "dictionary_bytes", "predicted_pack_bytes", "compact_limit_bytes",
-                    "indexed_payload_bytes", "describe_hash_bytes", "manifest_reload_hash_bytes"):
+                    "indexed_payload_bytes", "describe_hash_bytes", "manifest_reload_hash_bytes",
+                    "probe_bound", "hash_bytes", "hash_count", "bind_count", "hash_scans", "bind_scans",
+                    "bind_work", "anchor_reads", "anchor_rows", "governed_derived", "governed_rounds",
+                    "rule_peak_bytes"):
             changed = copy.deepcopy(rows)
             row, = (r for r in changed if key in r)
             row[key] += 1
             reject(changed, "mismatch " + key)
+        changed = copy.deepcopy(rows)
+        pair, = (r for r in changed if "hash_work" in r)
+        pair["hash_work"] = pair["bind_work"]
+        reject(changed, "hash work outside expected interval")
         changed = copy.deepcopy(rows)
         inventory, = (r for r in changed if "inventory" in r)
         inventory["inventory"]["bytes"] -= 1

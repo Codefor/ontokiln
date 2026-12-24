@@ -22,7 +22,12 @@ JOIN = "crates/compiler/src/v4_materialize/join.rs"
 INDEX = "crates/pack/src/v4/index_build.rs"
 RECENT = "crates/compiler/src/v4/recent.rs"
 SOURCE = "crates/compiler/src/v4.rs"
+ARENA = "crates/compiler/src/v4_materialize/governed/budget.rs"
 CASES = [
+    (ARENA, f"{ARENA} Memory::charge", "self.usage.work += amount;", "self.usage.work += 1;"),
+    (ARENA, f"{ARENA} Memory::check", "let bytes = words as u64 * 4;", "let bytes = words as u64 * 2;"),
+    (ARENA, f"{ARENA} Memory::push", "self.check(row.len())?;", ""),
+    (ARENA, f"{ARENA} Lease::drop", "fetch_sub(self.bytes,", "fetch_sub(0,"),
     (EVALUATOR, f"{EVALUATOR} HashJoinIterator::next", "probe.combine_with(&bucket[slot])",
      "probe.combine_with(&bucket[0])"),
     (EVALUATOR, f"{EVALUATOR} HashJoinIterator::next", "let mut remaining = resume.unwrap_or(bucket.len());",

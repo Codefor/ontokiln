@@ -13,7 +13,7 @@ import spec_matrix
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = "scripts/core-contracts.txt"
-MINIMUM = {f"{k}{i}" for k, n in dict(C=4, M=7, P=9, Q=4, E=2, S=4, K=14).items()
+MINIMUM = {f"{k}{i}" for k, n in dict(C=4, M=7, P=9, Q=4, E=2, S=4, K=17).items()
            for i in range(1, n + 1)}
 # These are not extra proofs. Changes here still trigger the production jobs.
 BOUNDARIES = {
@@ -21,6 +21,7 @@ BOUNDARIES = {
     # Cross-version adapters also have scoped decision proofs.
     "crates/compiler/src/v4/reuse.rs", "crates/compiler/src/v4_materialize/incremental.rs",
     "crates/compiler/src/v4_materialize/witness.rs",  # offline reconstruction and replay
+    "src/engine/governed.rs",  # SPARQL and result serialization adapters
     "src/engine/provenance.rs",  # opt-in post-validation SHACL document diagnostics
     "src/shacl/profile.rs",  # optional validation wall-clock measurements only
     "src/engine/controlled.rs", "crates/reasoner/src/v4/controlled.rs",  # SPARQL diagnostics adapters
@@ -252,7 +253,8 @@ def main():
                 "cut stride bodySize pageSize newPage overBudget peak release fixedPivot variablePivot "
                 "bucketRoute bucketTick bucketEnd ospColumn posColumn iriEligible iriHit "
                 "firstWidth growth mergeMore span increment requestsDelta scansDelta planDelta "
-                "joinsDelta pathsDelta sortsDelta badRelease outstanding deliver hashSlot hashResume hashFallback"
+                "joinsDelta pathsDelta sortsDelta badRelease outstanding deliver hashSlot hashResume hashFallback "
+                "frontierLimit accessCost repeatCost hashWords room useKey preferHash"
             ).split()),
             ("rebuild", "rust", "RebuildRust", "Rebuild.extracted"),
             *(("decisions", "rust", "DecisionRust", "Captured." + name) for name in (

@@ -270,4 +270,29 @@ def enough (bucket : List (Option Nat)) (want checked : Nat) : Prop :=
 instance (bucket : List (Option Nat)) (want checked : Nat) :
     Decidable (enough bucket want checked) := by unfold enough; infer_instance
 
+/-- K15. One physical interval per incoming binding. Endpoints use K1.
+The estimate is conditional on the supplied fanout, never an admission token. -/
+def seekBatch (n parents width : Nat) := parents * work true n width
+/-- Bucket heads, links and graph/subject/predicate/object IDs. -/
+def hashPayload (rows : Nat) := 4 * (rows + rows + 4 * rows)
+
+/-- K16. A denied charge has no successor and cannot deliver a prefix. -/
+def reserve (cap used increment : Nat) : Option Nat :=
+  if used + increment ≤ cap then some (used + increment) else none
+
+def reserveAll (cap used : Nat) (charges : List Nat) :=
+  charges.foldlM (reserve cap) used
+
+/-- K17. Lower predicted work wins among feasible alternatives.
+The streaming plan wins ties. No plan is allowed if both fail. -/
+def choosePlan (stream hash : Bool) (a b : Nat) : Option Bool :=
+  if stream then some (hash && decide (b < a))
+  else if hash then some true else none
+
+def preferSeek (seek scan : Nat) := decide (seek < scan)
+
+/-- Each emitted quad uses four IDs and one collision link. A successful
+nonempty round appends at least one row. Include the final empty round. -/
+def frontierLimit (freeBytes : Nat) := roundsLimit true (freeBytes / 20)
+
 end Cost

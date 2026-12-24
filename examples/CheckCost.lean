@@ -60,13 +60,33 @@ def check (facts : Nat) (rows : List Json) : Read Nat := do
   expect costs "indexed_payload_bytes" (toJson (Cost.indexedBytes q facts))
   expect costs "describe_hash_bytes" (toJson (Cost.hashWork false body))
   expect costs "manifest_reload_hash_bytes" (toJson (Cost.hashWork true body))
+  let pairs ← one rows "governed_edges"
+  let edges := 9 * (n / 10)
+  let matches₂ := 8 * (n / 10)
+  expect pairs "governed_edges" (toJson edges)
+  expect pairs "probe_bound" (toJson (Cost.boundProbes q))
+  expect pairs "hash_bytes" (toJson (Cost.hashPayload edges))
+  expect pairs "hash_count" (toJson matches₂)
+  expect pairs "bind_count" (toJson matches₂)
+  expect pairs "hash_scans" (toJson (2*edges))
+  expect pairs "bind_scans" (toJson (edges + matches₂))
+  let bind := Cost.work true q edges + Cost.seekBatch q edges 0 + 2 * matches₂
+  expect pairs "bind_work" (toJson bind)
+  let hashed ← (← pairs.getObjVal? "hash_work").getNat?
+  unless 0 < hashed && hashed < bind do throw "hash work outside expected interval"
+  let anchor ← one rows "anchor_reads"
+  expect anchor "anchor_reads" (toJson 101)
+  expect anchor "anchor_rows" (toJson 99)
+  expect anchor "governed_derived" (toJson 9)
+  expect anchor "governed_rounds" (toJson 10)
+  expect anchor "rule_peak_bytes" (toJson (4 + 9*20))
   let inv ← (← one rows "inventory").getObjVal? "inventory"
   expect inv "bytes" (toJson (body + 52))
   let final ← one rows "status"
   expect final "status" (.str "pass")
   expect final "scope" (.str "serial_reload")
   unless rows.getLast? == some final do throw "trailing events"
-  for name in ["save","describe","verified_serial_reload","concurrent_queries"] do
+  for name in ["save","describe","verified_serial_reload","concurrent_queries","governed","governed_hash","governed_bind"] do
     let [stage] := rows.filter fun j => (j.getObjVal? "end").toOption == some (.str name)
       | throw s!"missing or repeated {name}"
     expect stage "success" (toJson true)

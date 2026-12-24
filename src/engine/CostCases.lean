@@ -122,4 +122,20 @@ theorem hash_demand :
     enough bucket 0 0 ∧ ¬enough bucket 1 1 ∧ enough bucket 1 2 ∧
     ¬enough bucket 2 3 ∧ enough bucket 3 4 ∧ enough [] 1 0 := by decide
 
+theorem forecast :
+    seekBatch 8 3 2 = 30 ∧ seekBatch 9 0 10 = 0 ∧ hashPayload 3 = 72 := by decide
+
+theorem ceiling :
+    reserveAll 12 4 [4,4] = some 12 ∧ reserveAll 12 4 [4,5] = none ∧
+    reserve 0 0 0 = some 0 ∧ reserve 0 1 0 = none ∧
+    reserve (2^64-1) (2^64-1) 1 = none := by decide
+
+theorem strategy :
+    choosePlan true true 5 4 = some true ∧ choosePlan true true 4 4 = some false ∧
+    choosePlan false true 1 4 = some true ∧ choosePlan true false 3 1 = some false ∧
+    choosePlan false false 0 0 = none ∧ preferSeek 2 3 ∧ ¬preferSeek 3 3 := by decide
+
+theorem frontier_space : frontierLimit 19 = 1 ∧ frontierLimit 20 = 2 ∧
+    frontierLimit 180 = 10 := by decide
+
 end Cost.Cases
