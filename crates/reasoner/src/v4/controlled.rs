@@ -131,8 +131,11 @@ impl<'a> Execution<'a> {
             .and_then(|()| work(&scope));
         // EXISTS, ASK or an aggregate can consume a dataset error internally.
         // A latched stop always wins, even if the evaluator returns Ok.
-        debug_assert_eq!(scope.buffered.get(), 0);
         let _ = scope.check();
+        // A missing return invalidates the answer even in a release build.
+        if scope.buffered.get() != 0 {
+            let _ = scope.halt(Status::Failed);
+        }
         let (status, answer, error) = match (scope.stop.get(), result) {
             (Some(reason), _) => (reason, None, None),
             (None, Err(e)) => (Status::Failed, None, Some(format!("{e:#}"))),
@@ -195,6 +198,15 @@ impl<'a> Execution<'a> {
             return Err(self.halt(reason));
         }
         used.set(n.saturating_add(1));
+        Ok(())
+    }
+
+    fn release(&self, n: u64) -> io::Result<()> {
+        let live = self.buffered.get();
+        if n > live {
+            return Err(self.halt(Status::Failed));
+        }
+        self.buffered.set(live - n);
         Ok(())
     }
 
@@ -437,8 +449,7 @@ impl<'a> QueryableDataset<'a> for Metered<'a> {
                     return true;
                 }
                 Work::Release(n) => {
-                    scope.buffered.set(scope.buffered.get() - n);
-                    return !stopped;
+                    return scope.release(n).is_ok() && !stopped;
                 }
                 Work::PlanRow => (
                     &scope.plan_rows,
@@ -497,6 +508,56 @@ impl<'a> QueryableDataset<'a> for Metered<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_buffer_returns_never_publish_or_replace_the_first_stop() {
+        for (missing, stopped, expected) in [
+            (true, false, Status::Failed),
+            (false, false, Status::Failed),
+            (true, true, Status::Cancelled),
+            (false, true, Status::Cancelled),
+        ] {
+            let response = Execution::run(&Options::default(), |scope| {
+                scope.buffered.set(1);
+                if stopped {
+                    let _ = scope.halt(Status::Cancelled);
+                }
+                if !missing {
+                    assert!(scope.release(2).is_err());
+                    assert_eq!(scope.buffered.get(), 1);
+                    scope.release(1)?;
+                    assert_eq!(scope.buffered.get(), 0);
+                }
+                Ok(vec![1])
+            });
+            assert_eq!(response.report.status, expected);
+            assert!(response.answer.is_none());
+        }
+    }
+
+    #[test]
+    fn stage_deltas_saturate_and_denied_charges_do_not_count() {
+        let response = Execution::run(&Options::default(), |scope| {
+            scope.scanned.set(u64::MAX - 1);
+            scope.plan_rows.set(3);
+            let (result, stage) = scope.measure(|| {
+                for _ in 0..3 {
+                    scope.charge(&scope.scanned, None, Status::ScanBudgetExceeded)?;
+                }
+                scope.charge(&scope.plan_rows, Some(4), Status::PlanBudgetExceeded)?;
+                scope.charge(&scope.plan_rows, Some(4), Status::PlanBudgetExceeded)?;
+                Ok(())
+            });
+            assert!(result.is_err());
+            assert_eq!((stage.scan_rows, stage.plan_rows), (1, 1));
+            assert_eq!(stage.scan_requests, 0);
+            Ok(vec![])
+        });
+        assert_eq!(response.report.status, Status::PlanBudgetExceeded);
+        assert_eq!(response.report.scan_rows, u64::MAX);
+        assert_eq!(response.report.plan_rows, 4);
+        assert!(response.answer.is_none());
+    }
 
     #[test]
     fn stopping_with_live_sort_rows_releases_the_reservations() {

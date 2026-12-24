@@ -5,98 +5,131 @@ use super::*;
 // releases must never be counted as new work.
 pub(super) fn extract() {
     let file = "vendor/spareval/src/control.rs";
-    fixed(
-        file,
-        "Control::sort",
-        r##"{
-        if self.0.is_none() {
-            rows.flat_mut().sort_unstable_by(compare);
-            return Ok(());
-        }
-        self.step(Work::Poll)?;
-        let n = rows.len();
-        if n < 2 {
-            return Ok(());
-        }
-        self.step(Work::SortComparison)?;
-        let reverse = compare(&rows[0], &rows[1]) == Ordering::Greater;
-        let mut sorted = true;
-        for i in 2..n {
+    let sort = body(file, "Control::sort");
+    let sites = Sites::new(&sort);
+    let width = sites.local("width");
+    let grow = unique(
+        sites.exprs.iter().filter_map(|expr| match expr {
+            Expr::Binary(b) if matches!(b.op, BinOp::MulAssign(_)) => Some(&*b.right),
+            _ => None,
+        }),
+        "merge growth",
+    );
+    let span = unique(
+        sites.exprs.iter().filter_map(|expr| match expr {
+            Expr::MethodCall(m) if m.method == "step_by" => Some(&m.args[0]),
+            _ => None,
+        }),
+        "merge span",
+    );
+    let guard = unique(sites.exprs.iter().filter_map(|expr| match expr {
+        Expr::While(w) if matches!(&*w.cond, Expr::Binary(b) if *b.left == parse_quote!(width)) => Some(&*w.cond),
+        _ => None,
+    }), "pass guard");
+    emit("firstWidth : Nat", width, &[]);
+    emit("growth : Nat", grow, &[]);
+    emit(
+        "span (width : Nat)",
+        span,
+        &[(parse_quote!(width), "width")],
+    );
+    emit(
+        "mergeMore (width n : Nat)",
+        guard,
+        &[(parse_quote!(width), "width"), (parse_quote!(n), "n")],
+    );
+    assert_eq!(
+        sort,
+        parse_quote!({
+            if self.0.is_none() {
+                rows.flat_mut().sort_unstable_by(compare);
+                return Ok(());
+            }
+            self.step(Work::Poll)?;
+            let n = rows.len();
+            if n < 2 {
+                return Ok(());
+            }
             self.step(Work::SortComparison)?;
-            if (compare(&rows[i - 1], &rows[i]) == Ordering::Greater) != reverse {
-                sorted = false;
-                break;
-            }
-        }
-        if sorted {
-            if reverse {
-                for i in 0..n / 2 {
-                    if i % 1024 == 0 {
-                        self.step(Work::Poll)?;
-                    }
-                    rows.swap(i, n - 1 - i);
+            let reverse = compare(&rows[0], &rows[1]) == Ordering::Greater;
+            let mut sorted = true;
+            for i in 2..n {
+                self.step(Work::SortComparison)?;
+                if (compare(&rows[i - 1], &rows[i]) == Ordering::Greater) != reverse {
+                    sorted = false;
+                    break;
                 }
             }
-            return Ok(());
-        }
-        let mut order = Rows::new(true);
-        let mut tmp = Rows::new(true);
-        for i in 0..n {
-            if i % 1024 == 0 {
-                self.step(Work::Poll)?;
-            }
-            order.push(i);
-            tmp.push(i);
-        }
-        let mut width = 1;
-        while width < n {
-            for lo in (0..n).step_by(width * 2) {
-                let mid = (lo + width).min(n);
-                let hi = (mid + width).min(n);
-                let (mut left, mut right, mut out) = (lo, mid, lo);
-                while left < mid && right < hi {
-                    self.step(Work::SortComparison)?;
-                    if compare(&rows[order[left]], &rows[order[right]]) == Ordering::Greater {
-                        tmp[out] = order[right];
-                        right += 1;
-                    } else {
-                        tmp[out] = order[left];
-                        left += 1;
-                    }
-                    out += 1;
-                }
-                for rest in [left..mid, right..hi] {
-                    for (offset, source) in rest.enumerate() {
-                        if offset % 1024 == 0 {
+            if sorted {
+                if reverse {
+                    for i in 0..n / 2 {
+                        if i % 1024 == 0 {
                             self.step(Work::Poll)?;
                         }
-                        tmp[out] = order[source];
-                        out += 1;
+                        rows.swap(i, n - 1 - i);
                     }
                 }
+                return Ok(());
             }
-            std::mem::swap(&mut order, &mut tmp);
-            width *= 2;
-        }
-        for dest in 0..n {
-            if dest % 1024 == 0 {
-                self.step(Work::Poll)?;
+            let mut order = Rows::new(true);
+            let mut tmp = Rows::new(true);
+            for i in 0..n {
+                if i % 1024 == 0 {
+                    self.step(Work::Poll)?;
+                }
+                order.push(i);
+                tmp.push(i);
             }
-            tmp[order[dest]] = dest;
-        }
-        for i in 0..n {
-            if i % 1024 == 0 {
-                self.step(Work::Poll)?;
+            let mut width = #width;
+            while #guard {
+                for lo in (0..n).step_by(#span) {
+                    let mid = (lo + width).min(n);
+                    let hi = (mid + width).min(n);
+                    let (mut left, mut right, mut out) = (lo, mid, lo);
+                    while left < mid && right < hi {
+                        self.step(Work::SortComparison)?;
+                        if compare(&rows[order[left]], &rows[order[right]]) == Ordering::Greater {
+                            tmp[out] = order[right];
+                            right += 1;
+                        } else {
+                            tmp[out] = order[left];
+                            left += 1;
+                        }
+                        out += 1;
+                    }
+                    for rest in [left..mid, right..hi] {
+                        for (offset, source) in rest.enumerate() {
+                            if offset % 1024 == 0 {
+                                self.step(Work::Poll)?;
+                            }
+                            tmp[out] = order[source];
+                            out += 1;
+                        }
+                    }
+                }
+                std::mem::swap(&mut order, &mut tmp);
+                width *= #grow;
             }
-            while tmp[i] != i {
-                self.step(Work::Poll)?;
-                let dest = tmp[i];
-                rows.swap(i, dest);
-                tmp.swap(i, dest);
+            for dest in 0..n {
+                if dest % 1024 == 0 {
+                    self.step(Work::Poll)?;
+                }
+                tmp[order[dest]] = dest;
             }
-        }
-        Ok(())
-    }"##,
+            for i in 0..n {
+                if i % 1024 == 0 {
+                    self.step(Work::Poll)?;
+                }
+                while tmp[i] != i {
+                    self.step(Work::Poll)?;
+                    let dest = tmp[i];
+                    rows.swap(i, dest);
+                    tmp.swap(i, dest);
+                }
+            }
+            Ok(())
+        }),
+        "review {file} Control::sort"
     );
     let file = "crates/reasoner/src/v4/controlled.rs";
     let b = body(file, "Execution::halt");
@@ -212,8 +245,7 @@ pub(super) fn extract() {
                     return true;
                 }
                 Work::Release(n) => {
-                    scope.buffered.set(scope.buffered.get() - n);
-                    return !stopped;
+                    return scope.release(n).is_ok() && !stopped;
                 }
                 Work::PlanRow => (
                     &scope.plan_rows,
@@ -275,10 +307,28 @@ pub(super) fn extract() {
         return true;
     }));
     println!("def peak (prior held : Nat) := max prior (held+1)");
-    s.sequence(parse_quote!({
-        scope.buffered.set(scope.buffered.get() - n);
-        return !stopped;
+    let b = body(file, "Execution::release");
+    let s = Sites::new(&b);
+    let invalid = s.condition(parse_quote!({
+        return Err(self.halt(Status::Failed));
     }));
+    assert_eq!(
+        b,
+        parse_quote!({
+            let live = self.buffered.get();
+            if #invalid {
+                return Err(self.halt(Status::Failed));
+            }
+            self.buffered.set(live - n);
+            Ok(())
+        }),
+        "review {file} Execution::release"
+    );
+    emit(
+        "badRelease (held n : Nat)",
+        invalid,
+        &[(parse_quote!(live), "held"), (parse_quote!(n), "n")],
+    );
     println!("def release (held n : Nat) := held-n");
     let file = "src/engine/controlled.rs";
     fixed(

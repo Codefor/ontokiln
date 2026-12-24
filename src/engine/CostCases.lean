@@ -90,4 +90,25 @@ theorem source_runs :
     sourceCalls id [1,1,1] [2,2,2] 0 = 5 ∧
     sourceCalls id [1,1,2] [1,1,1] 2 = 8 := by decide
 
+theorem sort_limits :
+    comparisons 0 false = 0 ∧ comparisons 1 false = 0 ∧
+    comparisons 7 true = 6 ∧ comparisons 8 false = 31 ∧
+    comparisons 9 false = 44 ∧ comparisons 513 false = 5642 := by decide
+
+theorem stage_edges :
+    charged (some 3) 5 = 3 ∧ ¬denied (some 3) 3 ∧ denied (some 3) 4 ∧
+    denied (some 0) 1 ∧ ¬denied none (2^64) ∧ charged none (2^64) = 2^64-1 ∧
+    contribution (some 5) 3 4 = 2 ∧ contribution (some 5) 5 1 = 0 ∧
+    contribution none (2^64-2) 3 = 1 := by decide
+
+theorem bad_return :
+    let held := guarded 1 empty .retain
+    let bad := guarded 1 held (.release 2)
+    ¬publishable held ∧ publishable (guarded 1 held (.release 1)) ∧
+    bad.live = 1 ∧ bad.stopped ∧ ¬publishable (guarded 1 bad (.release 1)) := by decide
+
+theorem readers :
+    requestWork 8 [1,2] [1,3] = (19,8) ∧ residentBytes 2 1 8 8 [] = 85 ∧
+    residentBytes 2 1 8 8 [[1,513],[],[0,512]] = 49237 := by decide
+
 end Cost.Cases

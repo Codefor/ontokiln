@@ -133,3 +133,6 @@ K7 cost crates/compiler/src/v4_materialize/WorkCostProof crates/compiler/src/v4_
 K8 rule crates/compiler/src/v4_materialize/IndexProof crates/compiler/src/v4_materialize/index_plan.rs marker_correct plan_exact planned_lookup index_cost
 K9 cost crates/pack/src/v4/IndexCostProof crates/pack/src/v4/index_build.rs budget exclusive permutation counters placement cursor_step scatter_exact secondary
 K10 cost crates/compiler/src/v4/RecentCostProof crates/compiler/src/v4/recent.rs eligible_exact hit_exact lookup_sound preserve trace lane_exact budget
+K11 cost crates/reasoner/src/v4/SortCostProof crates/reasoner/src/v4/controlled.rs prescan merge pass rounds progress bound
+K12 cost crates/reasoner/src/v4/StageCostProof crates/reasoner/src/v4/controlled.rs exact boundary marginal telescope total
+K13 cost crates/reasoner/src/v4/RequestCostProof crates/reasoner/src/v4/controlled.rs checked all_events delivery sort_sum work reader reserved resident

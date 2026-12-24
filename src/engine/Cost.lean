@@ -214,4 +214,44 @@ def sourceCalls (width : Nat → Nat) (subjects predicates : List Nat) (graphs :
 Logical payload excludes alignment and the parser's own input and result. -/
 def recentBytes (active : Nat) := 266 * active
 
+/-- Counts calls to the row comparator, including the monotonicity test.
+Interrupted work is a prefix. A monotone input needs no merge passes. -/
+def comparisons (n : Nat) (fast : Bool) :=
+  n - 1 + if fast then 0 else n * height n
+
+/-- Per resource, on the attempted events reaching this meter. A finite
+budget rejects the first excess event. With no budget only the *report*
+saturates. Stopping for other reasons truncates the input trace. -/
+def ceiling (limit : Option Nat) := limit.getD (2^64 - 1)
+def charged (limit : Option Nat) (attempts : Nat) := min attempts (ceiling limit)
+def denied (limit : Option Nat) (attempts : Nat) :=
+  limit.any fun cap => decide (cap < attempts)
+
+inductive Resource where
+  | requests | scans | plan | joins | paths | sorts
+  deriving DecidableEq, Repr
+
+/-- Marginal contribution of a disjoint stage to the cumulative report. -/
+def contribution (limit : Option Nat) (prior extra : Nat) :=
+  min extra (ceiling limit - prior)
+
+/-- A malformed release fails closed. Outstanding rows still have owners
+and may be returned after the stop. Final delivery requires zero debt. -/
+def guarded (cap : Nat) (s : Ledger) (e : Event) : Ledger :=
+  (step cap s e).getD { s with stopped := true }
+def publishable (s : Ledger) : Bool := !s.stopped && s.live == 0
+
+/-- One physical index shared by readers. Each reader may hold several
+paged sorts concurrently. Width includes only the supplied row payload. -/
+def readerBytes (row word : Nat) (sorts : List Nat) :=
+  (sorts.map fun n => sortBytes n row word).sum
+def residentBytes (q refs row word : Nat) (readers : List (List Nat)) :=
+  indexedBytes q refs + (readers.map (readerBytes row word)).sum
+
+/-- A heterogeneous schedule of keyed intervals and controlled sorts.
+Keep the units separate. Probe/visit and comparator costs need not agree. -/
+def requestWork (q : Nat) (ranges sorts : List Nat) :=
+  (ranges.length * (2 * boundProbes q) + ranges.sum,
+   (sorts.map fun n => comparisons n false).sum)
+
 end Cost

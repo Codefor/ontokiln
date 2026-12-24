@@ -4,6 +4,9 @@ on:
   pull_request:
     paths:
       - examples/v4_capacity.rs
+      - examples/CheckCost.lean
+      - src/engine/Cost.lean
+      - scripts/check-capacity-cost.py
       - .github/workflows/v4-capacity.yml
 permissions:
   contents: read
@@ -25,4 +28,17 @@ jobs:
           export RAYON_NUM_THREADS="$(nproc)"
           grep MemTotal /proc/meminfo
           df -h "$TMPDIR"
-          target/release/examples/v4_capacity --facts 100000000 --serial-reload --readers 4
+          target/release/examples/v4_capacity --facts 100000000 --serial-reload --readers 4 \
+            | tee "$RUNNER_TEMP/capacity.jsonl"
+      - name: Install the pinned model toolchain
+        uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee # v1
+        with:
+          auto-config: 'false'
+          build: 'false'
+          test: 'false'
+          lint: 'false'
+          use-mathlib-cache: 'false'
+      - name: Compare the serial run with Lean and reject corrupted reports
+        run: |
+          lake build ontokiln-check-cost
+          python3 -B scripts/check-capacity-cost.py 100000000 "$RUNNER_TEMP/capacity.jsonl"

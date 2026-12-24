@@ -10,6 +10,9 @@
 | `crates/reasoner/src/v4/StopProof#frame`、`crates/reasoner/src/v4/StopProof#comparisons`、`crates/reasoner/src/v4/StopProof#ordered` | 缓冲以同时占用计算，显式释放和析构合起来还原其他持有者的用量。归并时每次比较消费一个下标，输出有序并保留两侧全部重数。 |
 | `crates/reasoner/src/v4/StopProof#first_failure`、`crates/reasoner/src/v4/StopProof#one_event`、`crates/reasoner/src/v4/StopProof#sticky`、`crates/reasoner/src/v4/StopProof#stop_wins` | 从首次停止开始，后续成功与其他错误均不能取代原停止原因。 |
 | `crates/reasoner/src/v4/StopProof#collect_rows`、`crates/reasoner/src/v4/StopProof#outcome` | 对任意已观察需求序列、空答案、错误、ASK 和 SELECT，交付结果等于产品发布规格。 |
+| `crates/reasoner/src/v4/SortCostProof#bound`、`crates/reasoner/src/v4/SortCostProof#progress` | 受控排序比较次数上界和安全下标条件。 |
+| `crates/reasoner/src/v4/StageCostProof#boundary`、`crates/reasoner/src/v4/StageCostProof#marginal`、`crates/reasoner/src/v4/StageCostProof#total` | 六类不重叠阶段增量与请求总量一致。 |
+| `crates/reasoner/src/v4/RequestCostProof#delivery`、`crates/reasoner/src/v4/RequestCostProof#reserved`、`crates/reasoner/src/v4/RequestCostProof#work`、`crates/reasoner/src/v4/RequestCostProof#resident` | 超额释放和未清余额阻止发布。给定访问与占用轨迹时，工作量和共享空间可组合。 |
 
 ## 前提如何成立
 

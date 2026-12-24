@@ -157,3 +157,7 @@ root = "examples.CheckScenario"
 [[lean_exe]]
 name = "ontokiln-check-product"
 root = "examples.CheckProduct"
+
+[[lean_exe]]
+name = "ontokiln-check-cost"
+root = "examples.CheckCost"

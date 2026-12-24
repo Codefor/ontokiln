@@ -13,7 +13,7 @@ import spec_matrix
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = "scripts/core-contracts.txt"
-MINIMUM = {f"{k}{i}" for k, n in dict(C=4, M=7, P=9, Q=4, E=2, S=4, K=10).items()
+MINIMUM = {f"{k}{i}" for k, n in dict(C=4, M=7, P=9, Q=4, E=2, S=4, K=13).items()
            for i in range(1, n + 1)}
 # These are not extra proofs. Changes here still trigger the production jobs.
 BOUNDARIES = {
@@ -248,7 +248,9 @@ def main():
         required = {
             *(("cost", "rust", "DecisionRust", "Captured." + name) for name in (
                 "cut stride bodySize pageSize newPage overBudget peak release fixedPivot variablePivot "
-                "bucketRoute bucketTick bucketEnd ospColumn posColumn iriEligible iriHit"
+                "bucketRoute bucketTick bucketEnd ospColumn posColumn iriEligible iriHit "
+                "firstWidth growth mergeMore span increment requestsDelta scansDelta planDelta "
+                "joinsDelta pathsDelta sortsDelta badRelease outstanding deliver"
             ).split()),
             ("rebuild", "rust", "RebuildRust", "Rebuild.extracted"),
             *(("decisions", "rust", "DecisionRust", "Captured." + name) for name in (

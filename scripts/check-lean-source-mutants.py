@@ -1647,6 +1647,46 @@ cases = {
         "if plan.sp {",
         "if plan.sp || plan.po {",
     ),
+    "cost-growth": (
+        "vendor/spareval/src/control.rs",
+        "width *= 2;",
+        "width *= 3;",
+    ),
+    "cost-pass": (
+        "vendor/spareval/src/control.rs",
+        "while width < n {",
+        "while width <= n {",
+    ),
+    "cost-span": (
+        "vendor/spareval/src/control.rs",
+        "step_by(width * 2)",
+        "step_by(width * 1)",
+    ),
+    "cost-increment": (
+        "crates/reasoner/src/v4/controlled.rs",
+        "used.set(n.saturating_add(1));",
+        "used.set(n.saturating_add(2));",
+    ),
+    "cost-delta": (
+        "crates/reasoner/src/v4/controlled.rs",
+        "self.sort_comparisons.get() - sorts",
+        "self.sort_comparisons.get() + sorts",
+    ),
+    "cost-joins": (
+        "crates/reasoner/src/v4/controlled.rs",
+        "self.join_candidates.get() - joins",
+        "self.join_candidates.get() - 0",
+    ),
+    "cost-return": (
+        "crates/reasoner/src/v4/controlled.rs",
+        "if n > live {",
+        "if n >= live {",
+    ),
+    "cost-debt": (
+        "crates/reasoner/src/v4/controlled.rs",
+        "if scope.buffered.get() != 0 {",
+        "if scope.buffered.get() > 1 {",
+    ),
     "cost-width": (
         "crates/compiler/src/v4/recent.rs",
         "width != 0 && width <= 128",
@@ -1690,6 +1730,14 @@ cases = {
 }
 
 decision_modules = {
+    "cost-growth": "crates/reasoner/src/v4/SortCostProof",
+    "cost-pass": "crates/reasoner/src/v4/SortCostProof",
+    "cost-span": "crates/reasoner/src/v4/SortCostProof",
+    "cost-increment": "crates/reasoner/src/v4/StageCostProof",
+    "cost-delta": "crates/reasoner/src/v4/StageCostProof",
+    "cost-joins": "crates/reasoner/src/v4/StageCostProof",
+    "cost-return": "crates/reasoner/src/v4/RequestCostProof",
+    "cost-debt": "crates/reasoner/src/v4/RequestCostProof",
     "cost-width": "crates/compiler/src/v4/RecentCostProof",
     "cost-length": "crates/compiler/src/v4/RecentCostProof",
     "cost-content": "crates/compiler/src/v4/RecentCostProof",

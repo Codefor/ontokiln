@@ -23,6 +23,14 @@ INDEX = "crates/pack/src/v4/index_build.rs"
 RECENT = "crates/compiler/src/v4/recent.rs"
 SOURCE = "crates/compiler/src/v4.rs"
 CASES = [
+    (CONTROL, f"{CONTROL} Execution::measure", "let plan = self.plan_rows.get();",
+     "let plan = self.scanned.get();"),
+    (CONTROL, f"{CONTROL} Execution::release", "self.buffered.set(live - n);",
+     "self.buffered.set(0);"),
+    (CONTROL, f"{CONTROL} Metered::execution_probe", "return scope.release(n).is_ok() && !stopped;",
+     "return !stopped && scope.release(n).is_ok();"),
+    (METER, f"{METER} Control::sort", "let hi = (mid + width).min(n);",
+     "let hi = (mid + width).min(n - 1);"),
     (RECENT, f"{RECENT} storage", "bytes: [u8; 128]", "bytes: [u8; 256]"),
     (RECENT, f"{RECENT} Recent::resolve", "self.used = 0;", ""),
     (RECENT, f"{RECENT} Recent::resolve", "self.id = intern(terms, term)?;", "self.id = 0;"),

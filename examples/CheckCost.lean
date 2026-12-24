@@ -1,0 +1,88 @@
+import Lean.Data.Json
+import src.engine.Cost
+
+/-! Read the SDK capacity driver's JSONL. The fixture is a collection of
+disjoint ten-node chains. This checker uses the independent Lean laws, never
+the driver's predicted length as an input to another expectation. The JSON
+adapter and raw metadata length are observations, outside the proofs. -/
+open Lean
+namespace Capacity
+
+abbrev Read := Except String
+
+def one (rows : List Json) (key : String) : Read Json := do
+  let [j] := rows.filter fun j => (j.getObjVal? key).isOk
+    | throw s!"expected exactly one {key} record"
+  return j
+
+def expect (j : Json) (field : String) (value : Json) : Read Unit := do
+  unless (← j.getObjVal? field) == value do throw s!"mismatch {field}"
+
+-- 0..n-1 each have one digit plus one per crossed decimal threshold.
+-- The maximum fixture contains ten million nodes.
+def dictionary (n : Nat) (plain : Bool) : Nat :=
+  let thresholds := [10,100,1000,10000,100000,1000000]
+  14*n + (thresholds.map fun t => n-t).sum +
+    "<urn:scale:next>".length + "<urn:scale:ref>".length +
+    if plain then 0 else "<urn:scale:reach>".length
+
+def check (facts : Nat) (rows : List Json) : Read Nat := do
+  unless 10000 ≤ facts && facts ≤ 1000000000 && facts % 1000 == 0 do
+    throw "unsupported chain size"
+  let header ← one rows "suite"
+  expect header "suite" (.str "v4-chains/v1")
+  expect header "facts" (toJson facts)
+  expect header "serial_reload" (toJson true)
+  expect header "resident_only" (toJson false)
+  let profile ← (← header.getObjVal? "profile").getStr?
+  let plain := profile == "no-rules-v1"
+  unless plain || profile == "datalog-v1" do throw "unsupported profile"
+  let n := facts / 100
+  let added := if plain then 0 else facts / 1000 * 45
+  let terms := n + if plain then 2 else 3
+  let q := facts + added
+  let d := dictionary n plain
+  let stats ← one rows "closure"
+  expect stats "explicit" (toJson facts)
+  expect stats "inferred" (toJson added)
+  expect stats "closure" (toJson q)
+  expect stats "terms" (toJson terms)
+  let size ← one rows "predicted_pack_bytes"
+  expect size "terms" (toJson terms)
+  expect size "quads" (toJson q)
+  expect size "origins" (toJson facts)
+  expect size "dictionary_bytes" (toJson d)
+  let metadata ← (← size.getObjVal? "metadata_bytes").getNat?
+  let body := Cost.body terms q facts d metadata
+  expect size "predicted_pack_bytes" (toJson (body + 52))
+  let costs ← one rows "indexed_payload_bytes"
+  expect costs "compact_limit_bytes" (toJson (Cost.compactLimit q facts 0))
+  expect costs "indexed_payload_bytes" (toJson (Cost.indexedBytes q facts))
+  expect costs "describe_hash_bytes" (toJson (Cost.hashWork false body))
+  expect costs "manifest_reload_hash_bytes" (toJson (Cost.hashWork true body))
+  let inv ← (← one rows "inventory").getObjVal? "inventory"
+  expect inv "bytes" (toJson (body + 52))
+  let final ← one rows "status"
+  expect final "status" (.str "pass")
+  expect final "scope" (.str "serial_reload")
+  unless rows.getLast? == some final do throw "trailing events"
+  for name in ["save","describe","verified_serial_reload","concurrent_queries"] do
+    let [stage] := rows.filter fun j => (j.getObjVal? "end").toOption == some (.str name)
+      | throw s!"missing or repeated {name}"
+    expect stage "success" (toJson true)
+  return body + 52
+
+def run (facts : Nat) (raw : String) : Read Nat := do
+  let lines := (raw.splitOn "\n").filter (· != "")
+  check facts (← lines.mapM Json.parse)
+
+end Capacity
+
+def main (args : List String) : IO UInt32 := do
+  let [count, file] := args | do
+    IO.eprintln "usage: ontokiln-check-cost FACTS SERIAL-RELOAD.jsonl"
+    return 2
+  let some facts := count.toNat? | return 2
+  match Capacity.run facts (← IO.FS.readFile file) with
+  | .ok bytes => IO.println s!"accepted {facts} facts, {bytes} Pack bytes"; return 0
+  | .error msg => IO.eprintln msg; return 1

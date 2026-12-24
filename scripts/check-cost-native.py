@@ -1,4 +1,4 @@
-"""Run Pack search, layout, Rows and compiler IRI slots in isolated Rust copies.
+"""Run Pack search, layout, Rows, controlled sorting and IRI slots in isolated Rust copies.
 
 Only add counters at the two access sites. The meter control uses the full
 SDK test in check-api-regressions.py. A compile failure never counts.
@@ -54,6 +54,90 @@ pub fn verify() {
     }
 }
 """
+# Exercise the actual sort with its production probe. Provide its error
+# variant and the set type used only by the unrelated DISTINCT operator.
+CONTROL = ROWS.with_name("control.rs")
+SORT_DRIVER = r"""
+extern crate self as rustc_hash;
+pub type FxHashSet<T> = std::collections::HashSet<T>;
+mod control;
+mod rows;
+use control::{Control,Work};
+use rows::Rows;
+use std::{cell::Cell, rc::Rc};
+#[derive(Debug)]
+enum QueryEvaluationError { Cancelled }
+
+fn run(xs: &[usize], cap: usize) -> usize {
+    let charges = Cell::new(0usize);
+    let mut calls = 0;
+    let control = Control(Some(Rc::new(|work| match work {
+        Work::Poll => true,
+        Work::SortComparison if charges.get() == cap => false,
+        Work::SortComparison => { charges.set(charges.get()+1); true }
+        _ => panic!("unrelated charge"),
+    })));
+    let mut rows = Rows::new(true);
+    for x in xs { rows.push(*x); }
+    let result = control.sort(&mut rows, |a,b| { calls += 1; a.cmp(b) });
+    assert_eq!(calls, charges.get(), "one charge per comparator call");
+    if cap == usize::MAX {
+        result.unwrap();
+        let mut expected = xs.to_vec();
+        expected.sort_unstable();
+        assert_eq!(rows.into_rows().collect::<Vec<_>>(), expected);
+    } else {
+        assert!(result.is_err());
+        assert_eq!(calls,cap);
+    }
+    calls
+}
+
+fn check(xs: &[usize]) {
+    let n = xs.len();
+    let calls = run(xs,usize::MAX);
+    let scan = n.saturating_sub(1);
+    if xs.is_sorted() || xs.windows(2).all(|p| p[0] > p[1]) {
+        assert_eq!(calls,scan);
+    } else {
+        assert!(calls <= scan + n*n.next_power_of_two().ilog2() as usize);
+    }
+    if calls > 0 { run(xs,calls-1); }
+}
+
+fn permute(xs: &mut [usize], i: usize) {
+    if i == xs.len() { check(xs); return; }
+    for j in i..xs.len() {
+        xs.swap(i,j);
+        permute(xs,i+1);
+        xs.swap(i,j);
+    }
+}
+
+fn main() {
+    for n in 0..=7 { permute(&mut (0..n).collect::<Vec<_>>(),0); }
+    for n in [511,512,513,1023,1024,1025,4097] {
+        let mut xs = (0..n).collect::<Vec<_>>();
+        check(&xs);
+        xs.reverse();
+        check(&xs);
+        check(&xs.iter().map(|x| (x*31)%19).collect::<Vec<_>>());
+    }
+}
+"""
+
+
+def sort_control():
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for source in (CONTROL, ROWS):
+            shutil.copyfile(source, root / source.name)
+        (root / "main.rs").write_text(SORT_DRIVER)
+        subprocess.run(["rustc", "--edition=2024", "-Adead_code", "main.rs"], cwd=root, check=True)
+        subprocess.run([root / "main"], cwd=root, check=True, timeout=15)
+        print("Native cost control: controlled sort and early stop")
+
+
 # Exercise the unchanged slot code with an observable dictionary. Real
 # oxrdf terms and parser retries are checked in the compiler crate.
 RECENT = Path("crates/compiler/src/v4/recent.rs")
@@ -151,6 +235,7 @@ def run(kind, change):
 
 if __name__ == "__main__":
     controls = spec_matrix.validate_rust(Path(spec_matrix.RUST_CONTROLS).read_text())
+    sort_control()
     run("original", None)
     run("recent", None)
     for item in ("cost-cut", "cost-page", "cost-wire", "cost-width", "cost-length", "cost-content"):

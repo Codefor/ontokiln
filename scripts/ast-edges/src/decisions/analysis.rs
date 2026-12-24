@@ -5,6 +5,14 @@ pub(super) fn extract() {
     let b = body(file, "Execution::charge");
     let s = Sites::new(&b);
     let over = s.lambda(parse_quote!(limit), "is_some_and");
+    let inc = unique(
+        s.exprs.iter().filter_map(|e| match e {
+            Expr::MethodCall(m) if m.method == "saturating_add" => Some(&m.args[0]),
+            _ => None,
+        }),
+        "work increment",
+    );
+    emit("increment : Nat", inc, &[]);
     emit(
         "overBudget (used limit : Nat)",
         over,
@@ -17,7 +25,7 @@ pub(super) fn extract() {
             if limit.is_some_and(|max| #over) {
                 return Err(self.halt(reason));
             }
-            used.set(n.saturating_add(1));
+            used.set(n.saturating_add(#inc));
             Ok(())
         }),
         "review Execution::charge"
@@ -64,63 +72,76 @@ pub(super) fn extract() {
         }),
         "review Execution::collect"
     );
-    fixed(
-        file,
-        "Execution::run",
-        r##"{
-        let scope = Self {
-            options,
-            start: Instant::now(),
-            stop: Cell::new(None),
-            requests: Cell::new(0),
-            scanned: Cell::new(0),
-            plan_rows: Cell::new(0),
-            join_candidates: Cell::new(0),
-            path_steps: Cell::new(0),
-            sort_comparisons: Cell::new(0),
-            buffered: Cell::new(0),
-            peak_buffered: Cell::new(0),
-            solutions: Cell::new(0),
-            truncated: Cell::new(false),
-            explanation: Cell::new(None),
-        };
-        let result = scope
-            .check()
-            .map_err(anyhow::Error::from)
-            .and_then(|()| work(&scope));
-        debug_assert_eq!(scope.buffered.get(), 0);
-        let _ = scope.check();
-        let (status, answer, error) = match (scope.stop.get(), result) {
-            (Some(reason), _) => (reason, None, None),
-            (None, Err(e)) => (Status::Failed, None, Some(format!("{e:#}"))),
-            (None, Ok(bytes)) => (
-                if scope.truncated.get() {
-                    Status::Truncated
-                } else {
-                    Status::Complete
+    stages(file);
+    let b = body(file, "Execution::run");
+    let sites = Sites::new(&b);
+    let outstanding = sites.condition(parse_quote!({
+        let _ = scope.halt(Status::Failed);
+    }));
+    emit(
+        "outstanding (live : Nat)",
+        outstanding,
+        &[(parse_quote!(scope.buffered.get()), "live")],
+    );
+    assert_eq!(
+        b,
+        parse_quote!({
+            let scope = Self {
+                options,
+                start: Instant::now(),
+                stop: Cell::new(None),
+                requests: Cell::new(0),
+                scanned: Cell::new(0),
+                plan_rows: Cell::new(0),
+                join_candidates: Cell::new(0),
+                path_steps: Cell::new(0),
+                sort_comparisons: Cell::new(0),
+                buffered: Cell::new(0),
+                peak_buffered: Cell::new(0),
+                solutions: Cell::new(0),
+                truncated: Cell::new(false),
+                explanation: Cell::new(None),
+            };
+            let result = scope
+                .check()
+                .map_err(anyhow::Error::from)
+                .and_then(|()| work(&scope));
+            let _ = scope.check();
+            if #outstanding {
+                let _ = scope.halt(Status::Failed);
+            }
+            let (status, answer, error) = match (scope.stop.get(), result) {
+                (Some(reason), _) => (reason, None, None),
+                (None, Err(e)) => (Status::Failed, None, Some(format!("{e:#}"))),
+                (None, Ok(bytes)) => (
+                    if scope.truncated.get() {
+                        Status::Truncated
+                    } else {
+                        Status::Complete
+                    },
+                    Some(bytes),
+                    None,
+                ),
+            };
+            Response {
+                answer,
+                report: Report {
+                    status,
+                    elapsed_ms: scope.start.elapsed().as_secs_f64() * 1000.,
+                    scan_requests: scope.requests.get(),
+                    scan_rows: scope.scanned.get(),
+                    plan_rows: scope.plan_rows.get(),
+                    join_candidates: scope.join_candidates.get(),
+                    path_steps: scope.path_steps.get(),
+                    sort_comparisons: scope.sort_comparisons.get(),
+                    peak_buffered_rows: scope.peak_buffered.get(),
+                    solution_rows: scope.solutions.get(),
+                    explanation: scope.explanation.take(),
+                    error,
                 },
-                Some(bytes),
-                None,
-            ),
-        };
-        Response {
-            answer,
-            report: Report {
-                status,
-                elapsed_ms: scope.start.elapsed().as_secs_f64() * 1000.,
-                scan_requests: scope.requests.get(),
-                scan_rows: scope.scanned.get(),
-                plan_rows: scope.plan_rows.get(),
-                join_candidates: scope.join_candidates.get(),
-                path_steps: scope.path_steps.get(),
-                sort_comparisons: scope.sort_comparisons.get(),
-                peak_buffered_rows: scope.peak_buffered.get(),
-                solution_rows: scope.solutions.get(),
-                explanation: scope.explanation.take(),
-                error,
-            },
-        }
-    }"##,
+            }
+        }),
+        "review {file} Execution::run"
     );
     println!(
         "def deliver {{α : Type}} (stopped : Bool) (result : Option α) : Option α :=
@@ -130,6 +151,107 @@ pub(super) fn extract() {
     scenario();
     incremental();
     diff();
+}
+
+// Each delta is translated with its own two legal operands. In particular a
+// snapshot of a different counter must fail even if both happen to be zero.
+fn stages(file: &str) {
+    let b = body(file, "Execution::measure");
+    let sites = Sites::new(&b);
+    let metrics = unique(
+        sites.exprs.iter().filter_map(|e| match e {
+            Expr::Struct(st) if st.path.is_ident("StageMetrics") => Some(st),
+            _ => None,
+        }),
+        "stage metrics",
+    );
+    let field = |name: &str| {
+        unique(
+            metrics.fields.iter().filter_map(|f| match &f.member {
+                syn::Member::Named(id) if id == name => Some(&f.expr),
+                _ => None,
+            }),
+            name,
+        )
+    };
+    let requests = field("scan_requests");
+    let scans = field("scan_rows");
+    let plan = field("plan_rows");
+    let joins = field("join_candidates");
+    let paths = field("path_steps");
+    let sorts = field("sort_comparisons");
+    assert_eq!(
+        b,
+        parse_quote!({
+            let start = Instant::now();
+            let requests = self.requests.get();
+            let scanned = self.scanned.get();
+            let plan = self.plan_rows.get();
+            let joins = self.join_candidates.get();
+            let paths = self.path_steps.get();
+            let sorts = self.sort_comparisons.get();
+            let result = self.check().map_err(anyhow::Error::from).and_then(|()| work());
+            let result = self.check().map_err(anyhow::Error::from).and(result);
+            (
+                result,
+                StageMetrics {
+                    elapsed_ms: start.elapsed().as_secs_f64() * 1000.,
+                    scan_requests: #requests,
+                    scan_rows: #scans,
+                    plan_rows: #plan,
+                    join_candidates: #joins,
+                    path_steps: #paths,
+                    sort_comparisons: #sorts,
+                    explanation: self.explanation.take(),
+                },
+            )
+        }),
+        "review {file} Execution::measure"
+    );
+    for (name, expr, current, prior) in [
+        (
+            "requests",
+            requests,
+            parse_quote!(self.requests.get()),
+            parse_quote!(requests),
+        ),
+        (
+            "scans",
+            scans,
+            parse_quote!(self.scanned.get()),
+            parse_quote!(scanned),
+        ),
+        (
+            "plan",
+            plan,
+            parse_quote!(self.plan_rows.get()),
+            parse_quote!(plan),
+        ),
+        (
+            "joins",
+            joins,
+            parse_quote!(self.join_candidates.get()),
+            parse_quote!(joins),
+        ),
+        (
+            "paths",
+            paths,
+            parse_quote!(self.path_steps.get()),
+            parse_quote!(paths),
+        ),
+        (
+            "sorts",
+            sorts,
+            parse_quote!(self.sort_comparisons.get()),
+            parse_quote!(sorts),
+        ),
+    ] {
+        emit(
+            &format!("{name}Delta (after prior : Nat)"),
+            expr,
+            &[(current, "after"), (prior, "prior")],
+        );
+    }
 }
 
 fn witness() {

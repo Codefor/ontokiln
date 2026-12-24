@@ -15,8 +15,13 @@ cargo run --locked --quiet --manifest-path scripts/ast-edges/Cargo.toml \
 matched=0
 while read -r _ capture module _; do
   [[ "$capture" == decisions || "$capture" == cost ]] || continue
-  [[ -z "${1:-}" || "$1" == "$module" ]] || continue
-  matched=$((matched+1))
+  if [[ -n "${1:-}" && "$1" != "$module" ]]; then
+    # The composed request theorem imports earlier cost proofs. Recompile
+    # those dependencies against the same projection on an isolated mutant.
+    [[ "$capture" == cost ]] && grep -Fxq "import ${module//\//.}" "$1.lean" || continue
+  else
+    matched=$((matched+1))
+  fi
   mkdir -p "$out/$(dirname "$module")"
   if ! lean -DwarningAsError=true -o "$out/$module.olean" "$module.lean" > "$out/$module.log" 2>&1; then
     cat "$out/$module.log"

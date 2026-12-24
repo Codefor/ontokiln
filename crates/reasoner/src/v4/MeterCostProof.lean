@@ -8,7 +8,8 @@ being called by the host, or the allocation policy of the process. -/
 namespace Cost.Meter
 
 /-- Nat subtraction represents Rust subtraction only when release fits.
-Unlike the spec, this projection does not pre-check release. -/
+This is the successful subtraction branch. K13 checks the admission
+guard and the failed-return branch before invoking this transition. -/
 def applyEvent (cap : Nat) (s : Ledger) : Event → Ledger
   | .retain =>
     if s.stopped || Captured.overBudget s.live cap then { s with stopped := true }
