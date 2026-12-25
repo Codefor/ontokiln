@@ -11,6 +11,44 @@ pub(super) fn extract() {
         _ => None,
     }), "Pack validation window");
     emit("validationWidth : Nat", width, &[]);
+    let classify = body(pack, "TermKind::from_term");
+    let Expr::Match(route) = tail(&classify) else { panic!("expected dictionary kind match"); };
+    let [iri, blank, other] = route.arms.as_slice() else { panic!("expected dictionary kinds"); };
+    let (iri, blank, other) = (&iri.body, &blank.body, &other.body);
+    assert_eq!(classify, parse_quote!({
+        match term {
+            oxrdf::Term::NamedNode(_) => #iri,
+            oxrdf::Term::BlankNode(_) => #blank,
+            _ => #other,
+        }
+    }), "review {pack} dictionary kind match");
+    let tag = |branch: &Expr| {
+        if *branch == parse_quote!(Self::Iri) { 0 }
+        else if *branch == parse_quote!(Self::Blank) { 1 }
+        else if *branch == parse_quote!(Self::Other) { 2 }
+        else { panic!("unknown dictionary kind"); }
+    };
+    println!("def dictionaryKind (code : Nat) : Nat := if code = 0 then {} else if code = 1 then {} else {}",
+        tag(iri), tag(blank), tag(other));
+    fixed(pack, "TermKind::is_resource", "{ matches!(self, Self::Iri | Self::Blank) }");
+    println!("def dictionaryResource (kind : Nat) : Bool := decide (kind = 0 ∨ kind = 1)");
+    println!("def dictionaryIri (kind : Nat) : Bool := decide (kind = 0)");
+    fixed(pack, "parse_dictionary", r#"{
+        use std::fmt::Write as _;
+        let mut parsed = Vec::with_capacity(terms.len());
+        let mut canonical = String::new();
+        for stored in terms {
+            let term: oxrdf::Term = stored.parse().context("invalid Pack v4 RDF dictionary")?;
+            canonical.clear();
+            write!(&mut canonical, "{term}")?;
+            ensure!(
+                dictionary::canonical_spelling(stored.as_bytes(), canonical.as_bytes()),
+                "noncanonical Pack v4 RDF term spelling"
+            );
+            parsed.push(TermKind::from_term(&term));
+        }
+        Ok(parsed)
+    }"#);
     fixed(pack, "PackV4::validate_with_terms", r#"{
         ensure!(
             self.metadata.semantics == "rdf-dataset-union/v1"
@@ -52,9 +90,9 @@ pub(super) fn extract() {
                 ensure!((id as usize) < terms.len(), "invalid Pack v4 quad term ID");
             }
             ensure!(
-                resource(&terms[s as usize])
-                    && matches!(terms[p as usize], oxrdf::Term::NamedNode(_))
-                    && (g == DEFAULT_GRAPH || resource(&terms[g as usize])),
+                terms[s as usize].is_resource()
+                    && terms[p as usize] == TermKind::Iri
+                    && (g == DEFAULT_GRAPH || terms[g as usize].is_resource()),
                 "invalid Pack v4 RDF quad"
             );
             if !self.is_asserted(row) {

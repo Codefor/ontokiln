@@ -1,4 +1,5 @@
 import Std
+import crates.pack.src.v4.Rdf
 
 namespace PackValidation
 
@@ -6,6 +7,19 @@ namespace PackValidation
 def due (position : Nat) : Bool := decide (position % 256 = 0)
 
 def canReturn (valid live : Bool) : Bool := valid && live
+
+def termCode : RDF.Term → Nat
+  | .resource (.iri _) => 0
+  | .resource (.blank _ _) => 1
+  | .literal _ => 2
+  | .triple _ _ _ => 3
+
+/-- Check the named graph position with an otherwise valid quad. -/
+def resourcePosition (term : RDF.Term) : Bool :=
+  (RDF.check ⟨some term, .resource (.iri "urn:s"), .resource (.iri "urn:p"), term⟩).isSome
+
+def predicatePosition (term : RDF.Term) : Bool :=
+  (RDF.check ⟨none, .resource (.iri "urn:s"), term, term⟩).isSome
 
 inductive IndexError where
   | rowId

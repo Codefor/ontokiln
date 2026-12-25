@@ -1732,6 +1732,11 @@ cases = {
         "const VALIDATION_CHECK_ROWS: usize = 256;",
         "const VALIDATION_CHECK_ROWS: usize = 257;",
     ),
+    "cost-dictionaryblank": (
+        "crates/pack/src/v4.rs",
+        "oxrdf::Term::BlankNode(_) => Self::Blank,",
+        "oxrdf::Term::BlankNode(_) => Self::Other,",
+    ),
     "cost-prepare": (
         "crates/compiler/src/v4.rs",
         "const PARSE_CHECK_ROWS: usize = 256;",
@@ -2186,6 +2191,7 @@ decision_modules = {
     "cost-rawquote": "crates/compiler/src/v4/SourceSpellingProof",
     "cost-localtermcount": "crates/compiler/src/v4/SourceSpellingProof",
     "cost-validationwindow": "crates/pack/src/v4/ValidationBudgetProof",
+    "cost-dictionaryblank": "crates/pack/src/v4/ValidationBudgetProof",
     "cost-prepare": "crates/compiler/src/v4/frozen_input/PrepareProof",
     "cost-savebytes": "crates/pack/src/v4/SaveControlProof",
     "cost-cut": "crates/pack/src/v4/matching_kernel/SearchCostProof",

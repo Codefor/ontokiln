@@ -121,8 +121,26 @@ pub struct PackV4 {
     metadata: Metadata,
 }
 
-fn resource(term: &oxrdf::Term) -> bool {
-    matches!(term, oxrdf::Term::NamedNode(_) | oxrdf::Term::BlankNode(_))
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum TermKind {
+    Iri,
+    Blank,
+    Other,
+}
+
+impl TermKind {
+    fn from_term(term: &oxrdf::Term) -> Self {
+        match term {
+            oxrdf::Term::NamedNode(_) => Self::Iri,
+            oxrdf::Term::BlankNode(_) => Self::Blank,
+            _ => Self::Other,
+        }
+    }
+
+    fn is_resource(self) -> bool {
+        matches!(self, Self::Iri | Self::Blank)
+    }
 }
 
 // Keep the four columns tied to physical row order together while moving
@@ -240,16 +258,16 @@ impl PackV4 {
                 );
             }
             ensure!(
-                resource(&parsed[s as usize]),
+                parsed[s as usize].is_resource(),
                 "RDF subject must be an IRI or blank node"
             );
             ensure!(
-                matches!(parsed[p as usize], oxrdf::Term::NamedNode(_)),
+                parsed[p as usize] == TermKind::Iri,
                 "RDF predicate must be an IRI"
             );
             if g != DEFAULT_GRAPH {
                 ensure!(
-                    resource(&parsed[g as usize]),
+                    parsed[g as usize].is_resource(),
                     "RDF graph must be an IRI or blank node"
                 );
             }
@@ -612,7 +630,7 @@ impl PackV4 {
 
     fn validate_with_terms<const CHECKED: bool>(
         &self,
-        parsed: Option<&[oxrdf::Term]>,
+        parsed: Option<&[TermKind]>,
         check: &dyn Fn() -> Result<()>,
     ) -> Result<()> {
         ensure!(
@@ -655,9 +673,9 @@ impl PackV4 {
                 ensure!((id as usize) < terms.len(), "invalid Pack v4 quad term ID");
             }
             ensure!(
-                resource(&terms[s as usize])
-                    && matches!(terms[p as usize], oxrdf::Term::NamedNode(_))
-                    && (g == DEFAULT_GRAPH || resource(&terms[g as usize])),
+                terms[s as usize].is_resource()
+                    && terms[p as usize] == TermKind::Iri
+                    && (g == DEFAULT_GRAPH || terms[g as usize].is_resource()),
                 "invalid Pack v4 RDF quad"
             );
             if !self.is_asserted(row) {
@@ -719,7 +737,8 @@ impl PackV4 {
 
 // Both the builder and the loader use this gate. Reasoner lookup uses the
 // same term formatter, so accepting another spelling can lose matches.
-fn parse_dictionary(terms: &[String]) -> Result<Vec<oxrdf::Term>> {
+// Row validation only needs the kind after the spelling has been checked.
+fn parse_dictionary(terms: &[String]) -> Result<Vec<TermKind>> {
     use std::fmt::Write as _;
     let mut parsed = Vec::with_capacity(terms.len());
     let mut canonical = String::new();
@@ -731,7 +750,7 @@ fn parse_dictionary(terms: &[String]) -> Result<Vec<oxrdf::Term>> {
             dictionary::canonical_spelling(stored.as_bytes(), canonical.as_bytes()),
             "noncanonical Pack v4 RDF term spelling"
         );
-        parsed.push(term);
+        parsed.push(TermKind::from_term(&term));
     }
     Ok(parsed)
 }
@@ -1244,6 +1263,36 @@ mod tests {
         wrong.spo.swap(0, 1);
         assert!(matches!(wrong.index_integrity(), IndexCheck::Order));
         assert!(wrong.validate().is_err());
+    }
+
+    #[test]
+    fn v4_dictionary_kinds_preserve_rdf_positions() {
+        let terms = Vec::from([r#""value""#, "<urn:p>", "_:b"].map(str::to_owned));
+        let metadata = Metadata::new("no-rules-v1", true);
+        let build = |quad| {
+            PackV4::from_statements(
+                terms.clone(),
+                vec![Statement {
+                    quad,
+                    asserted: true,
+                    sources: vec![],
+                }],
+                metadata.clone(),
+            )
+        };
+        assert_eq!(std::mem::size_of::<TermKind>(), 1);
+        build([2, 2, 1, 0]).unwrap().validate().unwrap();
+        build([DEFAULT_GRAPH, 2, 1, 0]).unwrap().validate().unwrap();
+        for (quad, error) in [
+            ([0, 2, 1, 0], "RDF graph must be an IRI or blank node"),
+            (
+                [DEFAULT_GRAPH, 0, 1, 0],
+                "RDF subject must be an IRI or blank node",
+            ),
+            ([DEFAULT_GRAPH, 2, 2, 0], "RDF predicate must be an IRI"),
+        ] {
+            assert_eq!(build(quad).err().unwrap().to_string(), error);
+        }
     }
 
     #[test]

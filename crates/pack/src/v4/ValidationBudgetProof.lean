@@ -10,6 +10,21 @@ namespace PackValidation
 theorem countervalidationwindow :
     Captured.validationDue 256 = true ∧ Captured.validationDue 255 = false := by decide
 
+theorem counterdictionaryblank :
+    Captured.dictionaryResource (Captured.dictionaryKind 1) = true := by decide
+
+/-- After parsing and canonical spelling validation, one kind preserves
+the resource and predicate checks on every RDF term. -/
+theorem dictionary_roles (term : RDF.Term) :
+    Captured.dictionaryResource (Captured.dictionaryKind (termCode term)) =
+      resourcePosition term ∧
+    Captured.dictionaryIri (Captured.dictionaryKind (termCode term)) =
+      predicatePosition term := by
+  cases term with
+  | resource value => cases value <;> exact ⟨rfl, rfl⟩
+  | literal => exact ⟨rfl, rfl⟩
+  | triple => exact ⟨rfl, rfl⟩
+
 theorem window_due (position : Nat) :
     Captured.validationDue position = due position := by rfl
 

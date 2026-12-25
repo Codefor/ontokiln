@@ -758,16 +758,16 @@ pub(super) fn order_and_index(c: &Bodies, p: &Bodies) -> bool {
                 );
             }
             ensure!(
-                resource(&parsed[s as usize]),
+                parsed[s as usize].is_resource(),
                 "RDF subject must be an IRI or blank node"
             );
             ensure!(
-                matches!(parsed[p as usize], oxrdf::Term::NamedNode(_)),
+                parsed[p as usize] == TermKind::Iri,
                 "RDF predicate must be an IRI"
             );
             if g != DEFAULT_GRAPH {
                 ensure!(
-                    resource(&parsed[g as usize]),
+                    parsed[g as usize].is_resource(),
                     "RDF graph must be an IRI or blank node"
                 );
             }
