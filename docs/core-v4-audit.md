@@ -42,7 +42,7 @@
 
 | 合同 | 可复用源码合同 | 外部前提 | 证明终点与实现入口 | 必须排除的错误 | 结论 |
 |---|---|---|---|---|---|
-| AP01 | C1 C2 C3 C4 M1 M2 M3 M4 M5 M6 M7 E1 K5 K7 K8 K30 K31 K32 K33 | B1 B2 B5 | [规则展开和种子选择](../crates/compiler/src/v4_materialize.rs)使四种受支持 profile 的实际程序符合声明。将来源、最小闭包或拒绝接到普通和计时构建 | 只为规则体谓词建索引，遗漏仅在规则头出现的显式事实，或错误发布非法规则头 | [已证](ap01-program.md) |
+| AP01 | C1 C2 C3 C4 M1 M2 M3 M4 M5 M6 M7 E1 K5 K7 K8 K30 K31 K32 K33 K34 | B1 B2 B5 | [规则展开和种子选择](../crates/compiler/src/v4_materialize.rs)使四种受支持 profile 的实际程序符合声明。将来源、最小闭包或拒绝接到普通和计时构建 | 只为规则体谓词建索引，遗漏仅在规则头出现的显式事实，或错误发布非法规则头 | [已证](ap01-program.md) |
 | AP02 | C1 C2 C3 C4 E1 K10 K29 | B1 B2 B5 | [冻结前缀和追加源](../crates/compiler/src/v4.rs)按文档顺序拼接。对相同冻结内容，与一次构建的来源、空白节点及首个错误一致 | 两文档同名空白节点串联，重复文档 ID 仍可发布 | [已证](ap02-prepared.md) |
 | AP03 | C1 C2 C3 | B2 | [project](../crates/compiler/src/v4_projection.rs)保留跨文档显式类型、对象筛选、成员和关系选择，按文档去重 SPO，保留文字方向并执行条目上限 | 类型在别的文档时漏选，超限或选中不支持的三元组词项却交付部分投影 | [已证](ap03-projection.md) |
 | AP04 | C3 P1 P2 P3 P4 P5 P6 P7 P8 E1 K2 K4 K5 K6 K9 K28 | B1 B2 B5 | [保存与实际解码](../crates/pack/src/v4.rs)接通字段、索引及发布检查。核对 [inspect](../src/identity.rs) 身份与同一份不可变制品。无覆盖保存，未完成快照不发布 | 计数相同却交换图、断言位或来源，读取器用自身版本重写原元数据 | [已证](ap04-wire.md) |

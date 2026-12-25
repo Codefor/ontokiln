@@ -95,6 +95,8 @@ C1–C4 将冻结数据映射到统一词典与来源列。`crates/compiler/src/
 
 密集路径的计数、游标前缀和、重置、散射在每批最多 4,096 项前检查请求。相邻窗口延续同一计数和输出游标，普通构建执行同一遍历并编译掉检查。稀疏路径在 POS 与 OSP 排序之间检查。单次比较排序、SPO 排序、索引向量分配和释放仍可能延迟返回。[K34 规格](cost-model.md#k34-pack-二级索引构造的停止窗口)
 
+AP01 的索引阶段依赖 `crates/pack/src/v4/IndexBudgetProof#window_bound` 和 `crates/pack/src/v4/IndexBudgetProof#saturating_end` 约束每次检查前后的窗尾，`crates/pack/src/v4/IndexBudgetProof#count_resume` 和 `crates/pack/src/v4/IndexBudgetProof#scatter_resume` 核对跨窗计数及散射，`crates/pack/src/v4/IndexBudgetProof#sparse_gate` 核对两次稀疏排序之间的错误传播。
+
 以 `7f16e60` 为基线，在同一 Linux 核和一个 Rayon 线程上，每组预热后交错测 15 对 Release 进程。两组均为 225 万行，密集组沿用最终校验样本。稀疏组有 281,266 个词项，每个主语至多八行，谓词序号依次递增，宾语为探针生成的确定性整数序列。
 
 | 二级索引阶段 | 耗时中位数 | 最大观测值 | 进程 CPU 中位数 |
