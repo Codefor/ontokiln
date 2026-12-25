@@ -161,6 +161,6 @@ K33 cost crates/pack/src/v4/ValidationBudgetProof crates/pack/src/v4/validation.
 K34 cost crates/pack/src/v4/IndexBudgetProof crates/pack/src/v4/index_build.rs window_bound saturating_end count_resume scatter_resume sparse_gate
 K35 cost crates/pack/src/v4/IndexRadixProof crates/pack/src/v4/index_build.rs byte_exact skip_sound prefix_order full_order osp_order pos_order compact_order final_buffer cursor_span
 K36 cost crates/pack/src/v4/IndexPrimaryProof crates/pack/src/v4/index_build.rs graph_limit graph_run cursor_step least_head take_preserves stable_columns counted_scratch counted_histogram
-K37 cost crates/compiler/src/v4_materialize/CheckedFrontierProof crates/compiler/src/v4_materialize/frontier.rs visit_gate window_bound sort_window cursor_step least_head take_preserves seed_window frontier_reservation known_row_append known_rebuild_capacity known_rebuild_window
+K37 cost crates/compiler/src/v4_materialize/CheckedFrontierProof crates/compiler/src/v4_materialize/frontier.rs visit_gate window_bound sort_window cursor_step least_head take_preserves seed_window frontier_reservation known_row_append known_rebuild_capacity known_rebuild_window frontier_new_rows indexed_suffix
 K38 cost crates/compiler/src/v4_materialize/RuleVocabularyProof crates/compiler/src/v4_materialize.rs correct_id translation_rows full_build
 K39 cost crates/compiler/src/v4/WordOrderProof crates/compiler/src/v4/word_order.rs key_width window_rows merge_cursor merge_rows prefix_order publication merge_alignment

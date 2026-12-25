@@ -2,10 +2,11 @@ import DecisionRust
 import crates.compiler.src.v4.BuildSortProof
 
 /-! K37. Seed indexing, filtering and installation check before each window.
-The projection pins the seed and membership filter, full and delta inserts,
-bounded sort calls and merge cursor. Known facts use immutable row IDs in the
-full relation. Hash operations, slice chunking, sorting and the minimum heap
-rely on their library contracts. -/
+The projection pins the seed and membership filter, full relation inserts,
+the new frontier's start, bounded sorts and the merge cursor. Known facts
+use immutable row IDs in the full relation. Bucket IDs are appended in
+ascending order. Hash operations, slice partitioning, sorting and the minimum
+heap rely on their library contracts. -/
 namespace BuildFrontier
 
 theorem counterfrontierwindow :
@@ -71,6 +72,38 @@ theorem known_row_append {α : Type} (rows : List α) (fact : α) :
   refine ⟨?_, ?_, fun id prior => List.getElem?_append_left prior⟩
   · simpa only [Captured.ruleKnownSeedPosition] using last
   · simpa only [Captured.ruleKnownAppendPosition] using last
+
+private theorem ordered_suffix (ids : List Nat) (first : Nat)
+    (ordered : ids.Pairwise (· ≤ ·)) :
+    ids.drop ((ids.takeWhile (fun row => decide (row < first))).length) =
+      suffixRows ids first := by
+  induction ids with
+  | nil => rfl
+  | cons id rest ih =>
+    by_cases before : id < first
+    · have excluded : ¬ first ≤ id := by omega
+      simpa [List.takeWhile_cons, suffixRows, before, excluded] using ih ordered.of_cons
+    · have keep : first ≤ id := by omega
+      have keepRest : rest.filter (fun row => decide (first ≤ row)) = rest :=
+        List.filter_eq_self.mpr fun row member =>
+          decide_eq_true (Nat.le_trans keep (List.rel_of_pairwise_cons ordered member))
+      simp [suffixRows, before, keep, keepRest]
+
+theorem indexed_suffix (ids : List Nat) (first : Nat) (ordered : ids.Pairwise (· ≤ ·)) :
+    Captured.ruleFrontierIndexSuffix ids first = suffixRows ids first := by
+  by_cases zero : first = 0
+  · have all : ids.filter (fun row => decide (first ≤ row)) = ids :=
+      List.filter_eq_self.mpr fun row _ => decide_eq_true (by omega)
+    rw [Captured.ruleFrontierIndexSuffix, ite_eq_left zero, suffixRows, all]
+  · simpa [Captured.ruleFrontierIndexSuffix, Captured.ruleFrontierIndexBefore, zero] using
+      ordered_suffix ids first ordered
+
+theorem frontier_new_rows {α : Type} (old fresh : List α) :
+    Captured.ruleFrontierScan (old ++ fresh) (Captured.ruleFrontierStart old.length) = fresh := by
+  simp [Captured.ruleFrontierScan, Captured.ruleFrontierStart]
+
+theorem counterfrontiersuffix :
+    Captured.ruleFrontierIndexSuffix [0, 3, 5, 8] 3 = [3, 5, 8] := by decide
 
 theorem visit_gate (processed : Nat) (live : Bool) :
     Captured.ruleFrontierContinue processed live = mayVisit processed live := by

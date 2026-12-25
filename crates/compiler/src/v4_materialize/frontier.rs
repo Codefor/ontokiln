@@ -286,18 +286,17 @@ fn install_checked<S: BucketStore<u32>, P: BucketStore<(u32, u32)>>(
     all: &mut IndexedRelation<S, P>,
     inferred: &mut Vec<Quad>,
     check: PrepareCheck<'_>,
-) -> Result<IndexedRelation<S, P>> {
-    let mut upcoming = IndexedRelation::new();
+) -> Result<usize> {
+    let first = all.len();
     for (i, q) in rows.into_iter().enumerate() {
         if i.is_multiple_of(FRONTIER_WINDOW) {
             check()?;
         }
         known.insert(q, all.rows());
         all.insert_with(q, plan);
-        upcoming.insert_with(q, plan);
         inferred.push(q);
     }
-    Ok(upcoming)
+    Ok(first)
 }
 
 fn take_head(rows: &[Quad], heads: &mut BinaryHeap<Reverse<(Quad, usize, usize)>>) -> Option<Quad> {
@@ -312,7 +311,7 @@ fn take_head(rows: &[Quad], heads: &mut BinaryHeap<Reverse<(Quad, usize, usize)>
     Some(q)
 }
 
-/// Sort bounded runs in place and merge directly into the next frontier.
+/// Append the sorted frontier and return its first row in the full relation.
 /// The checked caller owns all mutated state and discards it on error.
 pub(super) fn advance_checked<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketStore<(u32, u32)>>(
     known: &mut KnownRows,
@@ -321,7 +320,7 @@ pub(super) fn advance_checked<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketSt
     emitted: F,
     plan: Plan,
     check: PrepareCheck<'_>,
-) -> Result<Option<IndexedRelation<S, P>>> {
+) -> Result<Option<usize>> {
     let mut new = novel_checked(known, all.rows(), emitted, check)?;
     if new.is_empty() {
         return Ok(None);
@@ -395,16 +394,17 @@ mod tests {
             let mut inferred = Vec::new();
             let mut expected = (0..count).map(|s| row(s, 2)).collect::<Vec<_>>();
             expected.sort_unstable();
-            let upcoming =
+            let first =
                 advance_checked(&mut known, &mut all, &mut inferred, emitted, plan, &|| {
                     Ok(())
                 })
                 .unwrap()
                 .unwrap();
             assert_eq!(inferred, expected);
+            assert_eq!(first, initial.len());
             assert!(
-                upcoming
-                    .candidates([None, None, Some(2), None])
+                all.candidates([None, None, Some(2), None])
+                    .suffix(first)
                     .eq(expected.iter())
             );
             assert!(
@@ -578,23 +578,28 @@ mod tests {
             );
             Ok(())
         };
+        let mut copied_frontier = None;
         let outcome = check().and_then(|()| match mode.as_str() {
             "checked" => {
                 advance_checked(&mut known, &mut all, &mut inferred, emitted, plan, &check)
             }
             "baseline" => {
-                let upcoming = advance_with(&mut plain, &mut all, &mut inferred, emitted, plan);
-                check().map(|()| upcoming)
+                copied_frontier = advance_with(&mut plain, &mut all, &mut inferred, emitted, plan);
+                check().map(|()| copied_frontier.as_ref().map(|_| initial.len()))
             }
             _ => panic!("FRONTIER_MODE must be baseline or checked"),
         });
         let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
         if timeout_ms == 0 {
-            let upcoming = outcome.unwrap().unwrap();
+            let first = outcome.unwrap().unwrap();
             let mut expected = (0..count).map(|s| row(s, 2)).collect::<Vec<_>>();
             expected.sort_unstable();
             assert_eq!(inferred, expected);
-            assert!(upcoming.candidates([None; 4]).eq(expected.iter()));
+            let frontier = match copied_frontier {
+                Some(ref copied) => copied.candidates([None; 4]),
+                None => all.candidates([None; 4]).suffix(first),
+            };
+            assert!(frontier.eq(expected.iter()));
             assert_eq!(plain.len() + known.table.len(), count as usize * 2);
             assert_eq!(all.len(), count as usize * 2);
         } else {

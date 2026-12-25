@@ -31,8 +31,9 @@ pub(super) fn extract() {
         let next = index + 1;
         let leaf = next == rule.body.len();
         let bound = atom_pattern(atom, env);
-        let relation = if index == pivot { self.delta } else { self.all };
-        for &quad in relation.candidates(bound) {
+        let rows = self.all.candidates(bound);
+        let rows = if index == pivot { rows.suffix(self.first) } else { rows };
+        for &quad in rows {
             visits.step()?;
             let (matches, edits) = bind_atom(atom, quad, env);
             let outcome = if !matches {
@@ -46,7 +47,7 @@ pub(super) fn extract() {
                     pivot,
                     env,
                     self.all,
-                    self.delta,
+                    self.all,
                     self.kinds,
                     output,
                 ))
@@ -66,12 +67,16 @@ pub(super) fn extract() {
         let evaluation = Checked {
             rule,
             all,
-            delta,
+            first,
             kinds,
         };
         for pivot in 0..rule.body.len() {
             visits.step()?;
-            if active(rule.body[pivot][2], delta) {
+            let active = match rule.body[pivot][2] {
+                Cell::Fixed(predicate) => all.select(Key::Predicate(predicate)).suffix(first).next().is_some(),
+                Cell::Var(_) => true,
+            };
+            if active {
                 match evaluation.evaluate(0, pivot, env, output, visits)? {
                     Status::Done => {}
                     error => return Ok(error),
@@ -92,22 +97,21 @@ pub(super) fn extract() {
         let mut inferred = Vec::new();
         let mut rounds = 0usize;
         let mut evaluations = 0usize;
-        let mut previous = None;
+        let mut first = 0;
         if !program.is_empty() {
             loop {
                 visits.poll()?;
                 rounds = rounds.saturating_add(1);
                 let mut output = F::empty();
-                let front = previous.as_ref().unwrap_or(&all);
                 for rule in program {
                     let mut env = empty_slots(rule.variables);
                     let status =
-                        controlled_rule(rule, &mut env, &all, front, kinds, &mut output, &mut visits)?;
+                        controlled_rule(rule, &mut env, &all, first, kinds, &mut output, &mut visits)?;
                     super::rule_status(status)?;
                     evaluations = evaluations.saturating_add(rule.body.len());
                 }
                 check()?;
-                let Some(upcoming) = frontier::advance_checked(
+                let Some(next) = frontier::advance_checked(
                     &mut known,
                     &mut all,
                     &mut inferred,
@@ -118,7 +122,7 @@ pub(super) fn extract() {
                 else {
                     break;
                 };
-                previous = Some(upcoming);
+                first = next;
             }
         }
         check()?;
@@ -201,6 +205,32 @@ pub(super) fn extract() {
     println!("  if live then min left ruleFrontierWindow else 0");
     let relation = "crates/compiler/src/v4_materialize/relation.rs";
     fixed(relation, "IndexedRelation::rows", "{ &self.rows }");
+    fixed(relation, "IndexedRelation::len", "{ self.rows.len() }");
+    let candidates = "crates/compiler/src/v4_materialize/candidates.rs";
+    fixed(candidates, "Candidates::new", "{ Self { rows, index, cursor: 0, } }");
+    let suffix = body(candidates, "Candidates::suffix");
+    let sites = Sites::new(&suffix);
+    let before = sites.lambda(parse_quote!(index), "partition_point");
+    assert_eq!(suffix, parse_quote!({
+        if first == 0 {
+            return self;
+        }
+        match self.index {
+            Some(index) => {
+                let offset = index.partition_point(|&row| #before);
+                Self::new(self.rows, Some(&index[offset..]))
+            }
+            None => Self::new(&self.rows[first..], None),
+        }
+    }), "review {candidates} Candidates::suffix");
+    emit("ruleFrontierIndexBefore (row first : Nat) : Bool", before, &[
+        (parse_quote!(row), "row"),
+        (parse_quote!(first), "first"),
+    ]);
+    println!("def ruleFrontierIndexSuffix (ids : List Nat) (first : Nat) : List Nat :=");
+    println!("  if first = 0 then ids else");
+    println!("    ids.drop ((ids.takeWhile (fun row => ruleFrontierIndexBefore row first)).length)");
+    println!("def ruleFrontierScan {{α : Type}} (rows : List α) (first : Nat) : List α := rows.drop first");
     fixed(frontier, "KnownRows::new", r#"{
         Self { table: HashTable::with_capacity(rows), hasher: RandomState::new(), }
     }"#);
@@ -270,19 +300,24 @@ pub(super) fn extract() {
         }
         Ok(new)
     }"#);
-    fixed(frontier, "install_checked", r#"{
-        let mut upcoming = IndexedRelation::new();
+    let install = body(frontier, "install_checked");
+    let sites = Sites::new(&install);
+    let first = sites.local("first");
+    assert_eq!(install, parse_quote!({
+        let first = #first;
         for (i, q) in rows.into_iter().enumerate() {
             if i.is_multiple_of(FRONTIER_WINDOW) {
                 check()?;
             }
             known.insert(q, all.rows());
             all.insert_with(q, plan);
-            upcoming.insert_with(q, plan);
             inferred.push(q);
         }
-        Ok(upcoming)
-    }"#);
+        Ok(first)
+    }), "review {frontier} install_checked");
+    emit("ruleFrontierStart (length : Nat) : Nat", first, &[
+        (parse_quote!(all.len()), "length"),
+    ]);
     fixed(frontier, "take_head", r#"{
         let mut head = heads.peek_mut()?;
         let Reverse((q, i, end)) = *head;

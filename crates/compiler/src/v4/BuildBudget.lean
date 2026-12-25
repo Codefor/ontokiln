@@ -82,6 +82,10 @@ resulting relation. Earlier row IDs keep their facts. -/
 def appendFact {α : Type} (rows : List α) (fact : α) : Option α :=
   (rows ++ [fact]).getLast?
 
+/-- A bucket exposes its eligible rows in their original order. -/
+def suffixRows (ids : List Nat) (first : Nat) : List Nat :=
+  ids.filter (fun row => decide (first ≤ row))
+
 /-- Check before filtering or installing the first row of a new window. -/
 def mayVisit (processed : Nat) (live : Bool) : Bool :=
   live || decide (processed % 4096 ≠ 0)

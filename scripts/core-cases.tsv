@@ -327,6 +327,7 @@ K37	crates/compiler/src/v4/BuildBudget	BuildBudgetCases	frontier_seed		"if live 
 K37	crates/compiler/src/v4/BuildBudget	BuildBudgetCases	frontier_reservation		"fresh ≤ 4096 ∨ ¬live"	"fresh < 4096 ∨ ¬live"
 K37	crates/compiler/src/v4/BuildBudget	BuildBudgetCases	frontier_rebuild_target		"required ≤ limit ∧ capacity < required"	"required ≤ limit ∧ capacity ≤ required"
 K37	crates/compiler/src/v4/BuildBudget	BuildBudgetCases	frontier_append_fact		"(rows ++ [fact]).getLast?"	"(rows ++ [fact]).head?"
+K37	crates/compiler/src/v4/BuildBudget	BuildBudgetCases	frontier_suffix		"ids.filter (fun row => decide (first ≤ row))"	"ids.filter (fun row => decide (first < row))"
 K38	crates/compiler/src/v4_materialize/RuleVocabulary	RuleVocabularyCases	dictionary_position		"words.idxOf? key"	"words.reverse.idxOf? key"
 K38	crates/compiler/src/v4_materialize/RuleVocabulary	RuleVocabularyCases	incremental_only		"| false => 0"	"| false => terms"
 K39	crates/compiler/src/v4/WordOrder	WordOrderCases	padded_key		"0 :: pad count []"	"1 :: pad count []"

@@ -35,3 +35,7 @@ theorem frontier_rebuild_target :
 theorem frontier_append_fact :
     BuildFrontier.appendFact ([1, 2] : List Nat) 7 = some 7 ∧
       BuildFrontier.appendFact ([] : List Nat) 3 = some 3 := by decide
+
+theorem frontier_suffix :
+    BuildFrontier.suffixRows [0, 3, 5, 8] 3 = [3, 5, 8] ∧
+      BuildFrontier.suffixRows [0, 3, 5, 8] 9 = [] := by decide

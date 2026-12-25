@@ -1742,6 +1742,11 @@ cases = {
         "if required <= self.table.capacity() {",
         "if required < self.table.capacity() {",
     ),
+    "cost-frontiersuffix": (
+        "crates/compiler/src/v4_materialize/candidates.rs",
+        "index.partition_point(|&row| row < first)",
+        "index.partition_point(|&row| row <= first)",
+    ),
     "cost-validationwindow": (
         "crates/pack/src/v4.rs",
         "const VALIDATION_CHECK_ROWS: usize = 256;",
@@ -2203,6 +2208,7 @@ decision_modules = {
     "cost-frontierreserve": "crates/compiler/src/v4_materialize/CheckedFrontierProof",
     "cost-frontierrow": "crates/compiler/src/v4_materialize/CheckedFrontierProof",
     "cost-frontierrehash": "crates/compiler/src/v4_materialize/CheckedFrontierProof",
+    "cost-frontiersuffix": "crates/compiler/src/v4_materialize/CheckedFrontierProof",
     "cost-wordwindow": "crates/compiler/src/v4/WordOrderProof",
     "cost-wordoutput": "crates/compiler/src/v4/WordOrderProof",
     "cost-iriframe": "crates/compiler/src/v4/SourceSpellingProof",

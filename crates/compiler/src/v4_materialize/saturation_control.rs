@@ -1,10 +1,11 @@
 //! Request-scoped saturation using the existing indexed rule primitives.
 use super::{
     Program,
-    binding::{atom_pattern, bind_atom, undo},
+    binding::{Cell, atom_pattern, bind_atom, undo},
+    bucket_key::Key,
     frontier::{self, FactSet},
     index_plan,
-    join::{Output, Status, active, evaluate},
+    join::{Output, Status, evaluate},
     relation::{BucketStore, IndexedRelation},
     saturation::{Completed, empty_slots},
 };
@@ -42,7 +43,7 @@ impl<'a> Visits<'a> {
 struct Checked<'a, S, P> {
     rule: &'a Program,
     all: &'a IndexedRelation<S, P>,
-    delta: &'a IndexedRelation<S, P>,
+    first: usize,
     kinds: &'a [u8],
 }
 
@@ -60,13 +61,19 @@ impl<S: BucketStore<u32>, P: BucketStore<(u32, u32)>> Checked<'_, S, P> {
         let next = index + 1;
         let leaf = next == rule.body.len();
         let bound = atom_pattern(atom, env);
-        let relation = if index == pivot { self.delta } else { self.all };
-        for &quad in relation.candidates(bound) {
+        let rows = self.all.candidates(bound);
+        let rows = if index == pivot {
+            rows.suffix(self.first)
+        } else {
+            rows
+        };
+        for &quad in rows {
             visits.step()?;
             let (matches, edits) = bind_atom(atom, quad, env);
             let outcome = if !matches {
                 Ok(Status::Done)
             } else if leaf {
+                // This terminal call evaluates the rule head without scanning a relation.
                 Ok(evaluate(
                     &rule.head,
                     &rule.body,
@@ -75,7 +82,7 @@ impl<S: BucketStore<u32>, P: BucketStore<(u32, u32)>> Checked<'_, S, P> {
                     pivot,
                     env,
                     self.all,
-                    self.delta,
+                    self.all,
                     self.kinds,
                     output,
                 ))
@@ -97,7 +104,7 @@ fn controlled_rule<S: BucketStore<u32>, P: BucketStore<(u32, u32)>>(
     rule: &Program,
     env: &mut [Option<u32>],
     all: &IndexedRelation<S, P>,
-    delta: &IndexedRelation<S, P>,
+    first: usize,
     kinds: &[u8],
     output: &mut impl Output,
     visits: &mut Visits<'_>,
@@ -105,12 +112,20 @@ fn controlled_rule<S: BucketStore<u32>, P: BucketStore<(u32, u32)>>(
     let evaluation = Checked {
         rule,
         all,
-        delta,
+        first,
         kinds,
     };
     for pivot in 0..rule.body.len() {
         visits.step()?;
-        if active(rule.body[pivot][2], delta) {
+        let active = match rule.body[pivot][2] {
+            Cell::Fixed(predicate) => all
+                .select(Key::Predicate(predicate))
+                .suffix(first)
+                .next()
+                .is_some(),
+            Cell::Var(_) => true,
+        };
+        if active {
             match evaluation.evaluate(0, pivot, env, output, visits)? {
                 Status::Done => {}
                 error => return Ok(error),
@@ -137,22 +152,21 @@ pub(super) fn run<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketStore<(u32, u3
     let mut inferred = Vec::new();
     let mut rounds = 0usize;
     let mut evaluations = 0usize;
-    let mut previous = None;
+    let mut first = 0;
     if !program.is_empty() {
         loop {
             visits.poll()?;
             rounds = rounds.saturating_add(1);
             let mut output = F::empty();
-            let front = previous.as_ref().unwrap_or(&all);
             for rule in program {
                 let mut env = empty_slots(rule.variables);
                 let status =
-                    controlled_rule(rule, &mut env, &all, front, kinds, &mut output, &mut visits)?;
+                    controlled_rule(rule, &mut env, &all, first, kinds, &mut output, &mut visits)?;
                 super::rule_status(status)?;
                 evaluations = evaluations.saturating_add(rule.body.len());
             }
             check()?;
-            let Some(upcoming) = frontier::advance_checked(
+            let Some(next) = frontier::advance_checked(
                 &mut known,
                 &mut all,
                 &mut inferred,
@@ -163,7 +177,7 @@ pub(super) fn run<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketStore<(u32, u3
             else {
                 break;
             };
-            previous = Some(upcoming);
+            first = next;
         }
     }
     check()?;
@@ -189,13 +203,11 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
         let g = u32::MAX;
         let mut all = Relation::new();
-        let mut delta = Relation::new();
-        let first = [g, 7, 4, 0];
-        all.insert(first);
-        delta.insert(first);
         for object in 1..=512 {
             all.insert([g, 0, 5, object]);
         }
+        let first = all.len();
+        all.insert([g, 7, 4, 0]);
         for (last, expected) in [(V(2), 254), (V(1), 0)] {
             let rule = Program {
                 head: [C(g), V(0), C(6), last],
@@ -214,7 +226,7 @@ mod tests {
                 &rule,
                 &mut env,
                 &all,
-                &delta,
+                first,
                 &[b'I'; 513],
                 &mut emitted,
                 &mut Visits::new(&check),
