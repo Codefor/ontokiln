@@ -1732,6 +1732,11 @@ cases = {
         "if additional > FRONTIER_WINDOW {",
         "if additional >= FRONTIER_WINDOW {",
     ),
+    "cost-frontierrow": (
+        "crates/compiler/src/v4_materialize/frontier.rs",
+        "\n        let position = rows.len();",
+        "\n        let position = rows.len() + 1;",
+    ),
     "cost-validationwindow": (
         "crates/pack/src/v4.rs",
         "const VALIDATION_CHECK_ROWS: usize = 256;",
@@ -2191,6 +2196,7 @@ decision_modules = {
     "cost-scanwindow": "crates/compiler/src/v4_materialize/SaturationControlProof",
     "cost-frontierwindow": "crates/compiler/src/v4_materialize/CheckedFrontierProof",
     "cost-frontierreserve": "crates/compiler/src/v4_materialize/CheckedFrontierProof",
+    "cost-frontierrow": "crates/compiler/src/v4_materialize/CheckedFrontierProof",
     "cost-wordwindow": "crates/compiler/src/v4/WordOrderProof",
     "cost-wordoutput": "crates/compiler/src/v4/WordOrderProof",
     "cost-iriframe": "crates/compiler/src/v4/SourceSpellingProof",

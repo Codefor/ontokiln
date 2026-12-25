@@ -2,7 +2,7 @@
 use super::{
     Program,
     binding::{atom_pattern, bind_atom, undo},
-    frontier::{self, FactSet, ReserveFacts},
+    frontier::{self, FactSet},
     index_plan,
     join::{Output, Status, active, evaluate},
     relation::{BucketStore, IndexedRelation},
@@ -120,12 +120,7 @@ fn controlled_rule<S: BucketStore<u32>, P: BucketStore<(u32, u32)>>(
     Ok(Status::Done)
 }
 
-pub(super) fn run<
-    I,
-    F: FactSet<I> + ReserveFacts,
-    S: BucketStore<u32>,
-    P: BucketStore<(u32, u32)>,
->(
+pub(super) fn run<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketStore<(u32, u32)>>(
     program: &[Program],
     kinds: &[u8],
     initial: &[Quad],
@@ -137,7 +132,7 @@ pub(super) fn run<
     );
     check()?;
     let plan = index_plan::for_program(program);
-    let (mut known, mut all) = frontier::seed_checked::<I, F, S, P>(initial, plan, check)?;
+    let (mut known, mut all) = frontier::seed_checked::<S, P>(initial, plan, check)?;
     let mut visits = Visits::new(check);
     let mut inferred = Vec::new();
     let mut rounds = 0usize;

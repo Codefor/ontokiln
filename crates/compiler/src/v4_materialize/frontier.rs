@@ -7,9 +7,11 @@ use super::{
 };
 use crate::v4::PrepareCheck;
 use anyhow::Result;
+use hashbrown::{HashTable, hash_table::Entry};
 use ontokiln_pack::v4::Quad;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashSet, binary_heap::PeekMut, hash_set::IntoIter};
+use std::hash::{BuildHasher, RandomState};
 
 const FRONTIER_WINDOW: usize = 4096;
 
@@ -60,26 +62,66 @@ impl FactSet<IntoIter<Quad>> for HashSet<Quad> {
     }
 }
 
-/// Reserve ahead of a wide installation while only the old relation is live.
-pub(super) trait ReserveFacts {
-    fn reserve_additional(&mut self, additional: usize);
+/// Membership for the checked build, keyed by immutable rows of its full relation.
+/// A new slot names the row appended immediately after the table update.
+pub(super) struct KnownRows {
+    table: HashTable<usize>,
+    hasher: RandomState,
 }
 
-impl ReserveFacts for HashSet<Quad> {
-    fn reserve_additional(&mut self, additional: usize) {
-        // Keep incremental growth when an early rehash cannot be allocated.
-        let _ = self.try_reserve(additional);
+impl KnownRows {
+    fn new(rows: usize) -> Self {
+        Self {
+            table: HashTable::with_capacity(rows),
+            hasher: RandomState::new(),
+        }
+    }
+
+    fn seed(&mut self, quad: Quad, rows: &[Quad]) -> bool {
+        let hasher = &self.hasher;
+        let entry = self.table.entry(
+            hasher.hash_one(quad),
+            |&id| rows[id] == quad,
+            |&id| hasher.hash_one(rows[id]),
+        );
+        match entry {
+            Entry::Occupied(_) => false,
+            Entry::Vacant(entry) => {
+                let position = rows.len();
+                entry.insert(position);
+                true
+            }
+        }
+    }
+
+    fn contains(&self, quad: Quad, rows: &[Quad]) -> bool {
+        self.table
+            .find(self.hasher.hash_one(quad), |&id| rows[id] == quad)
+            .is_some()
+    }
+
+    fn insert(&mut self, quad: Quad, rows: &[Quad]) {
+        let hasher = &self.hasher;
+        let position = rows.len();
+        self.table
+            .insert_unique(hasher.hash_one(quad), position, |&id| {
+                hasher.hash_one(rows[id])
+            });
     }
 }
 
 fn reserve_frontier(
-    known: &mut impl ReserveFacts,
+    known: &mut KnownRows,
+    rows: &[Quad],
     additional: usize,
     check: PrepareCheck<'_>,
 ) -> Result<()> {
     if additional > FRONTIER_WINDOW {
         check()?;
-        known.reserve_additional(additional);
+        // Keep incremental growth if the early rehash cannot be allocated.
+        let _ = known
+            .table
+            .try_reserve(additional, |&id| known.hasher.hash_one(rows[id]));
     }
     Ok(())
 }
@@ -117,17 +159,19 @@ fn insert_seed<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketStore<(u32, u32)>
     }
 }
 
-pub(super) fn seed_checked<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketStore<(u32, u32)>>(
+pub(super) fn seed_checked<S: BucketStore<u32>, P: BucketStore<(u32, u32)>>(
     rows: &[Quad],
     plan: Plan,
     check: PrepareCheck<'_>,
-) -> Result<(F, IndexedRelation<S, P>)> {
-    let mut known = F::with_capacity(rows.len());
+) -> Result<(KnownRows, IndexedRelation<S, P>)> {
+    let mut known = KnownRows::new(rows.len());
     let mut all = IndexedRelation::new();
     for chunk in rows.chunks(FRONTIER_WINDOW) {
         check()?;
         for &quad in chunk {
-            insert_seed(&mut known, &mut all, quad, plan);
+            if known.seed(quad, all.rows()) {
+                all.insert_with(quad, plan);
+            }
         }
     }
     Ok((known, all))
@@ -191,7 +235,8 @@ pub(super) fn advance_with<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketStore
 }
 
 fn novel_checked<I, F: FactSet<I>>(
-    known: &F,
+    known: &KnownRows,
+    existing: &[Quad],
     emitted: F,
     check: PrepareCheck<'_>,
 ) -> Result<Vec<Quad>> {
@@ -201,17 +246,17 @@ fn novel_checked<I, F: FactSet<I>>(
         if i.is_multiple_of(FRONTIER_WINDOW) {
             check()?;
         }
-        if !known.contains(row) {
+        if !known.contains(row, existing) {
             new.push(row);
         }
     }
     Ok(new)
 }
 
-fn install_checked<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketStore<(u32, u32)>>(
+fn install_checked<S: BucketStore<u32>, P: BucketStore<(u32, u32)>>(
     rows: impl IntoIterator<Item = Quad>,
     plan: Plan,
-    known: &mut F,
+    known: &mut KnownRows,
     all: &mut IndexedRelation<S, P>,
     inferred: &mut Vec<Quad>,
     check: PrepareCheck<'_>,
@@ -221,7 +266,7 @@ fn install_checked<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketStore<(u32, u
         if i.is_multiple_of(FRONTIER_WINDOW) {
             check()?;
         }
-        known.emit(q);
+        known.insert(q, all.rows());
         all.insert_with(q, plan);
         upcoming.insert_with(q, plan);
         inferred.push(q);
@@ -243,24 +288,19 @@ fn take_head(rows: &[Quad], heads: &mut BinaryHeap<Reverse<(Quad, usize, usize)>
 
 /// Sort bounded runs in place and merge directly into the next frontier.
 /// The checked caller owns all mutated state and discards it on error.
-pub(super) fn advance_checked<
-    I,
-    F: FactSet<I> + ReserveFacts,
-    S: BucketStore<u32>,
-    P: BucketStore<(u32, u32)>,
->(
-    known: &mut F,
+pub(super) fn advance_checked<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketStore<(u32, u32)>>(
+    known: &mut KnownRows,
     all: &mut IndexedRelation<S, P>,
     inferred: &mut Vec<Quad>,
     emitted: F,
     plan: Plan,
     check: PrepareCheck<'_>,
 ) -> Result<Option<IndexedRelation<S, P>>> {
-    let mut new = novel_checked(known, emitted, check)?;
+    let mut new = novel_checked(known, all.rows(), emitted, check)?;
     if new.is_empty() {
         return Ok(None);
     }
-    reserve_frontier(known, new.len(), check)?;
+    reserve_frontier(known, all.rows(), new.len(), check)?;
     if new.len() <= FRONTIER_WINDOW {
         check()?;
         new.sort_unstable();
@@ -299,7 +339,7 @@ mod tests {
         let mut rows = (0..4096).map(|s| row(s, 1)).collect::<Vec<_>>();
         rows.push(rows[0]);
         let checks = AtomicUsize::new(0);
-        let stopped: Result<(HashSet<Quad>, Relation)> = seed_checked(&rows, plan, &|| {
+        let stopped: Result<(KnownRows, Relation)> = seed_checked(&rows, plan, &|| {
             anyhow::ensure!(checks.fetch_add(1, Relaxed) == 0, "stop seeding");
             Ok(())
         });
@@ -307,11 +347,11 @@ mod tests {
         assert_eq!(checks.load(Relaxed), 2);
 
         rows.push(row(4096, 2));
-        let (known, all): (HashSet<Quad>, Relation) =
-            seed_checked(&rows, plan, &|| Ok(())).unwrap();
+        let (known, all): (KnownRows, Relation) = seed_checked(&rows, plan, &|| Ok(())).unwrap();
         rows.remove(4096);
         assert!(all.candidates([None; 4]).eq(&rows));
-        assert_eq!(known, rows.into_iter().collect());
+        assert_eq!(known.table.len(), rows.len());
+        assert!(rows.iter().all(|&quad| known.contains(quad, all.rows())));
     }
 
     #[test]
@@ -324,7 +364,8 @@ mod tests {
                 .copied()
                 .chain((0..count).rev().map(|s| row(s, 2)))
                 .collect::<HashSet<_>>();
-            let (mut known, mut all): (HashSet<Quad>, Relation) = seed_with(&initial, plan);
+            let (mut known, mut all): (KnownRows, Relation) =
+                seed_checked(&initial, plan, &|| Ok(())).unwrap();
             let mut inferred = Vec::new();
             let mut expected = (0..count).map(|s| row(s, 2)).collect::<Vec<_>>();
             expected.sort_unstable();
@@ -344,7 +385,20 @@ mod tests {
                 all.candidates([None; 4])
                     .eq(initial.iter().chain(&expected))
             );
-            assert_eq!(known.len(), initial.len() + expected.len());
+            assert_eq!(known.table.len(), initial.len() + expected.len());
+            let repeated = initial
+                .iter()
+                .chain(&expected)
+                .copied()
+                .collect::<HashSet<_>>();
+            assert!(
+                advance_checked(&mut known, &mut all, &mut inferred, repeated, plan, &|| {
+                    Ok(())
+                })
+                .unwrap()
+                .is_none()
+            );
+            assert_eq!(inferred, expected);
         }
     }
 
@@ -352,7 +406,8 @@ mod tests {
     fn checked_frontier_polls_even_when_every_emitted_row_is_known() {
         let plan = Plan::full();
         let initial = (0..=4096).map(|s| row(s, 1)).collect::<Vec<_>>();
-        let (mut known, mut all): (HashSet<Quad>, Relation) = seed_with(&initial, plan);
+        let (mut known, mut all): (KnownRows, Relation) =
+            seed_checked(&initial, plan, &|| Ok(())).unwrap();
         let mut inferred = Vec::new();
         let checks = AtomicUsize::new(0);
         let stop = || {
@@ -375,7 +430,8 @@ mod tests {
     #[test]
     fn checked_frontier_propagates_stop_during_installation() {
         let plan = Plan::full();
-        let (mut known, mut all): (HashSet<Quad>, Relation) = seed_with(&[], plan);
+        let (mut known, mut all): (KnownRows, Relation) =
+            seed_checked(&[], plan, &|| Ok(())).unwrap();
         let mut inferred = Vec::new();
         let emitted = (0..=FRONTIER_WINDOW as u32)
             .map(|s| row(s, 1))
@@ -394,28 +450,25 @@ mod tests {
 
     #[test]
     fn wide_frontier_reserves_once_after_check() {
-        #[derive(Default)]
-        struct Recorded(Option<usize>);
-
-        impl ReserveFacts for Recorded {
-            fn reserve_additional(&mut self, additional: usize) {
-                assert!(self.0.replace(additional).is_none());
-            }
-        }
-
-        let mut known = Recorded::default();
+        let mut known = KnownRows::new(0);
         let check = || anyhow::bail!("stopped");
-        reserve_frontier(&mut known, FRONTIER_WINDOW, &check).unwrap();
-        assert!(known.0.is_none());
+        reserve_frontier(&mut known, &[], FRONTIER_WINDOW, &check).unwrap();
+        assert_eq!(known.table.capacity(), 0);
         assert_eq!(
-            reserve_frontier(&mut known, FRONTIER_WINDOW + 1, &check)
+            reserve_frontier(&mut known, &[], FRONTIER_WINDOW + 1, &check)
                 .unwrap_err()
                 .to_string(),
             "stopped"
         );
-        assert!(known.0.is_none());
-        reserve_frontier(&mut known, FRONTIER_WINDOW + 1, &|| Ok(())).unwrap();
-        assert_eq!(known.0, Some(FRONTIER_WINDOW + 1));
+        assert_eq!(known.table.capacity(), 0);
+        let checks = AtomicUsize::new(0);
+        reserve_frontier(&mut known, &[], FRONTIER_WINDOW + 1, &|| {
+            checks.fetch_add(1, Relaxed);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(checks.load(Relaxed), 1);
+        assert!(known.table.capacity() > FRONTIER_WINDOW);
     }
 
     #[test]
@@ -435,7 +488,13 @@ mod tests {
             sp: false,
             po: false,
         };
-        let (mut known, mut all): (HashSet<Quad>, Relation) = seed_with(&initial, plan);
+        let (mut plain, mut known, mut all): (_, _, Relation) = if mode == "checked" {
+            let (known, all) = seed_checked(&initial, plan, &|| Ok(())).unwrap();
+            (HashSet::<Quad>::new(), known, all)
+        } else {
+            let (plain, all) = seed_with(&initial, plan);
+            (plain, KnownRows::new(0), all)
+        };
         let emitted = (0..count)
             .flat_map(|s| [row(s, 1), row(s, 2)])
             .collect::<HashSet<_>>();
@@ -453,7 +512,7 @@ mod tests {
                 advance_checked(&mut known, &mut all, &mut inferred, emitted, plan, &check)
             }
             "baseline" => {
-                let upcoming = advance_with(&mut known, &mut all, &mut inferred, emitted, plan);
+                let upcoming = advance_with(&mut plain, &mut all, &mut inferred, emitted, plan);
                 check().map(|()| upcoming)
             }
             _ => panic!("FRONTIER_MODE must be baseline or checked"),
@@ -465,7 +524,7 @@ mod tests {
             expected.sort_unstable();
             assert_eq!(inferred, expected);
             assert!(upcoming.candidates([None; 4]).eq(expected.iter()));
-            assert_eq!(known.len(), count as usize * 2);
+            assert_eq!(plain.len() + known.table.len(), count as usize * 2);
             assert_eq!(all.len(), count as usize * 2);
         } else {
             assert_eq!(outcome.err().unwrap().to_string(), "deadline");

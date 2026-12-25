@@ -71,6 +71,11 @@ window and the request is still live. -/
 def reserveRows (fresh : Nat) (live : Bool) : Nat :=
   if fresh ≤ 4096 ∨ ¬live then 0 else fresh
 
+/-- The fact recorded for an accepted append is the last fact of the
+resulting relation. Earlier row IDs keep their facts. -/
+def appendFact {α : Type} (rows : List α) (fact : α) : Option α :=
+  (rows ++ [fact]).getLast?
+
 /-- Check before filtering or installing the first row of a new window. -/
 def mayVisit (processed : Nat) (live : Bool) : Bool :=
   live || decide (processed % 4096 ≠ 0)

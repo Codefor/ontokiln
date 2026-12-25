@@ -4,12 +4,14 @@ Set COST_CHAINS=100000 for the relevant seed of v4_capacity --facts 100000000.
 The default small run executes in the production Lean job. No test hooks or
 counters are linked into the shipped compiler.
 """
+import json
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
+import tomllib
 
 SOURCE = Path("crates/compiler/src/v4_materialize")
 MODULES = ("binding bucket_key buckets candidates filters frontier head index_plan join "
@@ -108,7 +110,27 @@ def instrument(root, module, site, counter):
     path.write_text(code.replace(site, site + counter))
 
 
-def check(guarded, chains):
+def hashbrown_library():
+    packages = tomllib.loads(Path("Cargo.lock").read_text())["package"]
+    compiler, = (p for p in packages if p["name"] == "ontokiln-compiler")
+    dependency, = (dep for dep in compiler["dependencies"] if dep.split()[0] == "hashbrown")
+    package = "@".join(dependency.split()[:2])
+    # The copied frontier module also compiles the checked implementation.
+    result = subprocess.run(
+        ["cargo", "build", "--locked", "--release", "--lib", "-p", package,
+         "--message-format=json"],
+        check=True, stdout=subprocess.PIPE, text=True,
+    )
+    library, = (
+        Path(name).resolve()
+        for artifact in map(json.loads, result.stdout.splitlines())
+        if artifact["reason"] == "compiler-artifact" and artifact["target"]["name"] == "hashbrown"
+        for name in artifact["filenames"] if name.endswith(".rlib")
+    )
+    return library
+
+
+def check(guarded, chains, hashbrown):
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
         for module in MODULES:
@@ -134,7 +156,11 @@ def check(guarded, chains):
             "pub type Result<T> = std::result::Result<T, ()>;\n"
             f"pub mod v4 {{ use crate::Result; {quad} {graph} {prepare_check} }}\n"
             f"const GUARDED: bool = {str(guarded).lower()};\n{modules}{program}\n{DRIVER}")
-        subprocess.run(["rustc", "--edition=2024", "-Adead_code", "-O", "main.rs"], cwd=root, check=True)
+        subprocess.run(
+            ["rustc", "--edition=2024", "-Adead_code", "-O", "main.rs",
+             "--extern", f"hashbrown={hashbrown}", "-L", f"dependency={hashbrown.parent / 'deps'}"],
+            cwd=root, check=True,
+        )
         subprocess.run([root / "main", str(chains)], check=True)
 
 
@@ -142,5 +168,6 @@ if __name__ == "__main__":
     count = int(os.getenv("COST_CHAINS", "11"))
     if not 1 <= count <= 1_000_000:
         raise ValueError("Use 1..1000000 ten-node chains")
-    check(False, count)
-    check(True, count)
+    hashbrown = hashbrown_library()
+    check(False, count, hashbrown)
+    check(True, count, hashbrown)

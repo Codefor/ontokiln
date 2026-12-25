@@ -87,7 +87,7 @@ pub(super) fn extract() {
         );
         check()?;
         let plan = index_plan::for_program(program);
-        let (mut known, mut all) = frontier::seed_checked::<I, F, S, P>(initial, plan, check)?;
+        let (mut known, mut all) = frontier::seed_checked::<S, P>(initial, plan, check)?;
         let mut visits = Visits::new(check);
         let mut inferred = Vec::new();
         let mut rounds = 0usize;
@@ -145,29 +145,73 @@ pub(super) fn extract() {
     let reserve_sites = Sites::new(&reserve);
     let gate = reserve_sites.condition(parse_quote!({
         check()?;
-        known.reserve_additional(additional);
+        let _ = known.table.try_reserve(additional, |&id| known.hasher.hash_one(rows[id]));
     }));
     assert_eq!(reserve, parse_quote!({
         if #gate {
             check()?;
-            known.reserve_additional(additional);
+            let _ = known.table.try_reserve(additional, |&id| known.hasher.hash_one(rows[id]));
         }
         Ok(())
     }), "review {frontier} reserve_frontier");
-    fixed(frontier, "HashSet::reserve_additional", "{ let _ = self.try_reserve(additional); }");
     emit("ruleFrontierReserveGate (fresh : Nat) : Bool", gate, &[
         (parse_quote!(additional), "fresh"),
         (parse_quote!(FRONTIER_WINDOW), "ruleFrontierWindow"),
     ]);
     println!("def ruleFrontierReservation (fresh : Nat) (live : Bool) : Nat :=");
     println!("  if ruleFrontierReserveGate fresh && live then fresh else 0");
+    let relation = "crates/compiler/src/v4_materialize/relation.rs";
+    fixed(relation, "IndexedRelation::rows", "{ &self.rows }");
+    fixed(frontier, "KnownRows::new", r#"{
+        Self { table: HashTable::with_capacity(rows), hasher: RandomState::new(), }
+    }"#);
+    let seed = body(frontier, "KnownRows::seed");
+    let seed_sites = Sites::new(&seed);
+    let seed_position = seed_sites.local("position");
+    assert_eq!(seed, parse_quote!({
+        let hasher = &self.hasher;
+        let entry = self.table.entry(
+            hasher.hash_one(quad),
+            |&id| rows[id] == quad,
+            |&id| hasher.hash_one(rows[id]),
+        );
+        match entry {
+            Entry::Occupied(_) => false,
+            Entry::Vacant(entry) => {
+                let position = #seed_position;
+                entry.insert(position);
+                true
+            }
+        }
+    }), "review {frontier} KnownRows::seed");
+    emit("ruleKnownSeedPosition (count : Nat) : Nat", seed_position, &[
+        (parse_quote!(rows.len()), "count"),
+    ]);
+    fixed(frontier, "KnownRows::contains", r#"{
+        self.table.find(self.hasher.hash_one(quad), |&id| rows[id] == quad).is_some()
+    }"#);
+    let append = body(frontier, "KnownRows::insert");
+    let append_sites = Sites::new(&append);
+    let append_position = append_sites.local("position");
+    assert_eq!(append, parse_quote!({
+        let hasher = &self.hasher;
+        let position = #append_position;
+        self.table.insert_unique(hasher.hash_one(quad), position, |&id| {
+            hasher.hash_one(rows[id])
+        });
+    }), "review {frontier} KnownRows::insert");
+    emit("ruleKnownAppendPosition (count : Nat) : Nat", append_position, &[
+        (parse_quote!(rows.len()), "count"),
+    ]);
     fixed(frontier, "seed_checked", r#"{
-        let mut known = F::with_capacity(rows.len());
+        let mut known = KnownRows::new(rows.len());
         let mut all = IndexedRelation::new();
         for chunk in rows.chunks(FRONTIER_WINDOW) {
             check()?;
             for &quad in chunk {
-                insert_seed(&mut known, &mut all, quad, plan);
+                if known.seed(quad, all.rows()) {
+                    all.insert_with(quad, plan);
+                }
             }
         }
         Ok((known, all))
@@ -181,7 +225,7 @@ pub(super) fn extract() {
             if i.is_multiple_of(FRONTIER_WINDOW) {
                 check()?;
             }
-            if !known.contains(row) {
+            if !known.contains(row, existing) {
                 new.push(row);
             }
         }
@@ -193,7 +237,7 @@ pub(super) fn extract() {
             if i.is_multiple_of(FRONTIER_WINDOW) {
                 check()?;
             }
-            known.emit(q);
+            known.insert(q, all.rows());
             all.insert_with(q, plan);
             upcoming.insert_with(q, plan);
             inferred.push(q);
@@ -212,11 +256,11 @@ pub(super) fn extract() {
         Some(q)
     }"#);
     fixed(frontier, "advance_checked", r#"{
-        let mut new = novel_checked(known, emitted, check)?;
+        let mut new = novel_checked(known, all.rows(), emitted, check)?;
         if new.is_empty() {
             return Ok(None);
         }
-        reserve_frontier(known, new.len(), check)?;
+        reserve_frontier(known, all.rows(), new.len(), check)?;
         if new.len() <= FRONTIER_WINDOW {
             check()?;
             new.sort_unstable();

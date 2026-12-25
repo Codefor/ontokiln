@@ -26,3 +26,7 @@ theorem frontier_reservation :
     BuildFrontier.reserveRows 4096 true = 0 ∧
       BuildFrontier.reserveRows 4097 true = 4097 ∧
       BuildFrontier.reserveRows 4097 false = 0 := by decide
+
+theorem frontier_append_fact :
+    BuildFrontier.appendFact ([1, 2] : List Nat) 7 = some 7 ∧
+      BuildFrontier.appendFact ([] : List Nat) 3 = some 3 := by decide

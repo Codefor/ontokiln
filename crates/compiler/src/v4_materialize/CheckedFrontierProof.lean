@@ -3,8 +3,9 @@ import crates.compiler.src.v4.BuildSortProof
 
 /-! K37. Seed indexing, filtering and installation check before each window.
 The projection pins the seed and membership filter, full and delta inserts,
-bounded sort calls and merge cursor. Slice chunking, sorting and the
-minimum heap rely on their Rust library contracts. -/
+bounded sort calls and merge cursor. Known facts use immutable row IDs in the
+full relation. Hash operations, slice chunking, sorting and the minimum heap
+rely on their library contracts. -/
 namespace BuildFrontier
 
 theorem counterfrontierwindow :
@@ -33,6 +34,20 @@ theorem frontier_reservation (fresh : Nat) (live : Bool) :
     · have short : fresh ≤ 4096 := by omega
       simp [Captured.ruleFrontierReservation, Captured.ruleFrontierReserveGate,
         Captured.ruleFrontierWindow, reserveRows, wide, short]
+
+theorem counterfrontierrow :
+    Captured.ruleKnownSeedPosition 0 = 0 ∧ Captured.ruleKnownAppendPosition 2 = 2 := by decide
+
+theorem known_row_append {α : Type} (rows : List α) (fact : α) :
+    (rows ++ [fact])[Captured.ruleKnownSeedPosition rows.length]? = appendFact rows fact ∧
+      (rows ++ [fact])[Captured.ruleKnownAppendPosition rows.length]? = appendFact rows fact ∧
+      ∀ id, id < rows.length → (rows ++ [fact])[id]? = rows[id]? := by
+  have last : (rows ++ [fact])[rows.length]? = appendFact rows fact := by
+    rw [List.getElem?_append_right (Nat.le_refl _)]
+    simp [appendFact]
+  refine ⟨?_, ?_, fun id prior => List.getElem?_append_left prior⟩
+  · simpa only [Captured.ruleKnownSeedPosition] using last
+  · simpa only [Captured.ruleKnownAppendPosition] using last
 
 theorem visit_gate (processed : Nat) (live : Bool) :
     Captured.ruleFrontierContinue processed live = mayVisit processed live := by

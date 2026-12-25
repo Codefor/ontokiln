@@ -53,6 +53,10 @@ impl<S: BucketStore<u32>, P: BucketStore<(u32, u32)>> IndexedRelation<S, P> {
         }
     }
 
+    pub(super) fn rows(&self) -> &[Quad] {
+        &self.rows
+    }
+
     pub(super) fn len(&self) -> usize {
         self.rows.len()
     }
