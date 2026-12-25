@@ -32,10 +32,39 @@ pub(super) fn extract() {
         if CHECKED && index.is_multiple_of(NORMALIZE_CHECK_ROWS) {
             check()?;
         }
+        let (text, tag) = source_spelling(term);
         words.push(source_ids::Word {
-            text: term.to_string(), document, local, tag: term_kind(&term),
+            text, document, local, tag,
         });
     }));
+    let spelling = body(compiler, "source_spelling");
+    let Expr::Match(route) = tail(&spelling) else { panic!("expected source term match"); };
+    let Expr::Block(named) = &*route.arms[0].body else { panic!("expected IRI spelling block"); };
+    let marker = |index: usize, slot: usize| {
+        let Stmt::Expr(Expr::MethodCall(call), Some(_)) = &named.block.stmts[index] else {
+            panic!("expected IRI framing call");
+        };
+        let Expr::Lit(literal) = &call.args[slot] else { panic!("expected IRI delimiter"); };
+        let Lit::Char(ch) = &literal.lit else { panic!("expected ASCII IRI delimiter"); };
+        ch.clone()
+    };
+    let open = marker(2, 1);
+    let close = marker(3, 0);
+    let expected: Block = parse_quote!({
+        match term {
+            Term::NamedNode(node) => {
+                let mut iri = node.into_string();
+                iri.reserve_exact(2);
+                iri.insert(0, #open);
+                iri.push(#close);
+                (iri, b'I')
+            }
+            other => (other.to_string(), term_kind(&other)),
+        }
+    });
+    assert_eq!(spelling, expected, "review source_spelling");
+    println!("def sourceIri (iri : String) : String := {} ++ iri ++ {}",
+        quoted(&open.value().to_string()), quoted(&close.value().to_string()));
     Sites::new(&normalize).sequence(parse_quote!({
         if CHECKED && index.is_multiple_of(NORMALIZE_CHECK_ROWS) {
             check()?;

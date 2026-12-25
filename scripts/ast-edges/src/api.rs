@@ -207,11 +207,12 @@ fn prepare(e: &Bodies, c: &Bodies) -> bool {
                 mappings.push(vec![DEFAULT_GRAPH; terms.len()]);
                 for (index, (term, local)) in terms.into_iter().enumerate() {
                     if CHECKED && index.is_multiple_of(NORMALIZE_CHECK_ROWS) { check()?; }
+                    let (text, tag) = source_spelling(term);
                     words.push(source_ids::Word {
-                        text: term.to_string(),
+                        text,
                         document,
                         local,
-                        tag: term_kind(&term),
+                        tag,
                     });
                 }
             }

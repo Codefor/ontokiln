@@ -243,6 +243,20 @@ pub(crate) fn term_kind(term: &Term) -> u8 {
     }
 }
 
+fn source_spelling(term: Term) -> (String, u8) {
+    match term {
+        Term::NamedNode(node) => {
+            // OxRDF writes the IRI as-is between ASCII brackets.
+            let mut iri = node.into_string();
+            iri.reserve_exact(2);
+            iri.insert(0, '<');
+            iri.push('>');
+            (iri, b'I')
+        }
+        other => (other.to_string(), term_kind(&other)),
+    }
+}
+
 /// Frozen parsed RDF. Not queryable; consumed by compilation after optional selection.
 pub struct PreparedSources {
     parsed_sources: Vec<ParsedSource>,
@@ -748,11 +762,12 @@ fn compile_parsed_with<const CHECKED: bool>(
             if CHECKED && index.is_multiple_of(NORMALIZE_CHECK_ROWS) {
                 check()?;
             }
+            let (text, tag) = source_spelling(term);
             words.push(source_ids::Word {
-                text: term.to_string(),
+                text,
                 document,
                 local,
-                tag: term_kind(&term),
+                tag,
             });
         }
     }
@@ -843,6 +858,28 @@ fn compile_parsed_with<const CHECKED: bool>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn source_spelling_matches_the_canonical_codec_and_kind() {
+        use super::*;
+        use oxrdf::{Literal, NamedNode, Triple};
+
+        let subject = NamedNode::new("urn:example:café/%2F").unwrap();
+        let predicate = NamedNode::new("urn:example:p").unwrap();
+        let blank = BlankNode::new("scope123").unwrap();
+        let literal = Literal::new_language_tagged_literal("line\n\"quoted\" ☃", "en").unwrap();
+        let quoted = Triple::new(subject.clone(), predicate, literal.clone());
+        for term in [
+            Term::from(subject),
+            Term::from(blank),
+            Term::from(literal),
+            Term::from(quoted),
+        ] {
+            let display = term.to_string();
+            let kind = term_kind(&term);
+            assert_eq!(source_spelling(term), (display, kind));
+        }
+    }
+
     #[test]
     fn checked_source_sort_merges_runs_without_losing_occurrences() {
         use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};

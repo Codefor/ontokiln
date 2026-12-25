@@ -326,3 +326,4 @@ K38	crates/compiler/src/v4_materialize/RuleVocabulary	RuleVocabularyCases	increm
 K39	crates/compiler/src/v4/WordOrder	WordOrderCases	padded_key		"0 :: pad count []"	"1 :: pad count []"
 K39	crates/compiler/src/v4/WordOrder	WordOrderCases	bounded_windows		"min left 4096"	"min left 4097"
 K39	crates/compiler/src/v4/WordOrder	WordOrderCases	allocation_stop		"allocated && stayedLive"	"allocated || stayedLive"
+C3	crates/compiler/src/v4/SourceSpelling	SourceSpellingCases	delimited_iri		"\"<\" ++ iri ++ \">\""	"\"<\" ++ iri ++ \"]\""
