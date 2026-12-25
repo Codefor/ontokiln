@@ -150,6 +150,8 @@ SELECT (COUNT(*) AS ?n) WHERE {
 
 ## 验证边界
 
+[估价质量矩阵与进程预算](budget-policy.md)单独核对工作量预测和准入，并可在 Linux 上对经典查询、校验与构建施加进程级限制。
+
 [Lean 规格](../src/engine/Cost.lean)与[语法提取](../scripts/ast-edges/src/decisions/governed.rs)核对计价算术、收费序列和可行计划选择。依赖有效的区间上界、不可变输入、有效的原子操作、每笔额度只归还一次，以及实际调用完整上报。解析器、完整递归执行器、贪心枚举、堆分配器及并发实现未获端到端证明。[原生回归](../tests/v4_governed.rs)另核对偏斜输入、精确预算、同池并发、失败后恢复、三视图和规则闭包。[容量实测](../examples/v4_capacity.rs)与[独立核算](../examples/CheckCost.lean)约束真实计划的行数和费用。
 
 ### 独立核对实际分配

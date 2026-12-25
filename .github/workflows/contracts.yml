@@ -28,6 +28,26 @@ jobs:
         run: |
           cargo test --workspace --locked
           cargo test --locked --example scenario_lab --example pack_diff
+      - name: Fixed estimator and admission matrix
+        env:
+          RAYON_NUM_THREADS: '2'
+        run: |
+          mkdir -p target/budget-acceptance
+          cargo run --locked --example v4_estimate_quality > target/budget-acceptance/estimate.jsonl
+      - name: Whole-process budget and delivery
+        if: runner.os == 'Linux'
+        env:
+          RAYON_NUM_THREADS: '2'
+        run: |
+          cargo build --locked --bin ontokiln
+          python3 -B tests/benchmarks/test_budgeted_cli.py target/debug/ontokiln
+      - name: Keep estimator acceptance data
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: estimate-quality-${{ runner.os }}
+          path: target/budget-acceptance/estimate.jsonl
+          if-no-files-found: ignore
       - name: Check kernel identity against Cargo's local packages
         run: python3 -B tests/check_build_identity.py
       - name: Set up Python for pinned W3C comparisons
