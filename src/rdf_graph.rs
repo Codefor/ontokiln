@@ -123,7 +123,7 @@ impl Graph {
         self.prepare_queries()?.query_bindings(text, bindings)
     }
     pub fn prepare_queries(&self) -> Result<PreparedQueries<'_>> {
-        Ok(PreparedQueries::new(GraphSource::Ready(self)))
+        Ok(PreparedQueries::new(GraphSource::Ready(self), None))
     }
     fn query_dataset(&self) -> Result<oxrdf::Dataset> {
         struct TripleReader<I>(I);
@@ -320,7 +320,7 @@ impl ValidationData<'_> {
     pub(crate) fn prepare_queries(&self) -> Result<PreparedQueries<'_>> {
         match self {
             Self::Memory(g) => g.graph.prepare_queries(),
-            Self::Pack { graph, .. } => Ok(PreparedQueries::new(*graph)),
+            Self::Pack { pack, graph } => Ok(PreparedQueries::new(*graph, Some(pack))),
         }
     }
 
@@ -445,16 +445,18 @@ struct QueryPlan {
     variables: BTreeSet<String>,
 }
 
-/// One immutable in-memory SHACL data graph and per-validation query plans.
+/// Query plans for one validation, using a Pack or a standalone RDF graph.
 pub struct PreparedQueries<'a> {
     source: GraphSource<'a>,
+    pack: Option<&'a ontokiln_pack::v4::PackV4>,
     dataset: RefCell<Option<oxrdf::Dataset>>,
     queries: RefCell<BTreeMap<String, QueryPlan>>,
 }
 impl<'a> PreparedQueries<'a> {
-    fn new(source: GraphSource<'a>) -> Self {
+    fn new(source: GraphSource<'a>, pack: Option<&'a ontokiln_pack::v4::PackV4>) -> Self {
         Self {
             source,
+            pack,
             dataset: RefCell::new(None),
             queries: RefCell::new(BTreeMap::new()),
         }
@@ -589,6 +591,15 @@ impl PreparedQueries<'_> {
             query = query.substitute_variable(Variable::new(name)?, term.parse::<Term>()?);
         }
 
+        if let Some(pack) = self.pack {
+            query.dataset_mut().set_available_named_graphs(Vec::new());
+            return Self::collect_query_results(
+                query
+                    .on_queryable_dataset(ontokiln_reasoner::v4::closure_dataset(pack))
+                    .execute()?,
+                was_ask,
+            );
+        }
         let mut dataset = self.dataset.borrow_mut();
         if dataset.is_none() {
             *dataset = Some(self.source.get().query_dataset()?);

@@ -927,6 +927,16 @@ cases = {
         "Some(self.source.get().query_dataset()?)",
         "Some(oxrdf::Dataset::new())",
     ),
+    "api-validate-sparql-view": (
+        "crates/reasoner/src/v4.rs",
+        "view: View::Closure,\n        names: &[],",
+        "view: View::Asserted,\n        names: &[],",
+    ),
+    "api-validate-sparql-graphs": (
+        "src/rdf_graph.rs",
+        "            query.dataset_mut().set_available_named_graphs(Vec::new());\n",
+        "",
+    ),
     "api-validate-external": (
         "src/engine.rs",
         "self.validate(Some(&shapes), selected_shapes, focus_node, max_depth)",

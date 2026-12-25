@@ -64,6 +64,69 @@ fn shacl_sparql_constraint_and_sequence_path_consume_closure() {
 }
 
 #[test]
+fn shacl_sparql_uses_deduplicated_closure_without_named_graphs() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        r#"
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+        <urn:Child> rdfs:subClassOf <urn:Parent> .
+        <urn:s> a <urn:Child> .
+        <urn:g1> { <urn:s> <urn:p> _:b . }
+        <urn:g2> { <urn:s> <urn:p> _:b . }
+        "#,
+        "trig",
+        "rdfs-supported-v1",
+    );
+    let shapes = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:Shape> a sh:NodeShape ; sh:targetNode <urn:s> ;
+          sh:sparql [
+            sh:message "one blank value and an inferred type" ;
+            sh:select """SELECT $this WHERE {
+              { SELECT (COUNT(*) AS ?n) WHERE { <urn:s> <urn:p> ?o . FILTER(isBlank(?o)) } }
+              $this a <urn:Parent> .
+              FILTER(?n = 1 && $this = <urn:s>)
+            }"""
+          ], [
+            sh:message "unexpected unbound named graph" ;
+            sh:select "SELECT $this WHERE { GRAPH ?graph { $this <urn:p> ?o } }"
+          ], [
+            sh:message "unexpected fixed named graph" ;
+            sh:select "SELECT $this WHERE { GRAPH <urn:g1> { $this <urn:p> ?o } }"
+          ] .
+    "#;
+    let expected = validate(root.path(), &engine, shapes);
+    assert_eq!(expected["report"]["target_count"], 1);
+    assert_eq!(expected["conforms"], false, "{expected}");
+    assert_eq!(expected["violations"], 1, "{expected}");
+    assert_eq!(
+        expected["report"]["violations"][0]["message"],
+        "one blank value and an inferred type"
+    );
+    let path = root.path().join("closure.pack");
+    engine.save_pack(&path).unwrap();
+    let loaded = OntologyEngine::load_pack(&path).unwrap();
+    std::thread::scope(|scope| {
+        let query = scope.spawn(|| {
+            loaded
+                .query(
+                    "SELECT ?g WHERE { GRAPH ?g { <urn:s> <urn:p> ?o } } ORDER BY ?g",
+                    ontokiln_pack::v4::View::Closure,
+                )
+                .unwrap()
+        });
+        assert_eq!(validate(root.path(), &loaded, shapes), expected);
+        let solutions: Value = serde_json::from_slice(&query.join().unwrap()).unwrap();
+        assert_eq!(
+            solutions["results"]["bindings"],
+            serde_json::json!([{"g":{"type":"uri","value":"urn:g1"}},
+                               {"g":{"type":"uri","value":"urn:g2"}}])
+        );
+    });
+}
+
+#[test]
 fn shacl_target_class_uses_materialized_rdfs_subclasses() {
     let root = tempdir().unwrap();
     let data = r#"

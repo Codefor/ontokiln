@@ -1581,10 +1581,9 @@ fn request_visits(s: &Bodies) -> bool {
     )
 }
 
-// External Shapes can use the Pack indexes without constructing an RDF
-// graph. Check the deferred source, including its use on first SPARQL
-// execution. The query parser and the conversion to oxrdf remain adapters.
-fn validation_graph(g: &Bodies) -> bool {
+// Pack SHACL queries reuse the verified default-union adapter with named
+// graphs disabled. Standalone Graphs retain their RDF dataset conversion.
+fn validation_graph(g: &Bodies, r: &Bodies) -> bool {
     route!(g, "GraphSource::get", {
         match self {
             Self::Ready(g) => g,
@@ -1598,16 +1597,37 @@ fn validation_graph(g: &Bodies) -> bool {
     }) && route!(g, "ValidationData::prepare_queries", {
         match self {
             Self::Memory(g) => g.graph.prepare_queries(),
-            Self::Pack { graph, .. } => Ok(PreparedQueries::new(*graph)),
+            Self::Pack { pack, graph } => Ok(PreparedQueries::new(*graph, Some(pack))),
         }
+    }) && route!(g, "Graph::prepare_queries", {
+        Ok(PreparedQueries::new(GraphSource::Ready(self), None))
     }) && route!(g, "PreparedQueries::new", {
         Self {
             source,
+            pack,
             dataset: RefCell::new(None),
             queries: RefCell::new(BTreeMap::new()),
         }
+    }) && route!(r, "closure_dataset", {
+        static EMPTY: std::sync::LazyLock<HashSet<[Encoded; 3]>> =
+            std::sync::LazyLock::new(HashSet::new);
+        Dataset {
+            pack,
+            view: View::Closure,
+            names: &[],
+            overlay: &EMPTY,
+        }
     }) && route!(g, "PreparedQueries::query_bindings", {
         ..;
+        if let Some(pack) = self.pack {
+            query.dataset_mut().set_available_named_graphs(Vec::new());
+            return Self::collect_query_results(
+                query
+                    .on_queryable_dataset(ontokiln_reasoner::v4::closure_dataset(pack))
+                    .execute()?,
+                was_ask,
+            );
+        }
         let mut dataset = self.dataset.borrow_mut();
         if dataset.is_none() {
             *dataset = Some(self.source.get().query_dataset()?);
@@ -2155,7 +2175,7 @@ pub fn extract() {
     let query = query(&e, &q, &r);
     let derived = derived_pass() && derived(&e, &q);
     let validate =
-        validate(&e, &s) && validation_graph(&read("src/rdf_graph.rs")) && request_visits(&s);
+        validate(&e, &s) && validation_graph(&read("src/rdf_graph.rs"), &r) && request_visits(&s);
     println!("import src.engine.routes\nnamespace Api\ndef extracted : Routes := {{
         prepare := {prepare}, materialize := {materialize}, save := {save}, load := {load},
         query := {query}, dataset := {dataset}, derived := {derived}, validate := {validate} }}\nend Api");

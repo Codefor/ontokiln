@@ -903,11 +903,22 @@ mod tests {
         let report = validate_query();
         assert_eq!(report["conforms"], false);
         assert_eq!(report["violations"], 1);
-        let cached = engine.validation_graph.get().unwrap();
         assert!(engine.native_graph.get().is_none());
         assert_eq!(check(Some("<urn:s>")), cold);
         assert_eq!(validate_query(), report);
-        assert!(std::ptr::eq(cached, engine.validation_graph.get().unwrap()));
+        assert!(engine.validation_graph.get().is_none());
+        assert!(engine.native_graph.get().is_none());
+
+        let standalone = Graph {
+            triples: BTreeSet::from([["<urn:s>".into(), "<urn:p>".into(), "<urn:o>".into()]]),
+        };
+        assert_eq!(
+            standalone
+                .select_focus("SELECT $this WHERE { $this <urn:p> <urn:o> }", "<urn:s>")
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]

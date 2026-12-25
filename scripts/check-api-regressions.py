@@ -137,6 +137,9 @@ EXPECTED = {
        for name in ("view", "columns")},
     "api-validate-eager": DEFERRED,
     "api-validate-empty-dataset": DEFERRED,
+    **{f"api-validate-sparql-{name}": (
+        "v4_shacl", "shacl_sparql_uses_deduplicated_closure_without_named_graphs")
+       for name in ("view", "graphs")},
     "api-validate-external": ("v4_shacl", "shacl_sparql_constraint_and_sequence_path_consume_closure"),
     **{f"api-prepare-{name}": ("v4_api_composition", "empty_document_keeps_its_slot_across_preparation_and_rule_remapping")
        for name in ("documents", "repeat", "pairing", "local-id")},

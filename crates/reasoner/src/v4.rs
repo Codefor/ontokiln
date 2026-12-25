@@ -261,6 +261,20 @@ impl EngineV4 {
     }
 }
 
+/// Borrow the default union of the closure without building a second dataset.
+/// Callers exposing only this graph must disable named graphs on the query.
+#[doc(hidden)]
+pub fn closure_dataset(pack: &PackV4) -> impl QueryableDataset<'_> {
+    static EMPTY: std::sync::LazyLock<HashSet<[Encoded; 3]>> =
+        std::sync::LazyLock::new(HashSet::new);
+    Dataset {
+        pack,
+        view: View::Closure,
+        names: &[],
+        overlay: &EMPTY,
+    }
+}
+
 struct Dataset<'a> {
     pack: &'a PackV4,
     view: View,
