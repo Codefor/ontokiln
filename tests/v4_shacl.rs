@@ -1,6 +1,8 @@
 //! Fixed SHACL regression oracles independent from the deleted SQLite engine.
 //! They exercise Full-era semantics through the only supported Pack v4 path.
 use ontokiln::engine::OntologyEngine;
+use ontokiln::engine::controlled::{self, Options, Status};
+use ontokiln::rdf_graph::Graph;
 use ontokiln_compiler::v4::Source;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -123,6 +125,71 @@ fn shacl_sparql_uses_deduplicated_closure_without_named_graphs() {
             serde_json::json!([{"g":{"type":"uri","value":"urn:g1"}},
                                {"g":{"type":"uri","value":"urn:g2"}}])
         );
+    });
+}
+
+#[test]
+fn controlled_validation_discards_stops_and_preserves_completed_violations() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        "<urn:s> <urn:p> <urn:o> .",
+        "turtle",
+        "no-rules-v1",
+    );
+    // A failed inner scan must not turn NOT EXISTS into a valid result.
+    let mut shapes = Graph::default();
+    for (subject, local, object) in [
+        ("<urn:Shape>", "targetNode", "<urn:s>"),
+        ("<urn:Shape>", "sparql", "<urn:Check>"),
+        (
+            "<urn:Check>",
+            "select",
+            "\"SELECT $this WHERE { FILTER NOT EXISTS { $this <urn:p> <urn:o> } }\"",
+        ),
+        ("<urn:Shape>", "property", "<urn:Property>"),
+        ("<urn:Property>", "path", "<urn:p>"),
+        ("<urn:Property>", "hasValue", "<urn:missing>"),
+    ] {
+        shapes.triples.insert([
+            subject.into(),
+            format!("<http://www.w3.org/ns/shacl#{local}>"),
+            object.into(),
+        ]);
+    }
+    let run =
+        |options: &Options| controlled::validate(&engine, Some(&shapes), None, None, 64, options);
+    let expected = engine.validate(Some(&shapes), None, None, 64).unwrap();
+    assert_eq!(expected["violations"], 1);
+    let reply = run(&Options {
+        max_scan_rows: Some(1),
+        ..Options::default()
+    });
+    assert_eq!(reply.report.status, Status::Complete, "{:?}", reply.report);
+    assert_eq!(reply.report.scan_rows, 1);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&reply.answer.unwrap()).unwrap(),
+        expected
+    );
+    let reply = run(&Options {
+        max_scan_rows: Some(0),
+        allow_truncation: true,
+        ..Options::default()
+    });
+    assert_eq!(reply.report.status, Status::ScanBudgetExceeded);
+    assert!(reply.answer.is_none());
+
+    let cancelled = Options::default();
+    cancelled.cancellation.cancel();
+    assert_eq!(run(&cancelled).report.status, Status::Cancelled);
+    std::thread::scope(|s| {
+        s.spawn(|| assert_eq!(run(&Options::default()).report.status, Status::Complete));
+        let timed_out = run(&Options {
+            timeout: Some(std::time::Duration::ZERO),
+            ..Options::default()
+        });
+        assert_eq!(timed_out.report.status, Status::TimedOut);
+        assert!(timed_out.answer.is_none());
     });
 }
 

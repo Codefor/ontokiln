@@ -636,6 +636,11 @@ cases = {
         ".matching(s, p, o, graph, view)",
         ".matching(s, p, o, graph, View::Closure)",
     ),
+    "api-dataset-named-unchecked": (
+        "crates/reasoner/src/v4.rs",
+        "rows.checked(|| scope.check()).filter_map(|row|",
+        "rows.checked(move || { let _scope = scope; Ok::<_, std::io::Error>(()) }).filter_map(|row|",
+    ),
     "api-dataset-named-keys": (
         "crates/reasoner/src/v4.rs",
         "fn named(&self, [s, p, o]:",
@@ -931,6 +936,11 @@ cases = {
         "crates/reasoner/src/v4.rs",
         "view: View::Closure,\n        names: &[],",
         "view: View::Asserted,\n        names: &[],",
+    ),
+    "api-validate-sparql-unmetered": (
+        "src/rdf_graph.rs",
+        "ontokiln_reasoner::v4::controlled_closure_dataset(pack, scope)",
+        "{ let _scope = scope; ontokiln_reasoner::v4::closure_dataset(pack) }",
     ),
     "api-validate-sparql-graphs": (
         "src/rdf_graph.rs",

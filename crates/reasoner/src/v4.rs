@@ -266,6 +266,24 @@ impl EngineV4 {
 /// Callers exposing only this graph must disable named graphs on the query.
 #[doc(hidden)]
 pub fn closure_dataset(pack: &PackV4) -> impl QueryableDataset<'_> {
+    closure_source(pack, None)
+}
+
+#[doc(hidden)]
+pub fn controlled_closure_dataset<'a>(
+    pack: &'a PackV4,
+    scope: &'a controlled::Execution<'a>,
+) -> impl QueryableDataset<'a> {
+    controlled::Metered {
+        source: closure_source(pack, Some(scope)),
+        scope,
+    }
+}
+
+fn closure_source<'a>(
+    pack: &'a PackV4,
+    scope: Option<&'a controlled::Execution<'a>>,
+) -> Dataset<'a> {
     static EMPTY: std::sync::LazyLock<HashSet<[Encoded; 3]>> =
         std::sync::LazyLock::new(HashSet::new);
     Dataset {
@@ -273,7 +291,7 @@ pub fn closure_dataset(pack: &PackV4) -> impl QueryableDataset<'_> {
         view: View::Closure,
         names: &[],
         overlay: &EMPTY,
-        scope: None,
+        scope,
     }
 }
 
@@ -358,6 +376,21 @@ impl<'a, A: Iterator<Item = [Encoded; 3]> + 'a> delivery::Streams<A, Rows<'a>> f
 
     fn named(&self, [s, p, o]: [Option<u32>; 3], graph: Option<u32>, view: View) -> Rows<'a> {
         let mut rows = self.pack.matching(s, p, o, graph, view);
+        if let Some(scope) = self.scope {
+            let checked = rows.checked(|| scope.check()).filter_map(|row| match row {
+                Ok((_, quad)) => delivery::project(&quad, DEFAULT_GRAPH).map(Ok),
+                Err(error) => Some(Err(error)),
+            });
+            return Box::new(checked.map(|row| {
+                let ([subject, predicate, object], graph) = row?;
+                Ok(InternalQuad {
+                    subject,
+                    predicate,
+                    object,
+                    graph_name: Some(graph),
+                })
+            }));
+        }
         let named = std::iter::from_fn(move || delivery::next_named(&mut rows, DEFAULT_GRAPH));
         Box::new(named.map(|([subject, predicate, object], graph)| {
             Ok(InternalQuad {

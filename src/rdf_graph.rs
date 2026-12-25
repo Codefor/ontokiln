@@ -1,5 +1,6 @@
 //! RDF graph navigation for standard constraints; no domain vocabulary or pack metadata.
 use anyhow::{Result, ensure};
+use ontokiln_reasoner::v4::controlled::Execution;
 use oxrdf::Term;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -449,6 +450,7 @@ struct QueryPlan {
 pub struct PreparedQueries<'a> {
     source: GraphSource<'a>,
     pack: Option<&'a ontokiln_pack::v4::PackV4>,
+    scope: Option<&'a Execution<'a>>,
     dataset: RefCell<Option<oxrdf::Dataset>>,
     queries: RefCell<BTreeMap<String, QueryPlan>>,
 }
@@ -457,12 +459,30 @@ impl<'a> PreparedQueries<'a> {
         Self {
             source,
             pack,
+            scope: None,
             dataset: RefCell::new(None),
             queries: RefCell::new(BTreeMap::new()),
         }
     }
+
+    pub(crate) fn with_scope(mut self, scope: Option<&'a Execution<'a>>) -> Self {
+        self.scope = scope;
+        self
+    }
 }
+
+pub(crate) fn check_scope(scope: Option<&Execution<'_>>) -> Result<()> {
+    if let Some(scope) = scope {
+        scope.check()?;
+    }
+    Ok(())
+}
+
 impl PreparedQueries<'_> {
+    pub(crate) fn check(&self) -> Result<()> {
+        check_scope(self.scope)
+    }
+
     pub fn select_focus(&self, text: &str, focus: &str) -> Result<Vec<BTreeMap<String, Term>>> {
         crate::query::local_select(text)?;
         Ok(self
@@ -515,6 +535,7 @@ impl PreparedQueries<'_> {
         bindings: &BTreeMap<String, String>,
     ) -> Result<BoundQueryResult> {
         use oxigraph::{model::Variable, sparql::SparqlEvaluator};
+        self.check()?;
         let plan = self.plan(text)?;
         // Only variable names are cached. Every focus supplies its own values.
         let bindings = bindings
@@ -584,15 +605,26 @@ impl PreparedQueries<'_> {
         // Optimizing before applying them would fold such variables as unbound.
         // Binding-safe quad joins remain available as a physical execution
         // choice without enabling those logical expression rewrites.
-        let mut query = SparqlEvaluator::new()
-            .without_optimizations()
-            .for_query(parsed);
+        let mut evaluator = SparqlEvaluator::new().without_optimizations();
+        if let Some(scope) = self.scope {
+            evaluator = evaluator.with_cancellation_token(scope.cancellation());
+        }
+        let mut query = evaluator.for_query(parsed);
         for (name, term) in &bindings {
             query = query.substitute_variable(Variable::new(name)?, term.parse::<Term>()?);
         }
 
         if let Some(pack) = self.pack {
             query.dataset_mut().set_available_named_graphs(Vec::new());
+            if let Some(scope) = self.scope {
+                let dataset = ontokiln_reasoner::v4::controlled_closure_dataset(pack, scope);
+                let result = Self::collect_query_results(
+                    query.on_queryable_dataset(dataset).execute()?,
+                    was_ask,
+                );
+                self.check()?;
+                return result;
+            }
             return Self::collect_query_results(
                 query
                     .on_queryable_dataset(ontokiln_reasoner::v4::closure_dataset(pack))

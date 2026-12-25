@@ -846,6 +846,25 @@ mod tests {
             drop(rows);
             assert_eq!(checks, 2);
         }
+
+        let mut checks = 0;
+        let mut named = pack
+            .matching(None, Some(p), None, Some(graphs - 1), View::Asserted)
+            .checked(|| {
+                checks += 1;
+                if checks == 2 { Err("stop") } else { Ok(()) }
+            });
+        assert_eq!(named.next(), Some(Err("stop")));
+        assert_eq!(named.next(), None);
+        drop(named);
+        assert_eq!(checks, 2);
+        let rows = pack
+            .matching(None, Some(p), None, Some(graphs - 1), View::Asserted)
+            .checked(|| Ok::<_, &str>(()))
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].1, [graphs - 1, s, p, o]);
     }
 
     fn fixture() -> PackV4 {

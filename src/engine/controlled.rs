@@ -9,7 +9,31 @@ pub use ontokiln_reasoner::v4::controlled::{
     CancellationToken, Options, Report, Response, StageMetrics, Status,
 };
 use spargebra::{Query, algebra::GraphPattern, term::GroundTerm};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Validate one resident Pack and serialize the complete JSON report.
+/// The query operator budgets apply to SHACL-SPARQL, including SPARQL
+/// targets. Core and delegated validators use the shared stop checks.
+pub fn validate(
+    engine: &OntologyEngine,
+    shapes: Option<&crate::rdf_graph::Graph>,
+    selected_shapes: Option<&BTreeSet<String>>,
+    focus_node: Option<&str>,
+    max_depth: usize,
+    options: &Options,
+) -> Response {
+    Scope::run(options, |scope| {
+        let report = engine.validate_in_scope(
+            shapes,
+            selected_shapes,
+            focus_node,
+            max_depth,
+            Some(scope),
+        )?;
+        scope.check()?;
+        Ok(serde_json::to_vec(&report)?)
+    })
+}
 
 pub fn query(engine: &OntologyEngine, text: &str, view: View, options: &Options) -> Response {
     // The plain entry point treats all IRIs as data, including IRIs that

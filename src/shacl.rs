@@ -92,6 +92,7 @@ pub fn validate_with_depth(
         focus,
         max_depth,
         None,
+        None,
     )?
     .report)
 }
@@ -104,6 +105,7 @@ pub(crate) fn validate_with_native_cache(
     focus: Option<&str>,
     max_depth: usize,
     caches: ValidationCaches<'_>,
+    scope: Option<&ontokiln_reasoner::v4::controlled::Execution<'_>>,
 ) -> Result<Validation> {
     validate_data(
         ValidationData::Pack {
@@ -115,6 +117,7 @@ pub(crate) fn validate_with_native_cache(
         focus,
         max_depth,
         Some(caches),
+        scope,
     )
 }
 
@@ -228,6 +231,7 @@ fn validate_data(
     focus: Option<&str>,
     max_depth: usize,
     caches: Option<ValidationCaches<'_>>,
+    scope: Option<&ontokiln_reasoner::v4::controlled::Execution<'_>>,
 ) -> Result<Validation> {
     let work_budget = usize::MAX;
     ensure!(max_depth > 0, "invalid SHACL validation depth");
@@ -235,18 +239,18 @@ fn validate_data(
         cache
             .schemas
             .embedded_admission
-            .get_or_init(|| admit_shapes(shapes).map_err(|e| e.to_string()))
+            .get_or_init(|| admit_shapes(shapes, None).map_err(|e| e.to_string()))
             .as_ref()
             .map_err(|error| anyhow::anyhow!("{error}"))?;
     } else {
-        admit_shapes(shapes)?;
+        admit_shapes(shapes, scope)?;
     }
     let shapes = if let Some(cache) = caches.filter(|cache| cache.embedded) {
         shapes.indexed().with_pack(cache.pack)
     } else {
         shapes.indexed().with_spo()
     };
-    let queries = data.prepare_queries()?;
+    let queries = data.prepare_queries()?.with_scope(scope);
     let graph = TargetGraph {
         shapes: &shapes,
         data: &data,
@@ -255,6 +259,7 @@ fn validate_data(
     let focus = focus.map(str::to_owned);
     let mut foci = Vec::with_capacity(selected.len());
     for shape in selected {
+        queries.check()?;
         let nodes = targets::choose(&graph, shape, focus.as_ref())?;
         ensure!(
             nodes.len() <= work_budget,
@@ -302,6 +307,7 @@ fn validate_data(
     let qualified = iri(&format!("{SH}qualifiedValueShape"));
     let mut scanned = BTreeSet::new();
     while let Some(node) = pending.pop() {
+        queries.check()?;
         for t in shapes.outgoing(&node) {
             // A selected property may be reachable without its parent. Compile
             // sibling value shapes, without scheduling their parents as roots.
@@ -346,6 +352,7 @@ fn validate_data(
     ) {
         let mut pending = vec![component];
         while let Some(node) = pending.pop() {
+            queries.check()?;
             if reachable.insert(node.clone()) {
                 pending.extend(
                     shapes
@@ -360,6 +367,7 @@ fn validate_data(
         }
     }
     for t in &shapes.triples {
+        queries.check()?;
         if reachable.contains(&t[0]) {
             ensure!(
                 t[1] != iri(&format!("{SH}js")) && t[1] != iri(&format!("{SH}rule")),
@@ -381,9 +389,13 @@ fn validate_data(
     )
 }
 
-fn admit_shapes(shapes: &Graph) -> Result<()> {
+fn admit_shapes(
+    shapes: &Graph,
+    scope: Option<&ontokiln_reasoner::v4::controlled::Execution<'_>>,
+) -> Result<()> {
     let supported = "targetClass targetNode targetSubjectsOf targetObjectsOf target targetType path inversePath alternativePath zeroOrMorePath oneOrMorePath zeroOrOnePath property node class datatype nodeKind minCount maxCount minExclusive minInclusive maxExclusive maxInclusive minLength maxLength pattern flags languageIn uniqueLang equals disjoint lessThan lessThanOrEquals not and or xone in hasValue closed ignoredProperties qualifiedValueShape qualifiedMinCount qualifiedMaxCount qualifiedValueShapesDisjoint deactivated severity message name description order group defaultValue select ask prefixes declare prefix namespace parameter optional returnType validator sparql labelTemplate";
     for t in &shapes.triples {
+        crate::rdf_graph::check_scope(scope)?;
         if let Some(local) = value(&t[1]).strip_prefix(SH) {
             ensure!(
                 supported.split_whitespace().any(|p| p == local),
@@ -797,6 +809,7 @@ impl budget::Session<VisitKey, Vec<Value>, anyhow::Error> for Composed<'_, '_, '
 
 impl Composed<'_, '_, '_> {
     fn evaluate(&mut self, shape: &str, focus: &str) -> Result<Vec<Value>> {
+        self.queries.check()?;
         let key = (shape.to_owned(), focus.to_owned());
         budget::evaluate(self, key, self.max_depth, self.visits, self.work_budget)
     }
@@ -1600,6 +1613,7 @@ impl report::Evaluation<String, Value, anyhow::Error> for Composed<'_, '_, '_> {
         self.evaluate(shape, node)
     }
     fn check(&self) -> Result<()> {
+        self.queries.check()?;
         self.data.check_error()
     }
 }

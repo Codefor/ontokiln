@@ -96,14 +96,26 @@ fn search() {
         file,
         "checked_union",
         "{
+        checked_rows(UnionTriples::new(matches), |source| &mut source.matches, check,)
+    }",
+    );
+    fixed(
+        file,
+        "Matches::checked",
+        "{ checked_rows(self, |matches| matches, check) }",
+    );
+    fixed(
+        file,
+        "checked_rows",
+        "{
+        let matches = physical(&mut source);
         let mut end = matches.end;
         matches.end = matches.cursor;
-        let mut source = UnionTriples::new(matches);
         std::iter::from_fn(move || { loop {
-            if let Some(triple) = source.next() {
-                return Some(Ok(triple));
+            if let Some(row) = source.next() {
+                return Some(Ok(row));
             }
-            let matches = &mut source.matches;
+            let matches = physical(&mut source);
             if matches.cursor == end {
                 return None;
             }

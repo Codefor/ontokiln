@@ -188,6 +188,17 @@ impl Matches<'_> {
     }
 }
 
+impl<'a> Matches<'a> {
+    /// Check cooperatively between physical windows, including rejected rows.
+    #[doc(hidden)]
+    pub fn checked<E>(
+        self,
+        check: impl FnMut() -> Result<(), E>,
+    ) -> impl Iterator<Item = Result<(usize, Quad), E>> {
+        checked_rows(self, |matches| matches, check)
+    }
+}
+
 impl Iterator for Matches<'_> {
     type Item = (usize, Quad);
 
@@ -260,18 +271,30 @@ const UNION_WINDOW: usize = 256;
 /// Reuse the same union cursor inside physical windows. Both skipped view
 /// rows and cross-graph duplicates use up space in the current window.
 pub(crate) fn checked_union<E>(
-    mut matches: Matches<'_>,
-    mut check: impl FnMut() -> Result<(), E>,
+    matches: Matches<'_>,
+    check: impl FnMut() -> Result<(), E>,
 ) -> impl Iterator<Item = Result<Triple, E>> {
+    checked_rows(
+        UnionTriples::new(matches),
+        |source| &mut source.matches,
+        check,
+    )
+}
+
+fn checked_rows<'a, I: Iterator, E>(
+    mut source: I,
+    physical: impl Fn(&mut I) -> &mut Matches<'a>,
+    mut check: impl FnMut() -> Result<(), E>,
+) -> impl Iterator<Item = Result<I::Item, E>> {
+    let matches = physical(&mut source);
     let mut end = matches.end;
     matches.end = matches.cursor;
-    let mut source = UnionTriples::new(matches);
     std::iter::from_fn(move || {
         loop {
-            if let Some(triple) = source.next() {
-                return Some(Ok(triple));
+            if let Some(row) = source.next() {
+                return Some(Ok(row));
             }
-            let matches = &mut source.matches;
+            let matches = physical(&mut source);
             if matches.cursor == end {
                 return None;
             }

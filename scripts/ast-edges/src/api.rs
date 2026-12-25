@@ -1266,6 +1266,21 @@ fn dataset(e: &Bodies, r: &Bodies) -> bool {
             parse_quote! {
                 fn named(&self, [s, p, o]: [Option<u32>; 3], graph: Option<u32>, view: View) -> Rows<'a> {
                     let mut rows = self.pack.matching(s, p, o, graph, view);
+                    if let Some(scope) = self.scope {
+                        let checked = rows.checked(|| scope.check()).filter_map(|row| match row {
+                            Ok((_, quad)) => delivery::project(&quad, DEFAULT_GRAPH).map(Ok),
+                            Err(error) => Some(Err(error)),
+                        });
+                        return Box::new(checked.map(|row| {
+                            let ([subject, predicate, object], graph) = row?;
+                            Ok(InternalQuad {
+                                subject,
+                                predicate,
+                                object,
+                                graph_name: Some(graph),
+                            })
+                        }));
+                    }
                     let named = std::iter::from_fn(move || delivery::next_named(&mut rows, DEFAULT_GRAPH));
                     Box::new(named.map(|([subject, predicate, object], graph)| {
                         Ok(InternalQuad {
@@ -1578,6 +1593,7 @@ fn request_visits(s: &Bodies) -> bool {
         "Composed",
         parse_quote! {
             fn evaluate(&mut self, shape: &str, focus: &str) -> Result<Vec<Value>> {
+                self.queries.check()?;
                 let key = (shape.to_owned(), focus.to_owned());
                 budget::evaluate(self, key, self.max_depth, self.visits, self.work_budget)
             }
@@ -1617,45 +1633,84 @@ fn validation_graph(g: &Bodies, r: &Bodies) -> bool {
         Self {
             source,
             pack,
+            scope: None,
             dataset: RefCell::new(None),
             queries: RefCell::new(BTreeMap::new()),
         }
-    }) && route!(r, "closure_dataset", {
-        static EMPTY: std::sync::LazyLock<HashSet<[Encoded; 3]>> =
-            std::sync::LazyLock::new(HashSet::new);
-        Dataset {
-            pack,
-            view: View::Closure,
-            names: &[],
-            overlay: &EMPTY,
-            scope: None,
-        }
-    }) && route!(g, "PreparedQueries::query_bindings", {
-        ..;
-        if let Some(pack) = self.pack {
-            query.dataset_mut().set_available_named_graphs(Vec::new());
-            return Self::collect_query_results(
+    }) && route!(g, "PreparedQueries::with_scope", {
+        self.scope = scope;
+        self
+    }) && route!(g, "PreparedQueries::check", { check_scope(self.scope) })
+        && route!(g, "check_scope", {
+            if let Some(scope) = scope {
+                scope.check()?;
+            }
+            Ok(())
+        })
+        && route!(r, "closure_dataset", { closure_source(pack, None) })
+        && route!(r, "controlled_closure_dataset", {
+            controlled::Metered {
+                source: closure_source(pack, Some(scope)),
+                scope,
+            }
+        })
+        && route!(r, "closure_source", {
+            static EMPTY: std::sync::LazyLock<HashSet<[Encoded; 3]>> =
+                std::sync::LazyLock::new(HashSet::new);
+            Dataset {
+                pack,
+                view: View::Closure,
+                names: &[],
+                overlay: &EMPTY,
+                scope,
+            }
+        })
+        && route!(g, "PreparedQueries::query_bindings", {
+            ..;
+            let mut evaluator = SparqlEvaluator::new().without_optimizations();
+            if let Some(scope) = self.scope {
+                evaluator = evaluator.with_cancellation_token(scope.cancellation());
+            }
+            let mut query = evaluator.for_query(parsed);
+            for (name, term) in &bindings {
+                query = query.substitute_variable(Variable::new(name)?, term.parse::<Term>()?);
+            }
+            if let Some(pack) = self.pack {
+                query.dataset_mut().set_available_named_graphs(Vec::new());
+                if let Some(scope) = self.scope {
+                    let dataset = ontokiln_reasoner::v4::controlled_closure_dataset(pack, scope);
+                    let result = Self::collect_query_results(
+                        query.on_queryable_dataset(dataset).execute()?,
+                        was_ask,
+                    );
+                    self.check()?;
+                    return result;
+                }
+                return Self::collect_query_results(
+                    query
+                        .on_queryable_dataset(ontokiln_reasoner::v4::closure_dataset(pack))
+                        .execute()?,
+                    was_ask,
+                );
+            }
+            let mut dataset = self.dataset.borrow_mut();
+            if dataset.is_none() {
+                *dataset = Some(self.source.get().query_dataset()?);
+            }
+            Self::collect_query_results(
                 query
-                    .on_queryable_dataset(ontokiln_reasoner::v4::closure_dataset(pack))
+                    .on_queryable_dataset(dataset.as_ref().expect("SHACL dataset"))
                     .execute()?,
                 was_ask,
-            );
-        }
-        let mut dataset = self.dataset.borrow_mut();
-        if dataset.is_none() {
-            *dataset = Some(self.source.get().query_dataset()?);
-        }
-        Self::collect_query_results(
-            query
-                .on_queryable_dataset(dataset.as_ref().expect("SHACL dataset"))
-                .execute()?,
-            was_ask,
-        )
-    })
+            )
+        })
 }
 
 fn validate(e: &Bodies, s: &Bodies) -> bool {
     route!(e, "OntologyEngine::validate", {
+        self.validate_in_scope(shapes, selected_shapes, focus_node, max_depth, None)
+    }) && route!(e, "OntologyEngine::validate_in_scope", {
+        crate::rdf_graph::check_scope(scope)?;
         let embedded = shapes.is_none();
         let shapes = shapes.unwrap_or_else(|| self.data_graph());
         let selected = selected_shapes.cloned().unwrap_or_else(|| {
@@ -1682,7 +1737,9 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                 pack: self.pack(),
                 embedded,
             },
+            scope,
         )?;
+        crate::rdf_graph::check_scope(scope)?;
         Ok(json!({
             "conforms":report.conforms,
             "checked_shapes":report.checked,
@@ -1721,15 +1778,36 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             focus,
             max_depth,
             Some(caches),
+            scope,
         )
-    }) && route!(s, "validate_data", {
-        ..;
+    }) && method(
+        s,
+        "Composed",
+        parse_quote! {
+            fn check(&self) -> Result<()> {
+                self.queries.check()?;
+                self.data.check_error()
+            }
+        },
+    ) && route!(s, "validate_data", {
+        let work_budget = usize::MAX;
+        ensure!(max_depth > 0, "invalid SHACL validation depth");
+        if let Some(cache) = caches.filter(|cache| cache.embedded) {
+            cache
+                .schemas
+                .embedded_admission
+                .get_or_init(|| admit_shapes(shapes, None).map_err(|e| e.to_string()))
+                .as_ref()
+                .map_err(|error| anyhow::anyhow!("{error}"))?;
+        } else {
+            admit_shapes(shapes, scope)?;
+        }
         let shapes = if let Some(cache) = caches.filter(|cache| cache.embedded) {
             shapes.indexed().with_pack(cache.pack)
         } else {
             shapes.indexed().with_spo()
         };
-        let queries = data.prepare_queries()?;
+        let queries = data.prepare_queries()?.with_scope(scope);
         let graph = TargetGraph {
             shapes: &shapes,
             data: &data,
@@ -1738,6 +1816,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
         let focus = focus.map(str::to_owned);
         let mut foci = Vec::with_capacity(selected.len());
         for shape in selected {
+            queries.check()?;
             let nodes = targets::choose(&graph, shape, focus.as_ref())?;
             ensure!(
                 nodes.len() <= work_budget,
@@ -1782,6 +1861,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
         let qualified = iri(&format!("{SH}qualifiedValueShape"));
         let mut scanned = BTreeSet::new();
         while let Some(node) = pending.pop() {
+            queries.check()?;
             for t in shapes.outgoing(&node) {
                 // A selected property may be reachable without its parent. Compile
                 // sibling value shapes, without scheduling their parents as roots.
@@ -2187,8 +2267,23 @@ pub fn extract() {
     let dataset = dataset(&e, &r);
     let query = query(&e, &q, &r);
     let derived = derived_pass() && derived(&e, &q);
-    let validate =
-        validate(&e, &s) && validation_graph(&read("src/rdf_graph.rs"), &r) && request_visits(&s);
+    let controlled = &read("src/engine/controlled.rs");
+    let validate = validate(&e, &s)
+        && validation_graph(&read("src/rdf_graph.rs"), &r)
+        && request_visits(&s)
+        && route!(controlled, "validate", {
+            Scope::run(options, |scope| {
+                let report = engine.validate_in_scope(
+                    shapes,
+                    selected_shapes,
+                    focus_node,
+                    max_depth,
+                    Some(scope),
+                )?;
+                scope.check()?;
+                Ok(serde_json::to_vec(&report)?)
+            })
+        });
     println!("import src.engine.routes\nnamespace Api\ndef extracted : Routes := {{
         prepare := {prepare}, materialize := {materialize}, save := {save}, load := {load},
         query := {query}, dataset := {dataset}, derived := {derived}, validate := {validate} }}\nend Api");

@@ -29,7 +29,7 @@ PREDICATE = "crates/compiler/src/v4_materialize/governed/predicate.rs"
 BLOCKS = "crates/compiler/src/v4_materialize/governed/blocks.rs"
 SAMPLE = "crates/compiler/src/v4_materialize/governed/sample.rs"
 CASES = [
-    (KERNEL, f"{KERNEL} checked_union",
+    (KERNEL, f"{KERNEL} checked_rows",
      "end = matches.cursor;\n                return Some(Err(error));",
      "end = matches.end + 1;\n                return Some(Err(error));"),
     (CONTROL, "controlled query scan scope", "scope: Some(self),", "scope: None,"),

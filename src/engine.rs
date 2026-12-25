@@ -443,6 +443,18 @@ impl OntologyEngine {
         focus_node: Option<&str>,
         max_depth: usize,
     ) -> Result<Value> {
+        self.validate_in_scope(shapes, selected_shapes, focus_node, max_depth, None)
+    }
+
+    pub(crate) fn validate_in_scope(
+        &self,
+        shapes: Option<&Graph>,
+        selected_shapes: Option<&BTreeSet<String>>,
+        focus_node: Option<&str>,
+        max_depth: usize,
+        scope: Option<&ontokiln_reasoner::v4::controlled::Execution<'_>>,
+    ) -> Result<Value> {
+        crate::rdf_graph::check_scope(scope)?;
         let embedded = shapes.is_none();
         let shapes = shapes.unwrap_or_else(|| self.data_graph());
         let selected = selected_shapes.cloned().unwrap_or_else(|| {
@@ -469,7 +481,9 @@ impl OntologyEngine {
                 pack: self.pack(),
                 embedded,
             },
+            scope,
         )?;
+        crate::rdf_graph::check_scope(scope)?;
         Ok(json!({
             "conforms":report.conforms,
             "checked_shapes":report.checked,

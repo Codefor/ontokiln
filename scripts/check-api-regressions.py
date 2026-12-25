@@ -13,6 +13,7 @@ LOADER = "v4_artifact_contract", "ordinary_loader_checks_semantics_and_completio
 VIEWS = "v4_api_composition", "public_views_match_reachability_before_and_after_reload"
 PATH_CASE = "v4_shacl", "compact_property_path_never_becomes_a_wildcard"
 ADAPTER = "ontokiln-reasoner", "v4::tests::dataset_bound_rows_match_direct_filtering"
+NAMED_STOP = "ontokiln-reasoner", "v4::controlled::tests::rejected_named_rows_poll_the_request_scope"
 PULL = "ontokiln-reasoner", "v4::tests::lazy_streams_stop_at_each_visible_row"
 UNION_WINDOW = "ontokiln-pack", "v4::tests::checked_union_keeps_its_key_and_can_stop_inside_hidden_rows"
 NATIVE_CACHE = "ontokiln", "engine::tests::full_shacl_core_runs_on_memory_pack"
@@ -21,6 +22,9 @@ OVERLAY = {"overlay-skip", "overlay-match", "overlay-overlap", "overlay-external
            "overlay-build-object", "dataset-overlay-only"}
 PROJECTION = "ontokiln-compiler", "v4::tests::subject_type_filters_use_late_types_and_keep_scoped_blank_nodes"
 EXPECTED = {
+    "api-dataset-named-unchecked": NAMED_STOP,
+    "api-validate-sparql-unmetered": (
+        "v4_shacl", "controlled_validation_discards_stops_and_preserves_completed_violations"),
     "cost-unionwindow": UNION_WINDOW,
     **{"cost-" + name: ("v4_governed", "filter_scope_and_truth")
        for name in ("both", "either", "ops")},
@@ -175,7 +179,7 @@ EXPECTED = {
 
 def run(root, env, case, expected):
     suite, name = case
-    target = ["-p", suite, "--lib"] if case in (ADAPTER, PULL, DEFERRED, NATIVE_CACHE, PROJECTION, UNION_WINDOW) else ["--test", suite]
+    target = ["-p", suite, "--lib"] if case in (ADAPTER, PULL, DEFERRED, NATIVE_CACHE, PROJECTION, UNION_WINDOW, NAMED_STOP) else ["--test", suite]
     result = subprocess.run(
         ["cargo", "test", "--locked", *target, "--", "--exact", name],
         cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,

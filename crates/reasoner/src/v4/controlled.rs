@@ -175,7 +175,8 @@ impl<'a> Execution<'a> {
         io::Error::other("query execution stopped")
     }
 
-    pub(super) fn check(&self) -> io::Result<()> {
+    #[doc(hidden)]
+    pub fn check(&self) -> io::Result<()> {
         if let Some(status) = self.stop.get() {
             return Err(self.halt(status));
         }
@@ -190,6 +191,11 @@ impl<'a> Execution<'a> {
             return Err(self.halt(Status::TimedOut));
         }
         Ok(())
+    }
+
+    #[doc(hidden)]
+    pub fn cancellation(&self) -> CancellationToken {
+        self.options.cancellation.clone()
     }
 
     fn charge(&self, used: &Cell<u64>, limit: Option<u64>, reason: Status) -> io::Result<()> {
@@ -413,9 +419,9 @@ fn sanitize(node: &mut Value) {
     }
 }
 
-struct Metered<'a> {
-    source: Dataset<'a>,
-    scope: &'a Execution<'a>,
+pub(super) struct Metered<'a> {
+    pub(super) source: Dataset<'a>,
+    pub(super) scope: &'a Execution<'a>,
 }
 impl<'a> QueryableDataset<'a> for Metered<'a> {
     type InternalTerm = Encoded;
@@ -599,6 +605,46 @@ mod tests {
         });
         assert_eq!(reply.report.status, Status::Cancelled);
         assert_eq!(reply.report.scan_rows, 1);
+        assert!(reply.answer.is_none());
+    }
+
+    #[test]
+    fn rejected_named_rows_poll_the_request_scope() {
+        use ontokiln_pack::v4::{DEFAULT_GRAPH, Metadata, PackV4, Statement};
+        let pack = PackV4::from_statements(
+            vec![
+                "<urn:g>".into(),
+                "<urn:o>".into(),
+                "<urn:p>".into(),
+                "<urn:s>".into(),
+            ],
+            vec![Statement {
+                quad: [DEFAULT_GRAPH, 3, 2, 1],
+                asserted: true,
+                sources: vec![],
+            }],
+            Metadata::new("no-rules-v1", true),
+        )
+        .unwrap();
+        let opts = Options::default();
+        let reply = Execution::run(&opts, |scope| {
+            let overlay = Default::default();
+            let raw = Dataset {
+                pack: &pack,
+                view: View::Closure,
+                names: &[0],
+                overlay: &overlay,
+                scope: Some(scope),
+            };
+            let mut rows = raw.internal_quads_for_pattern(None, None, None, None);
+            // Stop after building the raw stream. The only physical row is
+            // a default quad, so no named row would reach the outer meter.
+            opts.cancellation.cancel();
+            assert!(rows.next().unwrap().is_err());
+            assert!(rows.next().is_none());
+            Ok(vec![1])
+        });
+        assert_eq!(reply.report.status, Status::Cancelled);
         assert!(reply.answer.is_none());
     }
 
