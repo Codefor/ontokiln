@@ -32,7 +32,7 @@ C1–C4 将冻结数据映射到统一词典与来源列。`crates/compiler/src/
 
 `engine::controlled::build` 从源准备开始使用同一个取消令牌和截止时间。已有冻结源时，`build_prepared` 从追加源及规范化开始计时。只有完成物化、Pack 校验及最终停止检查才返回 Engine。Pack 的写出仍通过保存入口应用输出字节上限。
 
-规范化每 256 条词项或四元组检查停止。Pack 压实每 256 条语句在校验前检查，并在建立索引前后检查。来源行按最多 8,192 行排序，每段开始前和全部分段排序结束后检查停止。各段在 Pack 压实时按四元组归并并逐段释放，归并继续使用压实窗口。词典排序、一次规则饱和、单次索引构造与校验可以跨过期限。K30 的 `crates/compiler/src/v4/BuildBudgetProof#normalize_window`、`crates/compiler/src/v4/BuildBudgetProof#compact_window`、`crates/compiler/src/v4/BuildBudgetProof#pack_gate` 和 `crates/compiler/src/v4/BuildBudgetProof#delivery_gate` 绑定这些位置及错误传播。底层闭包、词项和行压实继续用原源码规格验证。
+规范化每 256 条词项或四元组检查停止。Pack 压实每 256 条语句在校验前检查，并在建立索引前后检查。来源行按最多 8,192 行排序，每段开始前和全部分段排序结束后检查停止。各段在 Pack 压实时按四元组归并并逐段释放，归并继续使用压实窗口。词典排序、物化种子构造、前沿去重与排序、单次索引构造和校验可以跨过期限。K30 的 `crates/compiler/src/v4/BuildBudgetProof#normalize_window`、`crates/compiler/src/v4/BuildBudgetProof#compact_window`、`crates/compiler/src/v4/BuildBudgetProof#pack_gate` 和 `crates/compiler/src/v4/BuildBudgetProof#delivery_gate` 绑定这些位置及错误传播。底层闭包、词项和行压实继续用原源码规格验证。
 
 ### 冻结链式语料对照
 
@@ -63,3 +63,11 @@ C1–C4 将冻结数据映射到统一词典与来源列。`crates/compiler/src/
 15 对超时均无 Engine，最慢返回 185.98 → 125.29 ms。四线程上的 8 对完整受控构建中位数为 247.66 → 213.09 ms，峰值 RSS 为 53,664 → 56,854 KiB。每次成功的规则构建核对 100 万显式事实、45,000 条推导和 10 轮。两版各自的普通和受控 Pack 在 `datalog-v1` 和 `no-rules-v1` 上逐字节一致。
 
 先收集所有段再释放来源列的候选，使完整受控进程的峰值 RSS 升到约 60,832 KiB。交付版本从末端取出四元组，在剩余来源跨过一半、四分之一和零时缩小缓冲。早停减少了进程 RSS，完整构建仍多约 3.3 MiB。单次分配、缩容和析构也会影响取消耗时。K31 从生产 Rust 核对分段、边界检查、来源位置、归并和错误传播。排序及堆采用 Rust 标准库合同。
+
+### 规则饱和的取消检查
+
+受控构建在首次种子索引前、每轮开始、每轮更新前沿前和返回闭包前检查同一请求。每轮中，各规则的 pivot 与候选四元组共用 256 次访问的窗口。遇到停止时逐层还原绑定，丢弃本次构建。普通构建沿用原来的索引和规则求值路径。[K32](cost-model.md#k32-受控规则饱和的候选检查) 的窗口以开始处理的访问计数。
+
+以 `d96abaf` 为基线复用百万事实语料。单核和 1 个 Rayon 线程轮换 15 对 Release 进程，60 ms 期限的返回中位数从 72.57 降到 63.70 ms，最慢从 93.82 降到 67.14 ms，14 对更快。15 对均超时且无 Engine，进程峰值 RSS 中位数为 40,228 → 40,156 KiB。完整受控构建中位数为 216.62 → 227.64 ms，配对差中位数为 +7.48 ms。四线程的 8 对中位数为 218.54 → 218.50 ms。另一批在同一核同时交错比较基线、初版受控实现和交付版，9 组百万事实的完整构建中位数分别为 224.49、228.02 和 213.79 ms。完整用时随批次波动。所有完成构建仍产生 45,000 条推导、10 轮及逐字节相同的 Pack；无规则配置也通过 Pack 对照。
+
+过滤密集样本包含 5,120 条默认图 N-Triples，先写 `<urn:left:i> <urn:left> <urn:seed> .`（`i=0..1023`），再写 `<urn:shared> <urn:right> <urn:right:i> .`（`i=0..4095`），每行一个换行符。源文档 ID 为 `filtered.nt`，输入 SHA-256 为 `9ef01431c55108931f52309c975ec960f8a4d1a8fe88f7847d245fa672531c6e`。规则对以上两条模式的 `?l`、`?r` 组合应用 `isLiteral(?r)`，通过时推导 `?l <urn:inferred> ?r`。完整闭包只含 5,120 条显式事实。8 对同核 Release 构建的 60 ms 截止返回中位数为 137.06 → 60.47 ms，最大值为 176.00 → 60.68 ms。完整构建中位数为 143.57 → 167.15 ms，两边峰值 RSS 中位数均为 16,084 KiB。三版本交错复验的完整中位数分别为 146.80、186.09 和 172.40 ms。该样本仍有控制开销。

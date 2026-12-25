@@ -26,6 +26,7 @@ mod program;
 mod projection;
 mod reads;
 mod recent;
+mod saturation_control;
 mod stream;
 mod trace;
 mod wire;
@@ -234,5 +235,6 @@ pub fn extract() {
     recent::extract();
     stream::extract();
     build_budget::extract();
+    saturation_control::extract();
     println!("end Captured");
 }

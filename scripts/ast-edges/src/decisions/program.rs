@@ -429,6 +429,10 @@ pub(super) fn extract() {
     };
     let result = if let Some(result) = resumed {
         result
+    } else if CHECKED {
+        saturation_control::run::<_, HashSet<Quad>, HashMap<_, _>, HashMap<_, _>>(
+            &program, &kind, &seed, check,
+        )?
     } else {
         let (result, _) = saturation::checked::<_, HashSet<Quad>, HashMap<_, _>, HashMap<_, _>>(
             &program, &kind, &seed,

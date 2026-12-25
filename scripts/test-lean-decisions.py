@@ -19,6 +19,7 @@ KERNEL = "crates/pack/src/v4/matching_kernel.rs"
 PAGES = "vendor/spareval/src/rows.rs"
 STREAM = "crates/pack/src/v4/stream.rs"
 JOIN = "crates/compiler/src/v4_materialize/join.rs"
+SATURATION_CONTROL = "crates/compiler/src/v4_materialize/saturation_control.rs"
 INDEX = "crates/pack/src/v4/index_build.rs"
 RECENT = "crates/compiler/src/v4/recent.rs"
 SOURCE = "crates/compiler/src/v4.rs"
@@ -106,6 +107,9 @@ CASES = [
     (INDEX, f"{INDEX} distribute", "let size = *slot;", "let size = start;"),
     (JOIN, f"{JOIN} evaluate_pivot", "if active(body[pivot][2], delta)", "if true"),
     (JOIN, f"{JOIN} evaluate", "if compatible {", "if compatible && false {"),
+    (SATURATION_CONTROL, f"{SATURATION_CONTROL} Checked::evaluate",
+     "            undo(edits, env);\n            match outcome? {",
+     "            match outcome? {"),
     ("crates/compiler/src/v4_materialize.rs", "rule seed allocation",
      "let mut selected = Vec::with_capacity(count);", "let mut selected = Vec::with_capacity(quads.len());"),
     (STREAM, f"{STREAM} publish", "    temp.send(Event::SyncFile)?;", ""),

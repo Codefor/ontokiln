@@ -15,7 +15,7 @@ pub(super) struct Completed {
     pub(super) evaluations: usize,
 }
 
-fn empty_slots(count: usize) -> Vec<Option<u32>> {
+pub(super) fn empty_slots(count: usize) -> Vec<Option<u32>> {
     let mut slots = Vec::with_capacity(count);
     let mut i = 0;
     while i < count {
@@ -173,6 +173,16 @@ mod tests {
         assert_eq!(explicit, 2);
         assert_eq!(closed.inferred, [[u32::MAX, 1, 6, 2], [u32::MAX, 0, 7, 2]]);
         assert_eq!((closed.rounds, closed.evaluations), (3, 15));
+        let controlled = super::super::saturation_control::run::<
+            _,
+            HashSet<Quad>,
+            HashMap<_, _>,
+            HashMap<_, _>,
+        >(&rules, &[b'I'; 9], &[first, second, first], &|| Ok(()))
+        .unwrap();
+        assert!(matches!(controlled.status, Status::Done));
+        assert_eq!(controlled.inferred, closed.inferred);
+        assert_eq!((controlled.rounds, controlled.evaluations), (3, 15));
     }
     #[test]
     fn invalid_grounding_ends_the_run_with_an_error_even_after_a_successful_round() {
@@ -202,5 +212,15 @@ mod tests {
         // The private solver can retain its log for this witness. The
         // materializer returns the status as an error before building a Pack.
         assert_eq!(closed.inferred, [[u32::MAX, 0, 4, 2]]);
+        let controlled = super::super::saturation_control::run::<
+            _,
+            HashSet<Quad>,
+            HashMap<_, _>,
+            HashMap<_, _>,
+        >(&rules, b"IILII", &[[u32::MAX, 0, 1, 2]], &|| Ok(()));
+        assert_eq!(
+            controlled.err().unwrap().to_string(),
+            "RULE_INVALID: derived quad has invalid RDF term kinds"
+        );
     }
 }

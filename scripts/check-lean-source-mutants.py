@@ -1687,6 +1687,11 @@ cases = {
         "const SOURCE_SORT_ROWS: usize = 8192;",
         "const SOURCE_SORT_ROWS: usize = 8193;",
     ),
+    "cost-scanwindow": (
+        "crates/compiler/src/v4_materialize/saturation_control.rs",
+        "const SCAN_WINDOW: usize = 256;",
+        "const SCAN_WINDOW: usize = 257;",
+    ),
     "cost-prepare": (
         "crates/compiler/src/v4.rs",
         "const PARSE_CHECK_ROWS: usize = 256;",
@@ -2084,6 +2089,7 @@ decision_modules = {
     "cost-normalizebudget": "crates/compiler/src/v4/BuildBudgetProof",
     "cost-compactbudget": "crates/compiler/src/v4/BuildBudgetProof",
     "cost-sortwindow": "crates/compiler/src/v4/BuildSortProof",
+    "cost-scanwindow": "crates/compiler/src/v4_materialize/SaturationControlProof",
     "cost-prepare": "crates/compiler/src/v4/frozen_input/PrepareProof",
     "cost-savebytes": "crates/pack/src/v4/SaveControlProof",
     "cost-cut": "crates/pack/src/v4/matching_kernel/SearchCostProof",

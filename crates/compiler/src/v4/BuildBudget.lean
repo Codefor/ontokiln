@@ -28,3 +28,28 @@ def leastKey (key : α → Nat) (chosen : α) (remaining : List (List α)) : Pro
   ∀ run ∈ remaining, ∀ item ∈ run, key chosen ≤ key item
 
 end BuildSort
+
+namespace SaturationControl
+
+/-- Each pivot or candidate visit consumes one slot. Exhausting a window
+requires a live request before admitting the next visit. -/
+def slotsAfter (remaining : Nat) (live : Bool) : Option Nat :=
+  if remaining = 0 then
+    if live then some 255 else none
+  else
+    some (remaining - 1)
+
+/-- An unfinished evaluation cannot advance the frontier. -/
+def mayAdvance (roundDone live : Bool) : Bool := roundDone && live
+
+/-- Replay the visits of a live traversal. Each admitted visit retains
+its value and position. Semantic failure and accepted leaf emission are
+handled by the ordinary join primitives. -/
+def replay (step : Nat → Bool → Option Nat) : List α → Nat → Option (List α)
+  | [], _ => some []
+  | visit :: tail, remaining => do
+      let next ← step remaining true
+      let rest ← replay step tail next
+      pure (visit :: rest)
+
+end SaturationControl

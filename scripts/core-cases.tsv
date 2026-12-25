@@ -305,3 +305,4 @@ K29	crates/compiler/src/v4/frozen_input/Spec	InputCases	prepare_abort		"ready &&
 K30	crates/compiler/src/v4/BuildBudget	BuildBudgetCases	stopped_pack		"materialized && live"	"materialized || live"
 K30	crates/compiler/src/v4/BuildBudget	BuildBudgetCases	stopped_delivery		"complete && live"	"complete || live"
 K31	crates/compiler/src/v4/BuildBudget	BuildBudgetCases	stopped_run		"decide (0 < left) && live"	"decide (0 < left) || live"
+K32	crates/compiler/src/v4/BuildBudget	BuildBudgetCases	stopped_round		"roundDone && live"	"roundDone || live"

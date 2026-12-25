@@ -73,6 +73,7 @@ mod rule_plan;
 mod rule_text;
 #[path = "v4_materialize/saturation.rs"]
 mod saturation;
+mod saturation_control;
 #[path = "v4_materialize/slot_plan.rs"]
 mod slot_plan;
 pub mod witness;
@@ -788,6 +789,10 @@ fn materialize_inner<const CHECKED: bool>(
     };
     let result = if let Some(result) = resumed {
         result
+    } else if CHECKED {
+        saturation_control::run::<_, HashSet<Quad>, HashMap<_, _>, HashMap<_, _>>(
+            &program, &kind, &seed, check,
+        )?
     } else {
         let (result, _) = saturation::checked::<_, HashSet<Quad>, HashMap<_, _>, HashMap<_, _>>(
             &program, &kind, &seed,
@@ -856,7 +861,7 @@ mod tests {
     #[test]
     fn checked_materialization_does_not_enter_pack_when_the_request_stops() {
         use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-        for (profile, checks_before_pack) in [("no-rules-v1", 0), ("datalog-v1", 3)] {
+        for (profile, checks_before_pack) in [("no-rules-v1", 0), ("datalog-v1", 5)] {
             let input = CompiledSources {
                 terms: vec!["<urn:t>".into()],
                 quads: vec![[DEFAULT_GRAPH, 0, 0, 0]],

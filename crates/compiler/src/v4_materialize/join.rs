@@ -91,7 +91,7 @@ pub(super) fn evaluate<S: BucketStore<u32>, P: BucketStore<(u32, u32)>, O: Outpu
 
 // A fixed predicate absent from the frontier cannot participate in any
 // grounding of this pivot. Check before scanning even the first atom.
-fn active<S: BucketStore<u32>, P: BucketStore<(u32, u32)>>(
+pub(super) fn active<S: BucketStore<u32>, P: BucketStore<(u32, u32)>>(
     predicate: Cell,
     delta: &IndexedRelation<S, P>,
 ) -> bool {
