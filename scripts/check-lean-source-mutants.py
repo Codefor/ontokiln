@@ -1682,6 +1682,11 @@ cases = {
         "const COMPACT_CHECK_ROWS: usize = 256;",
         "const COMPACT_CHECK_ROWS: usize = 257;",
     ),
+    "cost-sortwindow": (
+        "crates/compiler/src/v4.rs",
+        "const SOURCE_SORT_ROWS: usize = 8192;",
+        "const SOURCE_SORT_ROWS: usize = 8193;",
+    ),
     "cost-prepare": (
         "crates/compiler/src/v4.rs",
         "const PARSE_CHECK_ROWS: usize = 256;",
@@ -2078,6 +2083,7 @@ decision_modules = {
     "cost-column": "crates/pack/src/v4/StreamCostProof",
     "cost-normalizebudget": "crates/compiler/src/v4/BuildBudgetProof",
     "cost-compactbudget": "crates/compiler/src/v4/BuildBudgetProof",
+    "cost-sortwindow": "crates/compiler/src/v4/BuildSortProof",
     "cost-prepare": "crates/compiler/src/v4/frozen_input/PrepareProof",
     "cost-savebytes": "crates/pack/src/v4/SaveControlProof",
     "cost-cut": "crates/pack/src/v4/matching_kernel/SearchCostProof",

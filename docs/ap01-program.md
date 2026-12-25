@@ -32,7 +32,7 @@ C1–C4 将冻结数据映射到统一词典与来源列。`crates/compiler/src/
 
 `engine::controlled::build` 从源准备开始使用同一个取消令牌和截止时间。已有冻结源时，`build_prepared` 从追加源及规范化开始计时。只有完成物化、Pack 校验及最终停止检查才返回 Engine。Pack 的写出仍通过保存入口应用输出字节上限。
 
-规范化每 256 条词项或四元组检查停止。Pack 压实每 256 条语句在校验前检查，并在建立索引前后检查。库排序、一次规则饱和、单次索引构造与校验可以跨过期限，停止在下一检查点被观察到。K30 的 `crates/compiler/src/v4/BuildBudgetProof#normalize_window`、`crates/compiler/src/v4/BuildBudgetProof#compact_window`、`crates/compiler/src/v4/BuildBudgetProof#pack_gate` 和 `crates/compiler/src/v4/BuildBudgetProof#delivery_gate` 绑定这些位置及错误传播。底层闭包、词项和行压实继续用原源码规格验证。
+规范化每 256 条词项或四元组检查停止。Pack 压实每 256 条语句在校验前检查，并在建立索引前后检查。来源行按最多 8,192 行排序，每段开始前和全部分段排序结束后检查停止。各段在 Pack 压实时按四元组归并并逐段释放，归并继续使用压实窗口。词典排序、一次规则饱和、单次索引构造与校验可以跨过期限。K30 的 `crates/compiler/src/v4/BuildBudgetProof#normalize_window`、`crates/compiler/src/v4/BuildBudgetProof#compact_window`、`crates/compiler/src/v4/BuildBudgetProof#pack_gate` 和 `crates/compiler/src/v4/BuildBudgetProof#delivery_gate` 绑定这些位置及错误传播。底层闭包、词项和行压实继续用原源码规格验证。
 
 ### 冻结链式语料对照
 
@@ -49,3 +49,17 @@ C1–C4 将冻结数据映射到统一词典与来源列。`crates/compiler/src/
 两种期限均有八组返回 `TimedOut` 且无 Engine。三种完成路径保存的 Pack SHA-256 一致，为 `141da45de177b374894df214812b9c57e07df88da50f2dab8d7587063ddf8441`。首批完整受控与普通路径相对基线的配对中位差为 −1.65 ms 和 +19.06 ms。同一对二进制复验时，配对差为 +2.37 ms 和 −3.28 ms。复验的 30 ms 期限返回中位数为 34.33 ms，最慢 37.00 ms，120 ms 期限为 211.89 ms，最慢 229.10 ms。两批的收益集中在提前停止的请求，取消延迟仍随耗时最长的单次调用波动。
 
 运行 `cargo build --release --locked --example v4_build_budget_bench`。按 `v4_capacity` 的同一 Turtle 生成器写一份 `0.ttl`，Source 文档 ID 为 `0.ttl`。将 `v4_capacity` 的两条规则以 JSON 传给 `--rules`。调用 `v4_build_budget_bench sources.json datalog-v1 --rules rules.json` 测普通构建，加 `--checked` 测受控构建，可选 `--timeout-ms 30` 或 `--timeout-ms 120`。成功时加 `--verify-pack FILE` 以在计时之外生成可比字节。旧版对照使用同一例程的普通构建调用。
+
+### 受控来源行排序
+
+用上述冻结输入，对照 `aa68d0e` 和分段排序，在同一 Linux 核和一个 Rayon 线程上各预热一次、轮换 15 组 Release 进程。两版均使用受控入口。耗时从冻结源准备后计，峰值 RSS 包含进程启动、冻结源准备和析构。
+
+| 路径 | 构建耗时中位数 | 进程 CPU 中位数 | 峰值 RSS 中位数 |
+| --- | ---: | ---: | ---: |
+| 120 ms 期限 | 159.81 → 123.12 ms | 0.910 → 0.855 s | 53,436 → 41,944 KiB |
+| 完整受控 | 279.15 → 241.08 ms | 1.023 → 0.984 s | 53,484 → 56,888 KiB |
+| 完整普通 | 283.67 → 278.79 ms | 1.037 → 1.023 s | 53,472 → 53,460 KiB |
+
+15 对超时均无 Engine，最慢返回 185.98 → 125.29 ms。四线程上的 8 对完整受控构建中位数为 247.66 → 213.09 ms，峰值 RSS 为 53,664 → 56,854 KiB。每次成功的规则构建核对 100 万显式事实、45,000 条推导和 10 轮。两版各自的普通和受控 Pack 在 `datalog-v1` 和 `no-rules-v1` 上逐字节一致。
+
+先收集所有段再释放来源列的候选，使完整受控进程的峰值 RSS 升到约 60,832 KiB。交付版本从末端取出四元组，在剩余来源跨过一半、四分之一和零时缩小缓冲。早停减少了进程 RSS，完整构建仍多约 3.3 MiB。单次分配、缩容和析构也会影响取消耗时。K31 从生产 Rust 核对分段、边界检查、来源位置、归并和错误传播。排序及堆采用 Rust 标准库合同。

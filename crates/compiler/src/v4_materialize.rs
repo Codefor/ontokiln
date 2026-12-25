@@ -4,7 +4,9 @@
 //! ontology-rule-ir/v1 profile, but runtime relationships remain integer IDs.
 //! These rules operate on the physical default graph unless an atom explicitly
 //! declares a graph. The SPARQL default-graph union is NOT a rule input scope.
-use crate::v4::{BuildPhase, CompiledSources, source_statements, term_kind};
+use crate::v4::{
+    BuildPhase, CompiledSources, source_statements, source_statements_checked, term_kind,
+};
 use anyhow::{Context, Result, bail, ensure};
 use ontokiln_pack::v4::{DEFAULT_GRAPH, PackV4, Quad, Statement};
 use oxrdf::Term;
@@ -801,17 +803,6 @@ fn materialize_inner<const CHECKED: bool>(
     if CHECKED {
         check()?;
     }
-    let mut rows = source_statements(
-        quads,
-        input.source_offsets,
-        input.source_ids,
-        inferred_facts,
-    )?;
-    rows.extend(inferred.into_iter().map(|quad| Statement {
-        quad,
-        asserted: false,
-        sources: vec![],
-    }));
     let mut metadata = input.metadata;
     metadata.profile_id = profile.into();
     metadata.fixpoint_reached = true;
@@ -820,8 +811,26 @@ fn materialize_inner<const CHECKED: bool>(
         Sha256::digest([metadata.source_tree_digest.as_bytes(), &recipe].concat())
     );
     let pack = if CHECKED {
-        PackV4::from_sorted_statements_checked(vocabulary, rows.sorted(), metadata, check)?
+        let rows = source_statements_checked(
+            quads,
+            input.source_offsets,
+            input.source_ids,
+            inferred,
+            check,
+        )?;
+        PackV4::from_sorted_statements_checked(vocabulary, rows, metadata, check)?
     } else {
+        let mut rows = source_statements(
+            quads,
+            input.source_offsets,
+            input.source_ids,
+            inferred_facts,
+        )?;
+        rows.extend(inferred.into_iter().map(|quad| Statement {
+            quad,
+            asserted: false,
+            sources: vec![],
+        }));
         PackV4::from_sorted_statements(vocabulary, rows.sorted(), metadata)?
     };
     // Count distinct assertions after compaction, including every dormant predicate.

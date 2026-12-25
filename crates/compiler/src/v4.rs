@@ -20,7 +20,8 @@ use oxrdfio::{RdfFormat, RdfParser};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeSet, HashMap};
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, BinaryHeap, HashMap, binary_heap::PeekMut};
 use std::fs;
 use std::io::{self, Read};
 use std::path::PathBuf;
@@ -60,8 +61,14 @@ impl CompiledSources {
     }
 
     pub(crate) fn into_pack_checked(self, check: PrepareCheck<'_>) -> Result<PackV4> {
-        let rows = source_statements(self.quads, self.source_offsets, self.source_ids, 0)?;
-        PackV4::from_sorted_statements_checked(self.terms, rows.sorted(), self.metadata, check)
+        let rows = source_statements_checked(
+            self.quads,
+            self.source_offsets,
+            self.source_ids,
+            Vec::new(),
+            check,
+        )?;
+        PackV4::from_sorted_statements_checked(self.terms, rows, self.metadata, check)
     }
 }
 
@@ -79,11 +86,7 @@ pub(crate) fn source_statements(
     ids: Vec<u32>,
     additional: usize,
 ) -> Result<SourceRows> {
-    let count = quads
-        .len()
-        .checked_add(additional)
-        .context("Pack v4 row count overflow")?;
-    ensure!(count < u32::MAX as usize, "Pack v4 row ID space exhausted");
+    let count = source_row_count(quads.len(), additional)?;
     let mut order = Vec::with_capacity(count);
     order.extend(
         quads
@@ -96,6 +99,101 @@ pub(crate) fn source_statements(
         offsets,
         ids,
     })
+}
+
+fn source_row_count(asserted: usize, additional: usize) -> Result<usize> {
+    let count = asserted
+        .checked_add(additional)
+        .context("Pack v4 row count overflow")?;
+    ensure!(count < u32::MAX as usize, "Pack v4 row ID space exhausted");
+    Ok(count)
+}
+
+fn source_statement(quad: Quad, row: u32, offsets: &[u64], ids: &[u32]) -> Statement {
+    if row == u32::MAX {
+        return Statement {
+            quad,
+            asserted: false,
+            sources: vec![],
+        };
+    }
+    let (start, end) = source_ids::interval(offsets, row as usize);
+    Statement {
+        quad,
+        asserted: true,
+        sources: ids[start..end].to_vec(),
+    }
+}
+
+const SOURCE_SORT_ROWS: usize = 8192;
+
+// Release the original buffers as their tails move into runs. At most
+// three quarters of each original buffer can be relocated by the cuts.
+fn trim_sort_input(quads: &mut Vec<Quad>, original: usize, previous: usize) {
+    let len = quads.len();
+    if (previous > original / 2 && len <= original / 2)
+        || (previous > original / 4 && len <= original / 4)
+        || (previous > 0 && len == 0)
+    {
+        quads.shrink_to_fit();
+    }
+}
+
+pub(crate) fn source_statements_checked(
+    quads: Vec<Quad>,
+    offsets: Vec<u64>,
+    ids: Vec<u32>,
+    inferred: Vec<Quad>,
+    check: PrepareCheck<'_>,
+) -> Result<impl ExactSizeIterator<Item = Statement> + use<>> {
+    let mut quads = quads;
+    let mut inferred = inferred;
+    let asserted = quads.len();
+    let derived = inferred.len();
+    let count = source_row_count(asserted, derived)?;
+    let mut left = count;
+    let mut runs = Vec::new();
+    let mut heads = BinaryHeap::new();
+    while left > 0 {
+        check()?;
+        let limit = left.min(SOURCE_SORT_ROWS);
+        let mut run = Vec::with_capacity(limit);
+        let end = quads.len();
+        let start = end.saturating_sub(limit);
+        run.extend(
+            quads
+                .drain(start..)
+                .enumerate()
+                .map(|(offset, quad)| (quad, (start + offset) as u32)),
+        );
+        trim_sort_input(&mut quads, asserted, end);
+        let end = inferred.len();
+        let start = end - (limit - run.len());
+        run.extend(inferred.drain(start..).map(|quad| (quad, u32::MAX)));
+        trim_sort_input(&mut inferred, derived, end);
+        run.sort_unstable_by_key(|&(quad, _)| quad);
+        let mut run = run.into_iter();
+        let (quad, row) = run.next().expect("nonempty source run");
+        heads.push(Reverse((quad, runs.len(), row)));
+        runs.push(run);
+        left -= limit;
+    }
+    check()?;
+    // Keep only one key per run in the heap. Free each run as it drains;
+    // the checked Pack compactor observes the request while pulling rows.
+    Ok((0..count).map(move |_| {
+        let mut head = heads
+            .peek_mut()
+            .expect("one occurrence per sorted position");
+        let Reverse((quad, index, row)) = *head;
+        if let Some((next, occurrence)) = runs[index].next() {
+            *head = Reverse((next, index, occurrence));
+        } else {
+            PeekMut::pop(head);
+            runs[index] = Vec::new().into_iter();
+        }
+        source_statement(quad, row, &offsets, &ids)
+    }))
 }
 
 // Two geometric cuts bound the remaining key storage during compaction.
@@ -129,19 +227,7 @@ impl SourceRows {
             if trim_order(count, order.len()) {
                 order.shrink_to_fit();
             }
-            if row == u32::MAX {
-                return Statement {
-                    quad,
-                    asserted: false,
-                    sources: vec![],
-                };
-            }
-            let (start, end) = source_ids::interval(&offsets, row as usize);
-            Statement {
-                quad,
-                asserted: true,
-                sources: ids[start..end].to_vec(),
-            }
+            source_statement(quad, row, &offsets, &ids)
         })
     }
 }
@@ -757,6 +843,52 @@ fn compile_parsed_with<const CHECKED: bool>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn checked_source_sort_merges_runs_without_losing_occurrences() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        let quads: Vec<Quad> = (0..8191)
+            .rev()
+            .map(|i| [if i % 3 == 0 { 12 } else { DEFAULT_GRAPH }, i % 19, 1, 0])
+            .collect();
+        let inferred = vec![quads[0], quads[1]];
+        let offsets: Vec<_> = (0..=8191).map(|row| row * 2).collect();
+        let ids: Vec<_> = (0..16_382).collect();
+        let mut expected: Vec<_> = quads
+            .iter()
+            .enumerate()
+            .map(|(i, &q)| (q, true, vec![i as u32 * 2, i as u32 * 2 + 1]))
+            .chain(inferred.iter().map(|&q| (q, false, vec![])))
+            .collect();
+        expected.sort();
+        let checks = AtomicUsize::new(0);
+        let rows = source_statements_checked(quads, offsets, ids, inferred, &|| {
+            checks.fetch_add(1, Relaxed);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(checks.load(Relaxed), 3);
+        assert_eq!(rows.len(), 8193);
+        let mut actual: Vec<_> = rows.map(|r| (r.quad, r.asserted, r.sources)).collect();
+        assert!(actual.windows(2).all(|rows| rows[0].0 <= rows[1].0));
+        actual.sort();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn checked_source_sort_returns_no_iterator_when_a_check_stops() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        let quads = vec![[DEFAULT_GRAPH, 0, 1, 2]; 8193];
+        for stop in [0, 1, 2] {
+            let checks = AtomicUsize::new(0);
+            let stopped = source_statements_checked(quads.clone(), vec![], vec![], vec![], &|| {
+                ensure!(checks.fetch_add(1, Relaxed) < stop, "source sort stopped");
+                Ok(())
+            });
+            assert_eq!(stopped.err().unwrap().to_string(), "source sort stopped");
+            assert_eq!(checks.load(Relaxed), stop + 1);
+        }
+    }
+
     #[test]
     fn checked_normalization_stops_before_remapping_the_next_window() {
         use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};

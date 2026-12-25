@@ -530,17 +530,6 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
         drop((seed, program, kind, dictionary));
         start(BuildPhase::Pack);
         if CHECKED { check()?; }
-        let mut rows = source_statements(
-            quads,
-            input.source_offsets,
-            input.source_ids,
-            inferred_facts,
-        )?;
-        rows.extend(inferred.into_iter().map(|quad| Statement {
-            quad,
-            asserted: false,
-            sources: vec![],
-        }));
         let mut metadata = input.metadata;
         metadata.profile_id = profile.into();
         metadata.fixpoint_reached = true;
@@ -549,8 +538,26 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
             Sha256::digest([metadata.source_tree_digest.as_bytes(), &recipe].concat())
         );
         let pack = if CHECKED {
-            PackV4::from_sorted_statements_checked(vocabulary, rows.sorted(), metadata, check)?
+            let rows = source_statements_checked(
+                quads,
+                input.source_offsets,
+                input.source_ids,
+                inferred,
+                check,
+            )?;
+            PackV4::from_sorted_statements_checked(vocabulary, rows, metadata, check)?
         } else {
+            let mut rows = source_statements(
+                quads,
+                input.source_offsets,
+                input.source_ids,
+                inferred_facts,
+            )?;
+            rows.extend(inferred.into_iter().map(|quad| Statement {
+                quad,
+                asserted: false,
+                sources: vec![],
+            }));
             PackV4::from_sorted_statements(vocabulary, rows.sorted(), metadata)?
         };
         let explicit_facts = pack
@@ -639,11 +646,7 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
 #[rustfmt::skip]
 pub(super) fn order_and_index(c: &Bodies, p: &Bodies) -> bool {
     route!(c, "source_statements", {
-        let count = quads
-            .len()
-            .checked_add(additional)
-            .context("Pack v4 row count overflow")?;
-        ensure!(count < u32::MAX as usize, "Pack v4 row ID space exhausted");
+        let count = source_row_count(quads.len(), additional)?;
         let mut order = Vec::with_capacity(count);
         order.extend(
             quads
@@ -656,6 +659,26 @@ pub(super) fn order_and_index(c: &Bodies, p: &Bodies) -> bool {
             offsets,
             ids,
         })
+    }) && route!(c, "source_row_count", {
+        let count = asserted
+            .checked_add(additional)
+            .context("Pack v4 row count overflow")?;
+        ensure!(count < u32::MAX as usize, "Pack v4 row ID space exhausted");
+        Ok(count)
+    }) && route!(c, "source_statement", {
+        if row == u32::MAX {
+            return Statement {
+                quad,
+                asserted: false,
+                sources: vec![],
+            };
+        }
+        let (start, end) = source_ids::interval(offsets, row as usize);
+        Statement {
+            quad,
+            asserted: true,
+            sources: ids[start..end].to_vec(),
+        }
     }) && route!(c, "SourceRows::extend", {
         self.order.extend(inferred.map(|row| {
             assert!(!row.asserted && row.sources.is_empty());
@@ -677,19 +700,7 @@ pub(super) fn order_and_index(c: &Bodies, p: &Bodies) -> bool {
             if trim_order(count, order.len()) {
                 order.shrink_to_fit();
             }
-            if row == u32::MAX {
-                return Statement {
-                    quad,
-                    asserted: false,
-                    sources: vec![],
-                };
-            }
-            let (start, end) = source_ids::interval(&offsets, row as usize);
-            Statement {
-                quad,
-                asserted: true,
-                sources: ids[start..end].to_vec(),
-            }
+            source_statement(quad, row, &offsets, &ids)
         })
     }) && route!(p, "PackV4::from_statements", {
         statements.par_sort_unstable_by_key(compile_rows::statement_key);

@@ -442,17 +442,6 @@ pub(super) fn extract() {
     drop((seed, program, kind, dictionary));
     start(BuildPhase::Pack);
     if CHECKED { check()?; }
-    let mut rows = source_statements(
-        quads,
-        input.source_offsets,
-        input.source_ids,
-        inferred_facts,
-    )?;
-    rows.extend(inferred.into_iter().map(|quad| Statement {
-        quad,
-        asserted: false,
-        sources: vec![],
-    }));
     let mut metadata = input.metadata;
     metadata.profile_id = profile.into();
     metadata.fixpoint_reached = true;
@@ -461,8 +450,26 @@ pub(super) fn extract() {
         Sha256::digest([metadata.source_tree_digest.as_bytes(), &recipe].concat())
     );
     let pack = if CHECKED {
-        PackV4::from_sorted_statements_checked(vocabulary, rows.sorted(), metadata, check)?
+        let rows = source_statements_checked(
+            quads,
+            input.source_offsets,
+            input.source_ids,
+            inferred,
+            check,
+        )?;
+        PackV4::from_sorted_statements_checked(vocabulary, rows, metadata, check)?
     } else {
+        let mut rows = source_statements(
+            quads,
+            input.source_offsets,
+            input.source_ids,
+            inferred_facts,
+        )?;
+        rows.extend(inferred.into_iter().map(|quad| Statement {
+            quad,
+            asserted: false,
+            sources: vec![],
+        }));
         PackV4::from_sorted_statements(vocabulary, rows.sorted(), metadata)?
     };
     let explicit_facts = pack

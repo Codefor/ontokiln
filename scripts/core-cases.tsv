@@ -304,3 +304,4 @@ K26	src/engine/Cost	CostCases	bound_block_attempt		"maximum ≤ available ∧ 0 
 K29	crates/compiler/src/v4/frozen_input/Spec	InputCases	prepare_abort		"ready && running"	"ready || running"
 K30	crates/compiler/src/v4/BuildBudget	BuildBudgetCases	stopped_pack		"materialized && live"	"materialized || live"
 K30	crates/compiler/src/v4/BuildBudget	BuildBudgetCases	stopped_delivery		"complete && live"	"complete || live"
+K31	crates/compiler/src/v4/BuildBudget	BuildBudgetCases	stopped_run		"decide (0 < left) && live"	"decide (0 < left) || live"

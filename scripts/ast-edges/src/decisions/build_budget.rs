@@ -11,6 +11,7 @@ pub(super) fn extract() {
     for (path, name, out) in [
         (compiler, "NORMALIZE_CHECK_ROWS", "normalizeWindow : Nat"),
         (pack, "COMPACT_CHECK_ROWS", "compactWindow : Nat"),
+        (compiler, "SOURCE_SORT_ROWS", "sourceSortWindow : Nat"),
     ] {
         let parsed = syn::parse_file(&std::fs::read_to_string(path).unwrap()).unwrap();
         let width = unique(parsed.items.iter().filter_map(|item| match item {
@@ -41,6 +42,67 @@ pub(super) fn extract() {
         }
         *quad = term_remap::remap_quad(*quad, mapping, DEFAULT_GRAPH);
     }));
+    fixed(compiler, "CompiledSources::into_pack_checked", r#"{
+        let rows = source_statements_checked(
+            self.quads, self.source_offsets, self.source_ids, Vec::new(), check,
+        )?;
+        PackV4::from_sorted_statements_checked(self.terms, rows, self.metadata, check)
+    }"#);
+    fixed(compiler, "trim_sort_input", r#"{
+        let len = quads.len();
+        if (previous > original / 2 && len <= original / 2)
+            || (previous > original / 4 && len <= original / 4)
+            || (previous > 0 && len == 0)
+        {
+            quads.shrink_to_fit();
+        }
+    }"#);
+    fixed(compiler, "source_statements_checked", r#"{
+        let mut quads = quads;
+        let mut inferred = inferred;
+        let asserted = quads.len();
+        let derived = inferred.len();
+        let count = source_row_count(asserted, derived)?;
+        let mut left = count;
+        let mut runs = Vec::new();
+        let mut heads = BinaryHeap::new();
+        while left > 0 {
+            check()?;
+            let limit = left.min(SOURCE_SORT_ROWS);
+            let mut run = Vec::with_capacity(limit);
+            let end = quads.len();
+            let start = end.saturating_sub(limit);
+            run.extend(
+                quads
+                    .drain(start..)
+                    .enumerate()
+                    .map(|(offset, quad)| (quad, (start + offset) as u32)),
+            );
+            trim_sort_input(&mut quads, asserted, end);
+            let end = inferred.len();
+            let start = end - (limit - run.len());
+            run.extend(inferred.drain(start..).map(|quad| (quad, u32::MAX)));
+            trim_sort_input(&mut inferred, derived, end);
+            run.sort_unstable_by_key(|&(quad, _)| quad);
+            let mut run = run.into_iter();
+            let (quad, row) = run.next().expect("nonempty source run");
+            heads.push(Reverse((quad, runs.len(), row)));
+            runs.push(run);
+            left -= limit;
+        }
+        check()?;
+        Ok((0..count).map(move |_| {
+            let mut head = heads.peek_mut().expect("one occurrence per sorted position");
+            let Reverse((quad, index, row)) = *head;
+            if let Some((next, occurrence)) = runs[index].next() {
+                *head = Reverse((next, index, occurrence));
+            } else {
+                PeekMut::pop(head);
+                runs[index] = Vec::new().into_iter();
+            }
+            source_statement(quad, row, &offsets, &ids)
+        }))
+    }"#);
     fixed(pack, "PackV4::from_sorted_statements_checked", r#"{
         Self::from_sorted_statements_with::<true>(terms, statements, metadata, check)
     }"#);
@@ -74,7 +136,7 @@ pub(super) fn extract() {
         drop((seed, program, kind, dictionary));
         start(BuildPhase::Pack);
         if CHECKED { check()?; }
-        let mut rows = source_statements(quads, input.source_offsets, input.source_ids, inferred_facts,)?;
+        let mut metadata = input.metadata;
     }));
     fixed(engine, "build", r#"{
         build_in_scope(options, |check| {
@@ -118,6 +180,10 @@ pub(super) fn extract() {
     }"##);
     println!("def normalizeDue (completed : Nat) : Bool := decide (completed % normalizeWindow = 0)");
     println!("def compactDue (completed : Nat) : Bool := decide (completed % compactWindow = 0)");
+    println!("def sourceSortRows (left : Nat) : Nat := min left sourceSortWindow");
+    println!("def sourceRunStart (rows limit : Nat) : Nat := rows - limit");
+    println!("def inferredRunStart (rows limit asserted : Nat) : Nat := rows - (limit - asserted)");
+    println!("def startsSourceRun (left : Nat) (live : Bool) : Bool := decide (left > 0) && live");
     println!("def proceedToPack (closed live : Bool) : Bool := closed && live");
     println!("def deliverBuild (complete live : Bool) : Bool := complete && live");
 }
