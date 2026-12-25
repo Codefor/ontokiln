@@ -43,7 +43,7 @@ python3 scripts/run-budgeted.py --binary target/release/ontokiln \
 
 - **当前阶段**以真实 CLI 的属性路径与 ORDER BY、外部 SHACL Shapes 和递归全量构建验证成功及独立预期。低地址空间、输出额度、RSS 门槛、超时和取消走拒绝路径。原生 Rust 入口仍可独立运行。
 - **进程组硬内存**需要目标 Linux 宿主可写的委派 cgroup。一条真实请求应在超量时收到可归因的拒绝，子进程全数回收且旧 Pack 保留，同时报告 cgroup 峰值及 RSS。运行时峰值与进程 RSS 应分别记录。
-- **常驻 SDK 统一预算**已有 [SHACL 受控入口](query-control.md#常驻-shacl)，在同一只读 Pack 上复用 SPARQL 算子额度和期限。简单 Core 属性和出边读取接入 Pack 游标停止检查。[原生图初始化与等待](query-control.md#原生图初始化与等待)观察每个请求的期限。受控查询和校验共用 [JSON 输出字节上限及停止检查](query-control.md#rust-输出字节上限)。其他 Core 遍历、属性对比较、Rudof 求值、形状缓存初始化和报告构造与排序仍需逐项验证停止粒度。构建准备、增量/全量物化和保存需接入各自的预算及发布边界。
+- **常驻 SDK 统一预算**已有 [SHACL 受控入口](query-control.md#常驻-shacl)，在同一只读 Pack 上复用 SPARQL 算子额度和期限。简单 Core 属性和出边读取接入 Pack 游标停止检查。[原生图初始化与等待](query-control.md#原生图初始化与等待)观察每个请求的期限。受控查询和校验共用 [JSON 输出字节上限及停止检查](query-control.md#rust-输出字节上限)。其他 Core 遍历、属性对比较、Rudof 求值、形状缓存初始化和报告构造与排序仍需逐项验证停止粒度。[Pack 流式保存](cost-model.md#保存遇到文件大小上限)在首个写入错误后停止列编码。构建准备、增量/全量物化及保存仍需接入请求期限和各自的计量、发布边界。
 
 ## 估价质量验收与指标
 

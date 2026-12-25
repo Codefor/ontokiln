@@ -125,7 +125,7 @@ Q4 decisions src/diff/DeltaProof src/diff.rs multiplicity samples complete_only 
 K1 cost crates/pack/src/v4/matching_kernel/SearchCostProof crates/pack/src/v4/matching_kernel.rs halves exact_probes scan_bound lookup repeated checked_union_window checked_union_progress checked_union_resume
 K2 cost crates/pack/src/v4/SpaceCostProof crates/pack/src/v4/wire_layout.rs wire_exact rows page_bound sort_bound
 K3 cost crates/reasoner/src/v4/MeterCostProof crates/reasoner/src/v4/controlled.rs no_wrap event trace bounded cleanup payload
-K4 cost crates/pack/src/v4/StreamCostProof crates/pack/src/v4/stream.rs progress append save_bound load_bound acceptance
+K4 cost crates/pack/src/v4/StreamCostProof crates/pack/src/v4/stream.rs progress append save_bound load_bound acceptance column_visits
 K5 cost crates/compiler/src/v4_materialize/SeedCostProof crates/compiler/src/v4_materialize.rs selected copy_bound seed_work
 K5 cost crates/compiler/src/v4/BuildCostProof crates/compiler/src/v4.rs pop_order schedule at_most_two compact_bound indexed
 K6 cost crates/pack/src/v4/ReadCostProof crates/pack/src/v4/stream.rs domain binding admission work_exact saved

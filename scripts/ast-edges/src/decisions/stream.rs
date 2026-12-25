@@ -53,23 +53,36 @@ pub(super) fn extract() {
             }
         }
     }"##);
+    let column = body(file, "Encoder::append_column");
+    let [syn::Stmt::Expr(Expr::While(writer), None)] = &column.stmts[..] else {
+        panic!("review {file} Encoder::append_column loop");
+    };
+    let next: Block = parse_quote!({
+        let Some(value) = bytes.next() else {
+            break;
+        };
+        self.append(&value);
+    });
+    assert!(writer.label.is_none() && writer.body == next,
+            "review {file} Encoder::append_column sequence");
+    emit("ioColumnOpen (failed : Bool) : Bool", &writer.cond, &[
+        (parse_quote!(self.failure.is_none()), "(!failed)"),
+        (parse_quote!(self.failure.is_some()), "failed"),
+    ]);
+    println!("def ioColumnVisits (failed : Bool) : List Bool → Nat
+  | [] => 0
+  | next :: rest => if ioColumnOpen failed then 1 + ioColumnVisits next rest else 0");
     fixed(file, "Encoder::number", r##"{
         self.append(&(n as u64).to_le_bytes());
     }"##);
     fixed(file, "Encoder::offsets", r##"{
-        for value in values {
-            self.append(&value.to_le_bytes());
-        }
+        self.append_column(values.iter().copied().map(u64::to_le_bytes));
     }"##);
     fixed(file, "Encoder::ids", r##"{
-        for value in values {
-            self.append(&value.to_le_bytes());
-        }
+        self.append_column(values.iter().copied().map(u32::to_le_bytes));
     }"##);
     fixed(file, "Encoder::quads", r##"{
-        for row in values {
-            body::Writer::ids(self, row);
-        }
+        self.ids(values.as_flattened());
     }"##);
     fixed(file, "Encoder::bytes", r##"{
         self.append(values);

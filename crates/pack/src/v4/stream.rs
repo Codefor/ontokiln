@@ -51,6 +51,15 @@ impl<W: Write> Encoder<'_, W> {
             }
         }
     }
+
+    fn append_column<const N: usize>(&mut self, mut bytes: impl Iterator<Item = [u8; N]>) {
+        while self.failure.is_none() {
+            let Some(value) = bytes.next() else {
+                break;
+            };
+            self.append(&value);
+        }
+    }
 }
 
 impl<W: Write> body::Writer for Encoder<'_, W> {
@@ -58,19 +67,13 @@ impl<W: Write> body::Writer for Encoder<'_, W> {
         self.append(&(n as u64).to_le_bytes());
     }
     fn offsets(&mut self, values: &[u64]) {
-        for value in values {
-            self.append(&value.to_le_bytes());
-        }
+        self.append_column(values.iter().copied().map(u64::to_le_bytes));
     }
     fn ids(&mut self, values: &[u32]) {
-        for value in values {
-            self.append(&value.to_le_bytes());
-        }
+        self.append_column(values.iter().copied().map(u32::to_le_bytes));
     }
     fn quads(&mut self, values: &[Quad]) {
-        for row in values {
-            body::Writer::ids(self, row);
-        }
+        self.ids(values.as_flattened());
     }
     fn bytes(&mut self, values: &[u8]) {
         self.append(values);
@@ -428,6 +431,30 @@ mod tests {
         out.drain();
         assert_eq!(out.failure.unwrap().kind(), io::ErrorKind::WriteZero);
         assert_eq!(out.written, 0);
+    }
+
+    #[test]
+    fn write_error_stops_pulling_current_and_later_columns() {
+        let mut target = [0; WINDOW + 9];
+        let mut out = Encoder {
+            file: &mut &mut target[..],
+            hash: Sha256::new(),
+            buffer: Vec::with_capacity(WINDOW),
+            written: 0,
+            failure: None,
+        };
+        let mut pulled = 0;
+        let words = (0..(3 * WINDOW / 4) as u32)
+            .inspect(|_| pulled += 1)
+            .map(u32::to_le_bytes);
+        out.append_column(words);
+        assert_eq!(pulled, 2 * WINDOW / 4);
+        assert_eq!(out.written, WINDOW);
+
+        out.append_column(std::iter::from_fn(|| -> Option<[u8; 8]> {
+            panic!("a later column was read after the write failed")
+        }));
+        assert_eq!(out.failure.unwrap().kind(), io::ErrorKind::WriteZero);
     }
 
     #[test]

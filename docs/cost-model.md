@@ -99,11 +99,11 @@ PACK_LEAN_BIN=/path/to/lean-4.36.0/bin scripts/check-lean-decisions.sh
 | 首次核对文件 | 65,536 |
 | 解码正文 | 8(T+1) + D + M + ceil(Q/8) + 65,536 |
 
-写入时保留词典、偏移表及元数据。每次追加只填满当前窗口，写出并更新摘要后才清空。流式写入只在临时文件中预留摘要位置，回填后才同步并尝试无覆盖安装。任一步失败均传回调用者，安装后目录同步失败的语义与 P8 相同。
+写入时保留词典、偏移表及元数据。每次追加只填满当前窗口，写出并更新摘要后才清空。首个写入错误后，当前列及后续列不再从迭代器取值。流式写入只在临时文件中预留摘要位置，回填后才同步并尝试无覆盖安装。任一步失败均传回调用者，安装后目录同步失败的语义与 P8 相同。
 
 加载在同一打开的文件上顺序执行两遍，以额外读取换取分配前校验。第一遍校验文件头、长度、正文摘要和可选的清单库存。第二遍使用保留的文件头，逐项比对原来的五个计数，检查 ID 和精确布局，再按字段读入目标数组。解码时按 K6 选择与第一遍共同的摘要范围，检查准确结束位置。调用者提供 Manifest 时还要比较原始元数据，显式 null 和缺失字段不同。两个缓冲不同时存活。位图暂存后复制到目标列，词典仍按原始字节切分。词典或元数据占比大时仍可消耗可观空间。
 
-[生产证明](../crates/pack/src/v4/StreamCostProof.lean)给出预检每步进展、成功追加的字节守恒和窗口不变量、两种暂存上界及最后一道准入判定。[提取器](../scripts/ast-edges/src/decisions/stream.rs)固定缓冲位置、字段读写、摘要及安装调用，提取窗口与准入表达式。固定语句到空间模型的对应、文件系统和库操作仍需信任。切片专用的 P8 帧和 P9 绑定 MIR 定理没有自动扩展到流式实现。
+[生产证明](../crates/pack/src/v4/StreamCostProof.lean)给出预检每步进展、成功追加的字节守恒和窗口不变量、两种暂存上界及最后一道准入判定。列访问次数由首次写入错误的位置决定，调用前已有错误时为零。[提取器](../scripts/ast-edges/src/decisions/stream.rs)固定缓冲位置、字段读写、摘要及安装调用，提取窗口、准入表达式和列迭代条件。固定语句到空间模型的对应、文件系统和库操作仍需信任。切片专用的 P8 帧和 P9 绑定 MIR 定理没有自动扩展到流式实现。
 
 [原生对照](../tests/v4_artifact_contract.rs)用冻结文件独立构造跨阈值样本，检查字节、原始 JSON、错误清单和禁止覆盖。单元测试在两遍之间改变计数、内容及文件长度。用以下命令核对亿级样本。输出中的 predicted_pack_bytes 在写入前计算，实际长度取自保存后的清单。
 
@@ -111,6 +111,35 @@ PACK_LEAN_BIN=/path/to/lean-4.36.0/bin scripts/check-lean-decisions.sh
 cargo test --locked -p ontokiln-pack --lib stream::tests
 cargo test --locked --test v4_artifact_contract
 cargo run --release --locked --example v4_capacity -- --facts 100000000 --serial-reload --readers 4
+```
+
+### 保存遇到文件大小上限
+
+冻结 2,250,000 个四元组，文件 81,310,028 字节，SHA-256 为 `a1ec71b54f0c250375711f7226bf841c8a86ac14aa0f7007df27edddc2039736`。用 `e437304` 加同一个示例作基线。Linux 同核交错 15 对 Release 进程，每版先预热一轮。只计已加载 Pack 的 `save`，包含临时文件处理及成功路径的同步。
+
+| 场景 | 基线中位数 | 候选中位数 | 候选缩短的配对数 |
+|---|---:|---:|---:|
+| 64 KiB 文件大小上限 | 5.948 ms | 0.220 ms | 15 / 15 |
+| 完整保存 | 296.002 ms | 274.898 ms | 8 / 15 |
+
+失败样本的目标保留原 Pack，全部通过字节摘要和临时文件清理检查。完整保存的文件摘要逐次相同，配对耗时差的中位数为 −1.76 ms，存在文件同步波动。文件上限在 Linux 写调用中触发，范围为写入错误后的编码和清理，整个构建的取消期限由调用方另外管理。
+
+```bash
+cargo build --locked --release --example v4_pack_save
+bin=${CARGO_TARGET_DIR:-target}/release/examples/v4_pack_save
+d=$(mktemp -d)
+"$bin" --build "$d/data.pack"
+"$bin" "$d/data.pack"
+python3 -B - "$bin" "$d/data.pack" <<'PY'
+import resource
+import signal
+import subprocess
+import sys
+
+signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+resource.setrlimit(resource.RLIMIT_FSIZE, (65536, 65536))
+subprocess.run([sys.argv[1], "--file-limit", sys.argv[2]], check=True, restore_signals=False)
+PY
 ```
 
 ## K5 · 从物化输入到三份索引

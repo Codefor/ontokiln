@@ -8,6 +8,19 @@ namespace Cost.Stream
 
 theorem counterwindow : Captured.ioNext 65537 = 65536 := by decide
 theorem counteraccept : Captured.ioAccept true false true = false := by decide
+theorem countercolumn :
+    Captured.ioColumnVisits false [false, true, false, false] = 2 ∧
+    Captured.ioColumnVisits true [false, true] = 0 := by decide
+
+/-- Probe the column iterator only while the writer can accept data.
+The stored I/O result is supplied by the host writer. -/
+theorem column_visits (failed : Bool) (writes : List Bool) :
+    Captured.ioColumnVisits failed writes = columnVisits failed writes := by
+  induction writes generalizing failed with
+  | nil => cases failed <;> decide
+  | cons next rest ih =>
+    cases failed <;> cases next <;>
+      simp [Captured.ioColumnVisits, Captured.ioColumnOpen, columnVisits, ih, List.takeWhile] <;> omega
 
 theorem progress (left : Nat) (h : 0 < left) :
     Captured.ioNext left = sliceSize left ∧

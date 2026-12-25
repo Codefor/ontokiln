@@ -31,6 +31,11 @@ theorem stream_changed :
     admitStream true true true ∧ ¬admitStream true false true ∧
     ¬admitStream false true true ∧ ¬admitStream true true false := by decide
 
+theorem column_stop :
+    columnVisits false [] = 0 ∧ columnVisits false [false, false] = 2 ∧
+    columnVisits false [false, true, false, false] = 2 ∧
+    columnVisits true [false, true] = 0 := by decide
+
 theorem seed_edges :
     seedRows 0 0 = 0 ∧ seedRows 4 2 = 2 ∧ seedRows 5 3 = 0 ∧
     seedRows 100000000 900000 = 900000 := by decide

@@ -91,6 +91,11 @@ def window : Nat := 65536
 def saveScratch (t d m : Nat) := 8*(t+1) + d + m + window
 def loadScratch (t q d m : Nat) := saveScratch t d m + (q + 7) / 8
 
+/-- Each flag is the write-failure state after one word. Visit the successful
+prefix and the word that finds the first failure, if present. -/
+def columnVisits (failed : Bool) (writes : List Bool) : Nat :=
+  if failed then 0 else min writes.length ((writes.takeWhile (!·)).length + 1)
+
 /-- Body bytes are delivered in order. No gap or duplicate may pass. -/
 def sliceSize (left : Nat) := min window left
 def admitStream (sameCounts sameBody exactEnd : Bool) :=
