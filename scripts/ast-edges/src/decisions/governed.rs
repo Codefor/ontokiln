@@ -416,6 +416,18 @@ pub(super) fn extract() {
         self.project(env, &mut row[2..]);
         self.memory.push(&row[..2 + self.task.slots.len()])
     }");
+    fixed(blocks,"decode","{
+        let count = repeats(u64::from(block[0]), u64::from(block[1]));
+        (&block[2..], count)
+    }");
+    fixed(core,"Answer::grouped_rows","{
+        let grouped = self.task.forecast.plan(self.choice).grouped;
+        grouped.then(|| {
+            self.memory.data()[self.start..]
+                .chunks_exact(self.width + 2)
+                .map(blocks::decode)
+        })
+    }");
     fixed(core,"Answer::rows","{
         let data = &self.memory.data()[self.start..];
         let grouped = self.task.forecast.plan(self.choice).grouped;
@@ -433,12 +445,42 @@ pub(super) fn extract() {
                 return blocks.next().map(|r| &r[skip..]);
             }
             if remaining == 0 {
-                let block = blocks.next()?;
-                remaining = blocks::repeats(u64::from(block[0]), u64::from(block[1]));
-                row = &block[2..];
+                (row, remaining) = blocks::decode(blocks.next()?);
             }
             remaining -= 1;
             Some(row)
         })
     }");
+    let sdk = "src/engine/governed.rs";
+    let write_answer = body(sdk,"write_answer");
+    let decode: Block = parse_quote!({
+        fields.clear();
+        for (var, &id) in vars.iter().zip(row) {
+            if id != u32::MAX {
+                fields.push((var, term(id)?.parse::<Term>()?));
+            }
+        }
+        Ok(())
+    });
+    let traversal: Block = parse_quote!({
+        let decode = |fields: &mut Vec<_>, row: &[u32]| -> Result<()> #decode;
+        if let Some(runs) = answer.grouped_rows() {
+            for (row, count) in runs {
+                decode(&mut fields, row)?;
+                for _ in 0..count {
+                    writer.serialize(fields.iter().map(|(v, t)| (*v, t)))?;
+                }
+            }
+        } else {
+            for row in answer.rows() {
+                decode(&mut fields, row)?;
+                writer.serialize(fields.iter().map(|(v, t)| (*v, t)))?;
+            }
+        }
+        writer.finish()?;
+    });
+    let sites = Sites::new(&write_answer);
+    assert_eq!(sites.blocks.iter().flat_map(|block| block.stmts
+        .windows(traversal.stmts.len())).filter(|actual| *actual==traversal.stmts).count(),
+        1, "review {sdk} grouped writer");
 }

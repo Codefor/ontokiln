@@ -587,7 +587,8 @@ fn cli_shows_choices_and_no_partial_output() {
 #[test]
 fn triple_objects_keep_their_kind_in_results_and_rules() {
     let dir = tempfile::tempdir().unwrap();
-    let data = r#"@prefix : <urn:> . :a :p <<( :s :r :o )>>, :i, "label"@en ."#;
+    let data = r#"@prefix : <urn:> . :a :p <<( :s :r :o )>>, :i, "label"@en .
+        :a :repeat :r0, :r1, :r2, :r3, :r4, :r5 ."#;
     let path = dir.path().join("terms.ttl");
     fs::write(&path, data).unwrap();
     let src = Source {
@@ -624,6 +625,16 @@ fn triple_objects_keep_their_kind_in_results_and_rules() {
             .any(|r| r["v"]["type"] == "triple")
     );
     assert_eq!(bag(answer(&a)), expected);
+
+    // Force the RDF 1.2 triple term through the grouped writer too.
+    let repeated = "SELECT ?v WHERE { <urn:a> <urn:p> ?v . <urn:a> <urn:repeat> ?r }";
+    let q = query(&e, repeated, Closure).unwrap();
+    let repeated_answer = q.execute(&pool, BIG).unwrap();
+    assert!(repeated_answer.grouped_rows().is_some());
+    assert_eq!(
+        bag(answer(&repeated_answer)),
+        bag(serde_json::from_slice(&e.query(repeated, Closure).unwrap()).unwrap())
+    );
 }
 
 fn compare_read(e: &OntologyEngine, text: &str, limits: Limits) -> Usage {
@@ -1291,6 +1302,12 @@ fn projection_blocks() {
     assert_eq!(a.usage().peak_bytes, 128 * 12);
     let expected = (0..128).flat_map(|i| std::iter::repeat_n(format!("<urn:x{i:03}>"), 129));
     assert!(a.rows().map(|row| p.term(row[0]).unwrap()).eq(expected));
+    assert!(
+        a.grouped_rows()
+            .unwrap()
+            .flat_map(|(row, count)| (0..count).map(move |_| row))
+            .eq(a.rows())
+    );
     let h = p.execute(&pool, BIG).unwrap();
     assert_eq!(h.choice(), Choice::Hash);
     assert!(f.hash.as_ref().unwrap().grouped);
@@ -1389,8 +1406,14 @@ fn projection_blocks() {
         assert_eq!(row[2], u32::MAX);
     }
     assert!(expected.next().is_none());
-    assert_eq!(
-        answer(&a)["results"]["bindings"].as_array().unwrap().len(),
-        513
-    );
+    let expected: Vec<_> = a
+        .rows()
+        .map(|row| {
+            json!({
+                "x":{"type":"uri","value":task.term(row[0]).unwrap().trim_matches(['<','>'])},
+                "y":{"type":"uri","value":"urn:key"}
+            })
+        })
+        .collect();
+    assert_eq!(answer(&a)["results"]["bindings"], json!(expected));
 }

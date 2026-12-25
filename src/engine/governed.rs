@@ -240,14 +240,27 @@ pub fn write_answer(answer: &Answer<'_, '_>, mut out: impl Write) -> Result<()> 
             let mut writer = QueryResultsSerializer::from_format(QueryResultsFormat::Json)
                 .serialize_solutions_to_writer(out, vars.clone())?;
             let mut fields = Vec::with_capacity(vars.len());
-            for row in answer.rows() {
+            let decode = |fields: &mut Vec<_>, row: &[u32]| -> Result<()> {
                 fields.clear();
                 for (var, &id) in vars.iter().zip(row) {
                     if id != u32::MAX {
                         fields.push((var, term(id)?.parse::<Term>()?));
                     }
                 }
-                writer.serialize(fields.iter().map(|(v, t)| (*v, t)))?;
+                Ok(())
+            };
+            if let Some(runs) = answer.grouped_rows() {
+                for (row, count) in runs {
+                    decode(&mut fields, row)?;
+                    for _ in 0..count {
+                        writer.serialize(fields.iter().map(|(v, t)| (*v, t)))?;
+                    }
+                }
+            } else {
+                for row in answer.rows() {
+                    decode(&mut fields, row)?;
+                    writer.serialize(fields.iter().map(|(v, t)| (*v, t)))?;
+                }
             }
             writer.finish()?;
         }

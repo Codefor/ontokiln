@@ -481,6 +481,17 @@ impl Answer<'_, '_> {
     pub fn usage(&self) -> Usage {
         self.memory.usage
     }
+    /// Borrow the encoded projection runs, when the selected plan stores them.
+    /// Each row is already sliced and should be consumed its recorded number
+    /// of times before advancing to the next run.
+    pub fn grouped_rows(&self) -> Option<impl Iterator<Item = (&[u32], u64)>> {
+        let grouped = self.task.forecast.plan(self.choice).grouped;
+        grouped.then(|| {
+            self.memory.data()[self.start..]
+                .chunks_exact(self.width + 2)
+                .map(blocks::decode)
+        })
+    }
     pub fn rows(&self) -> impl Iterator<Item = &[u32]> {
         let data = &self.memory.data()[self.start..];
         let grouped = self.task.forecast.plan(self.choice).grouped;
@@ -498,9 +509,7 @@ impl Answer<'_, '_> {
                 return blocks.next().map(|r| &r[skip..]);
             }
             if remaining == 0 {
-                let block = blocks.next()?;
-                remaining = blocks::repeats(u64::from(block[0]), u64::from(block[1]));
-                row = &block[2..];
+                (row, remaining) = blocks::decode(blocks.next()?);
             }
             remaining -= 1;
             Some(row)

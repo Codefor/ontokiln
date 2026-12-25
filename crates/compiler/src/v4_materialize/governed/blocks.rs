@@ -46,6 +46,11 @@ pub(super) fn repeats(lo: u64, hi: u64) -> u64 {
     lo + hi * 4_294_967_296
 }
 
+pub(super) fn decode(block: &[u32]) -> (&[u32], u64) {
+    let count = repeats(u64::from(block[0]), u64::from(block[1]));
+    (&block[2..], count)
+}
+
 impl Execution<'_, '_> {
     pub(super) fn finish_block(&mut self, before: u64, env: &Env) -> Run<()> {
         let n = copies(before, self.count);

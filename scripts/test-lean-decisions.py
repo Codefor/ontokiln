@@ -30,7 +30,10 @@ BLOCKS = "crates/compiler/src/v4_materialize/governed/blocks.rs"
 CASES = [
     (BLOCKS, f"{BLOCKS} Task::block_payload", "self.slots.iter().flatten().all(", "self.slots.iter().flatten().any("),
     (BLOCKS, f"{BLOCKS} Execution::finish_block", "high(n) as u32;", "low(n) as u32;"),
-    (GOVERNED, f"{GOVERNED} Answer::rows", "u64::from(block[1])", "u64::from(block[0])"),
+    (BLOCKS, f"{BLOCKS} decode", "u64::from(block[1])", "u64::from(block[0])"),
+    (GOVERNED, f"{GOVERNED} Answer::grouped_rows", ".chunks_exact(self.width + 2)", ".chunks_exact(self.width + 1)"),
+    ("src/engine/governed.rs", "src/engine/governed.rs grouped writer",
+     "for _ in 0..count {", "for _ in 0..1 {"),
     (PREDICATE, f"{PREDICATE} Truth::negate", "yes: self.no,", "yes: self.yes,"),
     (KERNEL, f"{KERNEL} Matches::physical_at", "self.cursor + offset", "self.cursor + 0"),
     (GOVERNED, f"{GOVERNED} left_extent", "if needs_floor(incoming, joined)", "if needs_floor(joined, incoming)"),
@@ -113,7 +116,8 @@ def check(root):
         return subprocess.run([BINARY, "decisions"], cwd=root, capture_output=True, text=True)
 
     baseline = project()
-    baseline.check_returncode()
+    if baseline.returncode:
+        raise RuntimeError(f"Baseline projection failed\n{baseline.stderr}")
     for filename, context, old, new in CASES:
         path = root / filename
         original = path.read_text()
