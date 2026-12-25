@@ -30,7 +30,7 @@ BLOCKS = "crates/compiler/src/v4_materialize/governed/blocks.rs"
 CASES = [
     (BLOCKS, f"{BLOCKS} Task::block_payload", "self.slots.iter().flatten().all(", "self.slots.iter().flatten().any("),
     (BLOCKS, f"{BLOCKS} Execution::finish_block", "high(n) as u32;", "low(n) as u32;"),
-    (GOVERNED, f"{GOVERNED} Answer::rows", "u64::from(r[1])", "u64::from(r[0])"),
+    (GOVERNED, f"{GOVERNED} Answer::rows", "u64::from(block[1])", "u64::from(block[0])"),
     (PREDICATE, f"{PREDICATE} Truth::negate", "yes: self.no,", "yes: self.yes,"),
     (KERNEL, f"{KERNEL} Matches::physical_at", "self.cursor + offset", "self.cursor + 0"),
     (GOVERNED, f"{GOVERNED} left_extent", "if needs_floor(incoming, joined)", "if needs_floor(joined, incoming)"),

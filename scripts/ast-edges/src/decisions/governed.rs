@@ -390,18 +390,28 @@ pub(super) fn extract() {
         self.memory.push(&row[..2 + self.task.slots.len()])
     }");
     fixed(core,"Answer::rows","{
-        let skip = usize::from(self.linked);
+        let data = &self.memory.data()[self.start..];
         let grouped = self.task.forecast.plan(self.choice).grouped;
-        let header = if grouped { 2 } else { skip };
-        self.memory.data()[self.start..]
-            .chunks_exact((self.width + if grouped { 2 } else { 0 }).max(1))
-            .flat_map(move |r| {
-                let n = if grouped {
-                    blocks::repeats(u64::from(r[0]), u64::from(r[1]))
-                } else {
-                    1
-                };
-                (0..n).map(move |_| &r[header..])
-            })
+        let skip = usize::from(self.linked);
+        let width = if grouped {
+            self.width + 2
+        } else {
+            self.width.max(1)
+        };
+        let mut blocks = data.chunks_exact(width);
+        let mut remaining = 0u64;
+        let mut row = &data[..0];
+        std::iter::from_fn(move || {
+            if !grouped {
+                return blocks.next().map(|r| &r[skip..]);
+            }
+            if remaining == 0 {
+                let block = blocks.next()?;
+                remaining = blocks::repeats(u64::from(block[0]), u64::from(block[1]));
+                row = &block[2..];
+            }
+            remaining -= 1;
+            Some(row)
+        })
     }");
 }
