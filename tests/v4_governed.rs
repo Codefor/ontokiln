@@ -5,6 +5,7 @@ use ontokiln_compiler::{v4::Source, v4_materialize::Rule};
 use ontokiln_pack::v4::View;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
 use std::{fs, process::Command, sync::Barrier};
 
 const READ: &str = "SELECT ?x WHERE { ?x <urn:p> ?y . ?y <urn:q> ?z }";
@@ -462,6 +463,72 @@ fn rule_head_maximum_keeps_out_of_order_facts_and_checks_equal_keys() {
         assert!(error.usage.work <= limits.work);
         assert_eq!(pool.live_bytes(), 0);
     }
+}
+
+#[test]
+fn rule_head_prefix_search_keeps_duplicates_out_of_the_closure() {
+    let mut expected: Vec<_> = (0..64).map(|i| format!("<urn:r{i:03}>")).collect();
+    expected.extend((0..=40).map(|i| format!("<urn:q{i:03}>")));
+    expected.push("<urn:p000>".into());
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("chain.ttl");
+    let mut text = format!("<urn:root> <urn:edge> {} .\n", expected[0]);
+    for pair in expected.windows(2) {
+        writeln!(text, "{} <urn:edge> {} .", pair[0], pair[1]).unwrap();
+    }
+    // The first back edge lands in the sorted prefix after the second run
+    // has grown. The second back edge is seen after a third run starts.
+    text.push_str("<urn:q039> <urn:edge> <urn:r040> .\n<urn:p000> <urn:edge> <urn:q037> .");
+    fs::write(&path, &text).unwrap();
+    let (engine, _) = OntologyEngine::build(
+        &[Source {
+            path,
+            document_id: "head-order".into(),
+            format: "turtle".into(),
+            base_iri: None,
+            expected_sha256: format!("{:x}", Sha256::digest(&text)),
+        }],
+        "no-rules-v1",
+        &[],
+    )
+    .unwrap();
+    let program: Vec<Rule> = serde_json::from_value(json!([
+        {"rule_id":"seed","head":["<urn:root>","<urn:reach>","?v"],"body":[["<urn:root>","<urn:edge>","?v"]]},
+        {"rule_id":"walk","head":["<urn:root>","<urn:reach>","?v"],"body":[["<urn:root>","<urn:reach>","?u"],["?u","<urn:edge>","?v"]]}
+    ]))
+    .unwrap();
+    let task = rules(&engine, Closure, &program).unwrap();
+    assert_eq!(task.estimate().bind.scratch_bytes, 4);
+    let pool = Governor::new(BIG.bytes);
+    let result = task.execute(&pool, BIG).unwrap();
+    let expected = Value::Array(
+        expected
+            .iter()
+            .map(|node| json!([null, "<urn:root>", "<urn:reach>", node]))
+            .collect(),
+    );
+    assert_eq!(answer(&result), expected);
+    let usage = result.usage();
+    drop(result);
+    let exact = Limits {
+        bytes: usage.peak_bytes,
+        work: usage.work,
+    };
+    assert_eq!(answer(&task.execute(&pool, exact).unwrap()), expected);
+    assert_eq!(
+        task.execute(
+            &pool,
+            Limits {
+                work: exact.work - 1,
+                ..exact
+            }
+        )
+        .err()
+        .unwrap()
+        .reason,
+        Stop::Work
+    );
+    assert_eq!(pool.live_bytes(), 0);
 }
 
 #[test]

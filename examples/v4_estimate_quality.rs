@@ -1,5 +1,6 @@
 //! Fixed estimator and admission cases with graph-generator oracles.
 use anyhow::{Context, Result, ensure};
+use clap::{Parser, ValueEnum};
 use ontokiln::engine::{
     OntologyEngine,
     governed::{self, Answer, Governor, Limits, Prepared, Stop},
@@ -9,10 +10,33 @@ use ontokiln_pack::v4::{DEFAULT_GRAPH, View::Closure};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::io::{self, Write};
+use std::time::Instant;
 use std::{collections::BTreeMap, fmt::Write as _, fs};
 
 const PREFIX: &str = "PREFIX : <urn:estimate:>";
 const WIDE: u64 = 1_000_000;
+const DEEP: usize = 4_096;
+
+#[derive(Parser)]
+struct Args {
+    #[arg(long, value_enum)]
+    deep: Option<NodeOrder>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum NodeOrder {
+    Padded,
+    MixedWidth,
+}
+
+impl NodeOrder {
+    fn width(self) -> usize {
+        match self {
+            Self::Padded => 5,
+            Self::MixedWidth => 3,
+        }
+    }
+}
 
 #[derive(Default)]
 struct Outcomes {
@@ -30,7 +54,11 @@ fn name(family: &str, i: usize) -> String {
     format!("<urn:estimate:{family}{i:03}>")
 }
 
-fn dataset() -> String {
+fn node(i: usize, width: usize) -> String {
+    format!("<urn:estimate:n{i:0width$}>")
+}
+
+fn dataset(deep: Option<NodeOrder>) -> String {
     let mut graph = String::from("@prefix : <urn:estimate:> .\n");
     for i in 0..128 {
         let key = i % 8;
@@ -51,9 +79,11 @@ fn dataset() -> String {
     for j in 0..128 {
         writeln!(graph, ":other :leaf :unused{j:03} .").unwrap();
     }
-    for (length, pred) in [(12, "short"), (48, "medium"), (128, "long")] {
+    let width = deep.map_or(3, NodeOrder::width);
+    let chains = [(12, "short"), (48, "medium"), (128, "long")];
+    for (length, pred) in chains.into_iter().chain(deep.map(|_| (DEEP, "deep"))) {
         for i in 0..length {
-            writeln!(graph, ":n{i:03} :{pred} :n{:03} .", i + 1).unwrap();
+            writeln!(graph, ":n{i:0width$} :{pred} :n{:0width$} .", i + 1).unwrap();
         }
     }
     graph
@@ -96,17 +126,19 @@ fn check_chain(
     length: usize,
     graph: Option<&str>,
     pred: &str,
+    width: usize,
 ) -> Result<()> {
     let result: Vec<_> = answer.facts().collect();
     ensure!(answer.count() == length as u64 && result.len() == length);
     let term = |id| answer.prepared().term(id);
+    let root = node(0, width);
     for (i, &[g, s, p, o]) in result.iter().enumerate() {
         ensure!(
             (g == DEFAULT_GRAPH || term(g).is_some())
                 && term(g) == graph
-                && term(s) == Some("<urn:estimate:n000>")
+                && term(s) == Some(root.as_str())
                 && term(p) == Some(pred)
-                && term(o) == Some(name("n", i + 1).as_str())
+                && term(o) == Some(node(i + 1, width).as_str())
         );
     }
     Ok(())
@@ -220,11 +252,81 @@ fn observe(
     Ok(())
 }
 
+fn deep_chain(out: &mut impl Write, engine: &OntologyEngine, order: NodeOrder) -> Result<()> {
+    let width = order.width();
+    let root = node(0, width);
+    let reach = "<urn:estimate:reach>";
+    let edge = "<urn:estimate:deep>";
+    let rules: Vec<Rule> = serde_json::from_value(json!([
+        {"rule_id":"seed","head":[root,reach,"?v"],"body":[[root,edge,"?v"]]},
+        {"rule_id":"walk","head":[root,reach,"?v"],"body":[[root,reach,"?u"],["?u",edge,"?v"]]}
+    ]))?;
+    let start = Instant::now();
+    let task = governed::rules(engine, Closure, &rules)?;
+    let prepare_ms = start.elapsed().as_secs_f64() * 1_000.0;
+    // One 4-byte bucket and one five-word slot for each inferred fact.
+    let bytes = 4 + 20 * DEEP as u64;
+    let pool = Governor::new(bytes);
+    let wide = Limits {
+        bytes,
+        work: u64::MAX,
+    };
+    let envelope = task.envelope(wide).expect("recursive envelope");
+    let start = Instant::now();
+    let result = task.execute(&pool, wide)?;
+    let execute_ms = start.elapsed().as_secs_f64() * 1_000.0;
+    check_chain(&result, DEEP, None, reach, width)?;
+    let usage = result.usage();
+    ensure!(usage.peak_bytes == bytes && usage.rounds == DEEP as u64 + 1);
+    ensure!(envelope.work_upper.is_none_or(|upper| usage.work <= upper));
+    drop(result);
+    ensure!(pool.live_bytes() == 0);
+
+    let exact = Limits {
+        bytes,
+        work: usage.work,
+    };
+    check_chain(&task.execute(&pool, exact)?, DEEP, None, reach, width)?;
+    for (limits, reason) in [
+        (
+            Limits {
+                work: exact.work - 1,
+                ..exact
+            },
+            Stop::Work,
+        ),
+        (
+            Limits {
+                bytes: exact.bytes - 1,
+                ..exact
+            },
+            Stop::Bytes,
+        ),
+    ] {
+        let error = task
+            .execute(&pool, limits)
+            .err()
+            .context("expected rejection")?;
+        ensure!(error.reason == reason && pool.live_bytes() == 0);
+    }
+    writeln!(
+        out,
+        "{}",
+        json!({
+            "case": "recursive_deep", "node_width": width, "first_round_work": task.estimate().bind.work,
+            "envelope": envelope, "usage": usage, "prepare_ms": prepare_ms, "execute_ms": execute_ms,
+        })
+    )?;
+    out.flush()?;
+    Ok(())
+}
+
 fn main() -> Result<()> {
+    let args = Args::parse();
     let mut out = io::BufWriter::new(io::stdout().lock());
     let mut outcomes = Outcomes::default();
     let dir = tempfile::tempdir()?;
-    let graph = dataset();
+    let graph = dataset(args.deep);
     let digest = format!("{:x}", Sha256::digest(graph.as_bytes()));
     let path = dir.path().join("fixed.ttl");
     fs::write(&path, &graph)?;
@@ -245,6 +347,9 @@ fn main() -> Result<()> {
         json!({"suite":"v4-estimate-quality/v1","source_sha256":digest,
         "explicit_facts":stats.explicit_facts,"kernel":ontokiln::identity::kernel()})
     )?;
+    if let Some(order) = args.deep {
+        return deep_chain(&mut out, &engine, order);
+    }
     let grouped = governed::query(
         &engine,
         &format!("{PREFIX} SELECT ?r WHERE {{ ?r :key ?k . ?k :leaf ?a . ?k :leaf ?b }}"),
@@ -379,7 +484,7 @@ fn main() -> Result<()> {
             &format!("recursive_{relation}"),
             &task,
             WIDE,
-            |a| check_chain(a, length, None, "<urn:estimate:reach>"),
+            |a| check_chain(a, length, None, "<urn:estimate:reach>", 3),
         )?;
     }
     // The asserted chain and the output reuse one predicate. Only the
@@ -401,14 +506,14 @@ fn main() -> Result<()> {
             work: u64::MAX,
         },
     )?;
-    check_chain(&result, 128, Some(graph), pred)?;
+    check_chain(&result, 128, Some(graph), pred, 3)?;
     let usage = result.usage();
     drop(result);
     let exact = Limits {
         bytes: usage.peak_bytes,
         work: usage.work,
     };
-    check_chain(&task.execute(&pool, exact)?, 128, Some(graph), pred)?;
+    check_chain(&task.execute(&pool, exact)?, 128, Some(graph), pred, 3)?;
     let short = task
         .execute(
             &pool,

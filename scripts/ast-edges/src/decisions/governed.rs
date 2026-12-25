@@ -385,6 +385,13 @@ pub(super) fn extract() {
     let probe = sites.lambda(parse_quote!(self.max_head), "is_some_and");
     let key_compare = term(probe,&[(parse_quote!(self.quad(i)),"top"),(parse_quote!(q),"key")]);
     println!("def probeHeadBucket (present : Bool) (top key : Nat) : Bool := present && {key_compare}");
+    let suffix: Expr = parse_quote!(self.count as usize - prefix);
+    let bits: Expr = parse_quote!(u32::BITS as usize);
+    let savings = unique(sites.exprs.iter().copied().filter(|e|
+        matches!(e, Expr::Binary(b) if *b.left == suffix && *b.right == bits)),
+        "head prefix savings test");
+    emit("headPrefixSavings (suffix : Nat) : Bool", savings,
+        &[(suffix,"suffix"),(bits,"32")]);
     assert_eq!(derive,parse_quote!({
         let p=&self.task.program[r];
         for &(filter,slot) in &p.filters {
@@ -417,8 +424,25 @@ pub(super) fn extract() {
         let index=bucket(hash(q),self.plan.heads);
         let first=self.memory.data()[index];
         let probe=self.max_head.is_some_and(|i| #probe);
+        let mut runs=self.head_runs;
         if probe {
             let mut next=first;
+            if self.plan.heads==1 && !matches!(runs, HeadRuns::Unordered) && next!=NIL {
+                self.memory.charge(1)?;
+                let i=next as usize;
+                let last=self.quad(i);
+                if last==q {return Ok(());}
+                next=self.memory.data()[i];
+                if last>q {
+                    runs=match runs {
+                        HeadRuns::One=>HeadRuns::Two(self.count as usize),
+                        _=>HeadRuns::Unordered,
+                    };
+                } else if let HeadRuns::Two(prefix)=runs && #savings {
+                    if self.contains_head_prefix(prefix,q)? {return Ok(());}
+                    next=NIL;
+                }
+            }
             while next!=NIL {
                 self.memory.charge(1)?;
                 let i=next as usize;
@@ -429,10 +453,47 @@ pub(super) fn extract() {
         let pos=self.memory.data().len();
         self.memory.push(&[first,g,s,pred,o])?;
         self.memory.slots()[index]=pos as u32;
+        self.head_runs=runs;
         if !probe {self.max_head=Some(pos);}
         self.count+=1;
         Ok(())
     }),"review {core} Execution::derive");
+    fixed(core,"Execution::quad","{ self.memory.data()[i+1..i+5].try_into().unwrap() }");
+    let prefix = body(core,"Execution::contains_head_prefix");
+    let sites = Sites::new(&prefix);
+    let hit = sites.condition(parse_quote!({ return Ok(true); }));
+    let right = unique(sites.exprs.iter().filter_map(|e| match e {
+        Expr::If(b) if b.then_branch == parse_quote!({ low=mid+1; }) => Some(&*b.cond),
+        _ => None,
+    }),"head prefix search direction");
+    let keys = [(parse_quote!(key),"key"),(parse_quote!(q),"target")];
+    emit("headPrefixHit (key target : Nat) : Bool", hit, &keys);
+    emit("headPrefixRight (key target : Nat) : Bool", right, &keys);
+    assert_eq!(prefix,parse_quote!({
+        let base=(self.plan.scratch_bytes/4) as usize;
+        let mut low=0;
+        while low<high {
+            let mid=low+(high-low)/2;
+            self.memory.charge(1)?;
+            let key=self.quad(base+5*mid);
+            if #hit {return Ok(true);}
+            if #right {low=mid+1;} else {high=mid;}
+        }
+        Ok(false)
+    }),"review {core} Execution::contains_head_prefix");
+    println!("def headPrefixSearch (keys : Nat → Nat) (target : Nat) : Nat → Nat → Nat → Bool × Nat
+  | 0, _, _ => (false, 0)
+  | fuel+1, low, high =>
+    if low < high then
+      let mid := low + (high-low)/2
+      let key := keys mid
+      if headPrefixHit key target then (true, 1)
+      else
+        let result := if headPrefixRight key target then
+          headPrefixSearch keys target fuel (mid+1) high
+          else headPrefixSearch keys target fuel low mid
+        (result.1, result.2+1)
+    else (false, 0)");
     fixed(core,"Prepared::can_retry","{
         let plan = self.forecast.plan(choice);
         let bind = &self.forecast.bind;
@@ -454,6 +515,7 @@ pub(super) fn extract() {
             count: 0,
             last_key: None,
             max_head: None,
+            head_runs: HeadRuns::One,
             skip: task.skip,
             front: 0,
             end: 0,

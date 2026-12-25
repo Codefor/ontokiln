@@ -1857,6 +1857,11 @@ cases = {
         "self.max_head.is_some_and(|i| self.quad(i) >= q)",
         "self.max_head.is_some_and(|i| self.quad(i) > q)",
     ),
+    "cost-headprefix": (
+        "crates/compiler/src/v4_materialize/governed.rs",
+        "            if key < q {\n                low = mid + 1;",
+        "            if key > q {\n                low = mid + 1;",
+    ),
     "cost-repeat": (
         "crates/compiler/src/v4_materialize/governed.rs",
         "inputs * step",
@@ -2012,6 +2017,7 @@ decision_modules = {
     "cost-price": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-head-graph": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-limit": "crates/compiler/src/v4_materialize/governed/ForecastProof",
+    "cost-headprefix": "crates/compiler/src/v4_materialize/governed/HeadRunsProof",
     "cost-repeat": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-words": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-room": "crates/compiler/src/v4_materialize/governed/GovernorProof",

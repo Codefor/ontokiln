@@ -138,6 +138,7 @@ K12 cost crates/reasoner/src/v4/StageCostProof crates/reasoner/src/v4/controlled
 K13 cost crates/reasoner/src/v4/RequestCostProof crates/reasoner/src/v4/controlled.rs checked all_events delivery sort_sum work reader reserved resident
 K14 cost crates/reasoner/src/v4/HashJoinCostProof vendor/spareval/src/eval.rs cursor step prefix_exact minimal visits first
 K15 cost crates/compiler/src/v4_materialize/governed/ForecastProof crates/compiler/src/v4_materialize/governed.rs interval batch hash_bytes machine widened fixpoint rounds head_domain head_exclusion bucket_guard bucket_update coordinate_exact matching_feed empty_body
+K15 cost crates/compiler/src/v4_materialize/governed/HeadRunsProof crates/compiler/src/v4_materialize/governed.rs search run_extend suffix_absent prefix_price prefix_budget_route
 K16 cost crates/compiler/src/v4_materialize/governed/GovernorProof crates/compiler/src/v4_materialize/governed/budget.rs boundary exact representable sequence_eq trace pool
 K17 cost crates/compiler/src/v4_materialize/governed/StrategyProof crates/compiler/src/v4_materialize/governed/plan.rs access cheapest_access equivalent optimal
 K18 cost crates/compiler/src/v4_materialize/governed/OptionalProof crates/compiler/src/v4_materialize/governed.rs complete fallback nonempty envelope bagBound

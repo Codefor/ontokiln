@@ -36,6 +36,9 @@ theorem column_stop :
     columnVisits false [false, true, false, false] = 2 ∧
     columnVisits true [false, true] = 0 := by decide
 
+theorem head_prefix_budget :
+    !headSearchPays 32 ∧ headSearchPays 33 ∧ headSearchPays 64 := by decide
+
 theorem seed_edges :
     seedRows 0 0 = 0 ∧ seedRows 4 2 = 2 ∧ seedRows 5 3 = 0 ∧
     seedRows 100000000 900000 = 900000 := by decide

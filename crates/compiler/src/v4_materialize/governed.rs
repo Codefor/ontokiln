@@ -658,9 +658,17 @@ struct Execution<'t, 'g> {
     count: u64,
     last_key: Option<u32>,
     max_head: Option<usize>,
+    head_runs: HeadRuns,
     skip: u64,
     front: usize,
     end: usize,
+}
+
+#[derive(Clone, Copy)]
+enum HeadRuns {
+    One,
+    Two(usize),
+    Unordered,
 }
 
 fn bucket(value: u32, len: usize) -> usize {
@@ -698,6 +706,7 @@ impl<'t, 'g> Execution<'t, 'g> {
             count: 0,
             last_key: None,
             max_head: None,
+            head_runs: HeadRuns::One,
             skip: task.skip,
             front: 0,
             end: 0,
@@ -894,6 +903,26 @@ impl<'t, 'g> Execution<'t, 'g> {
     fn quad(&self, i: usize) -> Quad {
         self.memory.data()[i + 1..i + 5].try_into().unwrap()
     }
+
+    fn contains_head_prefix(&mut self, mut high: usize, q: Quad) -> Run<bool> {
+        let base = (self.plan.scratch_bytes / 4) as usize;
+        let mut low = 0;
+        while low < high {
+            let mid = low + (high - low) / 2;
+            self.memory.charge(1)?;
+            let key = self.quad(base + 5 * mid);
+            if key == q {
+                return Ok(true);
+            }
+            if key < q {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        Ok(false)
+    }
+
     fn emit(&mut self, r: usize, env: &Env) -> Run<bool> {
         self.memory.charge(1)?;
         if self.task.is_rules() {
@@ -967,8 +996,33 @@ impl<'t, 'g> Execution<'t, 'g> {
         // A new GSPO maximum cannot match any previously derived fact.
         // The normal probe still handles every key at or below that maximum.
         let probe = self.max_head.is_some_and(|i| self.quad(i) >= q);
+        let mut runs = self.head_runs;
         if probe {
             let mut next = first;
+            if self.plan.heads == 1 && !matches!(runs, HeadRuns::Unordered) && next != NIL {
+                self.memory.charge(1)?;
+                let i = next as usize;
+                let last = self.quad(i);
+                if last == q {
+                    return Ok(());
+                }
+                next = self.memory.data()[i];
+                if last > q {
+                    runs = match runs {
+                        HeadRuns::One => HeadRuns::Two(self.count as usize),
+                        _ => HeadRuns::Unordered,
+                    };
+                } else if let HeadRuns::Two(prefix) = runs
+                    && self.count as usize - prefix > u32::BITS as usize
+                {
+                    // The newer run is below q. Skip it only when it saves
+                    // enough visits to pay for a binary search of the prefix.
+                    if self.contains_head_prefix(prefix, q)? {
+                        return Ok(());
+                    }
+                    next = NIL;
+                }
+            }
             while next != NIL {
                 self.memory.charge(1)?;
                 let i = next as usize;
@@ -981,6 +1035,7 @@ impl<'t, 'g> Execution<'t, 'g> {
         let pos = self.memory.data().len();
         self.memory.push(&[first, g, s, pred, o])?;
         self.memory.slots()[index] = pos as u32;
+        self.head_runs = runs;
         if !probe {
             self.max_head = Some(pos);
         }

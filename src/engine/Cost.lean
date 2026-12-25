@@ -25,6 +25,10 @@ def packQuad (terms defaultGraph : Nat) (q : Nat × Nat × Nat × Nat) : Prop :=
 discovery order in the append-only arena, independently of bucket order. -/
 def unseenHead (key : Nat) (bucket : List Nat) : Bool := decide (key ∉ bucket)
 
+/-- The newest head is visited once. A replacement search has at most one
+probe per bit of the packed row address. -/
+def headSearchPays (suffix : Nat) : Bool := decide (1 + 32 ≤ suffix)
+
 /-- A sampled prefix may continue through a middle interval only when it
 contains one physical witness. Empty or wider intervals have different weights. -/
 def oneWitness (physical : Nat) : Bool := decide (physical = 1)
