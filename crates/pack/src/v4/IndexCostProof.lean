@@ -41,7 +41,7 @@ def boundary (xs : List α) : Nat → Nat
 def cursor (xs seen : List α) (k : Nat) :=
   walk digit seen k (boundary digit xs k)
 
-private theorem count_walk (xs : List α) (k start : Nat) :
+theorem count_walk (xs : List α) (k start : Nat) :
     walk digit xs k start = start + (xs.filter (fun x => digit x == k)).length := by
   induction xs generalizing start with
   | nil => simp [walk]

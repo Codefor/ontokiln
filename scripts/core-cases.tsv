@@ -317,4 +317,5 @@ K34	src/engine/Cost	CostCases	index_checkpoint		"def continueIndex (complete liv
 K35	src/engine/Cost	CostCases	index_bytes		"def indexByte (key byte : Nat) := key / 256 ^ byte % 256"	"def indexByte (key byte : Nat) := key / 256 ^ (byte + 1) % 256"
 K35	src/engine/Cost	CostCases	index_cursor_span		"decide (4 * (distance + 1) ≤ rows)"	"decide (4 * (distance + 1) < rows)"
 K36	src/engine/Cost	CostCases	primary_graph_runs		"def spoGraphRuns (count : Nat) : Bool := decide (count ≤ 64)"	"def spoGraphRuns (count : Nat) : Bool := decide (count < 64)"
+K36	src/engine/Cost	CostCases	primary_histogram		"def spoHistogramFits (rows terms : Nat) : Bool := decide (0 < terms ∧ 4 * terms ≤ rows)"	"def spoHistogramFits (rows terms : Nat) : Bool := decide (0 < terms ∧ 4 * terms < rows)"
 K36	src/engine/Cost	CostCases	primary_take_head		"if position + 1 = endOfRun then none else some (position + 1)"	"if position = endOfRun then none else some (position + 1)"

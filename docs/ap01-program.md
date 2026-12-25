@@ -165,3 +165,19 @@ AP01 通过 `crates/pack/src/v4/IndexRadixProof#full_order` 和 `crates/pack/src
 两个截止档的最大返回耗时分别为 423.12 → 49.89 ms 与 599.04 → 39.84 ms，60 次均无 Pack。三组完成 Pack 逐字节一致。进程峰值 RSS 约 131 MiB。4 核多图完整档耗时上升，进程 CPU 中位数由 1.112 降到 0.864 s，受控稳定分桶在请求线程上运行。
 
 将本版 [阶段探针](../examples/v4_pack_validation_probe.rs)放到两版源码。运行 `cargo build --release --locked --example v4_pack_validation_probe` 后，交错调用 `v4_pack_validation_probe --primary --sparse --graphs 8` 或 `--graphs 4096`。基线加 `--primary-polls 1`。期限档加 `--deadline-ms 10`，完整档另行用 `--pack FILE` 对照。
+
+### 多图 SPO 共用直方图
+
+词项数不超过物理行数四分之一且走多图分桶时，从同一次物理行扫描累计三个词项坐标。三份计数先放在 POS，随后按需要搬到已读完的索引缓冲区。三个稳定散射共用原排序逻辑。生产提取的 `crates/pack/src/v4/IndexPrimaryProof#counted_scratch` 核对缓冲区准入，`crates/pack/src/v4/IndexPrimaryProof#counted_histogram` 核对预统计与对当前排列逐趟计数等价。
+
+以 `2e922d3` 为基线，沿用 225 万行、4,091 图的冻结稀疏语料。Linux 同机固定 CPU 亲和性和 Rayon 线程数，每档交错运行 15 对 Release 进程。
+
+| 样本 | SPO 阶段中位数 | 含准备、二级索引和校验的构造中位数 |
+| --- | ---: | ---: |
+| 4,091 图，1 核，完整 | 264.74 → 113.32 ms | 780.23 → 628.14 ms |
+| 4,091 图，4 核，完整 | 341.43 → 146.18 ms | 999.13 → 812.61 ms |
+| 4,091 图，1 核，10 ms 截止 | 28.63 → 28.51 ms | 194.31 → 192.71 ms |
+
+4 核完整档的进程 CPU 中位数 1.040 → 0.867 s。三个布局的 Pack 逐字节一致，峰值 RSS 约 131 MiB。两个 10 ms 截止档共 60 次均无 Pack。8 图和单图沿用原路径，8 图单核完整构造中位数 434.01 → 454.99 ms，四核 449.64 → 455.51 ms，单图单核 623.21 → 636.84 ms。8 图四核和单图的配对构造差中位数分别为 −0.86 和 +5.24 ms。
+
+沿用上节复现命令。基线用 `2e922d3` 版本的探针计算原分窗数，候选使用本版探针，均省略 `--primary-polls`。两个版本的生成器使用相同输入。

@@ -191,6 +191,10 @@ theorem index_cursor_span :
 theorem primary_graph_runs :
     spoGraphRuns 64 = true ∧ spoGraphRuns 65 = false := by decide
 
+theorem primary_histogram :
+    spoHistogramFits 4096 1024 = true ∧ spoHistogramFits 4095 1024 = false ∧
+    spoHistogramFits 4096 0 = false := by decide
+
 theorem primary_take_head :
     spoTakeHead 4095 4097 = some 4096 ∧ spoTakeHead 4096 4097 = none := by decide
 

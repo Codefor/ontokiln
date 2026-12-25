@@ -2012,6 +2012,11 @@ cases = {
         "key.len() && &self.bytes[..key.len()] == key",
         "key.len()",
     ),
+    "cost-spo-count-fits": (
+        "crates/pack/src/v4/index_build.rs",
+        "terms != 0 && terms <= rows / 4",
+        "terms != 0 && terms < rows / 4",
+    ),
     "cost-spo-graph-limit": (
         "crates/pack/src/v4/index_build.rs",
         "fn graph_run_limit() -> usize {\n    64",
@@ -2116,6 +2121,7 @@ decision_modules = {
     "cost-length": "crates/compiler/src/v4/RecentCostProof",
     "cost-content": "crates/compiler/src/v4/RecentCostProof",
     "cost-dense": "crates/pack/src/v4/IndexCostProof",
+    "cost-spo-count-fits": "crates/pack/src/v4/IndexPrimaryProof",
     "cost-spo-graph-limit": "crates/pack/src/v4/IndexPrimaryProof",
     "cost-radix-span": "crates/pack/src/v4/IndexRadixProof",
     "cost-radix-byte": "crates/pack/src/v4/IndexRadixProof",

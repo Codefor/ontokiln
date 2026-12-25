@@ -244,6 +244,8 @@ def physicalOrder (q r : QuadKey) := before q.g q.s q.p q.o r.g r.s r.p r.o
 
 def spoGraphRuns (count : Nat) : Bool := decide (count ≤ 64)
 
+def spoHistogramFits (rows terms : Nat) : Bool := decide (0 < terms ∧ 4 * terms ≤ rows)
+
 def spoTakeHead (position endOfRun : Nat) : Option Nat :=
   if position + 1 = endOfRun then none else some (position + 1)
 

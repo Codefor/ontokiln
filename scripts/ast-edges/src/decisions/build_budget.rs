@@ -127,7 +127,7 @@ pub(super) fn extract() {
         let mut spo = sequence(count)?;
         let mut pos = spo.clone();
         let mut osp = spo.clone();
-        index_build::primary::<CHECKED>(&quads, &mut spo, &mut pos, &mut osp, check)?;
+        index_build::primary::<CHECKED>(&quads, terms.len(), &mut spo, &mut pos, &mut osp, check)?;
         if CHECKED { check()?; }
         index_build::secondary::<CHECKED>(&quads, terms.len(), &spo, &mut osp, &mut pos, check)?;
         if CHECKED { check()?; }

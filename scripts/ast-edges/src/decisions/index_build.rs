@@ -64,6 +64,7 @@ pub(super) fn extract() {
     verify(parse_quote! {
         fn primary<const CHECKED: bool>(
             quads: &[Quad],
+            terms: usize,
             spo: &mut [u32],
             pos: &mut [u32],
             osp: &mut [u32],
@@ -85,6 +86,17 @@ pub(super) fn extract() {
                 let object_column = #object;
                 let predicate_column = #predicate;
                 let subject_column = #subject;
+                if dense_primary(quads.len(), terms) {
+                    return primary_counted(
+                        quads,
+                        terms,
+                        [object_column, predicate_column, subject_column],
+                        spo,
+                        pos,
+                        osp,
+                        check,
+                    );
+                }
                 radix_column(
                     spo,
                     osp,
@@ -128,6 +140,68 @@ pub(super) fn extract() {
             })
         }
     });
+    let counted = body(file, "dense_primary");
+    let fits = tail(&counted);
+    verify(parse_quote!(fn dense_primary(rows: usize, terms: usize) -> bool { #fits }));
+    emit("spoCountFits (rows terms : Nat) : Bool", fits, &[
+        (parse_quote!(rows), "rows"), (parse_quote!(terms), "terms"),
+    ]);
+    verify(parse_quote! {
+        fn primary_counted(
+            quads: &[Quad],
+            terms: usize,
+            [object, predicate, subject]: [usize; 3],
+            spo: &mut [u32],
+            pos: &mut [u32],
+            osp: &mut [u32],
+            check: &dyn Fn() -> Result<()>,
+        ) -> Result<()> {
+            let (objects, rest) = pos[..3 * terms].split_at_mut(terms);
+            let (predicates, subjects) = rest.split_at_mut(terms);
+            index_windows::<true>(terms, check, |window| {
+                objects[window.clone()].fill(0);
+                predicates[window.clone()].fill(0);
+                subjects[window].fill(0);
+            })?;
+            index_windows::<true>(quads.len(), check, |window| {
+                for quad in &quads[window] {
+                    let o = &mut objects[quad[object] as usize];
+                    *o = increment(*o);
+                    let p = &mut predicates[quad[predicate] as usize];
+                    *p = increment(*p);
+                    let s = &mut subjects[quad[subject] as usize];
+                    *s = increment(*s);
+                }
+            })?;
+            distribute_counted::<true>(
+                spo,
+                osp,
+                objects,
+                |id| quads[id as usize][object] as usize,
+                check,
+            )?;
+            index_windows::<true>(2 * terms, check, |window| {
+                spo[window.clone()].copy_from_slice(&pos[terms + window.start..terms + window.end]);
+            })?;
+            distribute_counted::<true>(
+                osp,
+                pos,
+                &mut spo[..terms],
+                |id| quads[id as usize][predicate] as usize,
+                check,
+            )?;
+            index_windows::<true>(terms, check, |window| {
+                osp[window.clone()].copy_from_slice(&spo[terms + window.start..terms + window.end]);
+            })?;
+            distribute_counted::<true>(
+                pos,
+                spo,
+                &mut osp[..terms],
+                |id| quads[id as usize][subject] as usize,
+                check,
+            )
+        }
+    });
     emit("spoObject : Nat", object, &[]);
     emit("spoPredicate : Nat", predicate, &[]);
     emit("spoSubject : Nat", subject, &[]);
@@ -167,6 +241,17 @@ pub(super) fn extract() {
                     *slot = increment(*slot);
                 }
             })?;
+            distribute_counted::<CHECKED>(input, output, cursors, digit, check)
+        }
+    });
+    verify(parse_quote! {
+        fn distribute_counted<const CHECKED: bool>(
+            input: &[u32],
+            output: &mut [u32],
+            cursors: &mut [u32],
+            digit: impl Fn(u32) -> usize,
+            check: &dyn Fn() -> Result<()>,
+        ) -> Result<()> {
             let mut start = 0;
             index_windows::<CHECKED>(cursors.len(), check, |window| {
                 for slot in &mut cursors[window] {

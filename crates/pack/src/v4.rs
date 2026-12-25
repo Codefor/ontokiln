@@ -312,7 +312,7 @@ impl PackV4 {
         let mut spo = sequence(count)?;
         let mut pos = spo.clone();
         let mut osp = spo.clone();
-        index_build::primary::<CHECKED>(&quads, &mut spo, &mut pos, &mut osp, check)?;
+        index_build::primary::<CHECKED>(&quads, terms.len(), &mut spo, &mut pos, &mut osp, check)?;
         if CHECKED {
             check()?;
         }

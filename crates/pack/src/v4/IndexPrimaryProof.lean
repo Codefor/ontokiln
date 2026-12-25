@@ -14,6 +14,29 @@ theorem graph_limit (count : Nat) :
 theorem countergraphlimit :
     Captured.spoGraphRuns 64 = true ∧ Captured.spoGraphRuns 65 = false := by decide
 
+theorem counted_scratch (rows terms : Nat) :
+    Captured.spoCountFits rows terms = Cost.spoHistogramFits rows terms ∧
+    (Captured.spoCountFits rows terms = true → 3 * terms ≤ rows ∧ 2 * terms ≤ rows) := by
+  have equivalent : Captured.spoCountFits rows terms = Cost.spoHistogramFits rows terms := by
+    apply Bool.eq_iff_iff.mpr
+    simp [Captured.spoCountFits, Cost.spoHistogramFits]
+    omega
+  refine ⟨equivalent, ?_⟩
+  rw [equivalent]
+  simp only [Cost.spoHistogramFits, decide_eq_true_eq]
+  omega
+
+theorem counterspocount :
+    Captured.spoCountFits 4096 1024 = true ∧ Captured.spoCountFits 4095 1024 = false := by
+  decide
+
+/-- The three tables may be counted in physical row order. Every stable
+pass consumes the same bag of row IDs, even after it changes their order. -/
+theorem counted_histogram {α : Type} (digit : α → Nat) (physical input : List α)
+    (sameRows : physical.Perm input) (k start : Nat) :
+    Cost.Index.walk digit physical k start = Cost.Index.walk digit input k start := by
+  rw [Cost.Index.count_walk, Cost.Index.count_walk, ((sameRows.filter _).length_eq)]
+
 theorem graph_run (a b : Cost.QuadKey) (same : a.g = b.g)
     (physical : Cost.physicalOrder a b) : Cost.spo a b := by
   unfold Cost.physicalOrder Cost.spo Cost.before at *

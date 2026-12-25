@@ -174,6 +174,11 @@ fn main() -> Result<()> {
                     1
                 } else if graph_count <= 64 {
                     2 * windows + 2
+                } else if term_count <= a.rows / 4 {
+                    1 + (64 * graph_width + 1).div_ceil(4096)
+                        + 4 * windows
+                        + 5 * term_count.div_ceil(4096)
+                        + (2 * term_count).div_ceil(4096)
                 } else {
                     1 + (64 * graph_width + 1).div_ceil(4096)
                         + radix_polls(subject_bounds.get(), true)

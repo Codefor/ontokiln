@@ -59,6 +59,7 @@ fn graph_runs(quads: &[Quad], check: &dyn Fn() -> Result<()>) -> Result<Option<V
 
 pub(super) fn primary<const CHECKED: bool>(
     quads: &[Quad],
+    terms: usize,
     spo: &mut [u32],
     pos: &mut [u32],
     osp: &mut [u32],
@@ -80,6 +81,17 @@ pub(super) fn primary<const CHECKED: bool>(
         let object_column = 3;
         let predicate_column = 2;
         let subject_column = 1;
+        if dense_primary(quads.len(), terms) {
+            return primary_counted(
+                quads,
+                terms,
+                [object_column, predicate_column, subject_column],
+                spo,
+                pos,
+                osp,
+                check,
+            );
+        }
         radix_column(
             spo,
             osp,
@@ -123,6 +135,68 @@ pub(super) fn primary<const CHECKED: bool>(
     })
 }
 
+fn dense_primary(rows: usize, terms: usize) -> bool {
+    terms != 0 && terms <= rows / 4
+}
+
+// Counts depend on the set of row IDs, so a single physical-order scan
+// supplies each pass. Move the unused counts out before overwriting a
+// buffer with its next permutation.
+fn primary_counted(
+    quads: &[Quad],
+    terms: usize,
+    [object, predicate, subject]: [usize; 3],
+    spo: &mut [u32],
+    pos: &mut [u32],
+    osp: &mut [u32],
+    check: &dyn Fn() -> Result<()>,
+) -> Result<()> {
+    let (objects, rest) = pos[..3 * terms].split_at_mut(terms);
+    let (predicates, subjects) = rest.split_at_mut(terms);
+    index_windows::<true>(terms, check, |window| {
+        objects[window.clone()].fill(0);
+        predicates[window.clone()].fill(0);
+        subjects[window].fill(0);
+    })?;
+    index_windows::<true>(quads.len(), check, |window| {
+        for quad in &quads[window] {
+            let o = &mut objects[quad[object] as usize];
+            *o = increment(*o);
+            let p = &mut predicates[quad[predicate] as usize];
+            *p = increment(*p);
+            let s = &mut subjects[quad[subject] as usize];
+            *s = increment(*s);
+        }
+    })?;
+    distribute_counted::<true>(
+        spo,
+        osp,
+        objects,
+        |id| quads[id as usize][object] as usize,
+        check,
+    )?;
+    index_windows::<true>(2 * terms, check, |window| {
+        spo[window.clone()].copy_from_slice(&pos[terms + window.start..terms + window.end]);
+    })?;
+    distribute_counted::<true>(
+        osp,
+        pos,
+        &mut spo[..terms],
+        |id| quads[id as usize][predicate] as usize,
+        check,
+    )?;
+    index_windows::<true>(terms, check, |window| {
+        osp[window.clone()].copy_from_slice(&spo[terms + window.start..terms + window.end]);
+    })?;
+    distribute_counted::<true>(
+        pos,
+        spo,
+        &mut osp[..terms],
+        |id| quads[id as usize][subject] as usize,
+        check,
+    )
+}
+
 fn index_windows<const CHECKED: bool>(
     rows: usize,
     check: &dyn Fn() -> Result<()>,
@@ -154,6 +228,16 @@ fn distribute<const CHECKED: bool>(
             *slot = increment(*slot);
         }
     })?;
+    distribute_counted::<CHECKED>(input, output, cursors, digit, check)
+}
+
+fn distribute_counted<const CHECKED: bool>(
+    input: &[u32],
+    output: &mut [u32],
+    cursors: &mut [u32],
+    digit: impl Fn(u32) -> usize,
+    check: &dyn Fn() -> Result<()>,
+) -> Result<()> {
     let mut start = 0;
     index_windows::<CHECKED>(cursors.len(), check, |window| {
         for slot in &mut cursors[window] {
@@ -325,8 +409,8 @@ pub(super) fn secondary<const CHECKED: bool>(
 mod tests {
     use super::super::{DEFAULT_GRAPH, Metadata, PackV4, Quad, Statement};
     use super::{
-        advance, compact_span, dense, graph_runs, increment, index_windows, primary, radix_column,
-        secondary,
+        advance, compact_span, dense, dense_primary, graph_runs, increment, index_windows, primary,
+        primary_counted, radix_column, secondary,
     };
     use std::cell::Cell;
 
@@ -459,11 +543,38 @@ mod tests {
                 graph_count <= 64
             );
             let mut spo: Vec<u32> = (0..rows.len() as u32).collect();
-            let mut pos = spo.clone();
-            let mut osp = spo.clone();
-            primary::<true>(&rows, &mut spo, &mut pos, &mut osp, &|| Ok(())).unwrap();
-            assert_eq!(spo, order, "graphs: {graph_count}");
+            for terms in [129, 5000] {
+                spo.iter_mut()
+                    .enumerate()
+                    .for_each(|(i, id)| *id = i as u32);
+                let mut pos = spo.clone();
+                let mut osp = spo.clone();
+                primary::<true>(&rows, terms, &mut spo, &mut pos, &mut osp, &|| Ok(())).unwrap();
+                assert_eq!(spo, order, "graphs: {graph_count}, terms: {terms}");
+            }
         }
+    }
+
+    #[test]
+    fn counted_primary_bounds_scratch_and_stops_before_writing_the_next_window() {
+        assert!(dense_primary(4096, 1024));
+        assert!(!dense_primary(4095, 1024));
+        assert!(!dense_primary(4096, 0));
+        let rows: Vec<Quad> = (0..65)
+            .flat_map(|g| (0..65).map(move |s| [g, s, 0, (s + g) % 65]))
+            .collect();
+        let mut spo: Vec<u32> = (0..rows.len() as u32).collect();
+        let mut pos = spo.clone();
+        let mut osp = vec![u32::MAX; rows.len()];
+        let polls = Cell::new(0);
+        let error = primary_counted(&rows, 65, [3, 2, 1], &mut spo, &mut pos, &mut osp, &|| {
+            polls.set(polls.get() + 1);
+            anyhow::ensure!(polls.get() != 6, "stop in counted SPO scatter");
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "stop in counted SPO scatter");
+        assert_eq!(osp.iter().filter(|&&id| id != u32::MAX).count(), 4096);
     }
 
     #[test]
@@ -477,7 +588,7 @@ mod tests {
         let mut pos = vec![];
         let mut osp = vec![];
         let polls = Cell::new(0);
-        let error = primary::<true>(&rows, &mut spo, &mut pos, &mut osp, &|| {
+        let error = primary::<true>(&rows, 5000, &mut spo, &mut pos, &mut osp, &|| {
             polls.set(polls.get() + 1);
             anyhow::ensure!(polls.get() != 5, "stop during SPO merge");
             Ok(())
