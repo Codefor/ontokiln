@@ -1,4 +1,4 @@
-//! K15–K23. Translate the arithmetic and predicates. Require the exact
+//! K15–K25. Translate the arithmetic and predicates. Require the exact
 //! accumulator and allocation protocol and the critical call sites. This
 //! does not translate the parser, allocator or recursive join implementation.
 use super::*;
@@ -34,7 +34,9 @@ pub(super) fn extract() {
             Some(group)=>this.passes(group,env)?,
             None=>true,
         };
+        let before=this.count;
         let done=matched && this.join(r,level+1,pivot,env)?;
+        if level==0 && this.plan.grouped {this.finish_block(before,env)?;}
         undo(trail,env);
     }));
 
@@ -101,7 +103,7 @@ pub(super) fn extract() {
         if !self.passes(0,env)? {return Ok(false);}
         if self.task.distinct {
             if !self.retain_key(env)? {return Ok(false);}
-        } else if self.skip == 0 && !self.task.slots.is_empty() {
+        } else if self.skip == 0 && !self.task.slots.is_empty() && !self.plan.grouped {
             let mut row=[NIL;64];
             self.project(env,&mut row);
             self.memory.push(&row[..self.task.slots.len()])?;
@@ -336,5 +338,70 @@ pub(super) fn extract() {
             },
             memory: state.memory,
         })
+    }");
+
+    let blocks="crates/compiler/src/v4_materialize/governed/blocks.rs";
+    emit("blockBytes (columns roots : Nat) : Nat",tail(&body(blocks,"block_bytes")),
+        &[(parse_quote!(columns),"columns"),(parse_quote!(roots),"roots")]);
+    emit("preferBlocks (stable : Bool) (bytes flat : Nat) : Bool",tail(&body(blocks,"prefer_blocks")),
+        &[(parse_quote!(stable),"stable"),(parse_quote!(bytes),"bytes"),(parse_quote!(flat),"flat")]);
+    emit("copies (prior current : Nat) : Nat",tail(&body(blocks,"copies")),
+        &[(parse_quote!(before),"prior"),(parse_quote!(after),"current")]);
+    for (rust,lean) in [("low","blockLow"),("high","blockHigh")] {
+        emit(&format!("{lean} (n : Nat) : Nat"),tail(&body(blocks,rust)),&[(parse_quote!(n),"n")]);
+    }
+    emit("repeats (lo hi : Nat) : Nat",tail(&body(blocks,"repeats")),
+        &[(parse_quote!(lo),"lo"),(parse_quote!(hi),"hi")]);
+    let price=body(plan,"Task::cost");
+    Sites::new(&price).sequence(parse_quote!({
+        let flat=self.payload(reduction,output);
+        let blocks=self.block_payload(&steps[0][0],flat);
+        let estimated_bytes=scratch_bytes.saturating_add(blocks.unwrap_or(flat));
+        let maximum_bytes=if self.is_rules(){MAX_BYTES}else{
+            scratch_bytes.saturating_add(blocks.unwrap_or_else(||self.payload(reduction,upper)))
+        };
+    }));
+    fixed(blocks,"Task::block_payload","{
+        if self.distinct || !matches!(self.output, Output::Select(_)) {
+            return None;
+        }
+        let root = &self.program[0].body[first.atom];
+        // A missing slot is always unbound. A later OPTIONAL variable
+        // has a slot and must not be treated as missing.
+        let stable = self.slots.iter().flatten().all(|slot| {
+            root.iter()
+                .any(|cell| matches!(cell, Cell::Var(v) if v == slot))
+        });
+        let bytes = block_bytes(
+            self.slots.len() as u64,
+            first.physical_width.min(self.limit),
+        );
+        prefer_blocks(stable, bytes, flat).then_some(bytes)
+    }");
+    fixed(blocks,"Execution::finish_block","{
+        let n = copies(before, self.count);
+        if n == 0 {
+            return Ok(());
+        }
+        let mut row = [NIL; 66];
+        row[0] = low(n) as u32;
+        row[1] = high(n) as u32;
+        self.project(env, &mut row[2..]);
+        self.memory.push(&row[..2 + self.task.slots.len()])
+    }");
+    fixed(core,"Answer::rows","{
+        let skip = usize::from(self.linked);
+        let grouped = self.task.forecast.plan(self.choice).grouped;
+        let header = if grouped { 2 } else { skip };
+        self.memory.data()[self.start..]
+            .chunks_exact((self.width + if grouped { 2 } else { 0 }).max(1))
+            .flat_map(move |r| {
+                let n = if grouped {
+                    blocks::repeats(u64::from(r[0]), u64::from(r[1]))
+                } else {
+                    1
+                };
+                (0..n).map(move |_| &r[header..])
+            })
     }");
 }

@@ -147,3 +147,4 @@ K21 cost crates/compiler/src/v4_materialize/governed/SampleProof crates/compiler
 K22 cost crates/compiler/src/v4_materialize/governed/BatchProof crates/compiler/src/v4_materialize/governed/plan.rs price exact empty saving widened within_budget
 K23 cost crates/compiler/src/v4_materialize/governed/HybridProof crates/compiler/src/v4_materialize/governed/hybrid.rs reprice bytes payload smaller pick combine portfolio minimum
 K24 cost crates/compiler/src/v4_materialize/governed/RetryProof crates/compiler/src/v4_materialize/governed/budget.rs admission remaining peak held restart together
+K25 cost crates/compiler/src/v4_materialize/governed/BlockProof crates/compiler/src/v4_materialize/governed/blocks.rs price choice capacity machine delta words restore storage productive sliced ordered

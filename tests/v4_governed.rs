@@ -934,7 +934,8 @@ fn skew_sampling() {
     )
     .unwrap()
     .0;
-    let read = "PREFIX : <urn:> SELECT ?x WHERE { ?x :a ?y . ?y :b ?z }";
+    // Project a later binding to keep the flat storage boundary observable.
+    let read = "PREFIX : <urn:> SELECT ?z WHERE { ?x :a ?y . ?y :b ?z }";
     let p = query(&e, read, Closure).unwrap();
     let plan = &p.estimate().bind;
     let stats = plan.steps[0][1].sample.unwrap();
@@ -1232,4 +1233,117 @@ fn multiple_hybrid_offsets_and_optional() {
             assert_eq!(pool.live_bytes(), 0);
         }
     }
+}
+
+#[test]
+fn projection_blocks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("blocks.trig");
+    let mut data = String::from("@prefix : <urn:> .\n");
+    for i in 0..128 {
+        data += &format!(":x{i:03} :root :key . :key :next :z{i:03} .\n");
+    }
+    data += ":other { :x001 :root :key . } :key :next :extra .";
+    fs::write(&path, &data).unwrap();
+    let e = OntologyEngine::build(
+        &[Source {
+            path,
+            document_id: "blocks".into(),
+            format: "trig".into(),
+            base_iri: None,
+            expected_sha256: format!("{:x}", Sha256::digest(data)),
+        }],
+        "no-rules-v1",
+        &[],
+    )
+    .unwrap()
+    .0;
+    let text = "PREFIX : <urn:> SELECT ?x WHERE { ?x :root ?y . ?y :next ?z }";
+    let p = query(&e, text, Closure).unwrap();
+    let f = p.estimate();
+    let cap = 129 * 12;
+    assert!(f.bind.grouped);
+    assert_eq!(
+        (f.bind.estimated_rows, f.bind.estimated_bytes),
+        (129 * 129, cap)
+    );
+    let limits = Limits { bytes: cap, ..BIG };
+    assert_eq!(p.envelope(limits).unwrap().reservation, cap);
+    let pool = Governor::new(BIG.bytes);
+    let denied = p
+        .execute(
+            &pool,
+            Limits {
+                bytes: cap - 1,
+                ..BIG
+            },
+        )
+        .err()
+        .unwrap();
+    assert_eq!(
+        (denied.reason, denied.usage.work, pool.live_bytes()),
+        (Stop::AdmissionBytes, 0, 0)
+    );
+    let a = p.execute(&pool, limits).unwrap();
+    assert_eq!(a.choice(), Choice::Bind);
+    // Physical input includes x001 twice. Default graph union emits it once.
+    assert_eq!(a.count(), 128 * 129);
+    assert_eq!(a.usage().peak_bytes, 128 * 12);
+    let expected = (0..128).flat_map(|i| std::iter::repeat_n(format!("<urn:x{i:03}>"), 129));
+    assert!(a.rows().map(|row| p.term(row[0]).unwrap()).eq(expected));
+    let h = p.execute(&pool, BIG).unwrap();
+    assert_eq!(h.choice(), Choice::Hash);
+    assert!(f.hash.as_ref().unwrap().grouped);
+    assert_eq!(h.usage().reserved_bytes, 129 * 24 + cap);
+    assert!(h.rows().eq(a.rows()));
+    drop((a, h));
+    assert_eq!(pool.live_bytes(), 0);
+
+    // Projected IDs must stay fixed for the entire subtree. DISTINCT has
+    // its own key storage, and an OPTIONAL-only slot can vary or be absent.
+    for other in [
+        text.replace("SELECT ?x", "SELECT ?x ?z"),
+        text.replace("SELECT ?x", "SELECT DISTINCT ?x"),
+        "PREFIX : <urn:> SELECT ?x ?z WHERE { ?x :root ?y OPTIONAL { ?y :next ?z } }".into(),
+    ] {
+        let task = query(&e, &other, Closure).unwrap();
+        assert!(!task.estimate().bind.grouped);
+        assert!(
+            task.estimate()
+                .hash
+                .as_ref()
+                .is_none_or(|plan| !plan.grouped)
+        );
+    }
+    // Filter removes a whole root. A skipped prefix and an early LIMIT
+    // cut different blocks. The absent variable stays unbound.
+    let sliced = "PREFIX : <urn:> SELECT ?x ?y ?missing WHERE { ?x :root ?y OPTIONAL { ?y :next ?z } FILTER(?x != :x001) } OFFSET 127 LIMIT 513";
+    let task = query(&e, sliced, Closure).unwrap();
+    assert!(task.estimate().bind.grouped);
+    let a = task
+        .execute(
+            &pool,
+            Limits {
+                bytes: 129 * 20,
+                ..BIG
+            },
+        )
+        .unwrap();
+    assert_eq!(a.count(), 513);
+    assert_eq!(a.usage().peak_bytes, 5 * 20);
+    let mut expected = (0..128)
+        .filter(|i| *i != 1)
+        .flat_map(|i| std::iter::repeat_n(format!("<urn:x{i:03}>"), 129))
+        .skip(127)
+        .take(513);
+    for row in a.rows() {
+        assert_eq!(task.term(row[0]), expected.next().as_deref());
+        assert_eq!(task.term(row[1]), Some("<urn:key>"));
+        assert_eq!(row[2], u32::MAX);
+    }
+    assert!(expected.next().is_none());
+    assert_eq!(
+        answer(&a)["results"]["bindings"].as_array().unwrap().len(),
+        513
+    );
 }

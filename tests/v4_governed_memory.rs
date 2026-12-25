@@ -104,8 +104,16 @@ fn main() {
         Closure,
     )
     .unwrap();
+    let blocks = query(
+        &e,
+        "SELECT ?x WHERE { ?x <urn:p> ?y . ?a <urn:q> ?z }",
+        Closure,
+    )
+    .unwrap();
     let work = 100_000;
     for _ in 0..16 {
+        measure(&blocks, 384, work, Ok((Choice::Bind, 1024)), 384);
+        measure(&blocks, 383, work, Err(Stop::AdmissionBytes), 0);
         measure(&mixed, 768, work, Ok((Choice::Hybrid(0), 1024)), 768);
         measure(&mixed, 768, 1200, Err(Stop::Work), 768);
         measure(&count, 0, work, Ok((Choice::Bind, 1024)), 0);
@@ -126,5 +134,5 @@ fn main() {
         measure(&right, 780, work, Ok((Choice::Hash, 32)), 780);
         measure(&pairs, 1280, work, Ok((Choice::Hash, 32)), 1280);
     }
-    println!("Verified 304 allocator peaks, live balances and full releases");
+    println!("Verified 336 allocator peaks, live balances and full releases");
 }

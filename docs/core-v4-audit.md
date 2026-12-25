@@ -52,7 +52,7 @@
 | AP08 | Q2 Q3 Q4 E1 E2 | B2 B3 | [派生链](../src/engine.rs)按次序传递去重临时事实、模板空白节点和两类预算。单步输出与链内执行一致，错误和请求结束后无残留 | 重复访问只扣一次行预算，临时三元组进入具名图或下一请求 | [已证](ap08-overlay.md) |
 | AP09 | C2 Q1 Q4 E2 S1 S2 S3 S4 | B1 B2 B3 B4 | [校验适配](../src/shacl.rs)从内置或外部 Shapes 得到正确的目标、焦点、兄弟依赖、路径、局部图和缓存键。接到完整覆盖、逐值违规与失败传播 | 只选一个 Shape 时漏掉兄弟，或先有违规后出错仍返回合规布尔值 | [已证](ap09-validation.md) |
 | AP10 | C2 P2 P6 P7 S4 | B2 B4 | [来源标注](../src/engine/provenance.rs)将直接边、比较边及 Shape 定义映射到正确图和报告内文档，保持原违规。无值、非直接路径、无匹配分别处理 | 用相同显示文本合并 IRI 和字面量，给不同图套用同一份来源 | [已证](ap10-provenance.md) |
-| AP11 | Q2 Q3 Q4 E2 K2 K3 K11 K12 K13 K14 K15 K16 K17 K18 K19 K20 K21 K22 K23 K24 | B2 B3 B5 | [实际计量](../crates/reasoner/src/v4/controlled.rs)和[跨阶段执行](../src/engine/controlled.rs)覆盖所有计费点、峰值释放、首次停止和结果交付。诊断不改变答案 | 第 N+1 次访问未停，或排序缓冲超限仍以允许输出截断为由返回前缀 | [已证](ap11-controlled.md) |
+| AP11 | Q2 Q3 Q4 E2 K2 K3 K11 K12 K13 K14 K15 K16 K17 K18 K19 K20 K21 K22 K23 K24 K25 | B2 B3 B5 | [实际计量](../crates/reasoner/src/v4/controlled.rs)和[跨阶段执行](../src/engine/controlled.rs)覆盖所有计费点、峰值释放、首次停止和结果交付。诊断不改变答案 | 第 N+1 次访问未停，或排序缓冲超限仍以允许输出截断为由返回前缀 | [已证](ap11-controlled.md) |
 | AP12 | C1 M1 M5 M6 P2 P6 P7 E1 | B1 B2 B5 | [回执](../src/delivery.rs)绑定配置与有序规则。[生成与复核](../crates/compiler/src/v4_materialize/witness.rs)核对来源、绑定、后向引用、唯一性、连通性、独立目标和预算。成功生成的证据能以足够步数复核 | 无关有效步骤、错图、过期回执或伪造文档被接受。耗尽预算被解释成事实为假 | [已证](ap12-replay.md) |
 | AP13 | Q2 Q3 Q4 E2 | B2 B3 B5 | [实际推演与回放](../src/scenario.rs)从值域准入、私有输入注入到所有补全、预算、汇总、见证、版本和 trace。回放只忽略 metrics | 一真一假却判必真，漏掉空解补全，或第二个补全重置累计预算 | [已证](ap13-worlds.md) |
 | AP14 | C1 C2 C3 C4 M1 M6 M7 P6 P7 E1 | B1 B2 B5 | [文档恢复](../crates/compiler/src/v4/reuse.rs)与[增量调度](../crates/compiler/src/v4_materialize/incremental.rs)在六种模式下与独立全量的准入、物理事实、显式性及来源一致 | 删除后循环自证、漏掉替代证明、晋升显式后沿用旧来源，或变更规则仍使用旧推导 | [已证](ap14-incremental.md) |

@@ -497,6 +497,63 @@ fn governed(engine: &OntologyEngine, nodes: u64) -> Result<()> {
     )
 }
 
+// Every nonterminal node contributes one 99-row block. Check the decoded
+// IDs against the generator, without materializing the expanded answer.
+fn projection_blocks(engine: &OntologyEngine, edges: u64, work: u64) -> Result<()> {
+    use ontokiln::engine::governed::{Choice, Governor, Limits, Stop, query};
+    let task = query(
+        engine,
+        "PREFIX : <urn:scale:> SELECT ?s WHERE { ?s :next ?mid . ?s :ref ?v }",
+        View::Closure,
+    )?;
+    let bytes = edges * 12;
+    let pool = Governor::new(bytes);
+    let plan = &task.estimate().bind;
+    ensure!(plan.grouped && plan.estimated_bytes == bytes);
+    let short = task
+        .execute(
+            &pool,
+            Limits {
+                bytes: bytes - 1,
+                work,
+            },
+        )
+        .err()
+        .context("short block budget accepted")?;
+    ensure!(short.reason == Stop::AdmissionBytes && short.usage.work == 0);
+    let answer = task.execute(&pool, Limits { bytes, work })?;
+    let u = answer.usage();
+    ensure!(answer.choice() == Choice::Bind && answer.count() == 99 * edges);
+    ensure!(u.peak_bytes == bytes && u.reserved_bytes == bytes && u.work == work);
+    let mut seen = vec![false; (edges / 9 * 10) as usize];
+    let mut rows = answer.rows();
+    for _ in 0..edges {
+        let row = rows.next().context("missing block")?;
+        ensure!(row.len() == 1);
+        let id: usize = task
+            .term(row[0])
+            .and_then(|t| t.strip_prefix("<urn:scale:n"))
+            .and_then(|t| t.strip_suffix('>'))
+            .context("invalid subject")?
+            .parse()?;
+        ensure!(id < seen.len() && id % 10 != 9 && !seen[id]);
+        seen[id] = true;
+        ensure!(
+            (1..99).all(|_| rows.next() == Some(row)),
+            "incorrect block length"
+        );
+    }
+    ensure!(rows.next().is_none());
+    drop(rows);
+    drop(answer);
+    ensure!(pool.live_bytes() == 0);
+    emit(
+        json!({"block_rows":u.solutions,"block_quote":plan.estimated_bytes,
+        "block_peak":u.peak_bytes,"block_reserved":u.reserved_bytes,
+        "block_live":pool.live_bytes(),"block_work":u.work}),
+    )
+}
+
 fn filter_and_sample(engine: &OntologyEngine, edges: u64, work: u64) -> Result<()> {
     use ontokiln::engine::governed::{Access, Choice, Governor, Limits, Stop, query};
     let pool = Governor::new(0);
@@ -560,6 +617,7 @@ fn filter_and_sample(engine: &OntologyEngine, edges: u64, work: u64) -> Result<(
     ensure!(low.reason == Stop::AdmissionWork && low.usage.work == 0);
     let count = stat.execute(&pool, bound)?;
     ensure!(count.count() == 99 * edges && count.usage().work == bound.work);
+    projection_blocks(engine, edges, bound.work)?;
     let three = query(
         engine,
         "PREFIX : <urn:scale:> SELECT (COUNT(*) AS ?n) WHERE { ?s :next ?a . ?a :next ?b . ?b :next ?c }",

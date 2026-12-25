@@ -31,6 +31,7 @@ def verify(path, facts):
                     "unique_ends", "optional_bytes", "optional_work", "pinned_refs", "pin_reads",
                     "pin_ops", "pin_work", "filter_misses", "filter_ops", "filter_work",
                     "batch_count", "batch_reads", "batch_quote", "batch_work", "batch_peak",
+                    "block_rows", "block_quote", "block_peak", "block_reserved", "block_live", "block_work",
                     "hybrid_count", "hybrid_peak", "hybrid_live",
                     "sample_probes", "sample_total", "sample_peak", "sample_fanout", "sample_rows"):
             changed = copy.deepcopy(rows)

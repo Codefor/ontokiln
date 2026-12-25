@@ -179,9 +179,10 @@ fn term(e: &Expr, inputs: &[(Expr, &str)]) -> String {
                 BinOp::Sub(_) => "-",
                 BinOp::Mul(_) => "*",
                 BinOp::Div(_) => "/",
+                BinOp::Rem(_) => "%",
                 _ => panic!("unsupported binary operation"),
             };
-            if matches!(op, "&&" | "||" | "+" | "-" | "*" | "/") {
+            if matches!(op, "&&" | "||" | "+" | "-" | "*" | "/" | "%") {
                 format!("({x} {op} {y})")
             } else {
                 format!("(decide ({x} {op} {y}))")

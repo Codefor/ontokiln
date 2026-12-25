@@ -286,3 +286,7 @@ K24	src/engine/Cost	CostCases	retry_budget		"fallback < primary ∧ need ≤ hel
 K24	src/engine/Cost	CostCases	retry_budget		"spent + quote ≤ cap"	"spent + quote < cap"
 K24	src/engine/Cost	CostCases	retry_budget		"max first second"	"first + second"
 K24	src/engine/Cost	CostCases	retry_budget		"reserveAll cap 0 (first ++ second)"	"reserveAll cap 0 (first.take 1 ++ second)"
+K25	src/engine/Cost	CostCases	projection_blocks		"List.replicate n row"	"List.replicate 1 row"
+K25	src/engine/Cost	CostCases	projection_blocks		"8 + 4 * columns"	"4 + 4 * columns"
+K25	src/engine/Cost	CostCases	projection_blocks		"stable = true ∧ blockBytes"	"stable = false ∧ blockBytes"
+K25	src/engine/Cost	CostCases	projection_blocks		"blockBytes columns roots < flat"	"blockBytes columns roots ≤ flat"

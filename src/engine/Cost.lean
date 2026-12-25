@@ -374,4 +374,15 @@ def reusePeak (first second : Nat) := max first second
 def retryCharge (cap : Nat) (first second : List Nat) :=
   reserveAll cap 0 (first ++ second)
 
+/-- K25. Each mandatory first match contributes an ordered block of
+identical projections. Its size counts only rows surviving filters and
+the slice. Empty blocks need no entry. Each count occupies eight bytes. -/
+def projectedBag (blocks : List (List Nat × Nat)) : List (List Nat) :=
+  blocks.flatMap fun (row, n) => List.replicate n row
+
+def blockBytes (columns roots : Nat) := roots * (8 + 4 * columns)
+
+def preferBlocks (stable : Bool) (columns roots flat : Nat) :=
+  decide (stable = true ∧ blockBytes columns roots < flat)
+
 end Cost

@@ -13,7 +13,7 @@ import spec_matrix
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = "scripts/core-contracts.txt"
-MINIMUM = {f"{k}{i}" for k, n in dict(C=4, M=7, P=9, Q=4, E=2, S=4, K=24).items()
+MINIMUM = {f"{k}{i}" for k, n in dict(C=4, M=7, P=9, Q=4, E=2, S=4, K=25).items()
            for i in range(1, n + 1)}
 # These are not extra proofs. Changes here still trigger the production jobs.
 BOUNDARIES = {

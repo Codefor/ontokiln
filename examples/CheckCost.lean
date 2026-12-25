@@ -116,6 +116,13 @@ def check (facts : Nat) (rows : List Json) : Read Nat := do
   expect batch "batch_work" (toJson price)
   expect batch "batch_quote" (toJson price)
   expect batch "batch_peak" (toJson 0)
+  let blocks ← one rows "block_rows"
+  expect blocks "block_rows" (toJson hits)
+  expect blocks "block_quote" (toJson (Cost.blockBytes 1 edges))
+  expect blocks "block_peak" (toJson (Cost.blockBytes 1 edges))
+  expect blocks "block_reserved" (toJson (Cost.blockBytes 1 edges))
+  expect blocks "block_live" (toJson 0)
+  expect blocks "block_work" (toJson price)
   expect batch "hybrid_count" (toJson (7 * (n / 10)))
   expect batch "hybrid_peak" (toJson (Cost.hashPayload edges))
   expect batch "hybrid_live" (toJson 0)

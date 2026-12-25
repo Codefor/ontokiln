@@ -1,6 +1,7 @@
 //! Budgeted joins on a borrowed Pack. Preparation is separated from admission.
 //! Both source modes reuse the Rule IR slot compiler and atom unifier. Query
 //! atoms additionally distinguish the default union from a physical graph.
+mod blocks;
 mod budget;
 mod hybrid;
 mod plan;
@@ -482,9 +483,18 @@ impl Answer<'_, '_> {
     }
     pub fn rows(&self) -> impl Iterator<Item = &[u32]> {
         let skip = usize::from(self.linked);
+        let grouped = self.task.forecast.plan(self.choice).grouped;
+        let header = if grouped { 2 } else { skip };
         self.memory.data()[self.start..]
-            .chunks_exact(self.width.max(1))
-            .map(move |r| &r[skip..])
+            .chunks_exact((self.width + if grouped { 2 } else { 0 }).max(1))
+            .flat_map(move |r| {
+                let n = if grouped {
+                    blocks::repeats(u64::from(r[0]), u64::from(r[1]))
+                } else {
+                    1
+                };
+                (0..n).map(move |_| &r[header..])
+            })
     }
     /// Only inferred answers contain facts.
     pub fn facts(&self) -> impl Iterator<Item = Quad> + '_ {
@@ -788,7 +798,11 @@ impl<'t, 'g> Execution<'t, 'g> {
                     Some(group) => this.passes(group, env)?,
                     None => true,
                 };
+            let before = this.count;
             let done = matched && this.join(r, level + 1, pivot, env)?;
+            if level == 0 && this.plan.grouped {
+                this.finish_block(before, env)?;
+            }
             undo(trail, env);
             Ok(done)
         };
@@ -847,7 +861,7 @@ impl<'t, 'g> Execution<'t, 'g> {
                 if !self.retain_key(env)? {
                     return Ok(false);
                 }
-            } else if self.skip == 0 && !self.task.slots.is_empty() {
+            } else if self.skip == 0 && !self.task.slots.is_empty() && !self.plan.grouped {
                 let mut row = [NIL; 64];
                 self.project(env, &mut row);
                 self.memory.push(&row[..self.task.slots.len()])?;

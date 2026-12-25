@@ -192,4 +192,11 @@ theorem retry_budget :
     reusePeak 48 32 = 48 ∧ reusePeak 12 32 = 32 ∧
     retryCharge 12 [2,3] [1,6] = some 12 ∧ retryCharge 11 [2,3] [1,6] = none := by decide
 
+theorem projection_blocks :
+    projectedBag [([4,9],2), ([6,7],0), ([4,9],1), ([3,8],1)] =
+      [[4,9], [4,9], [4,9], [3,8]] ∧
+    blockBytes 1 900000 = 10800000 ∧ blockBytes 64 0 = 0 ∧
+    preferBlocks true 1 3 37 ∧ ¬preferBlocks true 1 3 36 ∧
+    ¬preferBlocks false 1 3 37 := by decide
+
 end Cost.Cases

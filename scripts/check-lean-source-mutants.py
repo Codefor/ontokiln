@@ -1662,6 +1662,26 @@ cases = {
         "nodes * bindings",
         "nodes + bindings",
     ),
+    "cost-blocksize": (
+        "crates/compiler/src/v4_materialize/governed/blocks.rs",
+        "4 * (columns + 2) * roots",
+        "4 * (columns + 1) * roots",
+    ),
+    "cost-stable": (
+        "crates/compiler/src/v4_materialize/governed/blocks.rs",
+        "stable && bytes < flat",
+        "stable || bytes < flat",
+    ),
+    "cost-copies": (
+        "crates/compiler/src/v4_materialize/governed/blocks.rs",
+        "after - before",
+        "after + before",
+    ),
+    "cost-decode": (
+        "crates/compiler/src/v4_materialize/governed/blocks.rs",
+        "lo + hi * 4_294_967_296",
+        "lo + 1 + hi * 4_294_967_296",
+    ),
     "cost-reclaim": (
         "crates/compiler/src/v4_materialize/governed/budget.rs",
         "fallback < primary && need <= held",
@@ -1873,6 +1893,10 @@ decision_modules = {
     "cost-both": "crates/compiler/src/v4_materialize/governed/PredicateProof",
     "cost-either": "crates/compiler/src/v4_materialize/governed/PredicateProof",
     "cost-ops": "crates/compiler/src/v4_materialize/governed/PredicateProof",
+    "cost-blocksize": "crates/compiler/src/v4_materialize/governed/BlockProof",
+    "cost-stable": "crates/compiler/src/v4_materialize/governed/BlockProof",
+    "cost-copies": "crates/compiler/src/v4_materialize/governed/BlockProof",
+    "cost-decode": "crates/compiler/src/v4_materialize/governed/BlockProof",
     "cost-reclaim": "crates/compiler/src/v4_materialize/governed/RetryProof",
     "cost-water": "crates/compiler/src/v4_materialize/governed/RetryProof",
     "cost-batch": "crates/compiler/src/v4_materialize/governed/BatchProof",

@@ -46,6 +46,8 @@ pub struct Step {
 pub struct Plan {
     pub steps: Vec<Vec<Step>>,
     pub reduction: Reduction,
+    /// SELECT stores one projected row and a u64 count per productive root.
+    pub grouped: bool,
     pub work: u64,
     pub scratch_bytes: u64,
     pub estimated_bytes: u64,
@@ -293,15 +295,18 @@ impl Task<'_> {
         }
         let scratch_bytes = scratch.saturating_mul(4);
         let estimated_rows = self.key_limit(output).saturating_sub(self.skip);
-        let estimated_bytes = scratch_bytes.saturating_add(self.payload(reduction, output));
+        let flat = self.payload(reduction, output);
+        let blocks = self.block_payload(&steps[0][0], flat);
+        let estimated_bytes = scratch_bytes.saturating_add(blocks.unwrap_or(flat));
         let maximum_bytes = if self.is_rules() {
             MAX_BYTES
         } else {
-            scratch_bytes.saturating_add(self.payload(reduction, upper))
+            scratch_bytes.saturating_add(blocks.unwrap_or_else(|| self.payload(reduction, upper)))
         };
         Plan {
             steps,
             reduction,
+            grouped: blocks.is_some(),
             work: if self.limit == 0 { 0 } else { total },
             scratch_bytes,
             estimated_bytes,
