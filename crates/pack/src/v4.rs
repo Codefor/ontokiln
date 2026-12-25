@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::Path;
 use tempfile::NamedTempFile;
 
@@ -39,6 +39,27 @@ pub const DEFAULT_GRAPH: u32 = u32::MAX;
 pub const FORMAT_VERSION: u32 = 4;
 const MAGIC: &[u8; 8] = b"ONTOKILN";
 const HEADER_BYTES: usize = 8 + 4 + 8 + 32;
+
+#[doc(hidden)]
+pub enum SaveCheckpoint {
+    Poll,
+    OutputBytes(usize),
+}
+
+#[doc(hidden)]
+pub struct SaveOutcome {
+    pub installed: bool,
+    pub result: Result<()>,
+}
+
+type SaveCheck<'a> = dyn Fn(SaveCheckpoint) -> Result<()> + 'a;
+
+fn poll_save(check: Option<&SaveCheck<'_>>) -> Result<()> {
+    if let Some(check) = check {
+        check(SaveCheckpoint::Poll)?;
+    }
+    Ok(())
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Document {
@@ -358,17 +379,45 @@ impl PackV4 {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
+        self.write_pack(path, None, &mut false)
+    }
+
+    #[doc(hidden)]
+    pub fn save_checked(&self, path: &Path, check: &SaveCheck<'_>) -> SaveOutcome {
+        let mut installed = false;
+        let result = self.write_pack(path, Some(check), &mut installed);
+        SaveOutcome { installed, result }
+    }
+
+    fn write_pack(
+        &self,
+        path: &Path,
+        check: Option<&SaveCheck<'_>>,
+        installed: &mut bool,
+    ) -> Result<()> {
+        poll_save(check)?;
         let directory = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         fs::create_dir_all(directory)?;
-        let metadata = serde_json::to_vec(&self.metadata)?;
-        let mut strings = Vec::new();
+        let metadata = if check.is_some() {
+            let mut buffer = SaveBuffer::new(check);
+            serde_json::to_writer(&mut buffer, &self.metadata)?;
+            buffer.bytes
+        } else {
+            serde_json::to_vec(&self.metadata)?
+        };
+        poll_save(check)?;
+        let mut strings = SaveBuffer::new(check);
         let mut term_offsets = Vec::with_capacity(self.terms.len() + 1);
         term_offsets.push(0u64);
         for term in &self.terms {
-            strings.extend_from_slice(term.as_bytes());
+            if check.is_some() {
+                strings.write_all(term.as_bytes())?;
+            } else {
+                strings.bytes.extend_from_slice(term.as_bytes());
+            }
             term_offsets.push(strings.len() as u64);
         }
         let facts = self.fact_columns();
@@ -389,16 +438,25 @@ impl PackV4 {
             .into_iter()
             .try_fold(5 * 8usize, usize::checked_add)
             .context("Pack v4 body size overflow")?;
+        if let Some(check) = check {
+            check(SaveCheckpoint::OutputBytes(
+                bytes
+                    .checked_add(HEADER_BYTES)
+                    .context("Pack v4 file size overflow")?,
+            ))?;
+        }
         let mut temp = PendingFile {
             file: Some(NamedTempFile::new_in(directory)?),
             directory,
             path,
+            check,
+            installed,
         };
         temp.publish(
             bytes,
             &body::Fields {
                 offsets: &term_offsets,
-                strings: &strings,
+                strings: &strings.bytes,
                 quads: facts.quads,
                 bitmap: facts.asserted,
                 spo: &self.spo,
@@ -638,10 +696,49 @@ impl frame::Codec for V4Codec {
     }
 }
 
+struct SaveBuffer<'a> {
+    bytes: Vec<u8>,
+    left: usize,
+    check: Option<&'a SaveCheck<'a>>,
+}
+
+impl<'a> SaveBuffer<'a> {
+    fn new(check: Option<&'a SaveCheck<'a>>) -> Self {
+        Self {
+            bytes: Vec::new(),
+            left: stream::WINDOW,
+            check,
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.bytes.len()
+    }
+}
+
+impl Write for SaveBuffer<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.left == 0 {
+            poll_save(self.check).map_err(io::Error::other)?;
+            self.left = stream::WINDOW;
+        }
+        let size = bytes.len().min(self.left);
+        self.bytes.extend_from_slice(&bytes[..size]);
+        self.left -= size;
+        Ok(size)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 struct PendingFile<'a> {
     file: Option<NamedTempFile>,
     directory: &'a Path,
     path: &'a Path,
+    check: Option<&'a SaveCheck<'a>>,
+    installed: &'a mut bool,
 }
 
 impl PendingFile<'_> {
@@ -670,17 +767,110 @@ impl frame::Sink<anyhow::Error> for PendingFile<'_> {
             Event::Length(n) => self.temp()?.write_all(&(n as u64).to_le_bytes())?,
             Event::Digest(body) => self.temp()?.write_all(&Sha256::digest(body))?,
             Event::Bytes(bytes) => self.temp()?.write_all(bytes)?,
-            Event::SyncFile => self.temp()?.as_file_mut().sync_all()?,
+            Event::SyncFile => {
+                poll_save(self.check)?;
+                self.temp()?.as_file_mut().sync_all()?;
+            }
             Event::InstallNoReplace => {
+                poll_save(self.check)?;
                 self.file
                     .take()
                     .context("Pack already published")?
                     .persist_noclobber(self.path)
                     .context("publish immutable Pack v4")?;
+                *self.installed = true;
             }
             Event::SyncDirectory => File::open(self.directory)?.sync_all()?,
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn save_checks_preparation_windows_and_publication_fence() {
+        for length in [3, 2 * stream::WINDOW + 11] {
+            let term = format!("\"{}\"", "a".repeat(length));
+            let meta = Metadata::new("x".repeat(length), true);
+            let meta_bytes = serde_json::to_vec(&meta).unwrap().len();
+            let term_bytes = term.len();
+            let pack = PackV4::from_statements(vec![term], vec![], meta).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let original = dir.path().join("original.pack");
+            let output = dir.path().join("output.pack");
+            pack.save(&original).unwrap();
+            let expected = fs::read(&original).unwrap();
+            let windows = if expected.len() > stream::WINDOW {
+                (expected.len() - HEADER_BYTES).div_ceil(stream::WINDOW)
+            } else {
+                0
+            };
+            let total =
+                5 + (meta_bytes - 1) / stream::WINDOW + (term_bytes - 1) / stream::WINDOW + windows;
+            for stop in 1..=total + 1 {
+                let calls = Cell::new(0);
+                let report = pack.save_checked(&output, &|point| {
+                    assert!(!output.exists(), "checked after installation");
+                    if let SaveCheckpoint::OutputBytes(bytes) = point {
+                        assert_eq!(bytes, expected.len());
+                        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+                    }
+                    calls.set(calls.get() + 1);
+                    ensure!(calls.get() != stop, "requested stop");
+                    Ok(())
+                });
+                if stop <= total {
+                    assert!(!report.installed);
+                    assert!(format!("{:#}", report.result.unwrap_err()).contains("requested stop"));
+                    assert!(!output.exists());
+                    assert_eq!(calls.get(), stop);
+                } else {
+                    assert!(report.installed);
+                    report.result.unwrap();
+                    assert_eq!(calls.get(), total);
+                    assert_eq!(fs::read(&output).unwrap(), expected);
+                    fs::remove_file(&output).unwrap();
+                }
+                assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+                assert_eq!(fs::read(&original).unwrap(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn save_preserves_installation_status_after_directory_sync_failure() {
+        let root = tempfile::tempdir().unwrap();
+        let output = root.path().join("installed.pack");
+        let missing = root.path().join("missing");
+        let mut installed = false;
+        let calls = Cell::new(0);
+        let check = |_| {
+            assert!(!output.exists(), "checked after installation");
+            calls.set(calls.get() + 1);
+            Ok(())
+        };
+        let mut temp = PendingFile {
+            file: Some(NamedTempFile::new_in(root.path()).unwrap()),
+            directory: &missing,
+            path: &output,
+            check: Some(&check),
+            installed: &mut installed,
+        };
+        let result = frame::publish(&mut temp, b"body");
+        assert!(installed && output.exists());
+        assert_eq!(calls.get(), 2);
+        assert_eq!(
+            result
+                .unwrap_err()
+                .downcast_ref::<io::Error>()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
     }
 }
 

@@ -1,7 +1,7 @@
 //! Independent answers and stop conditions at the SDK boundary.
 use ontokiln::engine::{
     OntologyEngine,
-    controlled::{Options, Status, query, query_bound},
+    controlled::{Options, Status, query, query_bound, save_pack},
 };
 use ontokiln_compiler::v4::Source;
 use ontokiln_pack::v4::View;
@@ -40,6 +40,56 @@ fn engine() -> OntologyEngine {
 }
 
 const SELECT: &str = "SELECT ?s ?o WHERE { ?s <urn:p> ?o } ORDER BY ?s ?o";
+
+#[test]
+fn pack_save_reports_stop_and_refuses_to_replace_previous_bytes() {
+    let engine = engine();
+    let dir = tempdir().unwrap();
+    let original = dir.path().join("original.pack");
+    let output = dir.path().join("output.pack");
+    engine.save_pack(&original).unwrap();
+    let bytes = fs::read(&original).unwrap();
+    let cancelled = Options::default();
+    cancelled.cancellation.cancel();
+    let short = Options {
+        max_output_bytes: Some(bytes.len() - 1),
+        allow_truncation: true,
+        ..Options::default()
+    };
+    for (options, expected) in [
+        (cancelled, Status::Cancelled),
+        (
+            Options {
+                timeout: Some(Duration::ZERO),
+                ..Options::default()
+            },
+            Status::TimedOut,
+        ),
+        (short, Status::OutputBudgetExceeded),
+    ] {
+        let report = save_pack(&engine, &original, &options);
+        assert_eq!(report.status, expected);
+        assert!(!report.installed && report.error.is_none());
+        assert_eq!(fs::read(&original).unwrap(), bytes);
+        let report = save_pack(&engine, &output, &options);
+        assert_eq!(report.status, expected);
+        assert!(!report.installed && !output.exists());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+    let exact = Options {
+        max_output_bytes: Some(bytes.len()),
+        ..Options::default()
+    };
+    let report = save_pack(&engine, &output, &exact);
+    assert_eq!(report.status, Status::Complete);
+    assert!(report.installed);
+    assert_eq!(fs::read(&output).unwrap(), bytes);
+    let refused = save_pack(&engine, &original, &exact);
+    assert_eq!(refused.status, Status::Failed);
+    assert!(!refused.installed && refused.error.is_some());
+    assert_eq!(fs::read(&original).unwrap(), bytes);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+}
 
 #[test]
 fn output_byte_limit_includes_query_envelope_and_closing_delimiters() {

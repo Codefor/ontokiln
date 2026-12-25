@@ -35,7 +35,10 @@ pub(super) fn extract() {
         if self.failure.is_some() || self.buffer.is_empty() {
             return;
         }
-        if let Err(e) = self.file.write_all(&self.buffer) {
+        if let Err(e) = (self.check)()
+            .map_err(io::Error::other)
+            .and_then(|()| self.file.write_all(&self.buffer))
+        {
             self.failure = Some(e);
             return;
         }
@@ -95,6 +98,7 @@ pub(super) fn extract() {
         buffer: Vec::with_capacity(WINDOW),
         written: 0,
         failure: None,
+        check,
     };
     body::encode(&mut out, fields);
     out.drain();
@@ -112,7 +116,13 @@ pub(super) fn extract() {
     temp.send(Event::Magic)?;
     temp.send(Event::Version(FORMAT_VERSION))?;
     temp.send(Event::Length(bytes))?;
-    write_body(temp.temp()?.as_file_mut(), bytes, fields)?;
+    if let Some(check) = temp.check {
+        write_body(temp.temp()?.as_file_mut(), bytes, fields, || {
+            check(SaveCheckpoint::Poll)
+        })?;
+    } else {
+        write_body(temp.temp()?.as_file_mut(), bytes, fields, || Ok(()))?;
+    }
     temp.send(Event::SyncFile)?;
     temp.send(Event::InstallNoReplace)?;
     temp.send(Event::SyncDirectory)

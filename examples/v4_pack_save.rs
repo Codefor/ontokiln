@@ -1,13 +1,14 @@
 //! Measure Pack v4 encoding and publication with a frozen payload.
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
+use ontokiln::engine::{OntologyEngine, controlled};
 use ontokiln_pack::v4::{DEFAULT_GRAPH, Metadata, PackV4, Statement};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
     io::{self, ErrorKind},
     path::{Path, PathBuf},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 const NODES: u32 = 1_500;
@@ -15,10 +16,14 @@ const NODES: u32 = 1_500;
 #[derive(Parser)]
 struct Args {
     pack: PathBuf,
-    #[arg(long, conflicts_with = "file_limit")]
+    #[arg(long, conflicts_with_all = ["file_limit", "checked", "timeout_ms"])]
     build: bool,
     #[arg(long)]
     file_limit: bool,
+    #[arg(long, conflicts_with_all = ["file_limit", "timeout_ms"])]
+    checked: bool,
+    #[arg(long, conflicts_with = "file_limit")]
+    timeout_ms: Option<u64>,
 }
 
 fn file_digest(path: &Path) -> Result<String> {
@@ -54,6 +59,31 @@ fn main() -> Result<()> {
             .unwrap_or(Path::new(".")),
     )?;
     let output = directory.path().join("out.pack");
+    if args.checked || args.timeout_ms.is_some() {
+        let engine = OntologyEngine::from_pack(pack)?;
+        let report = controlled::save_pack(
+            &engine,
+            &output,
+            &controlled::Options {
+                timeout: args.timeout_ms.map(Duration::from_millis),
+                max_output_bytes: Some(usize::try_from(fs::metadata(&args.pack)?.len())?),
+                ..controlled::Options::default()
+            },
+        );
+        if args.timeout_ms.is_some() {
+            ensure!(report.status == controlled::Status::TimedOut && !report.installed);
+            ensure!(fs::read_dir(directory.path())?.count() == 0);
+        } else {
+            ensure!(report.status == controlled::Status::Complete && report.installed);
+            ensure!(file_digest(&output)? == digest);
+            ensure!(fs::read_dir(directory.path())?.count() == 1);
+        }
+        println!(
+            "{}",
+            serde_json::json!({"save_ms": report.elapsed_ms, "sha256": digest, "report": report})
+        );
+        return Ok(());
+    }
     if args.file_limit {
         fs::hard_link(&args.pack, &output)?;
     }

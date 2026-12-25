@@ -760,23 +760,43 @@ pub(super) fn order_and_index(c: &Bodies, p: &Bodies) -> bool {
     })
 }
 
-fn save(e: &Bodies, r: &Bodies, p: &Bodies) -> bool {
+fn save(e: &Bodies, r: &Bodies, p: &Bodies, controlled: &Bodies) -> bool {
     route!(e, "OntologyEngine::save_pack", {
         self.reasoner.save_pack(path)
     }) && route!(e, "OntologyEngine::pack", { self.reasoner.pack() })
         && route!(r, "EngineV4::save_pack", { self.pack.save(path) })
         && route!(p, "PackV4::save", {
+            self.write_pack(path, None, &mut false)
+        })
+        && route!(p, "PackV4::save_checked", {
+            let mut installed = false;
+            let result = self.write_pack(path, Some(check), &mut installed);
+            SaveOutcome { installed, result }
+        })
+        && route!(p, "PackV4::write_pack", {
+            poll_save(check)?;
             let directory = path
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or(Path::new("."));
             fs::create_dir_all(directory)?;
-            let metadata = serde_json::to_vec(&self.metadata)?;
-            let mut strings = Vec::new();
+            let metadata = if check.is_some() {
+                let mut buffer = SaveBuffer::new(check);
+                serde_json::to_writer(&mut buffer, &self.metadata)?;
+                buffer.bytes
+            } else {
+                serde_json::to_vec(&self.metadata)?
+            };
+            poll_save(check)?;
+            let mut strings = SaveBuffer::new(check);
             let mut term_offsets = Vec::with_capacity(self.terms.len() + 1);
             term_offsets.push(0u64);
             for term in &self.terms {
-                strings.extend_from_slice(term.as_bytes());
+                if check.is_some() {
+                    strings.write_all(term.as_bytes())?;
+                } else {
+                    strings.bytes.extend_from_slice(term.as_bytes());
+                }
                 term_offsets.push(strings.len() as u64);
             }
             let facts = self.fact_columns();
@@ -797,16 +817,25 @@ fn save(e: &Bodies, r: &Bodies, p: &Bodies) -> bool {
                 .into_iter()
                 .try_fold(5 * 8usize, usize::checked_add)
                 .context("Pack v4 body size overflow")?;
+            if let Some(check) = check {
+                check(SaveCheckpoint::OutputBytes(
+                    bytes
+                        .checked_add(HEADER_BYTES)
+                        .context("Pack v4 file size overflow")?,
+                ))?;
+            }
             let mut temp = PendingFile {
                 file: Some(NamedTempFile::new_in(directory)?),
                 directory,
                 path,
+                check,
+                installed,
             };
             temp.publish(
                 bytes,
                 &body::Fields {
                     offsets: &term_offsets,
-                    strings: &strings,
+                    strings: &strings.bytes,
                     quads: facts.quads,
                     bitmap: facts.asserted,
                     spo: &self.spo,
@@ -817,6 +846,39 @@ fn save(e: &Bodies, r: &Bodies, p: &Bodies) -> bool {
                     metadata: &metadata,
                 },
             )
+        })
+        && route!(controlled, "save_pack", {
+            let start = Instant::now();
+            let stop = Cell::new(None);
+            let outcome = engine.pack().save_checked(path, &|checkpoint| {
+                let status = if options.cancellation.is_cancelled() {
+                    Status::Cancelled
+                } else if options
+                    .timeout
+                    .is_some_and(|limit| start.elapsed() >= limit)
+                {
+                    Status::TimedOut
+                } else if let SaveCheckpoint::OutputBytes(bytes) = checkpoint
+                    && options.max_output_bytes.is_some_and(|limit| bytes > limit)
+                {
+                    Status::OutputBudgetExceeded
+                } else {
+                    return Ok(());
+                };
+                stop.set(Some(status));
+                anyhow::bail!("Pack save stopped")
+            });
+            let (status, error) = match (outcome.result, stop.get()) {
+                (Ok(()), _) => (Status::Complete, None),
+                (Err(_), Some(status)) => (status, None),
+                (Err(error), None) => (Status::Failed, Some(format!("{error:#}"))),
+            };
+            SaveReport {
+                status,
+                installed: outcome.installed,
+                elapsed_ms: start.elapsed().as_secs_f64() * 1000.,
+                error,
+            }
         })
         && route!(p, "PendingFile::publish", {
             if bytes > stream::WINDOW - HEADER_BYTES {
@@ -2467,12 +2529,12 @@ pub fn extract() {
     let s = read("src/shacl.rs");
     let prepare = prepare(&e, &c);
     let materialize = expansion_and_sources(&m) && materialize(&m, &p, &c);
-    let save = save(&e, &r, &p);
+    let controlled = &read("src/engine/controlled.rs");
+    let save = save(&e, &r, &p, controlled);
     let load = load(&e, &a, &p);
     let dataset = dataset(&e, &r);
     let query = query(&e, &q, &r);
     let derived = derived_pass() && derived(&e, &q);
-    let controlled = &read("src/engine/controlled.rs");
     let validate = validate(&e, &s)
         && validation_graph(&read("src/rdf_graph.rs"), &r)
         && request_visits(&s)

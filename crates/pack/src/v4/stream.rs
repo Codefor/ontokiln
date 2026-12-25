@@ -1,7 +1,8 @@
 //! File adapter for Pack v4. Small files keep the slice codec. A large
 //! file never becomes a second in-memory copy of the fixed-width columns.
 use super::{
-    FORMAT_VERSION, HEADER_BYTES, MAGIC, PackV4, PendingFile, Quad, body, frame, wire_layout,
+    FORMAT_VERSION, HEADER_BYTES, MAGIC, PackV4, PendingFile, Quad, SaveCheckpoint, body, frame,
+    wire_layout,
 };
 use anyhow::{Context, Result, ensure};
 use frame::Sink;
@@ -18,20 +19,24 @@ fn chunk_size(left: usize) -> usize {
 
 // Writer's interface is infallible. Latch the first error, stop accepting
 // bytes, and propagate it before patching the digest or installing the file.
-struct Encoder<'a, W> {
+struct Encoder<'a, W, C> {
     file: &'a mut W,
     hash: Sha256,
     buffer: Vec<u8>,
     written: usize,
     failure: Option<io::Error>,
+    check: C,
 }
 
-impl<W: Write> Encoder<'_, W> {
+impl<W: Write, C: Fn() -> Result<()>> Encoder<'_, W, C> {
     fn drain(&mut self) {
         if self.failure.is_some() || self.buffer.is_empty() {
             return;
         }
-        if let Err(e) = self.file.write_all(&self.buffer) {
+        if let Err(e) = (self.check)()
+            .map_err(io::Error::other)
+            .and_then(|()| self.file.write_all(&self.buffer))
+        {
             self.failure = Some(e);
             return;
         }
@@ -62,7 +67,7 @@ impl<W: Write> Encoder<'_, W> {
     }
 }
 
-impl<W: Write> body::Writer for Encoder<'_, W> {
+impl<W: Write, C: Fn() -> Result<()>> body::Writer for Encoder<'_, W, C> {
     fn number(&mut self, n: usize) {
         self.append(&(n as u64).to_le_bytes());
     }
@@ -84,6 +89,7 @@ fn write_body<W: Write + Seek>(
     file: &mut W,
     bytes: usize,
     fields: &body::Fields<'_>,
+    check: impl Fn() -> Result<()>,
 ) -> Result<()> {
     file.write_all(&[0; 32])?;
     let mut out = Encoder {
@@ -92,6 +98,7 @@ fn write_body<W: Write + Seek>(
         buffer: Vec::with_capacity(WINDOW),
         written: 0,
         failure: None,
+        check,
     };
     body::encode(&mut out, fields);
     out.drain();
@@ -114,7 +121,13 @@ pub(super) fn publish(
     temp.send(Event::Magic)?;
     temp.send(Event::Version(FORMAT_VERSION))?;
     temp.send(Event::Length(bytes))?;
-    write_body(temp.temp()?.as_file_mut(), bytes, fields)?;
+    if let Some(check) = temp.check {
+        write_body(temp.temp()?.as_file_mut(), bytes, fields, || {
+            check(SaveCheckpoint::Poll)
+        })?;
+    } else {
+        write_body(temp.temp()?.as_file_mut(), bytes, fields, || Ok(()))?;
+    }
     temp.send(Event::SyncFile)?;
     temp.send(Event::InstallNoReplace)?;
     temp.send(Event::SyncDirectory)
@@ -407,6 +420,7 @@ mod tests {
                 buffer: Vec::with_capacity(WINDOW),
                 written: 0,
                 failure: None,
+                check: || Ok(()),
             };
             for b in bytes.chunks(n) {
                 encoder.append(b);
@@ -425,6 +439,7 @@ mod tests {
             buffer: Vec::with_capacity(WINDOW),
             written: 0,
             failure: None,
+            check: || Ok(()),
         };
         out.append(&bytes);
         out.append(&[1, 2]);
@@ -442,6 +457,7 @@ mod tests {
             buffer: Vec::with_capacity(WINDOW),
             written: 0,
             failure: None,
+            check: || Ok(()),
         };
         let mut pulled = 0;
         let words = (0..(3 * WINDOW / 4) as u32)

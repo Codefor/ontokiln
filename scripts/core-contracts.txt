@@ -151,3 +151,4 @@ K24 cost crates/compiler/src/v4_materialize/governed/RetryProof crates/compiler/
 K25 cost crates/compiler/src/v4_materialize/governed/BlockProof crates/compiler/src/v4_materialize/governed/blocks.rs price choice capacity machine delta words restore storage productive sliced ordered
 K26 cost crates/compiler/src/v4_materialize/governed/AdmissionProof crates/compiler/src/v4_materialize/governed/plan.rs boundary authorized metered
 K27 cost crates/reasoner/src/v4/OutputCostProof crates/reasoner/src/v4/controlled.rs append_exact exact window_bound
+K28 cost crates/pack/src/v4/SaveControlProof crates/pack/src/v4.rs cap prepare_window publication

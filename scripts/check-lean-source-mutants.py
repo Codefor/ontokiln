@@ -1667,6 +1667,11 @@ cases = {
         "while self.failure.is_none() {",
         "while true {",
     ),
+    "cost-savebytes": (
+        "src/engine/controlled.rs",
+        "options.max_output_bytes.is_some_and(|limit| bytes > limit)",
+        "options.max_output_bytes.is_some_and(|limit| bytes >= limit)",
+    ),
     "cost-guard": (
         "crates/compiler/src/v4_materialize/join.rs",
         "delta.predicate_count(p) > 0",
@@ -2051,6 +2056,7 @@ decision_modules = {
     "cost-window": "crates/pack/src/v4/StreamCostProof",
     "cost-accept": "crates/pack/src/v4/StreamCostProof",
     "cost-column": "crates/pack/src/v4/StreamCostProof",
+    "cost-savebytes": "crates/pack/src/v4/SaveControlProof",
     "cost-cut": "crates/pack/src/v4/matching_kernel/SearchCostProof",
     "cost-page": "crates/pack/src/v4/SpaceCostProof",
     "cost-wire": "crates/pack/src/v4/SpaceCostProof",

@@ -27,3 +27,5 @@ P4–P8 检查长度、词典、断言位、来源及帧，见 `crates/pack/src/
 [同一提交的生产证明和反例检查](core-v4-decisions.md#复验)须同时通过。
 
 K2 的 `crates/pack/src/v4/SpaceCostProof#wire_exact` 另核对 Pack 正文字节数。详见[成本模型与前提](cost-model.md)。
+
+受控保存先核对完整文件字节上限并检查取消和期限。K28 的 [Pack 保存证明](../crates/pack/src/v4/SaveControlProof.lean)覆盖等额边界、准备窗口和安装与同步结果。生产检查固定已加载 Pack 的适配器、各检查的位置及错误传递。原生回归在两条编码路径的每个检查处停下，确认临时文件清理、旧目标保留和正常字节，还独立触发安装后目录同步失败。定理使用文件系统动作的结果作为输入。

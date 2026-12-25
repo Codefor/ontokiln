@@ -2,7 +2,7 @@
 AP01	build	build	delivery::build	positive-rules/v1	RDF.Product.build_correct,RDF.Product.build_rejected
 AP02	build	build_prepared	prepare_sources	rdf-source-preparation/v1	RDF.Product.prepared_equivalent
 AP03	build	-	PreparedSources::project	rdf-source-type-selection/v1	RDF.Product.type_selection
-AP04	delivery	save_pack,load_pack,from_pack,pack	identity::inspect,identity::kernel	rdf-pack/v4	RDF.Product.delivered,Publication.publishes_iff,RDF.Reference.delivered_sources
+AP04	delivery	save_pack,load_pack,from_pack,pack	identity::inspect,identity::kernel,controlled::save_pack	rdf-pack/v4	RDF.Product.delivered,Publication.publishes_iff,RDF.Reference.delivered_sources
 AP05	delivery	load_pack_with_manifest	artifact::schema,artifact::describe_pack,artifact::validate_manifest,artifact::load_pack	pack-artifact-manifest/v1	RDF.Delivery.load_iff,RDF.Delivery.IntegerCase.replacement
 AP06	query	query	-	sparql/v1,rdf-dataset-union/v1	RDF.Reference.delivered_views,RDF.Reference.delivered_quads,RDF.Product.same_reads
 AP07	query	query_bound	-	sparql-lateral/v1	RDF.Product.lateral_projection,RDF.Product.table_iff,RDF.Algebra.multiplicity,RDF.Algebra.answers_perm

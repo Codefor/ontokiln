@@ -15,19 +15,61 @@ pub(super) fn extract() {
             Event::Length(n) => self.temp()?.write_all(&(n as u64).to_le_bytes())?,
             Event::Digest(body) => self.temp()?.write_all(&Sha256::digest(body))?,
             Event::Bytes(bytes) => self.temp()?.write_all(bytes)?,
-            Event::SyncFile => self.temp()?.as_file_mut().sync_all()?,
+            Event::SyncFile => {
+                poll_save(self.check)?;
+                self.temp()?.as_file_mut().sync_all()?;
+            }
             Event::InstallNoReplace => {
+                poll_save(self.check)?;
                 self.file
                     .take()
                     .context("Pack already published")?
                     .persist_noclobber(self.path)
                     .context("publish immutable Pack v4")?;
+                *self.installed = true;
             }
             Event::SyncDirectory => File::open(self.directory)?.sync_all()?,
         }
         Ok(())
     }"##,
     );
+    fixed(file, "poll_save", r##"{
+        if let Some(check) = check {
+            check(SaveCheckpoint::Poll)?;
+        }
+        Ok(())
+    }"##);
+    fixed(file, "SaveBuffer::new", r##"{
+        Self {
+            bytes: Vec::new(),
+            left: stream::WINDOW,
+            check,
+        }
+    }"##);
+    fixed(file, "SaveBuffer::write", r##"{
+        if self.left == 0 {
+            poll_save(self.check).map_err(io::Error::other)?;
+            self.left = stream::WINDOW;
+        }
+        let size = bytes.len().min(self.left);
+        self.bytes.extend_from_slice(&bytes[..size]);
+        self.left -= size;
+        Ok(size)
+    }"##);
+    fixed(file, "SaveBuffer::len", "{ self.bytes.len() }");
+    // FrameProof and the stream adapter fix the calling sequence. Each Bool
+    // is the result of one opaque filesystem step or request checkpoint.
+    println!("def saveReceipt (ready live installed durable : Bool) : Bool × Bool :=
+      if ready then if live then if installed then (true, durable) else (false, false)
+        else (false, false) else (false, false)");
+    // The shared stream constant is supplied at the use site in Lean.
+    println!("def saveStageWidth (window left bytes : Nat) : Nat :=
+      min bytes (if left = 0 then window else left)");
+    let save = body("src/engine/controlled.rs", "save_pack");
+    let sites = Sites::new(&save);
+    let above = sites.lambda(parse_quote!(options.max_output_bytes), "is_some_and");
+    emit("saveTooLarge (bytes limit : Nat) : Bool", above,
+         &[(parse_quote!(bytes), "bytes"), (parse_quote!(limit), "limit")]);
     fixed(
         file,
         "Vec::number",

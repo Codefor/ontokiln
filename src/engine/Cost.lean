@@ -15,6 +15,12 @@ def work (keyed : Bool) (n k : Nat) :=
 /-- A complete payload fits iff it has at most the published byte allowance. -/
 def outputFits (bytes limit : Nat) : Bool := decide (bytes ≤ limit)
 
+/-- Before installation, both preparation and the final check must pass.
+Directory sync affects durability after that installation. -/
+def savePublication (ready live installed durable : Bool) : Bool × Bool :=
+  let visible := ready && live && installed
+  (visible, visible && durable)
+
 /-- The domain of a validated physical Pack quad. The default graph is
 reserved and is not required to name a dictionary entry. -/
 def packQuad (terms defaultGraph : Nat) (q : Nat × Nat × Nat × Nat) : Prop :=

@@ -1,15 +1,64 @@
-//! SELECT/ASK execution with request budgets and optional analysis.
+//! Request budgets for SPARQL, SHACL and Pack delivery.
 use super::{BoundRequest, InitialTerms, OntologyEngine};
 use crate::query::request::{self, Execution};
 use anyhow::Result;
-use ontokiln_pack::v4::View;
+use ontokiln_pack::v4::{SaveCheckpoint, View};
 use ontokiln_reasoner::parameters::{Parameter, ValuesTable};
 use ontokiln_reasoner::v4::controlled::Execution as Scope;
 pub use ontokiln_reasoner::v4::controlled::{
     CancellationToken, Options, Report, Response, StageMetrics, Status,
 };
 use spargebra::{Query, algebra::GraphPattern, term::GroundTerm};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::time::Instant;
+
+#[derive(Debug, serde::Serialize)]
+pub struct SaveReport {
+    pub status: Status,
+    /// The destination was installed even if later directory sync failed.
+    pub installed: bool,
+    pub elapsed_ms: f64,
+    pub error: Option<String>,
+}
+
+/// Save the resident Pack under the request's cancellation, timeout and
+/// output byte limits. The final check precedes atomic no-replace installation.
+/// A published file still receives directory sync and its actual result.
+pub fn save_pack(engine: &OntologyEngine, path: &Path, options: &Options) -> SaveReport {
+    let start = Instant::now();
+    let stop = Cell::new(None);
+    let outcome = engine.pack().save_checked(path, &|checkpoint| {
+        let status = if options.cancellation.is_cancelled() {
+            Status::Cancelled
+        } else if options
+            .timeout
+            .is_some_and(|limit| start.elapsed() >= limit)
+        {
+            Status::TimedOut
+        } else if let SaveCheckpoint::OutputBytes(bytes) = checkpoint
+            && options.max_output_bytes.is_some_and(|limit| bytes > limit)
+        {
+            Status::OutputBudgetExceeded
+        } else {
+            return Ok(());
+        };
+        stop.set(Some(status));
+        anyhow::bail!("Pack save stopped")
+    });
+    let (status, error) = match (outcome.result, stop.get()) {
+        (Ok(()), _) => (Status::Complete, None),
+        (Err(_), Some(status)) => (status, None),
+        (Err(error), None) => (Status::Failed, Some(format!("{error:#}"))),
+    };
+    SaveReport {
+        status,
+        installed: outcome.installed,
+        elapsed_ms: start.elapsed().as_secs_f64() * 1000.,
+        error,
+    }
+}
 
 /// Validate one resident Pack and serialize the complete JSON report.
 /// The query operator budgets apply to SHACL-SPARQL, including SPARQL

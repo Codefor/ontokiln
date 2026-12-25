@@ -8,6 +8,13 @@ theorem bounds : work true 0 0 = 0 ∧ work true 1 1 = 3 ∧
 
 theorem output_edges : outputFits 0 0 ∧ outputFits 17 17 ∧ !outputFits 17 16 := by decide
 
+theorem save_edges :
+    savePublication false true true true = (false, false) ∧
+    savePublication true false true true = (false, false) ∧
+    savePublication true true false true = (false, false) ∧
+    savePublication true true true false = (true, false) ∧
+    savePublication true true true true = (true, true) := by decide
+
 theorem layout : body 0 0 0 0 0 = 56 ∧ body 1 9 3 7 11 = 420 ∧
     body 0 8 0 0 0 = 345 := by decide
 
