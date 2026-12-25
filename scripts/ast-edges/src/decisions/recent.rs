@@ -54,6 +54,18 @@ pub(super) fn extract() {
         }
     });
     let file = "crates/compiler/src/v4.rs";
+    let parsed = syn::parse_file(&std::fs::read_to_string(file).unwrap()).unwrap();
+    let terms = unique(parsed.items.iter().filter_map(|item| match item {
+        syn::Item::Struct(s) if s.ident == "LocalTerms" => Some(s),
+        _ => None,
+    }), "LocalTerms storage");
+    assert_eq!(*terms, parse_quote!(
+        #[derive(Default)]
+        struct LocalTerms {
+            named: IndexMap<NamedNode, u32>,
+            other: HashMap<Term, u32>,
+        }
+    ), "review {file} local term storage");
     fixed(file, "intern", r#"{
         source_ids::intern(terms, term).context("Pack v4 term ID space exhausted")
     }"#);

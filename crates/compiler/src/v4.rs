@@ -15,6 +15,7 @@ pub(crate) mod term_remap;
 mod word_order;
 
 use anyhow::{Context, Result, ensure};
+use indexmap::IndexMap;
 use ontokiln_pack::v4::{DEFAULT_GRAPH, Document, Metadata, PackV4, Quad, Statement};
 use oxrdf::{BlankNode, GraphName, NamedNode, NamedOrBlankNode, Term, TermRef};
 use oxrdfio::{RdfFormat, RdfParser};
@@ -287,8 +288,8 @@ struct ParsedSource {
 
 #[derive(Default)]
 struct LocalTerms {
-    // Named nodes use smaller buckets. Their IDs still span both tables.
-    named: HashMap<NamedNode, u32>,
+    // Store named terms in dense entries. IDs still span both collections.
+    named: IndexMap<NamedNode, u32>,
     other: HashMap<Term, u32>,
 }
 
@@ -1086,7 +1087,7 @@ mod tests {
                 base_iri: None,
             },
             terms: LocalTerms {
-                named: HashMap::from([(NamedNode::new("urn:t").unwrap(), 0)]),
+                named: IndexMap::from([(NamedNode::new("urn:t").unwrap(), 0)]),
                 other: HashMap::new(),
             },
             quads: (0..257)

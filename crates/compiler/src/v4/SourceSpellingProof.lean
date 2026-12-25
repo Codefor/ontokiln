@@ -3,7 +3,10 @@ import crates.compiler.src.v4.SourceSpelling
 
 /-! C3. Bind ownership, framing, kind tags and the fallback formatter.
 The literal gate selects short xsd:string values that OxRDF emits without
-escapes. Rust string and OxRDF operations supply the raw lexical bytes. -/
+escapes. Rust string and OxRDF operations supply the raw lexical bytes.
+The local dictionary projection uses IndexMap and HashMap entry, lookup and
+iteration semantics. Their storage, hashing and allocation remain library
+operations. -/
 namespace SourceSpelling
 
 theorem counteririframe : Captured.sourceIri "urn:é/%2F" = "<urn:é/%2F>" := by decide

@@ -1137,6 +1137,7 @@ name = "ontokiln-compiler"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "indexmap",
  "ontokiln-pack",
  "oxrdf",
  "oxrdfio",

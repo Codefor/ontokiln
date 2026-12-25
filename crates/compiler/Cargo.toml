@@ -9,6 +9,7 @@ publish.workspace = true
 sha2 = "0.10"
 serde_json = "1"
 anyhow.workspace = true
+indexmap = "2.14"
 ontokiln-pack.workspace = true
 oxrdf.workspace = true
 oxrdfio = { version = "0.2", features = ["rdf-12"] }
