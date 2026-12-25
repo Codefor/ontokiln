@@ -323,3 +323,6 @@ K37	crates/compiler/src/v4/BuildBudget	BuildBudgetCases	frontier_visit		"live ||
 K37	crates/compiler/src/v4/BuildBudget	BuildBudgetCases	frontier_sort		"min left 4096"	"min left 4097"
 K38	crates/compiler/src/v4_materialize/RuleVocabulary	RuleVocabularyCases	dictionary_position		"words.idxOf? key"	"words.reverse.idxOf? key"
 K38	crates/compiler/src/v4_materialize/RuleVocabulary	RuleVocabularyCases	incremental_only		"| false => 0"	"| false => terms"
+K39	crates/compiler/src/v4/WordOrder	WordOrderCases	padded_key		"0 :: pad count []"	"1 :: pad count []"
+K39	crates/compiler/src/v4/WordOrder	WordOrderCases	bounded_windows		"min left 4096"	"min left 4097"
+K39	crates/compiler/src/v4/WordOrder	WordOrderCases	allocation_stop		"allocated && stayedLive"	"allocated || stayedLive"

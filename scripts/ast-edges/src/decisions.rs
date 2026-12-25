@@ -32,6 +32,7 @@ mod trace;
 mod validation;
 mod wire;
 mod witness;
+mod word_order;
 
 // A closed block is one instruction of the restricted interpreter. Never
 // match by substring or accept a second, unchecked entry or exit.
@@ -236,6 +237,7 @@ pub fn extract() {
     recent::extract();
     stream::extract();
     build_budget::extract();
+    word_order::extract();
     saturation_control::extract();
     validation::extract();
     println!("end Captured");

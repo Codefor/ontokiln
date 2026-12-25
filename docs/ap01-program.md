@@ -32,7 +32,7 @@ C1–C4 将冻结数据映射到统一词典与来源列。`crates/compiler/src/
 
 `engine::controlled::build` 从源准备开始使用同一个取消令牌和截止时间。已有冻结源时，`build_prepared` 从追加源及规范化开始计时。只有完成物化、Pack 校验及最终停止检查才返回 Engine。Pack 的写出仍通过保存入口应用输出字节上限。
 
-规范化每 256 条词项或四元组检查停止。Pack 压实每 256 条语句在校验前检查，并在建立索引前后检查。来源行按最多 8,192 行排序，每段开始前和全部分段排序结束后检查停止。各段在 Pack 压实时按四元组归并并逐段释放，归并继续使用压实窗口。词典排序及物化种子构造仍有较长的同步调用。前沿和索引的检查分别见下文。K30 的 `crates/compiler/src/v4/BuildBudgetProof#normalize_window`、`crates/compiler/src/v4/BuildBudgetProof#compact_window`、`crates/compiler/src/v4/BuildBudgetProof#pack_gate` 和 `crates/compiler/src/v4/BuildBudgetProof#delivery_gate` 绑定这些位置及错误传播。底层闭包、词项和行压实继续用原源码规格验证。
+规范化每 256 条词项或四元组检查停止。Pack 压实每 256 条语句在校验前检查，并在建立索引前后检查。来源行按最多 8,192 行排序，每段开始前和全部分段排序结束后检查停止。各段在 Pack 压实时按四元组归并并逐段释放，归并继续使用压实窗口。物化种子构造仍有较长的同步调用。前沿、索引和词典排序的检查分别见下文。K30 的 `crates/compiler/src/v4/BuildBudgetProof#normalize_window`、`crates/compiler/src/v4/BuildBudgetProof#compact_window`、`crates/compiler/src/v4/BuildBudgetProof#pack_gate` 和 `crates/compiler/src/v4/BuildBudgetProof#delivery_gate` 绑定这些位置及错误传播。底层闭包、词项和行压实继续用原源码规格验证。
 
 ### 冻结链式语料对照
 
@@ -218,3 +218,22 @@ Linux 同机固定一核、一个 Rayon 线程，预热一组后交错运行。�
 构建的配对耗时中位差分别为 −104.65 ms 和 +2.13 ms。窄词典的完整构建差异在本批波动范围内。新版宽词典内，源词典排序中位数仍为 123.29 ms，词项编号为 25.20 ms。宽、窄两组的种子建表中位数为 83.05 和 80.73 ms。
 
 每次核对 50 万条推导和 2 轮。以 `v4_build_budget_bench sources.json datalog-v1 --rules rules.json --checked` 对照，分别用 `--verify-pack` 保存两版普通和受控的结果。宽、窄两组的各四份 Pack 均逐字节一致，SHA-256 分别为 `b9567289419b1ff25664182e5c97f480a989ccadd91d4b94fbb174cdf68f0c47` 和 `2b67fbf3732d6d16ee3afad5b9eb0cd09972de389e800acdf557927ca6b4d7a7`。
+
+### 受控词典排序和编号
+
+受控编译先找公共拼写前缀，再对每个词项缓存后缀开头的八字节键和原位置。最多 4,096 项组成一个有序段，两路归并用两个键数组交替保存段的合并结果。键相同的词项按完整后缀比较。最后按排序结果移动拼写，沿用 C3 的编号和文档回填。在排序、归并及编号中检查同一请求。编号中途停止时丢弃部分词典。[K39 的生产提取与规格](cost-model.md#k39-受控词典排序与词项编号)
+
+以 `e662ff2` 为基线，复用上节哈希固定的两份 50 万事实语料。Linux 同机单核、单 Rayon 线程，预热一次后交错运行。宽词典 15 对，窄词典 7 对。词典阶段从原拼写已经收集完成计到编号返回。完整构建从冻结输入准备完成计到 Pack 构造完成，进程 CPU 和峰值 RSS 由 `wait4` 取得。
+
+| 样本 | 排序与编号中位数 | 完整构建中位数 | 进程 CPU 中位数 | 进程峰值 RSS 中位数 |
+| --- | ---: | ---: | ---: | ---: |
+| 宽词典 | 280.01 → 204.55 ms | 1,846.36 → 1,749.15 ms | 3.201 → 3.123 s | 159,948 → 161,112 KiB |
+| 窄词典 | 0.272 → 0.298 ms | 1,095.93 → 1,083.12 ms | 1.818 → 1.832 s | 130,544 → 130,436 KiB |
+
+完整构建配对耗时的中位差分别为 −82.71 和 +15.42 ms。两组均核对 50 万显式事实、50 万推导及两轮，基线与新版的普通和受控 Pack 在各自组内均逐字节一致，摘要与上节相同。复用上节的 `v4_build_budget_bench` 命令。词典阶段的 `Instant` 放在 `compile_parsed_with` 的词典排序前和 `Dictionary` 编号返回后。
+
+独立探针用相同的 500,253 个拼写，以固定种子 1209 洗牌。每档交错 9 对 Release，另预热一对。期限从词典工作区准备前计起，耗时包括提前停止时的析构。5 ms 期限的返回中位数 169.07 → 57.30 ms，最慢 174.60 → 62.57 ms。20 ms 档的中位数 174.72 → 76.89 ms。完整排序及编号中位数 176.37 → 184.39 ms，进程峰值 RSS 51,180 → 65,128 KiB。这一探针的峰值反映词典暂存，完整构建中的其他阶段另占内存。
+
+运行 `cargo test --release --locked -p ontokiln-compiler --lib --no-run`，在同一个测试可执行文件上用 `dictionary_timing --ignored --nocapture`。设置 `WORD_SORT_MODE=baseline` 或 `candidate` 和 `WORD_SORT_TIMEOUT_MS=0`、`5` 或 `20`。用 `taskset` 和 `RAYON_NUM_THREADS=1` 固定同一 Linux 核，交错启动各组进程。
+
+再用相同的宽词典语料，从冻结源准备完成时启动受控构建期限，每档预热一对后交错八对。120 ms 档的返回中位数为 252.97 → 252.28 ms，配对差接近零。220 ms 档为 554.09 → 340.56 ms，最慢由 565.95 降到 344.82 ms。两档含预热共 36 次均返回 `TimedOut`，且无 Engine。绝对期限的返回包括已创建编译状态的释放，分别记录早期与词典阶段的取消表现。复现时给前述受控构建命令加 `--timeout-ms 120` 或 `--timeout-ms 220`。

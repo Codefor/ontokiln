@@ -216,20 +216,21 @@ fn prepare(e: &Bodies, c: &Bodies) -> bool {
                 }
             }
             if CHECKED { check()?; }
-            words.par_sort_unstable_by(|left, right| left.text.cmp(&right.text));
-            if CHECKED { check()?; }
+            let table = Dictionary {
+                vocabulary: Vec::new(),
+                kind: Vec::new(),
+                mappings,
+            };
             let Dictionary {
                 vocabulary,
                 kind,
                 mappings,
-            } = source_ids::allocate(
-                words.into_iter(),
-                Dictionary {
-                    vocabulary: Vec::new(),
-                    kind: Vec::new(),
-                    mappings,
-                },
-            )
+            } = if CHECKED {
+                word_order::allocate(words, table, check)?
+            } else {
+                words.par_sort_unstable_by(|left, right| left.text.cmp(&right.text));
+                source_ids::allocate(words.into_iter(), table)
+            }
             .context("Pack v4 term ID space exhausted")?;
             if CHECKED { check()?; }
             ..;

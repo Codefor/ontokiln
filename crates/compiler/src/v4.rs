@@ -12,6 +12,7 @@ pub(crate) mod reuse;
 mod source_ids;
 #[path = "v4/term_remap.rs"]
 pub(crate) mod term_remap;
+mod word_order;
 
 use anyhow::{Context, Result, ensure};
 use ontokiln_pack::v4::{DEFAULT_GRAPH, Document, Metadata, PackV4, Quad, Statement};
@@ -758,22 +759,21 @@ fn compile_parsed_with<const CHECKED: bool>(
     if CHECKED {
         check()?;
     }
-    words.par_sort_unstable_by(|left, right| left.text.cmp(&right.text));
-    if CHECKED {
-        check()?;
-    }
+    let table = Dictionary {
+        vocabulary: Vec::new(),
+        kind: Vec::new(),
+        mappings,
+    };
     let Dictionary {
         vocabulary,
         kind,
         mappings,
-    } = source_ids::allocate(
-        words.into_iter(),
-        Dictionary {
-            vocabulary: Vec::new(),
-            kind: Vec::new(),
-            mappings,
-        },
-    )
+    } = if CHECKED {
+        word_order::allocate(words, table, check)?
+    } else {
+        words.par_sort_unstable_by(|left, right| left.text.cmp(&right.text));
+        source_ids::allocate(words.into_iter(), table)
+    }
     .context("Pack v4 term ID space exhausted")?;
     if CHECKED {
         check()?;
