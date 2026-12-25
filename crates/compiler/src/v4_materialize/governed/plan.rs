@@ -167,8 +167,9 @@ impl Task<'_> {
     pub(super) fn forecast(&self) -> Forecast {
         // The first input has no join key and is the same in every plan.
         let mut samples = vec![[None; 16]; self.program.len()];
-        let bind = self.cost(false, false, &mut samples);
-        let hash = self.cost(true, false, &mut samples);
+        let mut correlated = None;
+        let bind = self.cost(false, false, &mut samples, &mut correlated);
+        let hash = self.cost(true, false, &mut samples, &mut correlated);
         // If the prefix index does not group this key, an SPO pass may
         // eliminate all DISTINCT scratch at the expense of extra reads.
         let ordered = if self.distinct
@@ -176,7 +177,7 @@ impl Task<'_> {
             && bind.reduction != Reduction::Runs
             && bind.steps[0][0].access != Access::Scan
         {
-            let scan = self.cost(false, true, &mut samples);
+            let scan = self.cost(false, true, &mut samples, &mut correlated);
             (scan.reduction == Reduction::Runs).then_some(scan)
         } else {
             None
@@ -201,6 +202,7 @@ impl Task<'_> {
         hashed: bool,
         ordered: bool,
         samples: &mut [[Option<super::Sample>; 16]],
+        correlated: &mut Option<([usize; 3], super::Sample)>,
     ) -> Plan {
         let mut steps = Vec::new();
         let mut scratch = 0u64;
@@ -239,8 +241,40 @@ impl Task<'_> {
                     if level == 1 && !hashed && !ordered && parents >= 64 {
                         for i in start..end {
                             if !used[i] {
-                                samples[rule][i] = self.sample(p, order[0].atom, i, widths[i]);
+                                samples[rule][i] =
+                                    self.sample(p, order[0].atom, None, i, widths[i]);
                             }
+                        }
+                    }
+                    // The last atom in a three-atom BGP may use a key
+                    // introduced by the middle lookup. Follow that lookup
+                    // only if all observed middle intervals were singletons.
+                    if level == 2
+                        && end == 3
+                        && group == 0
+                        && !self.is_rules()
+                        && !hashed
+                        && !ordered
+                        && parents >= 64
+                        && order[0].physical_width <= super::sample::PREFIX_STRATA
+                        && order[0].access != Access::Scan
+                        && order[1].access != Access::Scan
+                        && order[1]
+                            .sample
+                            .is_some_and(|s| s.total_width == 32 && s.max_width == 1)
+                    {
+                        let i = (0..end).find(|&i| !used[i]).unwrap();
+                        if samples[rule][i]
+                            .is_none_or(|_| !self.same_keys(p, order[0].atom, i, &bound))
+                            && p.body[i][1..].iter().all(|c| match c {
+                                Cell::Fixed(_) => true,
+                                Cell::Var(v) => bound[*v],
+                            })
+                        {
+                            let prefix = [order[0].atom, order[1].atom, i];
+                            *correlated = self
+                                .sample(p, prefix[0], Some(prefix[1]), i, widths[i])
+                                .map(|sample| (prefix, sample));
                         }
                     }
                     let mut step = (start..end)
@@ -248,6 +282,15 @@ impl Task<'_> {
                         .map(|i| {
                             let sample = samples[rule][i].filter(|_| {
                                 level > 0 && self.same_keys(p, order[0].atom, i, &bound)
+                            });
+                            let sample = sample.or_else(|| {
+                                correlated
+                                    .filter(|(prefix, _)| {
+                                        level == 2
+                                            && !ordered
+                                            && *prefix == [order[0].atom, order[1].atom, i]
+                                    })
+                                    .map(|(_, sample)| sample)
                             });
                             self.step(p, i, (widths[i], sample), &bound, parents, hashed)
                         })

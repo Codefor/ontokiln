@@ -27,6 +27,7 @@ GOVERNED = "crates/compiler/src/v4_materialize/governed.rs"
 REDUCTION = "crates/compiler/src/v4_materialize/governed/reduction.rs"
 PREDICATE = "crates/compiler/src/v4_materialize/governed/predicate.rs"
 BLOCKS = "crates/compiler/src/v4_materialize/governed/blocks.rs"
+SAMPLE = "crates/compiler/src/v4_materialize/governed/sample.rs"
 CASES = [
     (BLOCKS, f"{BLOCKS} Task::block_payload", "self.slots.iter().flatten().all(", "self.slots.iter().flatten().any("),
     (BLOCKS, f"{BLOCKS} Execution::finish_block", "high(n) as u32;", "low(n) as u32;"),
@@ -37,6 +38,9 @@ CASES = [
      "if probe_pack_head(self.task.pack.quad_count(), q) {"),
     (GOVERNED, f"{GOVERNED} Execution::derive",
      "self.max_head = Some(pos);", "self.max_head = Some(index);"),
+    (SAMPLE, f"{SAMPLE} Task::sample",
+     "self.bind_sample(atom, rows.physical_at(0)?, &mut env)?;",
+     "self.bind_sample(left, rows.physical_at(0)?, &mut env)?;"),
     (GOVERNED, f"{GOVERNED} probe_pack_head",
      "probe_pack_head(terms: usize, [g, s, p, o]: Quad)",
      "probe_pack_head(terms: usize, [s, g, p, o]: Quad)"),

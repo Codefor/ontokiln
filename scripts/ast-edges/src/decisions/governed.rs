@@ -48,18 +48,66 @@ pub(super) fn extract() {
         &[(parse_quote!(uniform),"prior"),(parse_quote!(observed),"observed")]);
     emit("scaleSample (incoming total : Nat) : Nat",tail(&body(sample,"scaled")),
         &[(parse_quote!(incoming),"incoming"),(parse_quote!(total),"total")]);
+    emit("singletonWitness (physical : Nat) : Bool",tail(&body(sample,"singleton")),
+        &[(parse_quote!(physical),"physical")]);
     fixed(sample,"Sample::rows","{
         if incoming==0 {return 0;}
-        let batch=scaled(incoming.into(),self.total_width.into());
+        let batch=if self.probes==STRATA {
+            scaled(incoming.into(),self.total_width.into())
+        } else {
+            (u128::from(incoming)*u128::from(self.total_width)).div_ceil(self.probes.into())
+        };
         u64::try_from(batch.max(1)).unwrap_or(u64::MAX)
     }");
     let observe=body(sample,"Task::sample");
+    let sampler: Block = parse_quote!({
+        let mut env=self.conditions.seed;
+        let offset=if middle.is_some(){i}else{position(size,i)};
+        self.bind_sample(left,rows.physical_at(offset as usize)?,&mut env)?;
+        if let Some(index)=middle {
+            let atom=&p.body[index];
+            let [_,s,pred,o]=atom_pattern(atom,&env);
+            let rows=self.pack.matching(s,pred,o,None,View::Closure);
+            if !singleton(rows.size_hint().1?) {return None;}
+            self.bind_sample(atom,rows.physical_at(0)?,&mut env)?;
+        }
+        let [_,s,pred,o]=atom_pattern(right,&env);
+        let matched=self.pack.matching(s,pred,o,None,View::Closure).size_hint().1? as u64;
+        sum+=matched;
+        peak=peak.max(matched);
+    });
+    let loop_body: Block = parse_quote!({for i in 0..probes #sampler});
+    assert_eq!(Sites::new(&observe).blocks.iter()
+        .flat_map(|b| b.stmts.iter())
+        .filter(|s| **s==loop_body.stmts[0]).count(),1,"review {sample} Task::sample");
+    fixed(sample,"Task::bind_sample","{
+        if !self.visible(id) {return None;}
+        if !self.is_rules() {
+            if matches!(atom[0], Cell::Fixed(DEFAULT_GRAPH)) {q[0]=DEFAULT_GRAPH;}
+            else if q[0]==DEFAULT_GRAPH {return None;}
+        }
+        bind_atom(atom,q,env).0.then_some(())
+    }");
     Sites::new(&observe).sequence(parse_quote!({
-        let (id,mut q)=rows.physical_at(position(size,i) as usize)?;
+        let observed=if middle.is_some(){sum.div_ceil(probes)}else{rounded(sum)};
+        let fanout=if raise(uniform,observed){observed}else{uniform};
     }));
     Sites::new(&observe).sequence(parse_quote!({
-        let observed=rounded(sum);
-        let fanout=if raise(uniform,observed){observed}else{uniform};
+        let size=rows.size_hint().1? as u64;
+        if middle.is_some() && (size==0 || size>PREFIX_STRATA) {return None;}
+        let probes=if middle.is_some(){size}else{STRATA};
+    }));
+    let optimizer=body(plan,"Task::cost");
+    Sites::new(&optimizer).sequence(parse_quote!({
+        let sample=samples[rule][i].filter(|_| {
+            level>0 && self.same_keys(p,order[0].atom,i,&bound)
+        });
+        let sample=sample.or_else(|| {
+            correlated.filter(|(prefix,_)| {
+                level==2 && !ordered && *prefix==[order[0].atom,order[1].atom,i]
+            }).map(|(_,sample)| sample)
+        });
+        self.step(p,i,(widths[i],sample),&bound,parents,hashed)
     }));
     let kernel="crates/pack/src/v4/matching_kernel.rs";
     fixed(kernel,"Matches::physical_at","{

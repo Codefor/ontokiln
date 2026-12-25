@@ -1727,6 +1727,11 @@ cases = {
         "(sum + 31) / 32",
         "(sum + 30) / 32",
     ),
+    "cost-singleton": (
+        "crates/compiler/src/v4_materialize/governed/sample.rs",
+        "physical == 1",
+        "physical <= 1",
+    ),
     "cost-raise": (
         "crates/compiler/src/v4_materialize/governed/sample.rs",
         "observed > uniform",
@@ -1921,6 +1926,7 @@ decision_modules = {
     "cost-position": "crates/compiler/src/v4_materialize/governed/SampleProof",
     "cost-scale": "crates/compiler/src/v4_materialize/governed/SampleProof",
     "cost-mean": "crates/compiler/src/v4_materialize/governed/SampleProof",
+    "cost-singleton": "crates/compiler/src/v4_materialize/governed/SampleProof",
     "cost-raise": "crates/compiler/src/v4_materialize/governed/SampleProof",
     "cost-outer": "crates/compiler/src/v4_materialize/governed/OptionalProof",
     "cost-floor": "crates/compiler/src/v4_materialize/governed/OptionalProof",

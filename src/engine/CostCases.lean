@@ -134,6 +134,9 @@ theorem unseen_head :
     unseenHead 7 [9, 7, 2] = false ∧ unseenHead 8 [9, 7, 2] = true ∧
     unseenHead 8 [] = true := by decide
 
+theorem singleton_sample :
+    oneWitness 0 = false ∧ oneWitness 1 = true ∧ oneWitness 2 = false := by decide
+
 theorem ceiling :
     reserveAll 12 4 [4,4] = some 12 ∧ reserveAll 12 4 [4,5] = none ∧
     reserve 0 0 0 = some 0 ∧ reserve 0 1 0 = none ∧

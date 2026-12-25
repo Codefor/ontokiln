@@ -9,6 +9,22 @@ theorem counterposition : Captured.stratum 128 0 = 2 := by decide
 theorem countermean : Captured.ceilSample 33 = 2 := by decide
 theorem counterraise : Captured.useSample 1 4 = true := by decide
 
+theorem countersingleton :
+    Captured.singletonWitness 0 = false ∧ Captured.singletonWitness 1 = true ∧
+    Captured.singletonWitness 2 = false := by decide
+
+theorem middle_gate (physical : Nat) :
+    Captured.singletonWitness physical = oneWitness physical := rfl
+
+theorem middle_witness (rows : List α) :
+    Captured.singletonWitness rows.length = true ↔ ∃ row, rows = [row] := by
+  rw [middle_gate]
+  simp only [oneWitness, decide_eq_true_eq]
+  cases rows with
+  | nil => simp
+  | cons row tail =>
+    cases tail <;> simp
+
 def quoteFan (prior sum : Nat) :=
   if Captured.useSample prior (Captured.ceilSample sum)
   then Captured.ceilSample sum else prior

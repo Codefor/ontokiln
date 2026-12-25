@@ -275,6 +275,70 @@ fn main() -> Result<()> {
             |a| check_count(a, expected),
         )?;
     }
+    // The complete short prefix makes this frozen binding quote exact.
+    let exact = Limits {
+        bytes: 0,
+        work: 6004,
+    };
+    let pool = Governor::new(0);
+    ensure!(count.estimate().bind.work == exact.work);
+    check_count(&count.execute(&pool, exact)?, expected)?;
+    let below = count
+        .execute(
+            &pool,
+            Limits {
+                work: exact.work - 1,
+                ..exact
+            },
+        )
+        .err()
+        .context("one fewer work unit cannot finish the binding plan")?;
+    ensure!(below.reason == Stop::AdmissionWork && below.usage.work == 0);
+    // Keep the same Pack. Only the discovery order of the rule heads changes.
+    for (case, values) in [
+        ("reverse", (1..=128).rev().collect::<Vec<_>>()),
+        ("interleaved", (1..=64).flat_map(|i| [i, 129 - i]).collect()),
+    ] {
+        let program: Vec<Rule> = values
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| {
+                serde_json::from_value(json!({
+                    "rule_id":format!("record{i:03}"),
+                    "head":[name("n", 0), "<urn:estimate:record>", name("n", v)],
+                    "body":[[name("n", i), "<urn:estimate:long>", name("n", i+1)]],
+                }))
+            })
+            .collect::<serde_json::Result<_>>()?;
+        let task = governed::rules(&engine, Closure, &program)?;
+        let pool = Governor::new(WIDE);
+        let answer = task.execute(
+            &pool,
+            Limits {
+                bytes: WIDE,
+                work: u64::MAX,
+            },
+        )?;
+        ensure!(answer.count() == values.len() as u64);
+        for ([g, s, p, o], v) in answer.facts().zip(values) {
+            let term = |id| answer.prepared().term(id);
+            ensure!(
+                g == DEFAULT_GRAPH
+                    && term(s) == Some("<urn:estimate:n000>")
+                    && term(p) == Some("<urn:estimate:record>")
+                    && term(o) == Some(name("n", v).as_str())
+            );
+        }
+        writeln!(
+            out,
+            "{}",
+            json!({
+                "rule_head_order": case,
+                "facts": answer.count(),
+                "usage": answer.usage(),
+            })
+        )?;
+    }
     let optional = governed::query(
         &engine,
         &format!(

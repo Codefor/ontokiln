@@ -22,6 +22,10 @@ def packQuad (terms defaultGraph : Nat) (q : Nat × Nat × Nat × Nat) : Prop :=
 discovery order in the append-only arena, independently of bucket order. -/
 def unseenHead (key : Nat) (bucket : List Nat) : Bool := decide (key ∉ bucket)
 
+/-- A sampled prefix may continue through a middle interval only when it
+contains one physical witness. Empty or wider intervals have different weights. -/
+def oneWitness (physical : Nat) : Bool := decide (physical = 1)
+
 /-- Pack v4 checksummed body only. Inputs count distinct terms, physical
 quads, source references, dictionary bytes and serialized metadata bytes. -/
 def body (t q r d m : Nat) :=

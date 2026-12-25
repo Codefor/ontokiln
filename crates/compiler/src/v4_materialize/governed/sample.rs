@@ -1,8 +1,10 @@
-//! Bounded, deterministic statistics for the first join. Inspect the left
-//! interval without advancing its cursor. Probe right endpoints only, never
-//! enumerate a second interval or retain statistics across Pack lifetimes.
+//! Bounded, deterministic statistics for the first join and singleton
+//! prefixes. Inspect physical positions and endpoints without walking intervals.
 use super::{Cell, DEFAULT_GRAPH, Program, Task, View, atom_pattern, bind_atom};
 use serde::Serialize;
+
+const STRATA: u64 = 32;
+pub(super) const PREFIX_STRATA: u64 = 128;
 
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct Sample {
@@ -29,6 +31,10 @@ fn raise(uniform: u64, observed: u64) -> bool {
     observed > uniform
 }
 
+fn singleton(physical: usize) -> bool {
+    physical == 1
+}
+
 // Price endpoint work per lookup, but round expected output once for the
 // whole input. Rounding each sparse probe up to one inflates later joins.
 #[expect(
@@ -43,12 +49,35 @@ impl Sample {
         if incoming == 0 {
             return 0;
         }
-        let batch = scaled(incoming.into(), self.total_width.into());
+        let batch = if self.probes == STRATA {
+            scaled(incoming.into(), self.total_width.into())
+        } else {
+            (u128::from(incoming) * u128::from(self.total_width)).div_ceil(self.probes.into())
+        };
         u64::try_from(batch.max(1)).unwrap_or(u64::MAX)
     }
 }
 
 impl Task<'_> {
+    fn bind_sample(
+        &self,
+        atom: &[Cell; 4],
+        (id, mut q): (usize, ontokiln_pack::v4::Quad),
+        env: &mut super::Env,
+    ) -> Option<()> {
+        if !self.visible(id) {
+            return None;
+        }
+        if !self.is_rules() {
+            if matches!(atom[0], Cell::Fixed(DEFAULT_GRAPH)) {
+                q[0] = DEFAULT_GRAPH;
+            } else if q[0] == DEFAULT_GRAPH {
+                return None;
+            }
+        }
+        bind_atom(atom, q, env).0.then_some(())
+    }
+
     // Reordering may move an observed candidate later in the group. Its
     // sample is usable only until a new coordinate becomes bound.
     pub(super) fn same_keys(
@@ -74,6 +103,7 @@ impl Task<'_> {
         &self,
         p: &Program,
         first: usize,
+        middle: Option<usize>,
         next: usize,
         width: u64,
     ) -> Option<Sample> {
@@ -85,29 +115,34 @@ impl Task<'_> {
             }
             _ => false,
         };
-        if width == 0 || !right[1..].iter().any(shared) {
+        if width == 0 || (middle.is_none() && !right[1..].iter().any(shared)) {
             return None;
         }
         let [_, s, pred, o] = atom_pattern(left, &self.conditions.seed);
         let rows = self.pack.matching(s, pred, o, None, View::Closure);
         let size = rows.size_hint().1? as u64;
+        if middle.is_some() && (size == 0 || size > PREFIX_STRATA) {
+            return None;
+        }
+        let probes = if middle.is_some() { size } else { STRATA };
         let mut sum = 0;
         let mut peak = 0;
-        for i in 0..32 {
-            let (id, mut q) = rows.physical_at(position(size, i) as usize)?;
-            if !self.visible(id) {
-                return None;
-            }
-            if !self.is_rules() {
-                if matches!(left[0], Cell::Fixed(DEFAULT_GRAPH)) {
-                    q[0] = DEFAULT_GRAPH;
-                } else if q[0] == DEFAULT_GRAPH {
+        for i in 0..probes {
+            let mut env = self.conditions.seed;
+            let offset = if middle.is_some() {
+                i
+            } else {
+                position(size, i)
+            };
+            self.bind_sample(left, rows.physical_at(offset as usize)?, &mut env)?;
+            if let Some(index) = middle {
+                let atom = &p.body[index];
+                let [_, s, pred, o] = atom_pattern(atom, &env);
+                let rows = self.pack.matching(s, pred, o, None, View::Closure);
+                if !singleton(rows.size_hint().1?) {
                     return None;
                 }
-            }
-            let mut env = self.conditions.seed;
-            if !bind_atom(left, q, &mut env).0 {
-                return None;
+                self.bind_sample(atom, rows.physical_at(0)?, &mut env)?;
             }
             let [_, s, pred, o] = atom_pattern(right, &env);
             let matched = self
@@ -119,14 +154,18 @@ impl Task<'_> {
             peak = peak.max(matched);
         }
         let uniform = width.div_ceil((self.pack.term_count() as u64).max(1));
-        let observed = rounded(sum);
+        let observed = if middle.is_some() {
+            sum.div_ceil(probes)
+        } else {
+            rounded(sum)
+        };
         let fanout = if raise(uniform, observed) {
             observed
         } else {
             uniform
         };
         Some(Sample {
-            probes: 32,
+            probes,
             total_width: sum,
             max_width: peak,
             uniform,
