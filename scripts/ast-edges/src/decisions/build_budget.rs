@@ -28,7 +28,20 @@ pub(super) fn extract() {
         crate::v4_materialize::materialize_compiled_checked(input, profile, rules, check)
     }"#);
     let normalize = body(compiler, "compile_parsed_with");
-    Sites::new(&normalize).sequence(parse_quote!({
+    let normalize_sites = Sites::new(&normalize);
+    normalize_sites.sequence(parse_quote!({
+        let mut words = Vec::new();
+        let document_count = parsed_sources.len();
+    }));
+    normalize_sites.sequence(parse_quote!({
+        if CHECKED {
+            check()?;
+        }
+        let terms = std::mem::take(&mut parsed.terms);
+        reserve_source_words(&mut words, document_count, terms.len());
+        mappings.push(vec![DEFAULT_GRAPH; terms.len()]);
+    }));
+    normalize_sites.sequence(parse_quote!({
         if CHECKED && index.is_multiple_of(NORMALIZE_CHECK_ROWS) {
             check()?;
         }
@@ -37,6 +50,13 @@ pub(super) fn extract() {
             text, document, local, tag,
         });
     }));
+    let reserve = body(compiler, "reserve_source_words");
+    let Expr::If(gate) = tail(&reserve) else { panic!("expected word reservation gate"); };
+    assert!(gate.else_branch.is_none());
+    assert_eq!(gate.then_branch, parse_quote!({ let _ = words.try_reserve_exact(term_count); }));
+    emit("reserveSourceWords (documents : Nat) : Bool", &gate.cond, &[
+        (parse_quote!(document_count), "documents"),
+    ]);
     let spelling = body(compiler, "source_spelling");
     let Expr::Match(route) = tail(&spelling) else { panic!("expected source term match"); };
     let Expr::Block(named) = &*route.arms[0].body else { panic!("expected IRI spelling block"); };
@@ -89,7 +109,7 @@ pub(super) fn extract() {
     ]);
     println!("def sourceLiteral (value : String) : String := String.singleton (Char.ofNat {}) ++ value ++ String.singleton (Char.ofNat {})",
         quote_open.value() as u32, quote_close.value() as u32);
-    Sites::new(&normalize).sequence(parse_quote!({
+    normalize_sites.sequence(parse_quote!({
         if CHECKED && index.is_multiple_of(NORMALIZE_CHECK_ROWS) {
             check()?;
         }

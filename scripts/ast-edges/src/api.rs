@@ -201,9 +201,11 @@ fn prepare(e: &Bodies, c: &Bodies) -> bool {
         && route!(c, "compile_parsed_with", {
             let mut mappings = Vec::with_capacity(parsed_sources.len());
             let mut words = Vec::new();
+            let document_count = parsed_sources.len();
             for (document, parsed) in parsed_sources.iter_mut().enumerate() {
                 if CHECKED { check()?; }
                 let terms = std::mem::take(&mut parsed.terms);
+                reserve_source_words(&mut words, document_count, terms.len());
                 mappings.push(vec![DEFAULT_GRAPH; terms.len()]);
                 for (index, (term, local)) in terms.into_terms().enumerate() {
                     if CHECKED && index.is_multiple_of(NORMALIZE_CHECK_ROWS) { check()?; }

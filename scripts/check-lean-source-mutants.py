@@ -1682,6 +1682,11 @@ cases = {
         "const COMPACT_CHECK_ROWS: usize = 256;",
         "const COMPACT_CHECK_ROWS: usize = 257;",
     ),
+    "cost-wordreservation": (
+        "crates/compiler/src/v4.rs",
+        "if document_count == 1 {",
+        "if document_count == 2 {",
+    ),
     "cost-sortwindow": (
         "crates/compiler/src/v4.rs",
         "const SOURCE_SORT_ROWS: usize = 8192;",
@@ -2171,6 +2176,7 @@ decision_modules = {
     "cost-column": "crates/pack/src/v4/StreamCostProof",
     "cost-normalizebudget": "crates/compiler/src/v4/BuildBudgetProof",
     "cost-compactbudget": "crates/compiler/src/v4/BuildBudgetProof",
+    "cost-wordreservation": "crates/compiler/src/v4/BuildBudgetProof",
     "cost-sortwindow": "crates/compiler/src/v4/BuildSortProof",
     "cost-scanwindow": "crates/compiler/src/v4_materialize/SaturationControlProof",
     "cost-frontierwindow": "crates/compiler/src/v4_materialize/CheckedFrontierProof",

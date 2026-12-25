@@ -812,17 +812,30 @@ fn compile_parsed(parsed_sources: Vec<ParsedSource>) -> Result<CompiledSources> 
     compile_parsed_with::<false>(parsed_sources, &|| Ok(()))
 }
 
+fn reserve_source_words(
+    words: &mut Vec<source_ids::Word<String>>,
+    document_count: usize,
+    term_count: usize,
+) {
+    if document_count == 1 {
+        // Keep incremental growth if the allocator cannot reserve this early.
+        let _ = words.try_reserve_exact(term_count);
+    }
+}
+
 fn compile_parsed_with<const CHECKED: bool>(
     mut parsed_sources: Vec<ParsedSource>,
     check: PrepareCheck<'_>,
 ) -> Result<CompiledSources> {
     let mut mappings = Vec::with_capacity(parsed_sources.len());
     let mut words = Vec::new();
+    let document_count = parsed_sources.len();
     for (document, parsed) in parsed_sources.iter_mut().enumerate() {
         if CHECKED {
             check()?;
         }
         let terms = std::mem::take(&mut parsed.terms);
+        reserve_source_words(&mut words, document_count, terms.len());
         mappings.push(vec![DEFAULT_GRAPH; terms.len()]);
         for (index, (term, local)) in terms.into_terms().enumerate() {
             if CHECKED && index.is_multiple_of(NORMALIZE_CHECK_ROWS) {
@@ -924,6 +937,20 @@ fn compile_parsed_with<const CHECKED: bool>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn word_reservation_is_only_for_one_document() {
+        let mut words = Vec::new();
+        super::reserve_source_words(&mut words, 0, 17);
+        super::reserve_source_words(&mut words, 2, 17);
+        assert_eq!(words.capacity(), 0);
+        super::reserve_source_words(&mut words, 1, 0);
+        super::reserve_source_words(&mut words, 1, usize::MAX);
+        assert_eq!(words.capacity(), 0);
+        super::reserve_source_words(&mut words, 1, 17);
+        assert!(words.capacity() >= 17);
+        assert!(words.is_empty());
+    }
+
     #[test]
     fn split_local_terms_keep_one_id_sequence_and_typed_keys() {
         use super::*;

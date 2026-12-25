@@ -6,6 +6,11 @@ namespace BuildBudget
 the first item and at each subsequent window boundary. -/
 def checksBefore (completed : Nat) : Bool := decide (completed % 256 = 0)
 
+/-- Only the sole document can provide the whole word count without visiting
+another document. Its live check precedes the reservation. -/
+def reserveSingleSource (documents : Nat) : Bool :=
+  decide (0 < documents ∧ documents < 2)
+
 /-- Pack construction requires successful materialization and a live request.
 A completed Pack still needs a live request before an Engine is delivered. -/
 def canPack (materialized live : Bool) : Bool := materialized && live

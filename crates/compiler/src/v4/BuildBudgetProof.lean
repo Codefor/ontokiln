@@ -13,8 +13,17 @@ theorem counternormalizebudget :
 theorem countercompactbudget :
     Captured.compactDue 256 = true ∧ Captured.compactDue 255 = false := by decide
 
+theorem counterwordreservation :
+    Captured.reserveSourceWords 1 = true ∧ Captured.reserveSourceWords 2 = false := by decide
+
 theorem normalize_window (completed : Nat) :
     Captured.normalizeDue completed = checksBefore completed := by rfl
+
+theorem word_reservation (documents : Nat) :
+    Captured.reserveSourceWords documents = reserveSingleSource documents := by
+  cases documents with
+  | zero => rfl
+  | succ previous => cases previous <;> rfl
 
 theorem compact_window (completed : Nat) :
     Captured.compactDue completed = checksBefore completed := by rfl
