@@ -35,6 +35,29 @@ theorem frontier_reservation (fresh : Nat) (live : Bool) :
       simp [Captured.ruleFrontierReservation, Captured.ruleFrontierReserveGate,
         Captured.ruleFrontierWindow, reserveRows, wide, short]
 
+theorem counterfrontierrehash :
+    Captured.ruleKnownRebuildRequest 8192 4097 12289 16383 = none ∧
+      Captured.ruleKnownRebuildRequest 8192 4097 12288 12289 = some 12289 := by decide
+
+theorem known_rebuild_capacity (occupied fresh capacity limit : Nat) :
+    Captured.ruleKnownRebuildRequest occupied fresh capacity limit =
+      rebuildTarget occupied fresh capacity limit := by
+  by_cases within : occupied + fresh ≤ limit
+  · have no_overflow : ¬ limit < occupied + fresh := by omega
+    by_cases fits : occupied + fresh ≤ capacity
+    · have enough : ¬ capacity < occupied + fresh := by omega
+      simp [Captured.ruleKnownRebuildRequest, Captured.ruleKnownRebuildFits,
+        rebuildTarget, within, no_overflow, fits, enough]
+    · have growth : capacity < occupied + fresh := by omega
+      simp [Captured.ruleKnownRebuildRequest, Captured.ruleKnownRebuildFits,
+        rebuildTarget, within, no_overflow, fits, growth]
+  · have overflow : limit < occupied + fresh := by omega
+    simp [Captured.ruleKnownRebuildRequest, rebuildTarget, within, overflow]
+
+theorem known_rebuild_window (left : Nat) (live : Bool) :
+    Captured.ruleKnownRebuildRows left live = seedRows left live := by
+  simp [Captured.ruleKnownRebuildRows, Captured.ruleFrontierWindow, seedRows, Nat.min_comm]
+
 theorem counterfrontierrow :
     Captured.ruleKnownSeedPosition 0 = 0 ∧ Captured.ruleKnownAppendPosition 2 = 2 := by decide
 

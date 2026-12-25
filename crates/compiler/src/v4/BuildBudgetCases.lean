@@ -27,6 +27,11 @@ theorem frontier_reservation :
       BuildFrontier.reserveRows 4097 true = 4097 ∧
       BuildFrontier.reserveRows 4097 false = 0 := by decide
 
+theorem frontier_rebuild_target :
+    BuildFrontier.rebuildTarget 8192 4097 12289 16383 = none ∧
+      BuildFrontier.rebuildTarget 8192 4097 12288 12289 = some 12289 ∧
+      BuildFrontier.rebuildTarget 8192 4097 12288 12288 = none := by decide
+
 theorem frontier_append_fact :
     BuildFrontier.appendFact ([1, 2] : List Nat) 7 = some 7 ∧
       BuildFrontier.appendFact ([] : List Nat) 3 = some 3 := by decide

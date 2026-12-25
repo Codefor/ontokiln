@@ -108,6 +108,35 @@ impl KnownRows {
                 hasher.hash_one(rows[id])
             });
     }
+
+    fn reserve(&mut self, rows: &[Quad], additional: usize, check: PrepareCheck<'_>) -> Result<()> {
+        let Some(required) = rows.len().checked_add(additional) else {
+            return Ok(());
+        };
+        if required <= self.table.capacity() {
+            return Ok(());
+        }
+        let hasher = &self.hasher;
+        let hash = |&id: &usize| hasher.hash_one(rows[id]);
+        let mut replacement = HashTable::new();
+        if replacement.try_reserve(required, hash).is_err() {
+            return Ok(());
+        }
+
+        // Rehash through the same immutable rows in checked windows. Keep
+        // the original table available until the replacement is complete.
+        let mut position = 0;
+        for chunk in rows.chunks(FRONTIER_WINDOW) {
+            check()?;
+            for &quad in chunk {
+                replacement.insert_unique(hasher.hash_one(quad), position, hash);
+                position += 1;
+            }
+        }
+        check()?;
+        self.table = replacement;
+        Ok(())
+    }
 }
 
 fn reserve_frontier(
@@ -118,10 +147,7 @@ fn reserve_frontier(
 ) -> Result<()> {
     if additional > FRONTIER_WINDOW {
         check()?;
-        // Keep incremental growth if the early rehash cannot be allocated.
-        let _ = known
-            .table
-            .try_reserve(additional, |&id| known.hasher.hash_one(rows[id]));
+        known.reserve(rows, additional, check)?;
     }
     Ok(())
 }
@@ -438,8 +464,8 @@ mod tests {
             .collect::<HashSet<_>>();
         let checks = AtomicUsize::new(0);
         let stop = || {
-            // Two scans, one reservation, two sorts, and one installation window.
-            anyhow::ensure!(checks.fetch_add(1, Relaxed) < 6, "stop installing");
+            // Two scans, two reservation checks, two sorts, and one installation window.
+            anyhow::ensure!(checks.fetch_add(1, Relaxed) < 7, "stop installing");
             Ok(())
         };
         let stopped = advance_checked(&mut known, &mut all, &mut inferred, emitted, plan, &stop);
@@ -449,7 +475,7 @@ mod tests {
     }
 
     #[test]
-    fn wide_frontier_reserves_once_after_check() {
+    fn wide_frontier_reserves_between_checks() {
         let mut known = KnownRows::new(0);
         let check = || anyhow::bail!("stopped");
         reserve_frontier(&mut known, &[], FRONTIER_WINDOW, &check).unwrap();
@@ -467,8 +493,53 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert_eq!(checks.load(Relaxed), 1);
+        assert_eq!(checks.load(Relaxed), 2);
         assert!(known.table.capacity() > FRONTIER_WINDOW);
+    }
+
+    #[test]
+    fn stopped_rebuild_preserves_the_known_rows() {
+        let rows = (0..=2 * FRONTIER_WINDOW as u32)
+            .map(|s| row(s, 1))
+            .collect::<Vec<_>>();
+        let (mut known, all): (KnownRows, Relation) =
+            seed_checked(&rows, Plan::full(), &|| Ok(())).unwrap();
+        let additional = rows.len();
+        let previous_capacity = known.table.capacity();
+        assert!(rows.len() + additional > previous_capacity);
+
+        let exact_fit = previous_capacity - rows.len();
+        assert!(exact_fit > FRONTIER_WINDOW);
+        let checks = AtomicUsize::new(0);
+        reserve_frontier(&mut known, all.rows(), exact_fit, &|| {
+            anyhow::ensure!(checks.fetch_add(1, Relaxed) == 0, "unneeded rebuild");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(checks.load(Relaxed), 1);
+
+        reserve_frontier(&mut known, all.rows(), usize::MAX, &|| Ok(())).unwrap();
+        assert_eq!(known.table.capacity(), previous_capacity);
+
+        // Stop at each of the three copy windows and before publication.
+        for live_checks in 1..=4 {
+            let checks = AtomicUsize::new(0);
+            let check = || {
+                anyhow::ensure!(
+                    checks.fetch_add(1, Relaxed) < live_checks,
+                    "stop rebuilding"
+                );
+                Ok(())
+            };
+            let error = reserve_frontier(&mut known, all.rows(), additional, &check).unwrap_err();
+            assert_eq!(error.to_string(), "stop rebuilding");
+            assert_eq!(known.table.capacity(), previous_capacity);
+            assert!(rows.iter().all(|&quad| known.contains(quad, all.rows())));
+        }
+
+        reserve_frontier(&mut known, all.rows(), additional, &|| Ok(())).unwrap();
+        assert!(known.table.capacity() >= rows.len() + additional);
+        assert!(rows.iter().all(|&quad| known.contains(quad, all.rows())));
     }
 
     #[test]

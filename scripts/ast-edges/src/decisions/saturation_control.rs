@@ -145,12 +145,12 @@ pub(super) fn extract() {
     let reserve_sites = Sites::new(&reserve);
     let gate = reserve_sites.condition(parse_quote!({
         check()?;
-        let _ = known.table.try_reserve(additional, |&id| known.hasher.hash_one(rows[id]));
+        known.reserve(rows, additional, check)?;
     }));
     assert_eq!(reserve, parse_quote!({
         if #gate {
             check()?;
-            let _ = known.table.try_reserve(additional, |&id| known.hasher.hash_one(rows[id]));
+            known.reserve(rows, additional, check)?;
         }
         Ok(())
     }), "review {frontier} reserve_frontier");
@@ -160,6 +160,45 @@ pub(super) fn extract() {
     ]);
     println!("def ruleFrontierReservation (fresh : Nat) (live : Bool) : Nat :=");
     println!("  if ruleFrontierReserveGate fresh && live then fresh else 0");
+    let rebuild = body(frontier, "KnownRows::reserve");
+    let Some(syn::Stmt::Expr(Expr::If(fits), _)) = rebuild.stmts.get(1) else {
+        panic!("missing current capacity check in {frontier}");
+    };
+    let fits = &fits.cond;
+    assert_eq!(rebuild, parse_quote!({
+        let Some(required) = rows.len().checked_add(additional) else {
+            return Ok(());
+        };
+        if #fits {
+            return Ok(());
+        }
+        let hasher = &self.hasher;
+        let hash = |&id: &usize| hasher.hash_one(rows[id]);
+        let mut replacement = HashTable::new();
+        if replacement.try_reserve(required, hash).is_err() {
+            return Ok(());
+        }
+        let mut position = 0;
+        for chunk in rows.chunks(FRONTIER_WINDOW) {
+            check()?;
+            for &quad in chunk {
+                replacement.insert_unique(hasher.hash_one(quad), position, hash);
+                position += 1;
+            }
+        }
+        check()?;
+        self.table = replacement;
+        Ok(())
+    }), "review {frontier} KnownRows::reserve");
+    emit("ruleKnownRebuildFits (required capacity : Nat) : Bool", fits, &[
+        (parse_quote!(required), "required"),
+        (parse_quote!(self.table.capacity()), "capacity"),
+    ]);
+    println!("def ruleKnownRebuildRequest (occupied fresh capacity limit : Nat) : Option Nat :=");
+    println!("  let required := occupied + fresh");
+    println!("  if decide (limit < required) || ruleKnownRebuildFits required capacity then none else some required");
+    println!("def ruleKnownRebuildRows (left : Nat) (live : Bool) : Nat :=");
+    println!("  if live then min left ruleFrontierWindow else 0");
     let relation = "crates/compiler/src/v4_materialize/relation.rs";
     fixed(relation, "IndexedRelation::rows", "{ &self.rows }");
     fixed(frontier, "KnownRows::new", r#"{

@@ -71,6 +71,12 @@ window and the request is still live. -/
 def reserveRows (fresh : Nat) (live : Bool) : Nat :=
   if fresh ≤ 4096 ∨ ¬live then 0 else fresh
 
+/-- A replacement must fit both the occupied rows and the pending frontier.
+An adequate current capacity needs no replacement. -/
+def rebuildTarget (occupied fresh capacity limit : Nat) : Option Nat :=
+  let required := occupied + fresh
+  if required ≤ limit ∧ capacity < required then some required else none
+
 /-- The fact recorded for an accepted append is the last fact of the
 resulting relation. Earlier row IDs keep their facts. -/
 def appendFact {α : Type} (rows : List α) (fact : α) : Option α :=
