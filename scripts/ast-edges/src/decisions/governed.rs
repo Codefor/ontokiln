@@ -1,4 +1,4 @@
-//! K15–K21. Translate the arithmetic and predicates. Require the exact
+//! K15–K23. Translate the arithmetic and predicates. Require the exact
 //! accumulator and allocation protocol and the critical call sites. This
 //! does not translate the parser, allocator or recursive join implementation.
 use super::*;
@@ -183,14 +183,42 @@ pub(super) fn extract() {
         cells.try_reserve_exact(words).map_err(|_| Stop::Allocation)?;
         if cells.capacity()!=words{return Err(Stop::Allocation);}
     }));
+    emit("batchRead (depth lookups visits : Nat) : Nat",tail(&body(plan,"batch_read")),
+        &[(parse_quote!(depth),"depth"),(parse_quote!(lookups),"lookups"),(parse_quote!(visits),"visits")]);
+    let hybrid="crates/compiler/src/v4_materialize/governed/hybrid.rs";
+    emit("extraWork (fresh old : Nat) : Nat",tail(&body(hybrid,"extra_work")),
+        &[(parse_quote!(fresh),"fresh"),(parse_quote!(old),"old")]);
+    emit("dropTable (total rows : Nat) : Nat",tail(&body(hybrid,"drop_table")),
+        &[(parse_quote!(total),"total"),(parse_quote!(rows),"rows")]);
+    let mix=body(hybrid,"Plan::hybrids");
+    Sites::new(&mix).sequence(parse_quote!({
+        let (access,work)=step.binding;
+        plan.work=plan.work.saturating_add(extra_work(work,step.work));
+        plan.estimated_bytes=drop_table(plan.estimated_bytes,step.physical_width);
+        if !rules {
+            plan.maximum_bytes=drop_table(plan.maximum_bytes,step.physical_width);
+        }
+        step.access=access;
+        step.work=work;
+        step.hash_slot=None;
+        step.offset=0;
+    }));
+    Sites::new(&mix).sequence(parse_quote!({
+        step.offset=words as usize;
+        words+=hash_words(step.physical_width);
+    }));
     let choose=body(plan,"Forecast::choose");
     Sites::new(&choose).sequence(parse_quote!({
         let available=limits.bytes.min(MAX_BYTES);
         let fits=|plan:&Plan|{room(0,plan.estimated_bytes,available)&&room(0,plan.work,limits.work)};
         let mut best=fits(&self.bind).then_some(Choice::Bind);
-        for (kind,candidate) in [(Choice::Hash,&self.hash),(Choice::Ordered,&self.ordered)] {
-            if let Some(other)=candidate &&
-                prefer_hash(best.is_some(),fits(other),best.map_or(0,|choice| self.plan(choice).work),other.work,) {
+        let mut fits_bytes=self.bind.estimated_bytes<=available;
+        let alternatives=self.hash.iter().map(|p|(Choice::Hash,p))
+            .chain(self.ordered.iter().map(|p|(Choice::Ordered,p)))
+            .chain((0u8..).zip(&self.hybrid).map(|(i,p)|(Choice::Hybrid(i),p)),);
+        for (kind,other) in alternatives {
+            fits_bytes|=other.estimated_bytes<=available;
+            if prefer_hash(best.is_some(),fits(other),best.map_or(0,|choice| self.plan(choice).work),other.work,) {
                 best=Some(kind);
             }
         }
@@ -198,14 +226,20 @@ pub(super) fn extract() {
     }));
     let step=body(plan,"Task::step");
     Sites::new(&step).sequence(parse_quote!({
-        let predicted_matches=match sample{
-            Some(observation)=>observation.rows(parents),
+        let visits=match sample{
+            Some(observation)=>observation.rows(parents).min(multiply(parents,fan)),
             None=>multiply(parents,fan),
-        }.min(demand);
-        let each=access_cost(self.probes,fan);
-        let use_key=index!=Access::Scan && keyed(each,n);
-        let reads=if use_key {each}else{n};
-        let work=multiply(parents,reads);
+        };
+        let predicted_matches=visits.min(demand);
+        let seek=u64::try_from(batch_read(self.probes.into(),parents.into(),visits.into(),))
+            .unwrap_or(u64::MAX);
+        let scan=multiply(parents,n);
+        let prefer=if parents==0 || (seek==u64::MAX && scan==u64::MAX) {
+            keyed(access_cost(self.probes,fan),n)
+        }else{keyed(seek,scan)};
+        let use_key=index!=Access::Scan && prefer;
+        let path=if use_key {index}else{Access::Scan};
+        let work=if use_key {seek}else{scan};
     }));
     let walk=body(core,"Execution::visit_pack");
     Sites::new(&walk).sequence(parse_quote!({

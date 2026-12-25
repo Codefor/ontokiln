@@ -12,6 +12,8 @@ pub enum Choice {
     Bind,
     Hash,
     Ordered,
+    /// Index into Forecast::hybrid, preserving the hash plan's join order.
+    Hybrid(u8),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -37,8 +39,10 @@ pub struct Step {
     pub work: u64,
     pub hash_slot: Option<usize>,
     pub(super) offset: usize,
+    #[serde(skip)]
+    pub(super) binding: (Access, u64),
 }
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Plan {
     pub steps: Vec<Vec<Step>>,
     pub reduction: Reduction,
@@ -54,10 +58,18 @@ pub struct Forecast {
     pub bind: Plan,
     pub hash: Option<Plan>,
     pub ordered: Option<Plan>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hybrid: Vec<Plan>,
     pub recursive: bool,
     pub probe_bound: u64,
     pub pinned_variables: usize,
     pub filter_nodes: u64,
+}
+
+// K22. Two endpoint probes per lookup, then charge physical candidates
+// once for the batch. Widen before saturating the public u64 forecast.
+fn batch_read(depth: u128, lookups: u128, visits: u128) -> u128 {
+    lookups * (2 * depth) + visits
 }
 
 fn keyed(index: u64, scan: u64) -> bool {
@@ -80,6 +92,7 @@ impl Forecast {
     pub(super) fn plan(&self, choice: Choice) -> &Plan {
         match choice {
             Choice::Bind => &self.bind,
+            Choice::Hybrid(i) => &self.hybrid[usize::from(i)],
             Choice::Hash => self.hash.as_ref().expect("selected hash plan"),
             Choice::Ordered => self.ordered.as_ref().expect("selected ordered plan"),
         }
@@ -90,28 +103,32 @@ impl Forecast {
             room(0, plan.estimated_bytes, available) && room(0, plan.work, limits.work)
         };
         let mut best = fits(&self.bind).then_some(Choice::Bind);
-        for (kind, candidate) in [(Choice::Hash, &self.hash), (Choice::Ordered, &self.ordered)] {
-            if let Some(other) = candidate
-                && prefer_hash(
-                    best.is_some(),
-                    fits(other),
-                    best.map_or(0, |choice| self.plan(choice).work),
-                    other.work,
-                )
-            {
+        let mut fits_bytes = self.bind.estimated_bytes <= available;
+        let alternatives = self
+            .hash
+            .iter()
+            .map(|p| (Choice::Hash, p))
+            .chain(self.ordered.iter().map(|p| (Choice::Ordered, p)))
+            .chain(
+                (0u8..)
+                    .zip(&self.hybrid)
+                    .map(|(i, p)| (Choice::Hybrid(i), p)),
+            );
+        for (kind, other) in alternatives {
+            fits_bytes |= other.estimated_bytes <= available;
+            if prefer_hash(
+                best.is_some(),
+                fits(other),
+                best.map_or(0, |choice| self.plan(choice).work),
+                other.work,
+            ) {
                 best = Some(kind);
             }
         }
         if let Some(choice) = best {
             return Ok(choice);
         }
-        if self.bind.estimated_bytes > available
-            && self
-                .hash
-                .iter()
-                .chain(&self.ordered)
-                .all(|p| p.estimated_bytes > available)
-        {
+        if !fits_bytes {
             Err(Stop::AdmissionBytes)
         } else {
             Err(Stop::AdmissionWork)
@@ -153,6 +170,7 @@ impl Task<'_> {
         let any = hash.steps.iter().flatten().any(|s| s.hash_slot.is_some());
         Forecast {
             bind,
+            hybrid: hash.hybrids(self.is_rules()),
             hash: any.then_some(hash),
             ordered,
             recursive: self.dynamic.iter().flatten().any(|&b| b),
@@ -341,20 +359,34 @@ impl Task<'_> {
         } else {
             n
         };
-        let predicted_matches = match sample {
-            Some(observation) => observation.rows(parents),
+        let visits = match sample {
+            Some(observation) => observation.rows(parents).min(multiply(parents, fan)),
             None => multiply(parents, fan),
-        }
-        .min(demand);
-        let each = access_cost(self.probes, fan);
-        let use_key = index != Access::Scan && keyed(each, n);
-        let reads = if use_key { each } else { n };
-        let work = multiply(parents, reads);
+        };
+        let predicted_matches = visits.min(demand);
+        let seek = u64::try_from(batch_read(
+            self.probes.into(),
+            parents.into(),
+            visits.into(),
+        ))
+        .unwrap_or(u64::MAX);
+        let scan = multiply(parents, n);
+        // A later recursive round can populate an initially empty input.
+        // Keep the per-lookup comparison when neither batch price separates them.
+        let prefer = if parents == 0 || (seek == u64::MAX && scan == u64::MAX) {
+            keyed(access_cost(self.probes, fan), n)
+        } else {
+            keyed(seek, scan)
+        };
+        let use_key = index != Access::Scan && prefer;
+        let path = if use_key { index } else { Access::Scan };
+        let work = if use_key { seek } else { scan };
         let mut step = Step {
             atom: i,
             optional_until: None,
             filter_group: None,
-            access: if use_key { index } else { Access::Scan },
+            access: path,
+            binding: (path, work),
             physical_width: width,
             sample,
             incoming: parents,

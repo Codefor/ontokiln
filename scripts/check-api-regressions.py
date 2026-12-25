@@ -28,6 +28,9 @@ EXPECTED = {
        for name in ("outer", "floor")},
     **{"cost-" + name: ("v4_governed", "distinct_chooses_bounded_storage")
        for name in ("bitmap", "entry", "bits", "absent")},
+    "cost-batch": ("v4_governed", "skew_sampling"),
+    "cost-penalty": ("v4_governed", "partial_hash_tables"),
+    "cost-freed": ("v4_governed", "partial_hash_tables"),
     "cost-turns": ("v4_governed", "rules_reach_verified_closure_or_publish_nothing"),
     **{"cost-" + name: ("v4_governed", "price_and_choose")
        for name in ("price", "repeat", "words", "room", "seek", "choice")},
@@ -185,6 +188,7 @@ def main():
     entries = {k for k in controls if k.startswith(prefixes) or k in OVERLAY or k in
                ("cost-meter", "cost-bucket", "cost-resume", "cost-fallback",
                 "cost-both", "cost-either", "cost-ops", "cost-position", "cost-mean", "cost-raise", "cost-scale",
+                "cost-batch", "cost-penalty", "cost-freed",
                 "cost-outer", "cost-floor", "cost-bitmap", "cost-entry", "cost-bits", "cost-absent",
                 "cost-turns", "cost-price", "cost-repeat", "cost-words", "cost-room", "cost-seek", "cost-choice",
                 "dataset-graph", "dataset-dispatch", "dataset-project")}

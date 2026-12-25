@@ -2,6 +2,7 @@
 //! Both source modes reuse the Rule IR slot compiler and atom unifier. Query
 //! atoms additionally distinguish the default union from a physical graph.
 mod budget;
+mod hybrid;
 mod plan;
 mod predicate;
 mod reduction;

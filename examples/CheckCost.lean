@@ -108,6 +108,20 @@ def check (facts : Nat) (rows : List Json) : Read Nat := do
   expect filtered "sample_rows" (toJson (Cost.sampleOutput edges (32*99)))
   let uniform := (facts - edges + terms - 1) / terms
   expect filtered "sample_fanout" (toJson (Cost.calibrated uniform (32*99)))
+  let batch ← one rows "batch_count"
+  let hits := 99 * edges
+  let price := Cost.work true q edges + Cost.batchRead (Cost.boundProbes q) edges hits + hits
+  expect batch "batch_count" (toJson hits)
+  expect batch "batch_reads" (toJson (hits + edges))
+  expect batch "batch_work" (toJson price)
+  expect batch "batch_quote" (toJson price)
+  expect batch "batch_peak" (toJson 0)
+  expect batch "hybrid_count" (toJson (7 * (n / 10)))
+  expect batch "hybrid_peak" (toJson (Cost.hashPayload edges))
+  expect batch "hybrid_live" (toJson 0)
+  let hybrid ← (← batch.getObjVal? "hybrid_work").getNat?
+  let cap ← (← batch.getObjVal? "hybrid_cap").getNat?
+  unless 0 < hybrid && hybrid ≤ cap do throw "hybrid work outside budget"
   let anchor ← one rows "anchor_reads"
   expect anchor "anchor_reads" (toJson 101)
   expect anchor "anchor_rows" (toJson 99)

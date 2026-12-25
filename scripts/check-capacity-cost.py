@@ -30,11 +30,17 @@ def verify(path, facts):
                     "indexed_work", "ordered_work", "ordered_reads", "optional_rows", "optional_misses",
                     "unique_ends", "optional_bytes", "optional_work", "pinned_refs", "pin_reads",
                     "pin_ops", "pin_work", "filter_misses", "filter_ops", "filter_work",
+                    "batch_count", "batch_reads", "batch_quote", "batch_work", "batch_peak",
+                    "hybrid_count", "hybrid_peak", "hybrid_live",
                     "sample_probes", "sample_total", "sample_peak", "sample_fanout", "sample_rows"):
             changed = copy.deepcopy(rows)
             row, = (r for r in changed if key in r)
             row[key] += 1
             reject(changed, "mismatch " + key)
+        changed = copy.deepcopy(rows)
+        triple, = (r for r in changed if "hybrid_work" in r)
+        triple["hybrid_work"] = triple["hybrid_cap"] + 1
+        reject(changed, "hybrid work outside budget")
         changed = copy.deepcopy(rows)
         pair, = (r for r in changed if "hash_work" in r)
         pair["hash_work"] = pair["bind_work"]

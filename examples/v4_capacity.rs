@@ -498,7 +498,7 @@ fn governed(engine: &OntologyEngine, nodes: u64) -> Result<()> {
 }
 
 fn filter_and_sample(engine: &OntologyEngine, edges: u64, work: u64) -> Result<()> {
-    use ontokiln::engine::governed::{Access, Governor, Limits, Stop, query};
+    use ontokiln::engine::governed::{Access, Choice, Governor, Limits, Stop, query};
     let pool = Governor::new(0);
     // Only node zero is required. Its 99 refs form a single SPO interval.
     let direct = query(
@@ -541,6 +541,67 @@ fn filter_and_sample(engine: &OntologyEngine, edges: u64, work: u64) -> Result<(
         .sample
         .context("missing fanout sample")?;
     ensure!(sample.probes == 32 && sample.total_width == 32 * 99);
+    // Execute the whole batch, not just the quote. Every :next subject
+    // contributes 99 :ref rows. The two endpoint probes still apply per key.
+    let bound = Limits {
+        bytes: 0,
+        work: stat.estimate().bind.work,
+    };
+    let low = stat
+        .execute(
+            &pool,
+            Limits {
+                work: bound.work - 1,
+                ..bound
+            },
+        )
+        .err()
+        .context("underpriced batch admitted")?;
+    ensure!(low.reason == Stop::AdmissionWork && low.usage.work == 0);
+    let count = stat.execute(&pool, bound)?;
+    ensure!(count.count() == 99 * edges && count.usage().work == bound.work);
+    let three = query(
+        engine,
+        "PREFIX : <urn:scale:> SELECT (COUNT(*) AS ?n) WHERE { ?s :next ?a . ?a :next ?b . ?b :next ?c }",
+        View::Closure,
+    )?;
+    let tables = Governor::new(3 * 24 * edges);
+    let f = three.estimate();
+    let all = three.execute(
+        &tables,
+        Limits {
+            work,
+            bytes: 48 * edges,
+        },
+    )?;
+    ensure!(all.choice() == Choice::Hash);
+    // Only one more build fits. Binding every hop exceeds the work budget.
+    let limit = Limits {
+        work: f.bind.work - 1,
+        bytes: 48 * edges,
+    };
+    let partial = three.execute(&tables, limit)?;
+    ensure!(
+        matches!(partial.choice(), Choice::Hybrid(_))
+            && partial.count() == all.count()
+            && partial.count() == 7 * (edges / 9)
+            && tables.live_bytes() == 72 * edges
+    );
+    let hybrid_count = partial.count();
+    let u = partial.usage();
+    let busy = three
+        .execute(&tables, limit)
+        .err()
+        .context("expected a busy pool")?;
+    ensure!(busy.reason == Stop::Busy && busy.usage.work == 0);
+    drop((all, partial));
+    ensure!(tables.live_bytes() == 0);
+    emit(
+        json!({"batch_count":count.count(),"batch_reads":count.usage().physical_rows,
+        "batch_work":count.usage().work,"batch_quote":bound.work,"batch_peak":count.usage().peak_bytes,
+        "hybrid_count":hybrid_count,"hybrid_peak":u.peak_bytes,"hybrid_work":u.work,
+        "hybrid_cap":limit.work,"hybrid_live":tables.live_bytes()}),
+    )?;
     emit(
         json!({"pinned_refs":a.count(),"pin_reads":a.usage().physical_rows,
         "pin_ops":a.usage().filter_ops,"pin_work":a.usage().work,

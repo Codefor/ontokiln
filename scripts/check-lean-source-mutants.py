@@ -1662,6 +1662,21 @@ cases = {
         "nodes * bindings",
         "nodes + bindings",
     ),
+    "cost-batch": (
+        "crates/compiler/src/v4_materialize/governed/plan.rs",
+        "lookups * (2 * depth) + visits",
+        "lookups * depth + visits",
+    ),
+    "cost-penalty": (
+        "crates/compiler/src/v4_materialize/governed/hybrid.rs",
+        "fresh - old",
+        "fresh + old",
+    ),
+    "cost-freed": (
+        "crates/compiler/src/v4_materialize/governed/hybrid.rs",
+        "total - 24 * rows",
+        "total - 20 * rows",
+    ),
     "cost-position": (
         "crates/compiler/src/v4_materialize/governed/sample.rs",
         "(2 * i + 1) * width / 64",
@@ -1848,6 +1863,9 @@ decision_modules = {
     "cost-both": "crates/compiler/src/v4_materialize/governed/PredicateProof",
     "cost-either": "crates/compiler/src/v4_materialize/governed/PredicateProof",
     "cost-ops": "crates/compiler/src/v4_materialize/governed/PredicateProof",
+    "cost-batch": "crates/compiler/src/v4_materialize/governed/BatchProof",
+    "cost-penalty": "crates/compiler/src/v4_materialize/governed/HybridProof",
+    "cost-freed": "crates/compiler/src/v4_materialize/governed/HybridProof",
     "cost-position": "crates/compiler/src/v4_materialize/governed/SampleProof",
     "cost-scale": "crates/compiler/src/v4_materialize/governed/SampleProof",
     "cost-mean": "crates/compiler/src/v4_materialize/governed/SampleProof",

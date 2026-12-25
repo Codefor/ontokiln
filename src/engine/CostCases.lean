@@ -172,4 +172,16 @@ theorem sparse_probe :
     sampleOutput 128 1 = 4 ∧ sampleOutput 11 3 = 2 ∧
     sampleOutput 20 32 = 20 := by decide
 
+theorem batch_price :
+    batchRead 28 900000 89100000 = 139500000 ∧
+    batchRead 8 17 0 = 272 ∧ batchRead 0 0 0 = 0 ∧
+    batchRead 5 12 1 = 121 := by decide
+
+theorem mixed_plan :
+    replacedWork 100 20 42 = 122 ∧ releasedBytes 130 5 = 10 ∧
+    bestOffer 120 24 [(190, 0), (90, 48), (120, 24)] = some 120 ∧
+    bestOffer 119 24 [(190, 0), (90, 48), (120, 24)] = none ∧
+    bestOffer 120 23 [(120, 24)] = none ∧
+    bestOffer 120 48 [(120, 24), (90, 48), (110, 16)] = some 90 := by decide
+
 end Cost.Cases

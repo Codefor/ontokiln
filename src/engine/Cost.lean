@@ -348,4 +348,20 @@ no observed hits is not proof of emptiness. Round the whole batch once. -/
 def sampleOutput (incoming total : Nat) :=
   if incoming = 0 then 0 else max 1 (sampledMean (incoming * total))
 
+/-- K22. Each indexed lookup needs two endpoints, even for an empty
+interval. The estimated physical visits are for the batch as a whole. -/
+def batchRead (depth lookups visits : Nat) := 2 * depth * lookups + visits
+
+/-- K23. Replace one hash table by its binding access on the same
+join order. Preserve every other charge and the result payload. -/
+def replacedWork (total old fresh : Nat) := (total - old) + fresh
+def releasedBytes (total rows : Nat) := total - hashPayload rows
+
+/-- (work, bytes). Only affordable candidates can contribute a price. -/
+def offer (limit available : Nat) (plan : Nat × Nat) : Option Nat :=
+  if plan.1 ≤ limit ∧ plan.2 ≤ available then some plan.1 else none
+
+def bestOffer (limit available : Nat) (plans : List (Nat × Nat)) : Option Nat :=
+  plans.foldr (fun p rest => cheaper (offer limit available p) rest) none
+
 end Cost

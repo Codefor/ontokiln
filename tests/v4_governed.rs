@@ -343,6 +343,33 @@ fn cli_shows_choices_and_no_partial_output() {
         let failure = run(args);
         assert!(!failure.status.success() && failure.stdout.is_empty());
     }
+    fs::write(
+        &path,
+        "SELECT (COUNT(*) AS ?n) WHERE { ?x <urn:p> ?y . ?y <urn:q> ?z . ?x <urn:p> ?w }",
+    )
+    .unwrap();
+    let execute = |opt| {
+        run(&[
+            "--query",
+            rq,
+            "--max-work",
+            "100000",
+            "--max-memory-bytes",
+            "1152",
+            opt,
+        ])
+    };
+    let quote = execute("--estimate");
+    let actual = execute("--analyze");
+    assert!(quote.status.success() && actual.status.success());
+    let a: Value = serde_json::from_slice(&quote.stdout).unwrap();
+    let b: Value = serde_json::from_slice(&actual.stderr).unwrap();
+    assert_eq!(a["selected"], json!({"hybrid":0}));
+    assert_eq!(a["selected"], b["selected"]);
+    assert_eq!(a["forecast"]["hybrid"][0]["scratch_bytes"], 1152);
+    assert_eq!(b["usage"]["peak_bytes"], 1152);
+    let rows: Value = serde_json::from_slice(&actual.stdout).unwrap();
+    assert_eq!(rows["results"]["bindings"][0]["n"]["value"], "2304");
     let path = dir.path().join("rules.json");
     fs::write(&path, serde_json::to_vec(&program()).unwrap()).unwrap();
     let result = run(&[
@@ -789,10 +816,7 @@ fn skew_sampling() {
             work: plan.work,
         },
     );
-    assert_eq!(
-        (u.solutions, u.peak_bytes, u.work + 127),
-        (128, 512, plan.work)
-    );
+    assert_eq!((u.solutions, u.peak_bytes, u.work), (128, 512, plan.work));
     let thin = "PREFIX : <urn:> SELECT ?x WHERE { ?x :wide ?y . ?y :one ?z }";
     let p = query(&e, thin, Closure).unwrap();
     let probe = p.estimate().bind.steps[0][1];
@@ -828,4 +852,189 @@ fn skew_sampling() {
     let mut rows = e.pack().matching(None, None, None, None, Closure);
     assert_eq!(rows.physical_at(0), rows.next());
     assert_eq!(rows.physical_at(0), rows.next());
+}
+
+#[test]
+fn partial_hash_tables() {
+    let e = engine(false);
+    let text = "SELECT (COUNT(*) AS ?n) WHERE { ?x <urn:p> ?y . ?y <urn:q> ?z . ?x <urn:p> ?w }";
+    let request = query(&e, text, Closure).unwrap();
+    let f = request.estimate();
+    let table = 24 * 48;
+    let hash = f.hash.as_ref().unwrap();
+    assert_eq!((hash.scratch_bytes, hash.work), (2 * table, 1008));
+    assert_eq!(f.bind.work, 1744);
+    assert_eq!(f.hybrid.len(), 1);
+    let mix = &f.hybrid[0];
+    assert_eq!(
+        (mix.work, mix.scratch_bytes, mix.estimated_bytes),
+        (1376, table, table)
+    );
+    let limit = Limits {
+        work: 1743,
+        bytes: table,
+    };
+    let scarce = Limits {
+        bytes: table - 1,
+        ..limit
+    };
+    let tight = Limits {
+        work: mix.work,
+        ..limit
+    };
+    assert_eq!(f.choose(tight), Ok(Choice::Hybrid(0)));
+    assert_eq!(
+        f.choose(Limits {
+            work: mix.work - 1,
+            ..tight
+        }),
+        Err(Stop::AdmissionWork)
+    );
+    assert_eq!(f.choose(scarce), Err(Stop::AdmissionWork));
+    assert_eq!(
+        f.choose(Limits {
+            bytes: 2 * table - 1,
+            ..limit
+        }),
+        Ok(Choice::Hybrid(0))
+    );
+    assert_eq!(
+        f.choose(Limits {
+            bytes: 2 * table,
+            ..limit
+        }),
+        Ok(Choice::Hash)
+    );
+    assert_eq!(f.choose(Limits { bytes: 0, ..BIG }), Ok(Choice::Bind));
+    let pool = Governor::new(3 * table);
+    let first = request.execute(&pool, BIG).unwrap();
+    let second = request.execute(&pool, BIG).unwrap();
+    assert_eq!(
+        (first.choice(), second.choice()),
+        (Choice::Hash, Choice::Hybrid(0))
+    );
+    assert_eq!(
+        (first.count(), second.count(), pool.live_bytes()),
+        (48, 48, 3 * table)
+    );
+    let busy = request.execute(&pool, limit).err().unwrap();
+    assert_eq!((busy.reason, busy.usage.work), (Stop::Busy, 0));
+    let third = request.execute(&pool, BIG).unwrap();
+    assert_eq!((third.choice(), third.count()), (Choice::Bind, 48));
+    drop((first, second, third));
+    assert_eq!(pool.live_bytes(), 0);
+    let a = request.execute(&pool, limit).unwrap();
+    let u = a.usage();
+    assert_eq!(u.reserved_bytes, table);
+    assert_eq!(u.physical_rows, 3 * 48);
+    assert!(u.work <= request.envelope(limit).unwrap().work_upper.unwrap());
+    assert_eq!(
+        answer(&a),
+        serde_json::from_slice::<Value>(&e.query(text, Closure).unwrap()).unwrap()
+    );
+    drop(a);
+    let err = request
+        .execute(
+            &pool,
+            Limits {
+                work: u.work - 1,
+                ..limit
+            },
+        )
+        .err()
+        .unwrap();
+    assert!(matches!(err.reason, Stop::AdmissionWork | Stop::Work));
+    assert!(err.usage.work < u.work);
+    assert_eq!(pool.live_bytes(), 0);
+
+    let projection = text.replace("(COUNT(*) AS ?n)", "?x ?z");
+    let u = compare_read(
+        &e,
+        &projection,
+        Limits {
+            bytes: table + 48 * 8,
+            ..BIG
+        },
+    );
+    assert_eq!(u.peak_bytes, table + 48 * 8);
+    // Rule frontier storage must survive table compaction. The two
+    // remaining atoms introduce independent variables on the same key.
+    let r: Vec<Rule> = serde_json::from_value(json!([{"rule_id":"r",
+        "head":["?x","<urn:seen>","?z"],"body":[["?x","<urn:p>","?y"],
+        ["?y","<urn:q>","?z"],["?x","<urn:p>","?w"]]}]))
+    .unwrap();
+    let task = rules(&e, Asserted, &r).unwrap();
+    let limits = Limits {
+        bytes: table + 48 * 24,
+        ..BIG
+    };
+    let mixed = task.execute(&pool, limits).unwrap();
+    assert_eq!(mixed.choice(), Choice::Hybrid(0));
+    assert_eq!(
+        (mixed.count(), mixed.usage().peak_bytes),
+        (48, limits.bytes)
+    );
+    let got: std::collections::BTreeSet<_> = mixed.facts().collect();
+    drop(mixed);
+    let reference = task
+        .execute(
+            &pool,
+            Limits {
+                bytes: 48 * 24,
+                ..BIG
+            },
+        )
+        .unwrap();
+    assert_eq!(reference.choice(), Choice::Bind);
+    assert_eq!(got, reference.facts().collect());
+}
+
+#[test]
+fn multiple_hybrid_offsets_and_optional() {
+    let e = engine(false);
+    // The first build no longer fits. Compact a later, smaller build
+    // immediately after DISTINCT heads without corrupting output links.
+    let text = "SELECT DISTINCT ?x ?t WHERE { ?x <urn:p> ?y OPTIONAL { ?y <urn:q> ?z } OPTIONAL { ?x <urn:e> ?t } }";
+    let p = query(&e, text, Closure).unwrap();
+    let f = p.estimate();
+    let thin = &f.hybrid[0];
+    assert_eq!(thin.reduction, Reduction::Table);
+    assert!(thin.steps[0][1].hash_slot.is_none() && thin.steps[0][2].hash_slot.is_some());
+    // Five default and two named edges occupy physical slots before union deduplication.
+    assert_eq!(thin.scratch_bytes, 48 * 4 + 7 * 24);
+    let limit = Limits {
+        bytes: thin.estimated_bytes,
+        ..BIG
+    };
+    assert_eq!(f.choose(limit), Ok(Choice::Hybrid(0)));
+    let u = compare_read(&e, text, limit);
+    assert_eq!((u.optional_misses, u.peak_bytes), (48, limit.bytes));
+    for levels in [3, 4, 5, 15] {
+        let mut text = String::from("SELECT (COUNT(*) AS ?n) WHERE { ?x <urn:p> ?y ");
+        for i in 0..levels {
+            text.push_str(&format!(
+                "OPTIONAL {{ ?y <urn:q> ?v{i} FILTER(isIRI(?v{i})) }} "
+            ));
+        }
+        text.push('}');
+        let p = query(&e, &text, Closure).unwrap();
+        let f = p.estimate();
+        assert_eq!(f.hybrid.len(), levels - 1);
+        for k in 1..levels {
+            let bytes = (k * 48 * 24) as u64;
+            let bound = Limits { bytes, ..BIG };
+            let pool = Governor::new(bytes);
+            let a = p.execute(&pool, bound).unwrap();
+            assert_eq!(a.choice(), Choice::Hybrid((k - 1) as u8));
+            assert_eq!(a.count(), 48);
+            assert_eq!(
+                (a.usage().peak_bytes, a.usage().reserved_bytes),
+                (bytes, bytes)
+            );
+            assert_eq!(a.usage().filter_ops, (levels * 48) as u64);
+            assert_eq!(a.usage().optional_misses, 0);
+            drop(a);
+            assert_eq!(pool.live_bytes(), 0);
+        }
+    }
 }

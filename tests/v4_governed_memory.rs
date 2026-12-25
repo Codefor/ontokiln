@@ -98,8 +98,16 @@ fn main() {
     let filtered = query(
         &e, "SELECT (COUNT(*) AS ?n) WHERE { ?x <urn:p> ?y OPTIONAL { ?y <urn:q> ?z FILTER(isLiteral(?z)) } FILTER(!BOUND(?z)) }",Closure
     ).unwrap();
+    let mixed = query(
+        &e,
+        "SELECT (COUNT(*) AS ?n) WHERE { ?x <urn:p> ?y . ?y <urn:q> ?z . ?x <urn:p> ?w }",
+        Closure,
+    )
+    .unwrap();
     let work = 100_000;
     for _ in 0..16 {
+        measure(&mixed, 768, work, Ok((Choice::Hybrid(0), 1024)), 768);
+        measure(&mixed, 768, 1200, Err(Stop::Work), 768);
         measure(&count, 0, work, Ok((Choice::Bind, 1024)), 0);
         measure(&count, 768, work, Ok((Choice::Hash, 1024)), 768);
         measure(&rows, 127, work, Err(Stop::AdmissionBytes), 0);
@@ -116,5 +124,5 @@ fn main() {
         measure(&right, 780, work, Ok((Choice::Hash, 32)), 780);
         measure(&pairs, 1280, work, Ok((Choice::Hash, 32)), 1280);
     }
-    println!("Verified 240 allocator peaks, live balances and full releases");
+    println!("Verified 272 allocator peaks, live balances and full releases");
 }
