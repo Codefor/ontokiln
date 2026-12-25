@@ -153,3 +153,4 @@ K26 cost crates/compiler/src/v4_materialize/governed/AdmissionProof crates/compi
 K27 cost crates/reasoner/src/v4/OutputCostProof crates/reasoner/src/v4/controlled.rs append_exact exact window_bound
 K28 cost crates/pack/src/v4/SaveControlProof crates/pack/src/v4.rs cap prepare_window publication
 K29 cost crates/compiler/src/v4/frozen_input/PrepareProof crates/compiler/src/v4.rs read_window pull_window publication
+K30 cost crates/compiler/src/v4/BuildBudgetProof crates/compiler/src/v4.rs normalize_window compact_window pack_gate delivery_gate

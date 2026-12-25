@@ -25,8 +25,12 @@ OVERLAY = {"overlay-skip", "overlay-match", "overlay-overlap", "overlay-external
            "overlay-build-object", "dataset-overlay-only"}
 PROJECTION = "ontokiln-compiler", "v4::tests::subject_type_filters_use_late_types_and_keep_scoped_blank_nodes"
 PREPARE_WINDOW = "ontokiln-compiler", "v4::tests::checked_parser_stops_before_a_late_syntax_error"
+NORMALIZE_WINDOW = "ontokiln-compiler", "v4::tests::checked_normalization_stops_before_remapping_the_next_window"
+COMPACT_WINDOW = "ontokiln-pack", "v4::tests::checked_compaction_discards_the_prefix_before_validating_the_next_window"
 EXPECTED = {
     "cost-prepare": PREPARE_WINDOW,
+    "cost-normalizebudget": NORMALIZE_WINDOW,
+    "cost-compactbudget": COMPACT_WINDOW,
     "api-validate-native-publication": NATIVE_PUBLICATION,
     "api-validate-native-wait": NATIVE_WAIT,
     "api-validate-core-stop": CORE_STOP,
@@ -192,7 +196,7 @@ def run(root, env, case, expected):
     suite, name = case
     target = ["-p", suite, "--lib"] if case in (
         ADAPTER, PULL, DEFERRED, NATIVE_CACHE, NATIVE_PUBLICATION, NATIVE_WAIT, PROJECTION,
-        UNION_WINDOW, NAMED_STOP, CORE_STOP, PREPARE_WINDOW,
+        UNION_WINDOW, NAMED_STOP, CORE_STOP, PREPARE_WINDOW, NORMALIZE_WINDOW, COMPACT_WINDOW,
     ) else ["--test", suite]
     result = subprocess.run(
         ["cargo", "test", "--locked", *target, "--", "--exact", name],
@@ -213,7 +217,7 @@ def main():
         "eval-scope", "union-", "constraint-logic-", "constraint-sibling-", "constraint-visit-save", "constraint-visit-cycle",
     )
     entries = {k for k in controls if k.startswith(prefixes) or k in OVERLAY or k in
-               ("cost-prepare", "cost-meter", "cost-bucket", "cost-resume", "cost-fallback", "cost-unionwindow", "cost-outputedge",
+               ("cost-prepare", "cost-normalizebudget", "cost-compactbudget", "cost-meter", "cost-bucket", "cost-resume", "cost-fallback", "cost-unionwindow", "cost-outputedge",
                 "cost-both", "cost-either", "cost-ops", "cost-position", "cost-mean", "cost-raise", "cost-scale",
                 "cost-batch", "cost-penalty", "cost-freed", "cost-reclaim", "cost-water",
                 "cost-blocksize", "cost-stable", "cost-copies", "cost-decode", "cost-attempt",

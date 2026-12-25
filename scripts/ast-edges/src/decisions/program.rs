@@ -368,7 +368,7 @@ pub(super) fn extract() {
         b, expected,
         "inspect member resolution, inverse filters and head generation"
     );
-    let b = body(file, "materialize_with_base");
+    let b = body(file, "materialize_inner");
     let s = Sites::new(&b);
     s.sequence(parse_quote!({
         if profile == "no-rules-v1" {
@@ -384,7 +384,12 @@ pub(super) fn extract() {
                 );
             }
             start(BuildPhase::Pack);
-            let pack = input.into_pack()?;
+            if CHECKED { check()?; }
+            let pack = if CHECKED {
+                input.into_pack_checked(check)?
+            } else {
+                input.into_pack()?
+            };
             let stats = Materialization {
                 explicit_facts: pack.quad_count(),
                 ..Materialization::default()
@@ -406,8 +411,10 @@ pub(super) fn extract() {
     s.sequence(
         syn::parse_str::<Block>(
             r##"{    let program = compile_rules(&rules, &dictionary)?;
+    if CHECKED { check()?; }
     let seed = rule_seed(&program, kind.len(), &quads);
     let recipe = serde_json::to_vec(&(profile, &rules))?;
+    if CHECKED { check()?; }
     let resumed = match base {
         Some(previous) => incremental::attempt(
             previous,
@@ -434,6 +441,7 @@ pub(super) fn extract() {
     let inferred_facts = inferred.len();
     drop((seed, program, kind, dictionary));
     start(BuildPhase::Pack);
+    if CHECKED { check()?; }
     let mut rows = source_statements(
         quads,
         input.source_offsets,
@@ -452,7 +460,11 @@ pub(super) fn extract() {
         "{:x}",
         Sha256::digest([metadata.source_tree_digest.as_bytes(), &recipe].concat())
     );
-    let pack = PackV4::from_sorted_statements(vocabulary, rows.sorted(), metadata)?;
+    let pack = if CHECKED {
+        PackV4::from_sorted_statements_checked(vocabulary, rows.sorted(), metadata, check)?
+    } else {
+        PackV4::from_sorted_statements(vocabulary, rows.sorted(), metadata)?
+    };
     let explicit_facts = pack
         .quad_count()
         .checked_sub(inferred_facts)

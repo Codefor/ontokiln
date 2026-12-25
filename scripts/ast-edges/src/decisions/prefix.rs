@@ -91,11 +91,15 @@ pub(super) fn extract() {
         Ok(PreparedSources { parsed_sources })
     }),"failed: review {file} stopped preparation");
     assert_eq!(body(file,"PreparedSources::normalize"),parse_quote!({
-        let seen=self.parsed_sources.iter().map(|source| source.document.document_id.as_str()).collect();
-        let check = || Ok(());
-        let additional = parse_sources::<false>(additional_sources, self.parsed_sources.len(), seen, &check)?;
-        self.parsed_sources.extend(additional);
+        self.append_sources::<false>(additional_sources, &|| Ok(()))?;
         compile_parsed(self.parsed_sources)
+    }));
+    assert_eq!(body(file,"PreparedSources::append_sources"),parse_quote!({
+        if additional_sources.is_empty() { return Ok(()); }
+        let seen=self.parsed_sources.iter().map(|source| source.document.document_id.as_str()).collect();
+        let additional = parse_sources::<CHECKED>(additional_sources, self.parsed_sources.len(), seen, check)?;
+        self.parsed_sources.extend(additional);
+        Ok(())
     }));
     assert_eq!(body("src/engine.rs","OntologyEngine::build"),parse_quote!({
         publication::built(prepare_sources(sources).and_then(|p|p.build(&[],profile,rules)))

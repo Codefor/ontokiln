@@ -13,6 +13,7 @@ mod adapters;
 mod analysis;
 mod answers;
 mod build;
+mod build_budget;
 mod comparison;
 mod cost;
 mod governed;
@@ -232,5 +233,6 @@ pub fn extract() {
     index_build::extract();
     recent::extract();
     stream::extract();
+    build_budget::extract();
     println!("end Captured");
 }

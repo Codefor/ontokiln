@@ -26,3 +26,26 @@ C1–C4 将冻结数据映射到统一词典与来源列。`crates/compiler/src/
 - [原生复验](../scripts/check-api-regressions.py)使用 `public_build_and_compile_materialize_paths_keep_the_same_complete_pack`、`property_chain_lists_across_documents_retain_full_recursive_closure`。
 
 [同一提交的生产证明和反例检查](core-v4-decisions.md#复验)须同时通过。
+
+
+## 全量构建的请求期限
+
+`engine::controlled::build` 从源准备开始使用同一个取消令牌和截止时间。已有冻结源时，`build_prepared` 从追加源及规范化开始计时。只有完成物化、Pack 校验及最终停止检查才返回 Engine。Pack 的写出仍通过保存入口应用输出字节上限。
+
+规范化每 256 条词项或四元组检查停止。Pack 压实每 256 条语句在校验前检查，并在建立索引前后检查。库排序、一次规则饱和、单次索引构造与校验可以跨过期限，停止在下一检查点被观察到。K30 的 `crates/compiler/src/v4/BuildBudgetProof#normalize_window`、`crates/compiler/src/v4/BuildBudgetProof#compact_window`、`crates/compiler/src/v4/BuildBudgetProof#pack_gate` 和 `crates/compiler/src/v4/BuildBudgetProof#delivery_gate` 绑定这些位置及错误传播。底层闭包、词项和行压实继续用原源码规格验证。
+
+### 冻结链式语料对照
+
+固定 100 万条显式三元组，生成器与 `v4_capacity --facts 1000000` 相同。输入总长 7,099,915 B，SHA-256 为 `e047dd2117d3e7d7b3c722f218441c1196fd8f2d6bfd48e45420266ee752ef6a`。使用 `datalog-v1` 和两条可达规则，独立期望 45,000 条推导、10 轮。冻结源在计时前读入。Linux 同机单核、单 Rayon 线程，预热一组后轮换八组。进程 CPU 和最大 RSS 取 `wait4`，包含进程启动、源准备和析构。
+
+| 路径 | 准备后耗时中位数 | 截止样本最慢 | 进程 CPU 中位数 | 峰值 RSS 中位数 |
+| --- | ---: | ---: | ---: | ---: |
+| `f9508ff` 普通构建 | 288.92 ms | | 1.024 s | 53,316 KiB |
+| 新版普通构建 | 301.30 ms | | 1.048 s | 53,466 KiB |
+| 新版受控构建，无期限 | 281.09 ms | | 1.004 s | 53,438 KiB |
+| 30 ms 期限 | 69.43 ms | 79.18 ms | 0.803 s | 40,176 KiB |
+| 120 ms 期限 | 155.38 ms | 166.73 ms | 0.881 s | 53,488 KiB |
+
+两种期限均有八组返回 `TimedOut` 且无 Engine。三种完成路径保存的 Pack SHA-256 一致，为 `141da45de177b374894df214812b9c57e07df88da50f2dab8d7587063ddf8441`。首批完整受控与普通路径相对基线的配对中位差为 −1.65 ms 和 +19.06 ms。同一对二进制复验时，配对差为 +2.37 ms 和 −3.28 ms。复验的 30 ms 期限返回中位数为 34.33 ms，最慢 37.00 ms，120 ms 期限为 211.89 ms，最慢 229.10 ms。两批的收益集中在提前停止的请求，取消延迟仍随耗时最长的单次调用波动。
+
+运行 `cargo build --release --locked --example v4_build_budget_bench`。按 `v4_capacity` 的同一 Turtle 生成器写一份 `0.ttl`，Source 文档 ID 为 `0.ttl`。将 `v4_capacity` 的两条规则以 JSON 传给 `--rules`。调用 `v4_build_budget_bench sources.json datalog-v1 --rules rules.json` 测普通构建，加 `--checked` 测受控构建，可选 `--timeout-ms 30` 或 `--timeout-ms 120`。成功时加 `--verify-pack FILE` 以在计时之外生成可比字节。旧版对照使用同一例程的普通构建调用。

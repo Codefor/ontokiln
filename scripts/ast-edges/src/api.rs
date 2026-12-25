@@ -169,11 +169,21 @@ fn prepare(e: &Bodies, c: &Bodies) -> bool {
             crate::v4_materialize::materialize_compiled(input, profile, rules, &mut start)
         })
         && route!(c, "PreparedSources::normalize", {
-            ..;
-            let check = || Ok(());
-            let additional = parse_sources::<false>(additional_sources, self.parsed_sources.len(), seen, &check)?;
-            self.parsed_sources.extend(additional);
+            self.append_sources::<false>(additional_sources, &|| Ok(()))?;
             compile_parsed(self.parsed_sources)
+        })
+        && route!(c, "PreparedSources::append_sources", {
+            if additional_sources.is_empty() {
+                return Ok(());
+            }
+            let seen = self
+                .parsed_sources
+                .iter()
+                .map(|source| source.document.document_id.as_str())
+                .collect();
+            let additional = parse_sources::<CHECKED>(additional_sources, self.parsed_sources.len(), seen, check)?;
+            self.parsed_sources.extend(additional);
+            Ok(())
         })
         && route!(c, "Dictionary::last_is", {
             self.vocabulary.last() == Some(text)
@@ -186,25 +196,28 @@ fn prepare(e: &Bodies, c: &Bodies) -> bool {
             self.mappings[document][local as usize] = id;
         })
         && route!(c, "compile_parsed", {
-            let mappings = parsed_sources
-                .iter()
-                .map(|parsed| vec![DEFAULT_GRAPH; parsed.terms.len()])
-                .collect::<Vec<_>>();
-            let mut words = parsed_sources
-                .iter_mut()
-                .enumerate()
-                .flat_map(|(document, parsed)| {
-                    std::mem::take(&mut parsed.terms)
-                        .into_iter()
-                        .map(move |(term, local)| source_ids::Word {
-                            text: term.to_string(),
-                            document,
-                            local,
-                            tag: term_kind(&term),
-                        })
-                })
-                .collect::<Vec<_>>();
+            compile_parsed_with::<false>(parsed_sources, &|| Ok(()))
+        })
+        && route!(c, "compile_parsed_with", {
+            let mut mappings = Vec::with_capacity(parsed_sources.len());
+            let mut words = Vec::new();
+            for (document, parsed) in parsed_sources.iter_mut().enumerate() {
+                if CHECKED { check()?; }
+                let terms = std::mem::take(&mut parsed.terms);
+                mappings.push(vec![DEFAULT_GRAPH; terms.len()]);
+                for (index, (term, local)) in terms.into_iter().enumerate() {
+                    if CHECKED && index.is_multiple_of(NORMALIZE_CHECK_ROWS) { check()?; }
+                    words.push(source_ids::Word {
+                        text: term.to_string(),
+                        document,
+                        local,
+                        tag: term_kind(&term),
+                    });
+                }
+            }
+            if CHECKED { check()?; }
             words.par_sort_unstable_by(|left, right| left.text.cmp(&right.text));
+            if CHECKED { check()?; }
             let Dictionary {
                 vocabulary,
                 kind,
@@ -218,6 +231,7 @@ fn prepare(e: &Bodies, c: &Bodies) -> bool {
                 },
             )
             .context("Pack v4 term ID space exhausted")?;
+            if CHECKED { check()?; }
             ..;
             meta.documents = parsed_sources
                 .iter()
@@ -226,7 +240,8 @@ fn prepare(e: &Bodies, c: &Bodies) -> bool {
             let remap = |(document, mut parsed): (usize, ParsedSource)| -> Result<_> {
                 let document_id = u32::try_from(document)?;
                 let mapping = &mappings[document];
-                for quad in &mut parsed.quads {
+                for (index, quad) in parsed.quads.iter_mut().enumerate() {
+                    if CHECKED && index.is_multiple_of(NORMALIZE_CHECK_ROWS) { check()?; }
                     *quad = term_remap::remap_quad(*quad, mapping, DEFAULT_GRAPH);
                 }
                 Ok((parsed.quads, document_id))
@@ -395,6 +410,8 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
     }) && route!(m, "materialize_compiled", {
         materialize_with_base(input, profile, user_rules, start, None)
     }) && route!(m, "materialize_with_base", {
+        materialize_inner::<false>(input, profile, user_rules, start, base, &|| Ok(()))
+    }) && route!(m, "materialize_inner", {
         let mut rules = profile_rules(profile)?;
         ensure!(
             profile != "no-rules-v1" || user_rules.is_empty(),
@@ -413,7 +430,12 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
                 );
             }
             start(BuildPhase::Pack);
-            let pack = input.into_pack()?;
+            if CHECKED { check()?; }
+            let pack = if CHECKED {
+                input.into_pack_checked(check)?
+            } else {
+                input.into_pack()?
+            };
             let stats = Materialization {
                 explicit_facts: pack.quad_count(),
                 ..Materialization::default()
@@ -425,6 +447,7 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
         }
         rules.extend(user_rules.iter().cloned());
         let rules = normalize_rules(&rules)?;
+        if CHECKED { check()?; }
         let atoms = rules
             .iter()
             .flat_map(|rule| std::iter::once(&rule.head).chain(&rule.body).map(tokens));
@@ -475,8 +498,10 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
             .map(|(id, term)| (term.as_str(), id as u32))
             .collect();
         let program = compile_rules(&rules, &dictionary)?;
+        if CHECKED { check()?; }
         let seed = rule_seed(&program, kind.len(), &quads);
         let recipe = serde_json::to_vec(&(profile, &rules))?;
+        if CHECKED { check()?; }
         let resumed = match base {
             Some(previous) => incremental::attempt(
                 previous,
@@ -504,6 +529,7 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
         let inferred_facts = inferred.len();
         drop((seed, program, kind, dictionary));
         start(BuildPhase::Pack);
+        if CHECKED { check()?; }
         let mut rows = source_statements(
             quads,
             input.source_offsets,
@@ -522,7 +548,11 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
             "{:x}",
             Sha256::digest([metadata.source_tree_digest.as_bytes(), &recipe].concat())
         );
-        let pack = PackV4::from_sorted_statements(vocabulary, rows.sorted(), metadata)?;
+        let pack = if CHECKED {
+            PackV4::from_sorted_statements_checked(vocabulary, rows.sorted(), metadata, check)?
+        } else {
+            PackV4::from_sorted_statements(vocabulary, rows.sorted(), metadata)?
+        };
         let explicit_facts = pack
             .quad_count()
             .checked_sub(inferred_facts)
@@ -665,6 +695,9 @@ pub(super) fn order_and_index(c: &Bodies, p: &Bodies) -> bool {
         statements.par_sort_unstable_by_key(compile_rows::statement_key);
         Self::from_sorted_statements(terms, statements.into_iter(), metadata)
     }) && route!(p, "PackV4::from_sorted_statements", {
+        Self::from_sorted_statements_with::<false>(terms, statements, metadata, &|| Ok(()))
+    }) && route!(p, "PackV4::from_sorted_statements_with", {
+        if CHECKED { check()?; }
         ensure!(
             terms.len() < u32::MAX as usize && statements.len() < u32::MAX as usize,
             "Pack v4 term/row ID space exhausted"
@@ -724,7 +757,13 @@ pub(super) fn order_and_index(c: &Bodies, p: &Bodies) -> bool {
             Ok(())
         };
         let mut status = Ok(());
+        let mut scanned = 0usize;
         let checked = statements.map_while(|statement| {
+            if CHECKED && scanned.is_multiple_of(COMPACT_CHECK_ROWS) {
+                status = check();
+                if status.is_err() { return None; }
+            }
+            scanned += 1;
             status = validate(&statement);
             status.is_ok().then_some(statement)
         });
@@ -752,6 +791,7 @@ pub(super) fn order_and_index(c: &Bodies, p: &Bodies) -> bool {
             quads.shrink_to_fit();
             source_offsets.shrink_to_fit();
         }
+        if CHECKED { check()?; }
         let asserted = bitmap::build(&flags);
         drop(flags);
         let mut spo = sequence(count)?;
@@ -763,7 +803,9 @@ pub(super) fn order_and_index(c: &Bodies, p: &Bodies) -> bool {
         {
             spo.par_sort_unstable_by_key(|&i| key(quads[i as usize], 0));
         }
+        if CHECKED { check()?; }
         index_build::secondary(&quads, terms.len(), &spo, &mut osp, &mut pos);
+        if CHECKED { check()?; }
         let pack = Self::assemble(
             terms,
             FactColumns {

@@ -302,3 +302,5 @@ K25	src/engine/Cost	CostCases	projection_blocks		"blockBytes columns roots < fla
 K26	src/engine/Cost	CostCases	bound_block_attempt		"grouped = true ∧ maximum ≤ available ∧ 0 < cap"	"grouped = true ∧ maximum < available ∧ 0 < cap"
 K26	src/engine/Cost	CostCases	bound_block_attempt		"maximum ≤ available ∧ 0 < cap"	"maximum ≤ available ∧ 0 ≤ cap"
 K29	crates/compiler/src/v4/frozen_input/Spec	InputCases	prepare_abort		"ready && running"	"ready || running"
+K30	crates/compiler/src/v4/BuildBudget	BuildBudgetCases	stopped_pack		"materialized && live"	"materialized || live"
+K30	crates/compiler/src/v4/BuildBudget	BuildBudgetCases	stopped_delivery		"complete && live"	"complete || live"

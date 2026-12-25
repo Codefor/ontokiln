@@ -37,6 +37,7 @@ use matching_kernel::{is_asserted, key};
 /// IDs refer to terms in the same dictionary as subjects and objects.
 pub const DEFAULT_GRAPH: u32 = u32::MAX;
 pub const FORMAT_VERSION: u32 = 4;
+const COMPACT_CHECK_ROWS: usize = 256;
 const MAGIC: &[u8; 8] = b"ONTOKILN";
 const HEADER_BYTES: usize = 8 + 4 + 8 + 32;
 
@@ -181,6 +182,29 @@ impl PackV4 {
         statements: impl ExactSizeIterator<Item = Statement>,
         metadata: Metadata,
     ) -> Result<Self> {
+        Self::from_sorted_statements_with::<false>(terms, statements, metadata, &|| Ok(()))
+    }
+
+    /// Compact the same sorted input under the caller's existing budget.
+    #[doc(hidden)]
+    pub fn from_sorted_statements_checked(
+        terms: Vec<String>,
+        statements: impl ExactSizeIterator<Item = Statement>,
+        metadata: Metadata,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<Self> {
+        Self::from_sorted_statements_with::<true>(terms, statements, metadata, check)
+    }
+
+    fn from_sorted_statements_with<const CHECKED: bool>(
+        terms: Vec<String>,
+        statements: impl ExactSizeIterator<Item = Statement>,
+        metadata: Metadata,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<Self> {
+        if CHECKED {
+            check()?;
+        }
         ensure!(
             terms.len() < u32::MAX as usize && statements.len() < u32::MAX as usize,
             "Pack v4 term/row ID space exhausted"
@@ -240,7 +264,15 @@ impl PackV4 {
             Ok(())
         };
         let mut status = Ok(());
+        let mut scanned = 0usize;
         let checked = statements.map_while(|statement| {
+            if CHECKED && scanned.is_multiple_of(COMPACT_CHECK_ROWS) {
+                status = check();
+                if status.is_err() {
+                    return None;
+                }
+            }
+            scanned += 1;
             status = validate(&statement);
             status.is_ok().then_some(statement)
         });
@@ -270,6 +302,9 @@ impl PackV4 {
             quads.shrink_to_fit();
             source_offsets.shrink_to_fit();
         }
+        if CHECKED {
+            check()?;
+        }
         let asserted = bitmap::build(&flags);
         drop(flags);
         let mut spo = sequence(count)?;
@@ -282,7 +317,13 @@ impl PackV4 {
         {
             spo.par_sort_unstable_by_key(|&i| key(quads[i as usize], 0));
         }
+        if CHECKED {
+            check()?;
+        }
         index_build::secondary(&quads, terms.len(), &spo, &mut osp, &mut pos);
+        if CHECKED {
+            check()?;
+        }
         let pack = Self::assemble(
             terms,
             FactColumns {
@@ -986,6 +1027,30 @@ mod matching_verification;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn checked_compaction_discards_the_prefix_before_validating_the_next_window() {
+        use std::cell::Cell;
+        let rows = (0..257).map(|i| Statement {
+            quad: [DEFAULT_GRAPH, u32::from(i == 256), 0, 0],
+            asserted: true,
+            sources: vec![],
+        });
+        let checks = Cell::new(0);
+        let stopped = PackV4::from_sorted_statements_checked(
+            vec!["<urn:t>".into()],
+            rows,
+            Metadata::new("no-rules-v1", true),
+            &|| {
+                let seen = checks.get();
+                checks.set(seen + 1);
+                ensure!(seen < 2, "compact window stopped");
+                Ok(())
+            },
+        );
+        assert_eq!(stopped.err().unwrap().to_string(), "compact window stopped");
+        assert_eq!(checks.get(), 3);
+    }
+
     use super::*;
 
     #[test]

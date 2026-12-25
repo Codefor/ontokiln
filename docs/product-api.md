@@ -16,8 +16,8 @@
 
 | 编号 | 调用 | Lean 验证的承诺 | 仍需依赖或仅做样例对照的部分 |
 |---|---|---|---|
-| AP01 | `build`、`delivery::build` | 成功时每个物理四元组恰好一次，完整对应正向规则的逻辑后果。显式性和来源精确对应输入。非法程序或可触发的非法规则头被拒绝 | 解析后、限定的 Datalog 规则。解析、profile 展开和计时另验 |
-| AP02 | `prepare_sources`、`controlled::prepare_sources`、`build_prepared` | 已按文档划分空白节点的冻结前缀与追加输入合并，成功与失败都和共同编译一致 | 文件冻结、摘要、命名和 I/O 由 C1、C2 及原生测试约束 |
+| AP01 | `build`、`controlled::build`、`delivery::build` | 成功时每个物理四元组恰好一次，完整对应正向规则的逻辑后果。显式性和来源精确对应输入。非法程序或可触发的非法规则头被拒绝 | 解析后、限定的 Datalog 规则。解析、profile 展开和计时另验 |
+| AP02 | `prepare_sources`、`controlled::prepare_sources`、`build_prepared`、`controlled::build_prepared` | 已按文档划分空白节点的冻结前缀与追加输入合并，成功与失败都和共同编译一致 | 文件冻结、摘要、命名和 I/O 由 C1、C2 及原生测试约束 |
 | AP03 | `PreparedSources::project` | 指定谓词和显式类型的直接元数据有且仅有满足条件的来源。类型可在另一份文档中 | 参考模型保留图名，SDK 对照按文档投影 SPO。关系筛选、其他过滤组合和内存上限另验 |
 | AP04 | `save_pack`、`load_pack`、`from_pack`、`pack`、`identity` | 字典和文档表可完整编码时，逻辑快照往返保留事实、来源及所有针对同一快照的纯观察。未完成标记阻断发布 | 可信生产者及原字节交付。文件系统、并发写入、版本字符串和摘要计算另验 |
 | AP05 | `artifact`、`load_pack_with_manifest` | 在给定解码和摘要函数下，同一文件的长度、摘要、元数据及完成标记必须共同通过 | Manifest 来源可信。结构合法本身不能证明没有漏推 |

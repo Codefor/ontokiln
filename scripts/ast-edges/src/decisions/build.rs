@@ -21,7 +21,7 @@ pub(super) fn extract() {
     );
     for (name, method) in [
         ("directGuard", "materialize"),
-        ("preparedGuard", "materialize_with_base"),
+        ("preparedGuard", "materialize_inner"),
     ] {
         let b = body(file, method);
         let sites = Sites::new(&b);

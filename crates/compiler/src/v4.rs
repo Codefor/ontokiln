@@ -58,6 +58,11 @@ impl CompiledSources {
         let rows = source_statements(self.quads, self.source_offsets, self.source_ids, 0)?;
         PackV4::from_sorted_statements(self.terms, rows.sorted(), self.metadata)
     }
+
+    pub(crate) fn into_pack_checked(self, check: PrepareCheck<'_>) -> Result<PackV4> {
+        let rows = source_statements(self.quads, self.source_offsets, self.source_ids, 0)?;
+        PackV4::from_sorted_statements_checked(self.terms, rows.sorted(), self.metadata, check)
+    }
 }
 
 // Keep only the original occurrence index alongside the sort key. Even grouped
@@ -178,7 +183,7 @@ fn intern(terms: &mut HashMap<Term, u32>, term: Term) -> Result<u32> {
     source_ids::intern(terms, term).context("Pack v4 term ID space exhausted")
 }
 
-type PrepareCheck<'a> = &'a (dyn Fn() -> Result<()> + Sync);
+pub(crate) type PrepareCheck<'a> = &'a (dyn Fn() -> Result<()> + Sync);
 
 const SNAPSHOT_READ_BYTES: usize = 64 * 1024;
 const PARSE_CHECK_ROWS: usize = 256;
@@ -556,17 +561,44 @@ impl PreparedSources {
         crate::v4_materialize::materialize_compiled(input, profile, rules, &mut start)
     }
 
+    /// Finish a frozen snapshot under the caller's existing request budget.
+    #[doc(hidden)]
+    pub fn build_checked(
+        mut self,
+        additional_sources: &[Source],
+        profile: &str,
+        rules: &[crate::v4_materialize::Rule],
+        check: PrepareCheck<'_>,
+    ) -> Result<(PackV4, crate::v4_materialize::Materialization)> {
+        check()?;
+        self.append_sources::<true>(additional_sources, check)?;
+        let input = compile_parsed_with::<true>(self.parsed_sources, check)?;
+        check()?;
+        crate::v4_materialize::materialize_compiled_checked(input, profile, rules, check)
+    }
+
     fn normalize(mut self, additional_sources: &[Source]) -> Result<CompiledSources> {
+        self.append_sources::<false>(additional_sources, &|| Ok(()))?;
+        compile_parsed(self.parsed_sources)
+    }
+
+    fn append_sources<const CHECKED: bool>(
+        &mut self,
+        additional_sources: &[Source],
+        check: PrepareCheck<'_>,
+    ) -> Result<()> {
+        if additional_sources.is_empty() {
+            return Ok(());
+        }
         let seen = self
             .parsed_sources
             .iter()
             .map(|source| source.document.document_id.as_str())
             .collect();
-        let check = || Ok(());
         let additional =
-            parse_sources::<false>(additional_sources, self.parsed_sources.len(), seen, &check)?;
+            parse_sources::<CHECKED>(additional_sources, self.parsed_sources.len(), seen, check)?;
         self.parsed_sources.extend(additional);
-        compile_parsed(self.parsed_sources)
+        Ok(())
     }
 }
 
@@ -607,26 +639,43 @@ impl source_ids::Columns<Quad> for Facts {
     }
 }
 
-fn compile_parsed(mut parsed_sources: Vec<ParsedSource>) -> Result<CompiledSources> {
-    let mappings = parsed_sources
-        .iter()
-        .map(|parsed| vec![DEFAULT_GRAPH; parsed.terms.len()])
-        .collect::<Vec<_>>();
-    let mut words = parsed_sources
-        .iter_mut()
-        .enumerate()
-        .flat_map(|(document, parsed)| {
-            std::mem::take(&mut parsed.terms)
-                .into_iter()
-                .map(move |(term, local)| source_ids::Word {
-                    text: term.to_string(),
-                    document,
-                    local,
-                    tag: term_kind(&term),
-                })
-        })
-        .collect::<Vec<_>>();
+const NORMALIZE_CHECK_ROWS: usize = 256;
+
+fn compile_parsed(parsed_sources: Vec<ParsedSource>) -> Result<CompiledSources> {
+    compile_parsed_with::<false>(parsed_sources, &|| Ok(()))
+}
+
+fn compile_parsed_with<const CHECKED: bool>(
+    mut parsed_sources: Vec<ParsedSource>,
+    check: PrepareCheck<'_>,
+) -> Result<CompiledSources> {
+    let mut mappings = Vec::with_capacity(parsed_sources.len());
+    let mut words = Vec::new();
+    for (document, parsed) in parsed_sources.iter_mut().enumerate() {
+        if CHECKED {
+            check()?;
+        }
+        let terms = std::mem::take(&mut parsed.terms);
+        mappings.push(vec![DEFAULT_GRAPH; terms.len()]);
+        for (index, (term, local)) in terms.into_iter().enumerate() {
+            if CHECKED && index.is_multiple_of(NORMALIZE_CHECK_ROWS) {
+                check()?;
+            }
+            words.push(source_ids::Word {
+                text: term.to_string(),
+                document,
+                local,
+                tag: term_kind(&term),
+            });
+        }
+    }
+    if CHECKED {
+        check()?;
+    }
     words.par_sort_unstable_by(|left, right| left.text.cmp(&right.text));
+    if CHECKED {
+        check()?;
+    }
     let Dictionary {
         vocabulary,
         kind,
@@ -640,6 +689,9 @@ fn compile_parsed(mut parsed_sources: Vec<ParsedSource>) -> Result<CompiledSourc
         },
     )
     .context("Pack v4 term ID space exhausted")?;
+    if CHECKED {
+        check()?;
+    }
     let mut meta = Metadata::new("no-rules-v1", true);
     meta.documents = parsed_sources
         .iter()
@@ -648,7 +700,10 @@ fn compile_parsed(mut parsed_sources: Vec<ParsedSource>) -> Result<CompiledSourc
     let remap = |(document, mut parsed): (usize, ParsedSource)| -> Result<_> {
         let document_id = u32::try_from(document)?;
         let mapping = &mappings[document];
-        for quad in &mut parsed.quads {
+        for (index, quad) in parsed.quads.iter_mut().enumerate() {
+            if CHECKED && index.is_multiple_of(NORMALIZE_CHECK_ROWS) {
+                check()?;
+            }
             *quad = term_remap::remap_quad(*quad, mapping, DEFAULT_GRAPH);
         }
         Ok((parsed.quads, document_id))
@@ -667,6 +722,9 @@ fn compile_parsed(mut parsed_sources: Vec<ParsedSource>) -> Result<CompiledSourc
             .collect::<Vec<Result<_>>>()
     };
     let remapped = remapped.into_iter().collect::<Result<Vec<_>>>()?;
+    if CHECKED {
+        check()?;
+    }
     let count = remapped
         .iter()
         .try_fold(0usize, |total, (quads, _)| total.checked_add(quads.len()))
@@ -699,6 +757,30 @@ fn compile_parsed(mut parsed_sources: Vec<ParsedSource>) -> Result<CompiledSourc
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn checked_normalization_stops_before_remapping_the_next_window() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        let doc = ParsedSource {
+            document: Document {
+                document_id: "rows".into(),
+                sha256: String::new(),
+                format: "ntriples".into(),
+                base_iri: None,
+            },
+            terms: HashMap::from([("<urn:t>".parse::<Term>().unwrap(), 0)]),
+            quads: (0..257)
+                .map(|i| [DEFAULT_GRAPH, u32::from(i == 256), 0, 0])
+                .collect(),
+        };
+        let checks = AtomicUsize::new(0);
+        let stopped = compile_parsed_with::<true>(vec![doc], &|| {
+            ensure!(checks.fetch_add(1, Relaxed) < 6, "remap window stopped");
+            Ok(())
+        });
+        assert_eq!(stopped.err().unwrap().to_string(), "remap window stopped");
+        assert_eq!(checks.load(Relaxed), 7);
+    }
+
     #[test]
     fn checked_snapshot_hashes_copies_and_stops_before_the_next_read() {
         use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};

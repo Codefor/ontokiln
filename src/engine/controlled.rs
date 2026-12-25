@@ -1,9 +1,10 @@
-//! Request budgets for RDF preparation, SPARQL, SHACL and Pack delivery.
-use super::{BoundRequest, InitialTerms, OntologyEngine};
+//! Request budgets for RDF preparation and build, SPARQL, SHACL and Pack delivery.
+use super::{BoundRequest, InitialTerms, OntologyEngine, publication};
 use crate::query::request::{self, Execution};
 use anyhow::Result;
 use ontokiln_compiler::v4::{self as compiler, PreparedSources, Source};
-use ontokiln_pack::v4::{SaveCheckpoint, View};
+use ontokiln_compiler::v4_materialize::{Materialization, Rule};
+use ontokiln_pack::v4::{PackV4, SaveCheckpoint, View};
 use ontokiln_reasoner::parameters::{Parameter, ValuesTable};
 use ontokiln_reasoner::v4::controlled::Execution as Scope;
 pub use ontokiln_reasoner::v4::controlled::{
@@ -24,41 +25,107 @@ pub struct PrepareResponse {
 }
 
 #[derive(Debug)]
-struct PrepareStopped(Status);
+struct SourceStopped(Status);
 
-impl std::fmt::Display for PrepareStopped {
+impl std::fmt::Display for SourceStopped {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "RDF source preparation stopped: {:?}", self.0)
+        write!(f, "RDF source operation stopped: {:?}", self.0)
     }
 }
 
-impl std::error::Error for PrepareStopped {}
+impl std::error::Error for SourceStopped {}
+
+fn check_source_request(start: Instant, options: &Options) -> Result<()> {
+    if options.cancellation.is_cancelled() {
+        return Err(SourceStopped(Status::Cancelled).into());
+    }
+    if options
+        .timeout
+        .is_some_and(|limit| start.elapsed() >= limit)
+    {
+        return Err(SourceStopped(Status::TimedOut).into());
+    }
+    Ok(())
+}
 
 /// Freeze and parse sources under a single cancellation token and timeout.
 /// Later normalization, materialization and Pack construction are separate.
 pub fn prepare_sources(sources: &[Source], options: &Options) -> PrepareResponse {
     let start = Instant::now();
-    let outcome = compiler::prepare_sources_checked(sources, &|| {
-        if options.cancellation.is_cancelled() {
-            return Err(PrepareStopped(Status::Cancelled).into());
-        }
-        if options
-            .timeout
-            .is_some_and(|limit| start.elapsed() >= limit)
-        {
-            return Err(PrepareStopped(Status::TimedOut).into());
-        }
-        Ok(())
-    });
+    let outcome =
+        compiler::prepare_sources_checked(sources, &|| check_source_request(start, options));
     let (prepared, status, error) = match outcome {
         Ok(prepared) => (Some(prepared), Status::Complete, None),
-        Err(error) => match error.downcast_ref::<PrepareStopped>() {
+        Err(error) => match error.downcast_ref::<SourceStopped>() {
             Some(stop) => (None, stop.0, None),
             None => (None, Status::Failed, Some(format!("{error:#}"))),
         },
     };
     PrepareResponse {
         prepared,
+        status,
+        elapsed_ms: start.elapsed().as_secs_f64() * 1000.,
+        error,
+    }
+}
+
+pub struct BuildResponse {
+    /// Engine and statistics for a complete materialization.
+    pub built: Option<(OntologyEngine, Materialization)>,
+    pub status: Status,
+    pub elapsed_ms: f64,
+    pub error: Option<String>,
+}
+
+/// Build with one deadline and cancellation token from source preparation
+/// through delivery of the Engine. Library sorts and saturation cooperate
+/// at their boundaries; this is an in-process check, without forced preemption.
+pub fn build(
+    sources: &[Source],
+    profile: &str,
+    rules: &[Rule],
+    options: &Options,
+) -> BuildResponse {
+    build_in_scope(options, |check| {
+        let prepared = compiler::prepare_sources_checked(sources, check)?;
+        prepared.build_checked(&[], profile, rules, check)
+    })
+}
+
+/// Build from an already frozen prefix, including preparation of any suffix.
+pub fn build_prepared(
+    prepared: PreparedSources,
+    additional_sources: &[Source],
+    profile: &str,
+    rules: &[Rule],
+    options: &Options,
+) -> BuildResponse {
+    build_in_scope(options, |check| {
+        prepared.build_checked(additional_sources, profile, rules, check)
+    })
+}
+
+fn build_in_scope(
+    options: &Options,
+    compile: impl FnOnce(&(dyn Fn() -> Result<()> + Sync)) -> Result<(PackV4, Materialization)>,
+) -> BuildResponse {
+    let start = Instant::now();
+    let check = || check_source_request(start, options);
+    let outcome = compile(&check).and_then(|pack| {
+        check()?;
+        let built = publication::built(Ok(pack))?;
+        check()?;
+        Ok(built)
+    });
+    let (built, status, error) = match outcome {
+        Ok(built) => (Some(built), Status::Complete, None),
+        Err(error) => match error.downcast_ref::<SourceStopped>() {
+            Some(stop) => (None, stop.0, None),
+            None => (None, Status::Failed, Some(format!("{error:#}"))),
+        },
+    };
+    BuildResponse {
+        built,
         status,
         elapsed_ms: start.elapsed().as_secs_f64() * 1000.,
         error,

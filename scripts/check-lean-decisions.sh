@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 out=${CORE_PROOF_OUT:-"$PWD/target/source-decisions"}
 export PATH="$PACK_LEAN_BIN:$PATH"
-lake build crates.compiler.src.v4.frozen_input.Spec src.engine.CostCases src.shacl.budget crates.compiler.src.v4.source_ids crates.pack.src.v4.wire_layout.Spec crates.compiler.src.v4_materialize.Profiles src.engine.ReadContract crates.pack.src.v4.RdfWire crates.pack.src.v4.dataset_union src.engine.DecisionCases src.engine.Analysis src.artifact.binding crates.compiler.src.v4_materialize
+lake build crates.compiler.src.v4.BuildBudget crates.compiler.src.v4.frozen_input.Spec src.engine.CostCases src.shacl.budget crates.compiler.src.v4.source_ids crates.pack.src.v4.wire_layout.Spec crates.compiler.src.v4_materialize.Profiles src.engine.ReadContract crates.pack.src.v4.RdfWire crates.pack.src.v4.dataset_union src.engine.DecisionCases src.engine.Analysis src.artifact.binding crates.compiler.src.v4_materialize
 mkdir -p "$out"
 cp -R .lake/build/lib/lean/. "$out/"
 export LEAN_PATH="$out"

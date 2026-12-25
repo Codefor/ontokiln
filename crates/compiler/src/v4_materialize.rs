@@ -649,12 +649,32 @@ pub(crate) fn materialize_compiled(
     materialize_with_base(input, profile, user_rules, start, None)
 }
 
+pub(crate) fn materialize_compiled_checked(
+    input: CompiledSources,
+    profile: &str,
+    user_rules: &[Rule],
+    check: crate::v4::PrepareCheck<'_>,
+) -> Result<(PackV4, Materialization)> {
+    materialize_inner::<true>(input, profile, user_rules, &mut |_| {}, None, check)
+}
+
 fn materialize_with_base(
+    input: CompiledSources,
+    profile: &str,
+    user_rules: &[Rule],
+    start: &mut impl FnMut(BuildPhase),
+    base: Option<(&PackV4, &mut incremental::Report)>,
+) -> Result<(PackV4, Materialization)> {
+    materialize_inner::<false>(input, profile, user_rules, start, base, &|| Ok(()))
+}
+
+fn materialize_inner<const CHECKED: bool>(
     mut input: CompiledSources,
     profile: &str,
     user_rules: &[Rule],
     start: &mut impl FnMut(BuildPhase),
     base: Option<(&PackV4, &mut incremental::Report)>,
+    check: crate::v4::PrepareCheck<'_>,
 ) -> Result<(PackV4, Materialization)> {
     let mut rules = profile_rules(profile)?;
     ensure!(
@@ -672,7 +692,14 @@ fn materialize_with_base(
             );
         }
         start(BuildPhase::Pack);
-        let pack = input.into_pack()?;
+        if CHECKED {
+            check()?;
+        }
+        let pack = if CHECKED {
+            input.into_pack_checked(check)?
+        } else {
+            input.into_pack()?
+        };
         let stats = Materialization {
             explicit_facts: pack.quad_count(),
             ..Materialization::default()
@@ -684,6 +711,9 @@ fn materialize_with_base(
     }
     rules.extend(user_rules.iter().cloned());
     let rules = normalize_rules(&rules)?;
+    if CHECKED {
+        check()?;
+    }
     let atoms = rules
         .iter()
         .flat_map(|rule| std::iter::once(&rule.head).chain(&rule.body).map(tokens));
@@ -734,8 +764,14 @@ fn materialize_with_base(
         .map(|(id, term)| (term.as_str(), id as u32))
         .collect();
     let program = compile_rules(&rules, &dictionary)?;
+    if CHECKED {
+        check()?;
+    }
     let seed = rule_seed(&program, kind.len(), &quads);
     let recipe = serde_json::to_vec(&(profile, &rules))?;
+    if CHECKED {
+        check()?;
+    }
     let resumed = match base {
         Some(previous) => incremental::attempt(
             previous,
@@ -762,6 +798,9 @@ fn materialize_with_base(
     let inferred_facts = inferred.len();
     drop((seed, program, kind, dictionary));
     start(BuildPhase::Pack);
+    if CHECKED {
+        check()?;
+    }
     let mut rows = source_statements(
         quads,
         input.source_offsets,
@@ -780,7 +819,11 @@ fn materialize_with_base(
         "{:x}",
         Sha256::digest([metadata.source_tree_digest.as_bytes(), &recipe].concat())
     );
-    let pack = PackV4::from_sorted_statements(vocabulary, rows.sorted(), metadata)?;
+    let pack = if CHECKED {
+        PackV4::from_sorted_statements_checked(vocabulary, rows.sorted(), metadata, check)?
+    } else {
+        PackV4::from_sorted_statements(vocabulary, rows.sorted(), metadata)?
+    };
     // Count distinct assertions after compaction, including every dormant predicate.
     let explicit_facts = pack
         .quad_count()
@@ -800,6 +843,31 @@ mod tests {
     use super::relation::Relation;
     use super::*;
     use ontokiln_pack::v4::{Document, Metadata, Statement, View};
+
+    #[test]
+    fn checked_materialization_does_not_enter_pack_when_the_request_stops() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        for (profile, checks_before_pack) in [("no-rules-v1", 0), ("datalog-v1", 3)] {
+            let input = CompiledSources {
+                terms: vec!["<urn:t>".into()],
+                quads: vec![[DEFAULT_GRAPH, 0, 0, 0]],
+                source_offsets: vec![],
+                source_ids: vec![0],
+                metadata: Metadata::new("no-rules-v1", true),
+                kind: vec![b'I'],
+            };
+            let checks = AtomicUsize::new(0);
+            let outcome = materialize_compiled_checked(input, profile, &[], &|| {
+                ensure!(
+                    checks.fetch_add(1, Relaxed) < checks_before_pack,
+                    "pack stage stopped"
+                );
+                Ok(())
+            });
+            assert_eq!(outcome.err().unwrap().to_string(), "pack stage stopped");
+            assert_eq!(checks.load(Relaxed), checks_before_pack + 1);
+        }
+    }
 
     #[test]
     fn materialization_seed_borrows_dense_predicates() {

@@ -1,6 +1,6 @@
 # id	group	Engine_methods	other_entrypoints	capabilities	required_model_theorems
-AP01	build	build	delivery::build	positive-rules/v1	RDF.Product.build_correct,RDF.Product.build_rejected
-AP02	build	build_prepared	prepare_sources,controlled::prepare_sources	rdf-source-preparation/v1	RDF.Product.prepared_equivalent
+AP01	build	build	delivery::build,controlled::build	positive-rules/v1	RDF.Product.build_correct,RDF.Product.build_rejected
+AP02	build	build_prepared	prepare_sources,controlled::prepare_sources,controlled::build_prepared	rdf-source-preparation/v1	RDF.Product.prepared_equivalent
 AP03	build	-	PreparedSources::project	rdf-source-type-selection/v1	RDF.Product.type_selection
 AP04	delivery	save_pack,load_pack,from_pack,pack	identity::inspect,identity::kernel,controlled::save_pack	rdf-pack/v4	RDF.Product.delivered,Publication.publishes_iff,RDF.Reference.delivered_sources
 AP05	delivery	load_pack_with_manifest	artifact::schema,artifact::describe_pack,artifact::validate_manifest,artifact::load_pack	pack-artifact-manifest/v1	RDF.Delivery.load_iff,RDF.Delivery.IntegerCase.replacement

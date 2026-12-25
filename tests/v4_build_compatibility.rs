@@ -463,3 +463,69 @@ fn checked_source_preparation_matches_frozen_pack_and_ordered_errors() {
         Some("RDF source SHA-256 mismatch: first")
     );
 }
+
+#[test]
+fn checked_build_keeps_closure_and_never_delivers_on_stop() {
+    use ontokiln::engine::controlled::{self, Options, Status};
+    use std::time::Duration;
+
+    let root = tempdir().unwrap();
+    let sources = [
+        source(
+            root.path(),
+            "first.ttl",
+            "first",
+            "turtle",
+            "<urn:a> <urn:edge> <urn:b> .",
+        ),
+        source(
+            root.path(),
+            "second.ttl",
+            "second",
+            "turtle",
+            "<urn:b> <urn:edge> <urn:c> .",
+        ),
+    ];
+    let rules = reach_rules();
+    let (ordinary, stats) = OntologyEngine::build(&sources, "datalog-v1", &rules).unwrap();
+    assert_eq!(stats.inferred_facts, 3);
+    let complete = controlled::build(&sources, "datalog-v1", &rules, &Options::default());
+    assert_eq!(complete.status, Status::Complete, "{:?}", complete.error);
+    let (checked, checked_stats) = complete.built.unwrap();
+    assert_eq!(checked_stats.inferred_facts, 3);
+    let prepared = prepare_sources(&sources[..1]).unwrap();
+    let complete = controlled::build_prepared(
+        prepared,
+        &sources[1..],
+        "datalog-v1",
+        &rules,
+        &Options::default(),
+    );
+    assert_eq!(complete.status, Status::Complete, "{:?}", complete.error);
+    let (extended, _) = complete.built.unwrap();
+    let ordinary_file = root.path().join("ordinary.pack");
+    ordinary.save_pack(&ordinary_file).unwrap();
+    for (name, engine) in [("checked.pack", checked), ("extended.pack", extended)] {
+        let path = root.path().join(name);
+        engine.save_pack(&path).unwrap();
+        assert_eq!(fs::read(&ordinary_file).unwrap(), fs::read(&path).unwrap());
+    }
+
+    let options = Options {
+        timeout: Some(Duration::ZERO),
+        ..Options::default()
+    };
+    let stopped = controlled::build(&sources, "datalog-v1", &rules, &options);
+    assert_eq!(stopped.status, Status::TimedOut);
+    assert!(stopped.built.is_none() && stopped.error.is_none());
+    options.cancellation.cancel();
+    let stopped = controlled::build_prepared(
+        prepare_sources(&sources).unwrap(),
+        &[],
+        "datalog-v1",
+        &rules,
+        &options,
+    );
+    assert_eq!(stopped.status, Status::Cancelled);
+    assert!(stopped.built.is_none() && stopped.error.is_none());
+}

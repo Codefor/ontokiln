@@ -56,6 +56,8 @@ roots = [
   "crates.compiler.src.v4.blank_scope.Spec",
   "crates.compiler.src.v4.blank_scope.Walk",
   "crates.compiler.src.v4.frozen_input.Spec",
+  "crates.compiler.src.v4.BuildBudget",
+  "crates.compiler.src.v4.BuildBudgetCases",
   "crates.pack.src.v4.wire_layout.Spec",
   "crates.reasoner.src.v4.dataset_route",
   "crates.reasoner.src.parameters.policy",

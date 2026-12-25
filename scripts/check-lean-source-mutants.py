@@ -1672,6 +1672,16 @@ cases = {
         "while self.failure.is_none() {",
         "while true {",
     ),
+    "cost-normalizebudget": (
+        "crates/compiler/src/v4.rs",
+        "const NORMALIZE_CHECK_ROWS: usize = 256;",
+        "const NORMALIZE_CHECK_ROWS: usize = 257;",
+    ),
+    "cost-compactbudget": (
+        "crates/pack/src/v4.rs",
+        "const COMPACT_CHECK_ROWS: usize = 256;",
+        "const COMPACT_CHECK_ROWS: usize = 257;",
+    ),
     "cost-prepare": (
         "crates/compiler/src/v4.rs",
         "const PARSE_CHECK_ROWS: usize = 256;",
@@ -2066,6 +2076,8 @@ decision_modules = {
     "cost-window": "crates/pack/src/v4/StreamCostProof",
     "cost-accept": "crates/pack/src/v4/StreamCostProof",
     "cost-column": "crates/pack/src/v4/StreamCostProof",
+    "cost-normalizebudget": "crates/compiler/src/v4/BuildBudgetProof",
+    "cost-compactbudget": "crates/compiler/src/v4/BuildBudgetProof",
     "cost-prepare": "crates/compiler/src/v4/frozen_input/PrepareProof",
     "cost-savebytes": "crates/pack/src/v4/SaveControlProof",
     "cost-cut": "crates/pack/src/v4/matching_kernel/SearchCostProof",
