@@ -942,12 +942,18 @@ mod tests {
                 .collect(),
         };
         let checks = AtomicUsize::new(0);
+        // The short dictionary checks before and after sorting. Allow those
+        // checks and the first remap window before stopping on the next one.
+        let checks_before_second_remap_window = 7;
         let stopped = compile_parsed_with::<true>(vec![doc], &|| {
-            ensure!(checks.fetch_add(1, Relaxed) < 6, "remap window stopped");
+            ensure!(
+                checks.fetch_add(1, Relaxed) < checks_before_second_remap_window,
+                "remap window stopped"
+            );
             Ok(())
         });
         assert_eq!(stopped.err().unwrap().to_string(), "remap window stopped");
-        assert_eq!(checks.load(Relaxed), 7);
+        assert_eq!(checks.load(Relaxed), checks_before_second_remap_window + 1);
     }
 
     #[test]
