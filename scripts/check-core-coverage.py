@@ -265,7 +265,7 @@ def main():
                 "projectLimit0 projectLimit1 projectLimit2 projectLimit3 projectLimit4 projectLimit5 "
                 "inspect termRange endOfPack inventory metadata compiler version doc publish "
                 "rejectToken localRead add subtract multiply columns badHeader badRow allowDerived assetLimit "
-                "followSibling shaclViolationRows sameEdge subject object compared shapeTag packTag annotate "
+                "followSibling shaclViolationRows cachedShaclConforms sameEdge subject object compared shapeTag packTag annotate "
                 "overBudget overRows deliver exhausted source allUsed "
                 "worldBudget everyWorld charge reuse fresh recipeChanged recompute active keep "
                 "balance removed sample complete "

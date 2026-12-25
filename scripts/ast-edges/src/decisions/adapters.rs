@@ -2,6 +2,36 @@ use super::*;
 
 pub(super) fn extract() {
     let file = "src/shacl.rs";
+    let b = body(file, "Composed::conforms");
+    let hit = unique(
+        b.stmts.iter().filter_map(|stmt| match stmt {
+            Stmt::Expr(Expr::If(site), None) => match site.then_branch.stmts.as_slice() {
+                [Stmt::Expr(Expr::Return(ret), Some(_))] => match ret.expr.as_deref() {
+                    Some(Expr::Call(call)) if *call.func == parse_quote!(Ok) => call.args.first(),
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        }),
+        "cached SHACL conformance",
+    );
+    emit(
+        "cachedShaclConforms (empty : Bool) : Bool",
+        hit,
+        &[(parse_quote!(rows.is_empty()), "empty")],
+    );
+    assert_eq!(
+        b,
+        parse_quote!({
+            let key = self.visit_key(shape, focus)?;
+            if let Some(rows) = self.cache.get(&key) {
+                return Ok(#hit);
+            }
+            self.evaluate_key(key).map(|rows| rows.is_empty())
+        }),
+        "review Composed::conforms",
+    );
     let b = body(file, "validate_data");
     let s = Sites::new(&b);
     let Expr::Array(links) = s.local("links") else {

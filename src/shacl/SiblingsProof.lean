@@ -2,6 +2,7 @@ import crates.pack.src.v4.RdfWire
 import DecisionRust
 import src.engine.ReadContract
 import src.engine.ContractDecisions
+import src.shacl.budget
 
 namespace CoreV4.AP09
 
@@ -26,6 +27,19 @@ theorem violation_rows {R : Type} (rows coverage : List R) :
 
 theorem counter09report :
     Captured.shaclViolationRows [3, 1, 2, 1] [9] = ([3, 1, 2, 1] : List Nat) := by decide
+
+open ShaclBudget.Memo in
+/-- Once the request check passes, reading a cached sequence without
+cloning it gives the result and state of the original budgeted visit. -/
+theorem cached_conforms {K R E : Type} [DecidableEq K]
+    (errors : Errors E) (depth work : Nat) (body : Body K (List R) E)
+    (s : State K (List R)) (k : K) (rows : List R) (hit : s.cache k = some rows) :
+    (Except.ok (Captured.cachedShaclConforms rows.isEmpty), s) =
+      ((run errors depth work body s k).1.map List.isEmpty, (run errors depth work body s k).2) := by
+  simp [run, hit, Captured.cachedShaclConforms, Except.map]
+
+theorem counter09cache :
+    Captured.cachedShaclConforms true = true ∧ Captured.cachedShaclConforms false = false := by decide
 
 open RDF RDF.Paths
 

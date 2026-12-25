@@ -809,8 +809,24 @@ impl budget::Session<VisitKey, Vec<Value>, anyhow::Error> for Composed<'_, '_, '
 
 impl Composed<'_, '_, '_> {
     fn evaluate(&mut self, shape: &str, focus: &str) -> Result<Vec<Value>> {
+        let key = self.visit_key(shape, focus)?;
+        self.evaluate_key(key)
+    }
+
+    fn conforms(&mut self, shape: &str, focus: &str) -> Result<bool> {
+        let key = self.visit_key(shape, focus)?;
+        if let Some(rows) = self.cache.get(&key) {
+            return Ok(rows.is_empty());
+        }
+        self.evaluate_key(key).map(|rows| rows.is_empty())
+    }
+
+    fn visit_key(&self, shape: &str, focus: &str) -> Result<VisitKey> {
         self.queries.check()?;
-        let key = (shape.to_owned(), focus.to_owned());
+        Ok((shape.to_owned(), focus.to_owned()))
+    }
+
+    fn evaluate_key(&mut self, key: VisitKey) -> Result<Vec<Value>> {
         budget::evaluate(self, key, self.max_depth, self.visits, self.work_budget)
     }
 
@@ -1138,14 +1154,14 @@ impl Composed<'_, '_, '_> {
         };
         for child in self.shapes.objects(shape, sh_iri!("node")) {
             for node in &values {
-                if !self.evaluate(&child, node)?.is_empty() {
+                if !self.conforms(&child, node)? {
                     violations.push(value_violation("NodeConstraintComponent", node));
                 }
             }
         }
         for child in self.shapes.objects(shape, sh_iri!("not")) {
             for node in &values {
-                if self.evaluate(&child, node)?.is_empty() {
+                if self.conforms(&child, node)? {
                     violations.push(value_violation("NotConstraintComponent", node));
                 }
             }
@@ -1159,7 +1175,7 @@ impl Composed<'_, '_, '_> {
                 let children = rdf_list(self.shapes, &head)?;
                 for node in &values {
                     if !constraints::combine(kind, &children, &mut |child: &String| {
-                        self.evaluate(child, node).map(|rows| rows.is_empty())
+                        self.conforms(child, node)
                     })? {
                         violations.push(value_violation(component, node));
                     }
@@ -1189,9 +1205,9 @@ impl Composed<'_, '_, '_> {
             let siblings: Vec<_> = siblings.into_iter().collect();
             let mut count = 0;
             for node in &values {
-                let passed = self.evaluate(&child, node)?.is_empty();
+                let passed = self.conforms(&child, node)?;
                 if constraints::qualifies(passed, &siblings, |sibling: &String| {
-                    self.evaluate(sibling, node).map(|rows| rows.is_empty())
+                    self.conforms(sibling, node)
                 })? {
                     count += 1u64;
                 }

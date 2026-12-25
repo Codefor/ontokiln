@@ -28,6 +28,8 @@ struct Args {
     prepared: bool,
     #[arg(long, conflicts_with_all = ["build", "prepared"])]
     report: bool,
+    #[arg(long, requires = "report")]
+    repeated: bool,
 }
 
 fn main() -> Result<()> {
@@ -57,13 +59,41 @@ fn main() -> Result<()> {
     let property = "<urn:property>";
     for (subject, local, object) in [
         (shape, "targetSubjectsOf", "<urn:p>"),
-        (shape, "property", property),
         (property, "path", "<urn:p>"),
         (property, "hasValue", "<urn:missing>"),
     ] {
         shapes
             .triples
             .insert([subject.into(), format!("<{SH}{local}>"), object.into()]);
+    }
+    if args.repeated {
+        shapes.triples.extend([
+            [shape.into(), format!("<{SH}and>"), "_:a".into()],
+            [
+                "_:a".into(),
+                "<http://www.w3.org/1999/02/22-rdf-syntax-ns#first>".into(),
+                property.into(),
+            ],
+            [
+                "_:a".into(),
+                "<http://www.w3.org/1999/02/22-rdf-syntax-ns#rest>".into(),
+                "_:b".into(),
+            ],
+            [
+                "_:b".into(),
+                "<http://www.w3.org/1999/02/22-rdf-syntax-ns#first>".into(),
+                property.into(),
+            ],
+            [
+                "_:b".into(),
+                "<http://www.w3.org/1999/02/22-rdf-syntax-ns#rest>".into(),
+                "<http://www.w3.org/1999/02/22-rdf-syntax-ns#nil>".into(),
+            ],
+        ]);
+    } else {
+        shapes
+            .triples
+            .insert([shape.into(), format!("<{SH}property>"), property.into()]);
     }
     let message = MESSAGE.repeat(4);
     shapes.triples.insert([
@@ -84,7 +114,21 @@ fn main() -> Result<()> {
             kernel.remove("source_revision");
             kernel.remove("kernel_sha256");
             let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&report)?));
-            ensure!(digest == "f995c1dd8a9125cda1615f3f107ea2245820b839bd33563b006f14a9d46c1423");
+            if args.repeated {
+                let rows = report["report"]["violations"].as_array().unwrap();
+                for (id, row) in rows.iter().enumerate() {
+                    ensure!(
+                        row["focus_node"] == format!("urn:s{id:06}")
+                            && row["source_shape"] == "urn:shape"
+                            && row["source_constraint_component"]
+                                == format!("{SH}AndConstraintComponent")
+                    );
+                }
+            } else {
+                ensure!(
+                    digest == "f995c1dd8a9125cda1615f3f107ea2245820b839bd33563b006f14a9d46c1423"
+                );
+            }
             println!(
                 "{}",
                 json!({
