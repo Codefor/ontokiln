@@ -35,6 +35,8 @@ CASES = [
     (GOVERNED, f"{GOVERNED} Execution::derive",
      "if probe_pack_head(self.task.pack.term_count(), q) {",
      "if probe_pack_head(self.task.pack.quad_count(), q) {"),
+    (GOVERNED, f"{GOVERNED} Execution::derive",
+     "self.max_head = Some(pos);", "self.max_head = Some(index);"),
     (GOVERNED, f"{GOVERNED} probe_pack_head",
      "probe_pack_head(terms: usize, [g, s, p, o]: Quad)",
      "probe_pack_head(terms: usize, [s, g, p, o]: Quad)"),

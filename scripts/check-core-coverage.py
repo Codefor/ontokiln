@@ -254,7 +254,7 @@ def main():
                 "bucketRoute bucketTick bucketEnd ospColumn posColumn iriEligible iriHit "
                 "firstWidth growth mergeMore span increment requestsDelta scansDelta planDelta "
                 "joinsDelta pathsDelta sortsDelta badRelease outstanding deliver hashSlot hashResume hashFallback "
-                "frontierLimit accessCost probePackHead repeatCost hashWords room useKey preferHash "
+                "frontierLimit accessCost probePackHead probeHeadBucket repeatCost hashWords room useKey preferHash "
                 "leftFallback needsFloor bitmapWords entryWords preferBits keepKey "
                 "trueAnd falseAnd evalCharge stratum ceilSample useSample scaleSample batchRead extraWork dropTable reclaimable raisePeak tryBlocks"
             ).split()),

@@ -18,6 +18,10 @@ def packQuad (terms defaultGraph : Nat) (q : Nat × Nat × Nat × Nat) : Prop :=
   let (g, s, p, o) := q
   s < terms ∧ p < terms ∧ o < terms ∧ (g = defaultGraph ∨ g < terms)
 
+/-- Accept a candidate exactly when it is absent from the bucket. Keep the
+discovery order in the append-only arena, independently of bucket order. -/
+def unseenHead (key : Nat) (bucket : List Nat) : Bool := decide (key ∉ bucket)
+
 /-- Pack v4 checksummed body only. Inputs count distinct terms, physical
 quads, source references, dictionary bytes and serialized metadata bytes. -/
 def body (t q r d m : Nat) :=

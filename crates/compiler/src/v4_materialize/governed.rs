@@ -644,6 +644,7 @@ struct Execution<'t, 'g> {
     memory: Memory<'g>,
     count: u64,
     last_key: Option<u32>,
+    max_head: Option<usize>,
     skip: u64,
     front: usize,
     end: usize,
@@ -683,6 +684,7 @@ impl<'t, 'g> Execution<'t, 'g> {
             memory,
             count: 0,
             last_key: None,
+            max_head: None,
             skip: task.skip,
             front: 0,
             end: 0,
@@ -944,18 +946,26 @@ impl<'t, 'g> Execution<'t, 'g> {
         self.memory.charge(1)?;
         let index = bucket(hash(q), self.plan.heads);
         let first = self.memory.data()[index];
-        let mut next = first;
-        while next != NIL {
-            self.memory.charge(1)?;
-            let i = next as usize;
-            if self.quad(i) == q {
-                return Ok(());
+        // A new GSPO maximum cannot match any previously derived fact.
+        // The normal probe still handles every key at or below that maximum.
+        let probe = self.max_head.is_some_and(|i| self.quad(i) >= q);
+        if probe {
+            let mut next = first;
+            while next != NIL {
+                self.memory.charge(1)?;
+                let i = next as usize;
+                if self.quad(i) == q {
+                    return Ok(());
+                }
+                next = self.memory.data()[i];
             }
-            next = self.memory.data()[i];
         }
         let pos = self.memory.data().len();
         self.memory.push(&[first, g, s, pred, o])?;
         self.memory.slots()[index] = pos as u32;
+        if !probe {
+            self.max_head = Some(pos);
+        }
         self.count += 1;
         Ok(())
     }

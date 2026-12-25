@@ -293,7 +293,12 @@ pub(super) fn extract() {
         .flat_map(|b| b.stmts.windows(checked_ids.stmts.len()))
         .filter(|w| *w==checked_ids.stmts).count(),
         1,"review {pack} PackV4::validate_with_terms");
-    fixed(core,"Execution::derive","{
+    let derive = body(core,"Execution::derive");
+    let sites = Sites::new(&derive);
+    let probe = sites.lambda(parse_quote!(self.max_head), "is_some_and");
+    let key_compare = term(probe,&[(parse_quote!(self.quad(i)),"top"),(parse_quote!(q),"key")]);
+    println!("def probeHeadBucket (present : Bool) (top key : Nat) : Bool := present && {key_compare}");
+    assert_eq!(derive,parse_quote!({
         let p=&self.task.program[r];
         for &(filter,slot) in &p.filters {
             self.memory.charge(1)?;
@@ -324,19 +329,23 @@ pub(super) fn extract() {
         self.memory.charge(1)?;
         let index=bucket(hash(q),self.plan.heads);
         let first=self.memory.data()[index];
-        let mut next=first;
-        while next!=NIL {
-            self.memory.charge(1)?;
-            let i=next as usize;
-            if self.quad(i)==q {return Ok(());}
-            next=self.memory.data()[i];
+        let probe=self.max_head.is_some_and(|i| #probe);
+        if probe {
+            let mut next=first;
+            while next!=NIL {
+                self.memory.charge(1)?;
+                let i=next as usize;
+                if self.quad(i)==q {return Ok(());}
+                next=self.memory.data()[i];
+            }
         }
         let pos=self.memory.data().len();
         self.memory.push(&[first,g,s,pred,o])?;
         self.memory.slots()[index]=pos as u32;
+        if !probe {self.max_head=Some(pos);}
         self.count+=1;
         Ok(())
-    }");
+    }),"review {core} Execution::derive");
     fixed(core,"Prepared::can_retry","{
         let plan = self.forecast.plan(choice);
         let bind = &self.forecast.bind;
@@ -357,6 +366,7 @@ pub(super) fn extract() {
             memory,
             count: 0,
             last_key: None,
+            max_head: None,
             skip: task.skip,
             front: 0,
             end: 0,

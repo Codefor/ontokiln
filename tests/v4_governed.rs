@@ -409,6 +409,62 @@ fn local_head_ids_skip_only_pack_deduplication() {
 }
 
 #[test]
+fn rule_head_maximum_keeps_out_of_order_facts_and_checks_equal_keys() {
+    let e = engine(false);
+    let program: Vec<Rule> = serde_json::from_value(json!([
+        {"rule_id":"seed","head":["<urn:a>","<urn:walk>","?v"],
+         "body":[["<urn:a>","<urn:e>","?v"]]},
+        {"rule_id":"advance","head":["<urn:a>","<urn:walk>","?v"],
+         "body":[["<urn:a>","<urn:walk>","?u"],["?u","<urn:e>","?v"]]},
+        {"rule_id":"backfill","head":["<urn:a>","<urn:walk>","<urn:a>"],
+         "body":[["<urn:a>","<urn:walk>","<urn:c>"]]},
+        {"rule_id":"duplicate","head":["<urn:a>","<urn:walk>","?v"],
+         "body":[["<urn:a>","<urn:walk>","?v"]]}
+    ]))
+    .unwrap();
+    let task = rules(&e, Asserted, &program).unwrap();
+    let bytes = task.estimate().bind.scratch_bytes + 6 * 20;
+    let limits = Limits { bytes, ..BIG };
+    let pool = Governor::new(limits.bytes);
+    let result = task.execute(&pool, limits).unwrap();
+    let expected = json!(
+        ["b", "c", "d", "a", "f", "h"]
+            .map(|term| { json!([null, "<urn:a>", "<urn:walk>", format!("<urn:{term}>")]) })
+    );
+    assert_eq!(answer(&result), expected);
+    let usage = result.usage();
+    assert_eq!(usage.peak_bytes, bytes);
+    assert!(usage.delta_visits > 6);
+    drop(result);
+    let exact = Limits {
+        work: usage.work,
+        ..limits
+    };
+    assert_eq!(answer(&task.execute(&pool, exact).unwrap()), expected);
+    for (limits, stop) in [
+        (
+            Limits {
+                bytes: bytes - 1,
+                ..BIG
+            },
+            Stop::Bytes,
+        ),
+        (
+            Limits {
+                work: exact.work - 1,
+                ..exact
+            },
+            Stop::Work,
+        ),
+    ] {
+        let error = task.execute(&pool, limits).err().unwrap();
+        assert_eq!(error.reason, stop);
+        assert!(error.usage.work <= limits.work);
+        assert_eq!(pool.live_bytes(), 0);
+    }
+}
+
+#[test]
 fn rules_reach_verified_closure_or_publish_nothing() {
     let e = engine(false);
     let pool = Governor::new(131072);

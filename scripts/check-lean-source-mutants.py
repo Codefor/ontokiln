@@ -1777,6 +1777,11 @@ cases = {
         "g == DEFAULT_GRAPH || (g as usize) < terms",
         "g != DEFAULT_GRAPH || (g as usize) < terms",
     ),
+    "cost-limit": (
+        "crates/compiler/src/v4_materialize/governed.rs",
+        "self.max_head.is_some_and(|i| self.quad(i) >= q)",
+        "self.max_head.is_some_and(|i| self.quad(i) > q)",
+    ),
     "cost-repeat": (
         "crates/compiler/src/v4_materialize/governed.rs",
         "inputs * step",
@@ -1926,6 +1931,7 @@ decision_modules = {
     "cost-turns": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-price": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-head-graph": "crates/compiler/src/v4_materialize/governed/ForecastProof",
+    "cost-limit": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-repeat": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-words": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-room": "crates/compiler/src/v4_materialize/governed/GovernorProof",

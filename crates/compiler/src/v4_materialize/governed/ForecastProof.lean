@@ -43,6 +43,49 @@ theorem head_exclusion (terms defaultGraph g s p o : Nat)
   · simp [member, (head_domain terms defaultGraph g s p o).mpr (valid _ member)]
   · simp [member]
 
+/-- The cached key is the maximum of the appended heads in lexicographic
+rank order. None is possible only before any row has been published. -/
+def Maximum (top : Option Nat) (heads : List Nat) : Prop :=
+  (top = none ↔ heads = []) ∧ ∀ key ∈ heads, ∃ limit, top = some limit ∧ key ≤ limit
+
+theorem counterlimit :
+    Captured.probeHeadBucket true 5 5 = true ∧
+    Captured.probeHeadBucket true 5 6 = false ∧
+    Captured.probeHeadBucket false 5 5 = false := by decide
+
+/-- Restrict the proof to the candidates of the selected bucket. Equal
+quads hash to the same bucket, and the captured loop compares full keys. -/
+theorem bucket_guard (top : Option Nat) (heads bucket : List Nat) (key : Nat)
+    (valid : Maximum top heads) (subset : ∀ k ∈ bucket, k ∈ heads) :
+    (if Captured.probeHeadBucket top.isSome (top.getD 0) key
+     then unseenHead key bucket else true) = unseenHead key bucket := by
+  by_cases mem : key ∈ bucket
+  · obtain ⟨limit, ht, hle⟩ := valid.2 key (subset key mem)
+    simp [ht, hle, Captured.probeHeadBucket]
+  · simp [unseenHead, mem]
+
+/-- Update the cached maximum only after appending. A duplicate or a
+rejected charge/byte check leaves the old bound valid. -/
+theorem bucket_update (top : Option Nat) (heads : List Nat) (key : Nat)
+    (valid : Maximum top heads) :
+    Maximum
+      (if Captured.probeHeadBucket top.isSome (top.getD 0) key then top else some key)
+      (key :: heads) := by
+  cases top with
+  | none =>
+    have empty := valid.1.mp rfl
+    simp [empty, Maximum, Captured.probeHeadBucket]
+  | some limit =>
+    by_cases h : key ≤ limit
+    · simp [Captured.probeHeadBucket, h, Maximum]
+      intro old ho
+      obtain ⟨bound, eq, le⟩ := valid.2 old ho
+      exact Option.some.inj eq ▸ le
+    · simp [Captured.probeHeadBucket, h, Maximum]
+      intro old ho
+      obtain ⟨bound, eq, le⟩ := valid.2 old ho
+      exact Nat.le_trans (Option.some.inj eq ▸ le) (Nat.le_of_lt (Nat.lt_of_not_ge h))
+
 theorem batch (n parents width : Nat) :
     Captured.repeatCost parents (Captured.accessCost (boundProbes n) width) =
       seekBatch n parents width := rfl

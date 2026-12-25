@@ -130,6 +130,10 @@ theorem pack_quad :
     ¬packQuad 4 99 (4, 1, 2, 3) ∧ ¬packQuad 4 99 (99, 1, 4, 3) := by
   simp [packQuad]
 
+theorem unseen_head :
+    unseenHead 7 [9, 7, 2] = false ∧ unseenHead 8 [9, 7, 2] = true ∧
+    unseenHead 8 [] = true := by decide
+
 theorem ceiling :
     reserveAll 12 4 [4,4] = some 12 ∧ reserveAll 12 4 [4,5] = none ∧
     reserve 0 0 0 = some 0 ∧ reserve 0 1 0 = none ∧
