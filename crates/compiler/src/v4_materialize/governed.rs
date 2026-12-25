@@ -549,69 +549,111 @@ impl Answer<'_, '_> {
 }
 
 impl Task<'_> {
-    // For each position, charge even failed candidates. At most the
-    // original interval plus the entire inferred set can match. Each
-    // later round has at most one traversal per dynamic pivot.
+    fn scan_upper(&self, step: &Step) -> u64 {
+        if step.access == Access::Scan {
+            self.pack.quad_count() as u64
+        } else {
+            access_cost(self.probes, step.physical_width)
+        }
+    }
+
+    // Price the initial pass, then each dynamic pivot across all later
+    // rounds. Scratch and hash builds are charged once per attempt.
     fn work_upper(&self, plan: &Plan, inferred: u64) -> Option<u64> {
         if self.limit == 0 {
             return Some(0);
         }
-        let n = self.pack.quad_count() as u64;
         let mut total = plan.scratch_bytes / 4;
         for (r, steps) in plan.steps.iter().enumerate() {
-            let mut parents = 1u64;
-            let mut per_pass = 0u64;
-            let mut boundary = None;
-            for (level, step) in steps.iter().enumerate() {
-                if let Some(end) = step.optional_until {
-                    per_pass = per_pass.checked_add(parents)?;
-                    boundary = Some((end, parents));
-                }
-                let scan = if step.access == Access::Scan {
-                    n
-                } else {
-                    access_cost(self.probes, step.physical_width)
-                };
-                let probe = if step.hash_slot.is_some() {
-                    total = total.checked_add(scan)?;
-                    1 + step.physical_width
-                } else {
-                    scan
-                };
-                let delta = if self.dynamic[r][step.atom] {
-                    inferred
-                } else {
-                    0
-                };
-                per_pass = per_pass.checked_add(parents.checked_mul(probe + delta)?)?;
-                parents = parents.checked_mul(step.physical_width + delta)?;
-                if let Some(group) = step.filter_group {
-                    per_pass =
-                        per_pass.checked_add(parents.checked_mul(self.conditions.nodes(group))?)?;
-                }
-                if let Some((end, floor)) = boundary
-                    && end == level + 1
-                {
-                    parents = left_extent(floor, parents);
+            for step in steps.iter().filter(|step| step.hash_slot.is_some()) {
+                total = total.checked_add(self.scan_upper(step))?;
+            }
+            total =
+                total.checked_add(self.pass_upper(r, steps, plan.reduction, inferred, None)?)?;
+            if inferred > 0 {
+                for (level, step) in steps.iter().enumerate() {
+                    if self.dynamic[r][step.atom] {
+                        total = total.checked_add(self.pass_upper(
+                            r,
+                            steps,
+                            plan.reduction,
+                            inferred,
+                            Some(level),
+                        )?)?;
+                    }
                 }
             }
-            let terminal = if self.is_rules() {
-                (self.program[r].filters.len() as u64)
-                    .checked_add(2 + access_cost(self.probes, n) + inferred)?
-            } else if plan.reduction == Reduction::Table {
-                2u64.checked_add(self.key_limit(parents))?
-            } else if self.distinct {
-                2
+        }
+        Some(total)
+    }
+
+    fn pass_upper(
+        &self,
+        r: usize,
+        steps: &[Step],
+        reduction: Reduction,
+        inferred: u64,
+        pivot: Option<usize>,
+    ) -> Option<u64> {
+        let mut parents = 1u64;
+        let mut work = 0u64;
+        let mut boundary = None;
+        for (level, step) in steps.iter().enumerate() {
+            if pivot == Some(level) {
+                // This pivot skips the Pack. The disjoint frontiers have
+                // at most `inferred` rows in total, even on rejection.
+                parents = u64::try_from(repeat_cost(inferred.into(), parents.into())).ok()?;
+                work = work.checked_add(parents)?;
+                continue;
+            }
+            if let Some(end) = step.optional_until {
+                work = work.checked_add(parents)?;
+                boundary = Some((end, parents));
+            }
+            let probe = if step.hash_slot.is_some() {
+                1 + step.physical_width
+            } else {
+                self.scan_upper(step)
+            };
+            let delta = if pivot.is_some() && self.dynamic[r][step.atom] {
+                inferred
+            } else {
+                0
+            };
+            // Before the pivot, parents bounds one round. After it, parents
+            // already counts the maximum across all later rounds.
+            let rounds = if pivot.is_some_and(|p| level < p) {
+                inferred
             } else {
                 1
             };
-            per_pass = per_pass.checked_add(
-                parents.checked_mul(terminal.checked_add(self.conditions.nodes(0))?)?,
-            )?;
-            let pivots = self.dynamic[r].iter().filter(|&&b| b).count() as u64;
-            total = total.checked_add(per_pass.checked_mul(1 + pivots * inferred)?)?;
+            let visits = parents.checked_mul(probe + delta)?.checked_mul(rounds)?;
+            work = work.checked_add(visits)?;
+            parents = parents.checked_mul(step.physical_width + delta)?;
+            if let Some(group) = step.filter_group {
+                let filter = parents
+                    .checked_mul(self.conditions.nodes(group))?
+                    .checked_mul(rounds)?;
+                work = work.checked_add(filter)?;
+            }
+            if let Some((end, floor)) = boundary
+                && end == level + 1
+            {
+                parents = left_extent(floor, parents);
+            }
         }
-        Some(total)
+        let terminal = if self.is_rules() {
+            let n = self.pack.quad_count() as u64;
+            (self.program[r].filters.len() as u64)
+                .checked_add(2 + access_cost(self.probes, n) + inferred)?
+        } else if reduction == Reduction::Table {
+            2u64.checked_add(self.key_limit(parents))?
+        } else if self.distinct {
+            2
+        } else {
+            1
+        };
+        work.checked_add(parents.checked_mul(terminal.checked_add(self.conditions.nodes(0))?)?)
     }
 
     fn term(&self, id: u32) -> Option<&str> {

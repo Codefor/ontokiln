@@ -340,6 +340,23 @@ def preferSeek (seek scan : Nat) := decide (seek < scan)
 nonempty round appends at least one row. Include the final empty round. -/
 def frontierLimit (freeBytes : Nat) := roundsLimit true (freeBytes / 20)
 
+/-- Each later pass has a nonempty, disjoint slice of accepted heads.
+Measure the selected pivot once per frontier row and per incoming binding. -/
+def perPivot (parents : Nat) (frontiers : List Nat) : Nat :=
+  (frontiers.map (fun width => width * parents)).sum
+
+def pivotRounds (frontiers : List Nat) : Nat :=
+  (frontiers.filter (fun width => width != 0)).length
+
+/-- Frontier ends are successive indices in the append-only head arena. -/
+def frontierWidths (start : Nat) : List Nat → List Nat
+  | [] => []
+  | stop :: rest => (stop - start) :: frontierWidths stop rest
+
+def boundedFrontierEnds (capacity start : Nat) : List Nat → Prop
+  | [] => start ≤ capacity
+  | stop :: rest => start ≤ stop ∧ boundedFrontierEnds capacity stop rest
+
 /-- K18. Each incoming binding contributes its entire bag of compatible
 solutions or a single unextended binding. Projection and slicing follow. -/
 def leftBag (probe : Nat) (matchesFound : List Nat) :=

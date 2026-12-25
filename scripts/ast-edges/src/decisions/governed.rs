@@ -367,6 +367,92 @@ pub(super) fn extract() {
         }
         Ok(false)
     }));
+    let run = body(core, "Execution::run");
+    Sites::new(&run).sequence(parse_quote!({
+        loop {
+            self.memory.usage.rounds += 1;
+            for (r, steps) in self.plan.steps.iter().enumerate() {
+                if self.front == 0 {
+                    self.join(r, 0, None, &mut env)?;
+                } else {
+                    for (level, step) in steps.iter().enumerate() {
+                        if self.task.dynamic[r][step.atom] {
+                            self.join(r, 0, Some(level), &mut env)?;
+                        }
+                    }
+                }
+            }
+            if !self.task.is_rules() || self.memory.data().len() == self.end {
+                return Ok(());
+            }
+            self.front = self.end;
+            self.end = self.memory.data().len();
+        }
+    }));
+    let start = body(core, "Execution::start");
+    let start_tail = tail(&start);
+    let Expr::Struct(fields) = start_tail else { panic!("execution state") };
+    for name in ["front", "end"] {
+        assert_eq!(unique(fields.fields.iter().filter(|field|
+            matches!(&field.member, syn::Member::Named(id) if id == name)),name).expr, parse_quote!(0));
+    }
+    let expand_sites = Sites::new(&expand);
+    assert_eq!(*expand_sites.condition(parse_quote!({
+        if step.hash_slot.is_some() {
+            self.memory.charge(1)?;
+            let index = step.offset + bucket(probe_key.unwrap(), step.physical_width as usize);
+            let mut next = self.memory.data()[index];
+            while next != NIL {
+                self.memory.charge(1)?;
+                self.memory.usage.hash_visits += 1;
+                let i = next as usize;
+                next = self.memory.data()[i];
+                if accept(self, self.quad(i))? {
+                    return Ok(true);
+                }
+            }
+        } else {
+            self.visit_pack(r, step, pattern, &mut accept)?;
+            if self.count >= self.task.limit {
+                return Ok(true);
+            }
+        }
+    })), parse_quote!(pivot != Some(level)));
+    let bound = body(core, "Task::work_upper");
+    Sites::new(&bound).sequence(parse_quote!({
+        total = total.checked_add(self.pass_upper(r, steps, plan.reduction, inferred, None)?)?;
+        if inferred > 0 {
+            for (level, step) in steps.iter().enumerate() {
+                if self.dynamic[r][step.atom] {
+                    total = total.checked_add(self.pass_upper(
+                        r, steps, plan.reduction, inferred, Some(level),
+                    )?)?;
+                }
+            }
+        }
+    }));
+    let pass = body(core, "Task::pass_upper");
+    let prices = Sites::new(&pass);
+    assert_eq!(*prices.condition(parse_quote!({
+        parents = u64::try_from(repeat_cost(inferred.into(), parents.into())).ok()?;
+        work = work.checked_add(parents)?;
+        continue;
+    })), parse_quote!(pivot == Some(level)));
+    let rounds = prices.local("rounds");
+    let Expr::If(repeats) = rounds else { panic!("prefix repeats") };
+    let before_pivot = prices.lambda(parse_quote!(pivot), "is_some_and");
+    assert_eq!(*repeats.cond, parse_quote!(pivot.is_some_and(|p| #before_pivot)));
+    assert_eq!(*tail(&repeats.then_branch), parse_quote!(inferred));
+    assert!(matches!(&repeats.else_branch, Some((_, last))
+        if **last == parse_quote!({ 1 })));
+    emit("repeatPrefix (level pivot : Nat) : Bool",
+        before_pivot,
+        &[(parse_quote!(level),"level"), (parse_quote!(p),"pivot")]);
+    prices.sequence(parse_quote!({
+        let visits = parents.checked_mul(probe + delta)?.checked_mul(rounds)?;
+        work = work.checked_add(visits)?;
+        parents = parents.checked_mul(step.physical_width + delta)?;
+    }));
     let pack = "crates/pack/src/v4.rs";
     fixed(pack,"PackV4::term_count","{self.terms.len()}");
     let validate = body(pack,"PackV4::validate_with_terms");

@@ -172,6 +172,10 @@ theorem strategy :
 theorem frontier_space : frontierLimit 19 = 1 ∧ frontierLimit 20 = 2 ∧
     frontierLimit 180 = 10 := by decide
 
+theorem frontier_batches :
+    perPivot 3 [2, 1, 4] = 21 ∧ perPivot 3 [] = 0 ∧
+    pivotRounds [2, 0, 1, 4] = 3 ∧ frontierWidths 1 [3, 4, 8] = [2, 1, 4] := by decide
+
 theorem optional_bag :
     leftBag 3 [] = [3] ∧ leftBag 3 [4, 4] = [4, 4] ∧
     leftCeiling 7 0 = 7 ∧ leftCeiling 2 3 = 6 := by decide

@@ -532,6 +532,89 @@ fn rule_head_prefix_search_keeps_duplicates_out_of_the_closure() {
 }
 
 #[test]
+fn recursive_envelope_covers_branching_and_multiple_pivots() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("branch.ttl");
+    let data = concat!(
+        "@prefix : <urn:> .\n",
+        ":a :edge :b, :c .\n",
+        ":b :edge :d, :e .\n",
+        ":c :edge :d .\n",
+        ":e :edge :f .\n",
+    );
+    fs::write(&path, data).unwrap();
+    let source = Source {
+        path,
+        document_id: "branch".into(),
+        format: "turtle".into(),
+        base_iri: None,
+        expected_sha256: format!("{:x}", Sha256::digest(data)),
+    };
+    let (engine, _) = OntologyEngine::build(&[source], "no-rules-v1", &[]).unwrap();
+    let program: Vec<Rule> = serde_json::from_value(json!([
+        {"rule_id":"seed","head":["<urn:a>","<urn:reach>","?v"],
+            "body":[["<urn:a>","<urn:edge>","?v"]]},
+        {"rule_id":"walk","head":["<urn:a>","<urn:reach>","?v"],
+            "body":[["<urn:a>","<urn:reach>","?u"],["?u","<urn:edge>","?v"]]},
+        {"rule_id":"pair","head":["<urn:a>","<urn:pair>","<urn:hit>"],
+            "body":[["<urn:a>","<urn:reach>","?u"],["<urn:a>","<urn:reach>","?v"],
+                    ["?u","<urn:edge>","?v"]]}
+    ]))
+    .unwrap();
+    let task = rules(&engine, Closure, &program).unwrap();
+    let limits = Limits {
+        bytes: task.estimate().bind.scratch_bytes + 20 * 6,
+        ..BIG
+    };
+    let pool = Governor::new(limits.bytes);
+    let envelope = task.envelope(limits).unwrap();
+    assert_eq!(envelope.choice, Choice::Bind);
+    assert_eq!(envelope.max_rounds, 7);
+    let upper = envelope.work_upper.unwrap();
+    assert!(upper < 15_000, "frontier upper bound {upper}");
+    let result = task.execute(&pool, limits).unwrap();
+    let mut actual: Vec<_> = result
+        .facts()
+        .map(|[g, s, p, o]| {
+            assert_eq!(g, ontokiln_pack::v4::DEFAULT_GRAPH);
+            assert_eq!(task.term(s), Some("<urn:a>"));
+            (task.term(p).unwrap(), task.term(o).unwrap())
+        })
+        .collect();
+    actual.sort_unstable();
+    assert_eq!(
+        actual,
+        [
+            ("<urn:pair>", "<urn:hit>"),
+            ("<urn:reach>", "<urn:b>"),
+            ("<urn:reach>", "<urn:c>"),
+            ("<urn:reach>", "<urn:d>"),
+            ("<urn:reach>", "<urn:e>"),
+            ("<urn:reach>", "<urn:f>"),
+        ]
+    );
+    let usage = result.usage();
+    assert_eq!(usage.rounds, 4);
+    assert!(usage.work <= upper);
+    drop(result);
+    for (work, bytes, expected) in [
+        (usage.work, limits.bytes, None),
+        (usage.work - 1, limits.bytes, Some(Stop::Work)),
+        (limits.work, limits.bytes - 1, Some(Stop::Bytes)),
+    ] {
+        let cap = Limits { work, bytes };
+        let bound = task.envelope(cap).unwrap().work_upper.unwrap();
+        let (stop, spent) = match task.execute(&pool, cap) {
+            Ok(answer) => (None, answer.usage().work),
+            Err(error) => (Some(error.reason), error.usage.work),
+        };
+        assert_eq!(stop, expected);
+        assert!(spent <= work && spent <= bound);
+        assert_eq!(pool.live_bytes(), 0);
+    }
+}
+
+#[test]
 fn rules_reach_verified_closure_or_publish_nothing() {
     let e = engine(false);
     let pool = Governor::new(131072);

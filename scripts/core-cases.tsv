@@ -262,6 +262,8 @@ K16	src/engine/Cost	CostCases	ceiling		"some (used + increment)"	"some increment
 K17	src/engine/Cost	CostCases	strategy		"hash && decide (b < a)"	"hash && decide (b ≤ a)"
 K17	src/engine/Cost	CostCases	strategy		"decide (seek < scan)"	"decide (seek ≤ scan)"
 K15	src/engine/Cost	CostCases	frontier_space		"roundsLimit true (freeBytes / 20)"	"roundsLimit true (freeBytes / 16)"
+K15	src/engine/Cost	CostCases	frontier_batches		"width * parents"	"width + parents"
+K15	src/engine/Cost	CostCases	frontier_batches		"(stop - start) :: frontierWidths stop rest"	"(stop - start) :: frontierWidths start rest"
 K15	src/engine/Cost	CostCases	pack_quad		"s < terms ∧ p < terms ∧ o < terms"	"s < terms ∧ p ≤ terms ∧ o < terms"
 K15	src/engine/Cost	CostCases	pack_quad		"(g = defaultGraph ∨ g < terms)"	"(g < terms)"
 K15	src/engine/Cost	CostCases	unseen_head		"decide (key ∉ bucket)"	"decide (key ∈ bucket)"

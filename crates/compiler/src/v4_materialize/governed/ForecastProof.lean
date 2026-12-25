@@ -15,6 +15,62 @@ theorem rounds (free facts : Nat) (fits : facts * 20 ≤ free) :
   simp [roundsLimit, Captured.frontierLimit]
   omega
 
+/-- Paying for each adjacent slab slice charges at most its retained
+rows. The sequence may stop early, including on a rejected append. -/
+theorem frontier_partition (ends : List Nat) (start capacity : Nat)
+    (appendOnly : boundedFrontierEnds capacity start ends) :
+    start + (frontierWidths start ends).sum ≤ capacity := by
+  induction ends generalizing start with
+  | nil => simpa [frontierWidths, boundedFrontierEnds] using appendOnly
+  | cons stop rest ih =>
+    rcases appendOnly with ⟨ordered, tailBound⟩
+    have cost := ih stop tailBound
+    simp only [frontierWidths, List.sum_cons]
+    omega
+
+/-- Every later traversal is driven by a nonempty frontier. Termination
+or refusal can omit the tail of the stream, without increasing this count. -/
+theorem pivot_rounds (frontiers : List Nat) (capacity : Nat)
+    (fits : frontiers.sum ≤ capacity) : pivotRounds frontiers ≤ capacity := by
+  suffices count : pivotRounds frontiers ≤ frontiers.sum by omega
+  clear fits capacity
+  induction frontiers with
+  | nil => decide
+  | cons rows later ih =>
+    cases rows <;> simp [pivotRounds, List.sum_cons] at ih ⊢ <;> omega
+
+private theorem frontierScale (frontiers : List Nat) (parents : Nat) :
+    perPivot parents frontiers = Captured.repeatCost frontiers.sum parents := by
+  induction frontiers with
+  | nil => simp [perPivot, Captured.repeatCost]
+  | cons rows later ih =>
+    simpa [perPivot, Captured.repeatCost, Nat.add_mul] using
+      congrArg (fun work => rows * parents + work) ih
+
+/-- The selected pivot is visited once per candidate and per incoming
+binding. A checked product with the slab capacity bounds all later rounds. -/
+theorem pivot_work (frontiers : List Nat) (parents capacity : Nat)
+    (fits : frontiers.sum ≤ capacity) :
+    perPivot parents frontiers ≤ Captured.repeatCost capacity parents := by
+  rw [frontierScale]
+  exact Nat.mul_le_mul_right parents fits
+
+/-- A suffix spends at most a fixed amount for each successful pivot
+binding. This upper bound also permits every visited candidate to bind. -/
+theorem pivot_suffix (frontiers : List Nat) (parents capacity work : Nat)
+    (fits : frontiers.sum ≤ capacity) :
+    Captured.repeatCost (perPivot parents frontiers) work ≤
+      Captured.repeatCost (Captured.repeatCost capacity parents) work :=
+  Nat.mul_le_mul_right work (pivot_work frontiers parents capacity fits)
+
+theorem counterfrontierprefix :
+    Captured.repeatPrefix 0 2 = true ∧ Captured.repeatPrefix 2 0 = false := by decide
+
+theorem pivot_prefix (frontiers : List Nat) (level pivot capacity : Nat)
+    (fits : frontiers.sum ≤ capacity) (before : level < pivot) :
+    (if Captured.repeatPrefix level pivot then pivotRounds frontiers else 1) ≤ capacity := by
+  simpa [Captured.repeatPrefix, before] using pivot_rounds frontiers capacity fits
+
 theorem counterprice : Captured.accessCost 3 7 = 13 := by decide
 theorem counterrepeat : Captured.repeatCost 3 7 = 21 := by decide
 theorem counterwords : Captured.hashWords 4 = 24 := by decide

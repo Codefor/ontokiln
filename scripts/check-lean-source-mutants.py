@@ -1872,6 +1872,11 @@ cases = {
         "free / 20 + 1",
         "free / 16 + 1",
     ),
+    "cost-frontierprefix": (
+        "crates/compiler/src/v4_materialize/governed.rs",
+        "pivot.is_some_and(|p| level < p)",
+        "pivot.is_some_and(|p| level > p)",
+    ),
     "cost-feed": (
         "crates/compiler/src/v4_materialize/governed.rs",
         "head == body\n}",
@@ -2052,6 +2057,7 @@ decision_modules = {
     "cost-bits": "crates/compiler/src/v4_materialize/governed/DistinctProof",
     "cost-absent": "crates/compiler/src/v4_materialize/governed/DistinctProof",
     "cost-turns": "crates/compiler/src/v4_materialize/governed/ForecastProof",
+    "cost-frontierprefix": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-feed": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-empty": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-price": "crates/compiler/src/v4_materialize/governed/ForecastProof",
