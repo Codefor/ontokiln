@@ -107,8 +107,14 @@ pub(super) fn extract() {
                     evaluations = evaluations.saturating_add(rule.body.len());
                 }
                 check()?;
-                let Some(upcoming) =
-                    frontier::advance_with(&mut known, &mut all, &mut inferred, output, plan)
+                let Some(upcoming) = frontier::advance_checked(
+                    &mut known,
+                    &mut all,
+                    &mut inferred,
+                    output,
+                    plan,
+                    check,
+                )?
                 else {
                     break;
                 };
@@ -127,4 +133,80 @@ pub(super) fn extract() {
     println!("  if left = 0 then if live then some (saturationWindow - 1) else none");
     println!("  else some (left - 1)");
     println!("def advanceRuleFrontier (roundDone live : Bool) : Bool := roundDone && live");
+
+    let frontier = "crates/compiler/src/v4_materialize/frontier.rs";
+    let parsed = syn::parse_file(&std::fs::read_to_string(frontier).unwrap()).unwrap();
+    let width = unique(parsed.items.iter().filter_map(|item| match item {
+        syn::Item::Const(c) if c.ident == "FRONTIER_WINDOW" => Some(&*c.expr),
+        _ => None,
+    }), "rule frontier window");
+    emit("ruleFrontierWindow : Nat", width, &[]);
+    fixed(frontier, "novel_checked", r#"{
+        let mut rows = F::drain(emitted);
+        let mut new = Vec::new();
+        for (i, row) in std::iter::from_fn(|| F::next(&mut rows)).enumerate() {
+            if i.is_multiple_of(FRONTIER_WINDOW) {
+                check()?;
+            }
+            if !known.contains(row) {
+                new.push(row);
+            }
+        }
+        Ok(new)
+    }"#);
+    fixed(frontier, "install_checked", r#"{
+        let mut upcoming = IndexedRelation::new();
+        for (i, q) in rows.into_iter().enumerate() {
+            if i.is_multiple_of(FRONTIER_WINDOW) {
+                check()?;
+            }
+            known.emit(q);
+            all.insert_with(q, plan);
+            upcoming.insert_with(q, plan);
+            inferred.push(q);
+        }
+        Ok(upcoming)
+    }"#);
+    fixed(frontier, "take_head", r#"{
+        let mut head = heads.peek_mut()?;
+        let Reverse((q, i, end)) = *head;
+        let next = i + 1;
+        if next < end {
+            *head = Reverse((rows[next], next, end));
+        } else {
+            PeekMut::pop(head);
+        }
+        Some(q)
+    }"#);
+    fixed(frontier, "advance_checked", r#"{
+        let mut new = novel_checked(known, emitted, check)?;
+        if new.is_empty() {
+            return Ok(None);
+        }
+        if new.len() <= FRONTIER_WINDOW {
+            check()?;
+            new.sort_unstable();
+            return Ok(Some(install_checked(
+                new, plan, known, all, inferred, check,
+            )?));
+        }
+        let mut heads = BinaryHeap::new();
+        let mut start = 0;
+        for chunk in new.chunks_mut(FRONTIER_WINDOW) {
+            check()?;
+            chunk.sort_unstable();
+            let end = start + chunk.len();
+            heads.push(Reverse((chunk[0], start, end)));
+            start = end;
+        }
+        let ordered = std::iter::from_fn(|| take_head(&new, &mut heads));
+        Ok(Some(install_checked(
+            ordered, plan, known, all, inferred, check,
+        )?))
+    }"#);
+    println!("def ruleFrontierContinue (processed : Nat) (live : Bool) : Bool :=");
+    println!("  if processed % ruleFrontierWindow = 0 then live else true");
+    println!("def ruleFrontierRows (left : Nat) : Nat := min left ruleFrontierWindow");
+    println!("def ruleFrontierCursor (i endOfRun : Nat) : Option Nat :=");
+    println!("  if i + 1 < endOfRun then some (i + 1) else none");
 }

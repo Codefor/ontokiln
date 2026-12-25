@@ -5,8 +5,13 @@ use super::{
     join::Output,
     relation::{BucketStore, IndexedRelation},
 };
+use crate::v4::PrepareCheck;
+use anyhow::Result;
 use ontokiln_pack::v4::Quad;
-use std::collections::{HashSet, hash_set::IntoIter};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashSet, binary_heap::PeekMut, hash_set::IntoIter};
+
+const FRONTIER_WINDOW: usize = 4096;
 
 pub(super) trait FactSet<I>: Output {
     fn empty() -> Self;
@@ -134,4 +139,238 @@ pub(super) fn advance_with<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketStore
         return None;
     }
     Some(install(&new, plan, known, all, inferred))
+}
+
+fn novel_checked<I, F: FactSet<I>>(
+    known: &F,
+    emitted: F,
+    check: PrepareCheck<'_>,
+) -> Result<Vec<Quad>> {
+    let mut rows = F::drain(emitted);
+    let mut new = Vec::new();
+    for (i, row) in std::iter::from_fn(|| F::next(&mut rows)).enumerate() {
+        if i.is_multiple_of(FRONTIER_WINDOW) {
+            check()?;
+        }
+        if !known.contains(row) {
+            new.push(row);
+        }
+    }
+    Ok(new)
+}
+
+fn install_checked<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketStore<(u32, u32)>>(
+    rows: impl IntoIterator<Item = Quad>,
+    plan: Plan,
+    known: &mut F,
+    all: &mut IndexedRelation<S, P>,
+    inferred: &mut Vec<Quad>,
+    check: PrepareCheck<'_>,
+) -> Result<IndexedRelation<S, P>> {
+    let mut upcoming = IndexedRelation::new();
+    for (i, q) in rows.into_iter().enumerate() {
+        if i.is_multiple_of(FRONTIER_WINDOW) {
+            check()?;
+        }
+        known.emit(q);
+        all.insert_with(q, plan);
+        upcoming.insert_with(q, plan);
+        inferred.push(q);
+    }
+    Ok(upcoming)
+}
+
+fn take_head(rows: &[Quad], heads: &mut BinaryHeap<Reverse<(Quad, usize, usize)>>) -> Option<Quad> {
+    let mut head = heads.peek_mut()?;
+    let Reverse((q, i, end)) = *head;
+    let next = i + 1;
+    if next < end {
+        *head = Reverse((rows[next], next, end));
+    } else {
+        PeekMut::pop(head);
+    }
+    Some(q)
+}
+
+/// Sort bounded runs in place and merge directly into the next frontier.
+/// The checked caller owns all mutated state and discards it on error.
+pub(super) fn advance_checked<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketStore<(u32, u32)>>(
+    known: &mut F,
+    all: &mut IndexedRelation<S, P>,
+    inferred: &mut Vec<Quad>,
+    emitted: F,
+    plan: Plan,
+    check: PrepareCheck<'_>,
+) -> Result<Option<IndexedRelation<S, P>>> {
+    let mut new = novel_checked(known, emitted, check)?;
+    if new.is_empty() {
+        return Ok(None);
+    }
+    if new.len() <= FRONTIER_WINDOW {
+        check()?;
+        new.sort_unstable();
+        return Ok(Some(install_checked(
+            new, plan, known, all, inferred, check,
+        )?));
+    }
+    let mut heads = BinaryHeap::new();
+    let mut start = 0;
+    for chunk in new.chunks_mut(FRONTIER_WINDOW) {
+        check()?;
+        chunk.sort_unstable();
+        let end = start + chunk.len();
+        heads.push(Reverse((chunk[0], start, end)));
+        start = end;
+    }
+    let ordered = std::iter::from_fn(|| take_head(&new, &mut heads));
+    Ok(Some(install_checked(
+        ordered, plan, known, all, inferred, check,
+    )?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::relation::Relation;
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    fn row(s: u32, p: u32) -> Quad {
+        [s % 17, s, p, s / 13]
+    }
+
+    #[test]
+    fn checked_frontier_keeps_novel_facts_in_canonical_order_across_runs() {
+        let plan = Plan::full();
+        let initial = (0..19).map(|s| row(s, 1)).collect::<Vec<_>>();
+        for count in [FRONTIER_WINDOW as u32, 2 * FRONTIER_WINDOW as u32 + 1] {
+            let emitted = initial
+                .iter()
+                .copied()
+                .chain((0..count).rev().map(|s| row(s, 2)))
+                .collect::<HashSet<_>>();
+            let (mut known, mut all): (HashSet<Quad>, Relation) = seed_with(&initial, plan);
+            let mut inferred = Vec::new();
+            let mut expected = (0..count).map(|s| row(s, 2)).collect::<Vec<_>>();
+            expected.sort_unstable();
+            let upcoming =
+                advance_checked(&mut known, &mut all, &mut inferred, emitted, plan, &|| {
+                    Ok(())
+                })
+                .unwrap()
+                .unwrap();
+            assert_eq!(inferred, expected);
+            assert!(
+                upcoming
+                    .candidates([None, None, Some(2), None])
+                    .eq(expected.iter())
+            );
+            assert!(
+                all.candidates([None; 4])
+                    .eq(initial.iter().chain(&expected))
+            );
+            assert_eq!(known.len(), initial.len() + expected.len());
+        }
+    }
+
+    #[test]
+    fn checked_frontier_polls_even_when_every_emitted_row_is_known() {
+        let plan = Plan::full();
+        let initial = (0..=4096).map(|s| row(s, 1)).collect::<Vec<_>>();
+        let (mut known, mut all): (HashSet<Quad>, Relation) = seed_with(&initial, plan);
+        let mut inferred = Vec::new();
+        let checks = AtomicUsize::new(0);
+        let stop = || {
+            anyhow::ensure!(checks.fetch_add(1, Relaxed) == 0, "stop filtering");
+            Ok(())
+        };
+        let stopped = advance_checked(
+            &mut known,
+            &mut all,
+            &mut inferred,
+            initial.iter().copied().collect::<HashSet<_>>(),
+            plan,
+            &stop,
+        );
+        assert_eq!(stopped.err().unwrap().to_string(), "stop filtering");
+        assert_eq!(all.len(), initial.len());
+        assert!(inferred.is_empty());
+    }
+
+    #[test]
+    fn checked_frontier_propagates_stop_during_installation() {
+        let plan = Plan::full();
+        let (mut known, mut all): (HashSet<Quad>, Relation) = seed_with(&[], plan);
+        let mut inferred = Vec::new();
+        let emitted = (0..=FRONTIER_WINDOW as u32)
+            .map(|s| row(s, 1))
+            .collect::<HashSet<_>>();
+        let checks = AtomicUsize::new(0);
+        let stop = || {
+            // Two scans, two in-place sorts, then one live installation window.
+            anyhow::ensure!(checks.fetch_add(1, Relaxed) < 5, "stop installing");
+            Ok(())
+        };
+        let stopped = advance_checked(&mut known, &mut all, &mut inferred, emitted, plan, &stop);
+        assert_eq!(stopped.err().unwrap().to_string(), "stop installing");
+        assert_eq!(inferred.len(), FRONTIER_WINDOW);
+        assert_eq!(all.len(), FRONTIER_WINDOW);
+    }
+
+    #[test]
+    #[ignore = "Release benchmark for wide rule frontiers"]
+    fn frontier_timing() {
+        use std::time::{Duration, Instant};
+
+        let mode = std::env::var("FRONTIER_MODE").unwrap();
+        let timeout_ms = std::env::var("FRONTIER_TIMEOUT_MS")
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+        let count = 500_000;
+        let initial = (0..count).map(|s| row(s, 1)).collect::<Vec<_>>();
+        let plan = Plan {
+            subject: false,
+            sp: false,
+            po: false,
+        };
+        let (mut known, mut all): (HashSet<Quad>, Relation) = seed_with(&initial, plan);
+        let emitted = (0..count)
+            .flat_map(|s| [row(s, 1), row(s, 2)])
+            .collect::<HashSet<_>>();
+        let mut inferred = Vec::new();
+        let start = Instant::now();
+        let check = || {
+            anyhow::ensure!(
+                timeout_ms == 0 || start.elapsed() < Duration::from_millis(timeout_ms),
+                "deadline"
+            );
+            Ok(())
+        };
+        let outcome = check().and_then(|()| match mode.as_str() {
+            "checked" => {
+                advance_checked(&mut known, &mut all, &mut inferred, emitted, plan, &check)
+            }
+            "baseline" => {
+                let upcoming = advance_with(&mut known, &mut all, &mut inferred, emitted, plan);
+                check().map(|()| upcoming)
+            }
+            _ => panic!("FRONTIER_MODE must be baseline or checked"),
+        });
+        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+        if timeout_ms == 0 {
+            let upcoming = outcome.unwrap().unwrap();
+            let mut expected = (0..count).map(|s| row(s, 2)).collect::<Vec<_>>();
+            expected.sort_unstable();
+            assert_eq!(inferred, expected);
+            assert!(upcoming.candidates([None; 4]).eq(expected.iter()));
+            assert_eq!(known.len(), count as usize * 2);
+            assert_eq!(all.len(), count as usize * 2);
+        } else {
+            assert_eq!(outcome.err().unwrap().to_string(), "deadline");
+        }
+        println!(
+            "frontier {mode} {timeout_ms} {elapsed_ms:.3} installed={}",
+            inferred.len()
+        );
+    }
 }

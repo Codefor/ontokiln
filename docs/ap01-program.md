@@ -32,7 +32,7 @@ C1–C4 将冻结数据映射到统一词典与来源列。`crates/compiler/src/
 
 `engine::controlled::build` 从源准备开始使用同一个取消令牌和截止时间。已有冻结源时，`build_prepared` 从追加源及规范化开始计时。只有完成物化、Pack 校验及最终停止检查才返回 Engine。Pack 的写出仍通过保存入口应用输出字节上限。
 
-规范化每 256 条词项或四元组检查停止。Pack 压实每 256 条语句在校验前检查，并在建立索引前后检查。来源行按最多 8,192 行排序，每段开始前和全部分段排序结束后检查停止。各段在 Pack 压实时按四元组归并并逐段释放，归并继续使用压实窗口。词典排序、物化种子构造、前沿转换和单次索引构造仍可能跨过期限。K30 的 `crates/compiler/src/v4/BuildBudgetProof#normalize_window`、`crates/compiler/src/v4/BuildBudgetProof#compact_window`、`crates/compiler/src/v4/BuildBudgetProof#pack_gate` 和 `crates/compiler/src/v4/BuildBudgetProof#delivery_gate` 绑定这些位置及错误传播。底层闭包、词项和行压实继续用原源码规格验证。
+规范化每 256 条词项或四元组检查停止。Pack 压实每 256 条语句在校验前检查，并在建立索引前后检查。来源行按最多 8,192 行排序，每段开始前和全部分段排序结束后检查停止。各段在 Pack 压实时按四元组归并并逐段释放，归并继续使用压实窗口。词典排序及物化种子构造仍有较长的同步调用。前沿和索引的检查分别见下文。K30 的 `crates/compiler/src/v4/BuildBudgetProof#normalize_window`、`crates/compiler/src/v4/BuildBudgetProof#compact_window`、`crates/compiler/src/v4/BuildBudgetProof#pack_gate` 和 `crates/compiler/src/v4/BuildBudgetProof#delivery_gate` 绑定这些位置及错误传播。底层闭包、词项和行压实继续用原源码规格验证。
 
 ### 冻结链式语料对照
 
@@ -181,3 +181,23 @@ AP01 通过 `crates/pack/src/v4/IndexRadixProof#full_order` 和 `crates/pack/src
 4 核完整档的进程 CPU 中位数 1.040 → 0.867 s。三个布局的 Pack 逐字节一致，峰值 RSS 约 131 MiB。两个 10 ms 截止档共 60 次均无 Pack。8 图和单图沿用原路径，8 图单核完整构造中位数 434.01 → 454.99 ms，四核 449.64 → 455.51 ms，单图单核 623.21 → 636.84 ms。8 图四核和单图的配对构造差中位数分别为 −0.86 和 +5.24 ms。
 
 沿用上节复现命令。基线用 `2e922d3` 版本的探针计算原分窗数，候选使用本版探针，均省略 `--primary-polls`。两个版本的生成器使用相同输入。
+
+### 规则前沿转换的取消检查
+
+每轮发射完成后，按 4,096 条的窗口排除已知事实、分段排序并写入下一轮前沿。排序在新事实向量中进行，堆头大小与段数成正比，归并结果直接写入完整关系、下一轮前沿和推导日志。停止时丢弃构建的私有状态。[K37 的生产源码提取与规格](cost-model.md#k37-受控规则前沿转换)
+
+固定数字四元组使用 `[s % 17, s, p, s / 13]`，`s` 取 0 至 499,999。种子是 `p=1`，发射集合同时含 `p=1` 与 `p=2`，只建谓词索引。基线使用 `849e521` 的原前沿转换，在前后检查请求。对照版运行受控转换。Linux 同核、单 Rayon 线程，每档预热后交错 15 对 Release 进程。前沿耗时从进入转换前计到返回，包含转换内部的释放。进程 CPU 和峰值 RSS 包含种子、发射集合、结果核对和析构。
+
+| 前沿期限 | 返回中位数 | 最慢样本 | 进程 CPU 中位数 | 峰值 RSS 中位数 |
+| --- | ---: | ---: | ---: | ---: |
+| 8 ms | 348.29 → 10.50 ms | 431.48 → 11.54 ms | 0.737 → 0.400 s | 107,256 → 73,628 KiB |
+| 50 ms | 366.88 → 52.66 ms | 434.41 → 54.02 ms | 0.815 → 0.467 s | 107,260 → 76,156 KiB |
+| 完整 | 361.98 → 393.21 ms | 451.22 → 453.36 ms | 0.793 → 0.836 s | 107,304 → 107,296 KiB |
+
+两种期限的 60 次调用都返回停止。受控转换在过滤阶段停止，未写入下一轮。基线每次已写 50 万条后才返回停止。完整档逐行对照排序后的 50 万个期望事实，核对下一轮关系、推导顺序和集合大小。完整转换的配对耗时中位差为 +31.27 ms。
+
+编译 `cargo test --release --locked -p ontokiln-compiler --lib --no-run`，用同一个测试可执行文件交错运行 `frontier_timing --ignored --nocapture`。设 `FRONTIER_MODE=baseline` 或 `checked`，设 `FRONTIER_TIMEOUT_MS=0`（完整）、`8` 或 `50`。在 Linux 用 `taskset` 固定同一 CPU、设 `RAYON_NUM_THREADS=1`，进程通过 `wait4` 采集 CPU 和峰值 RSS。
+
+另用 50 万行真实 N-Triples 触发宽前沿。每行是 `<urn:s:{i:06d}> <urn:input> <urn:o:{i%251:03d}> .` 加一个换行符，`i=0..499999`。文件与文档 ID 都是 `copy.nt`，共 20,500,000 B，SHA-256 为 `4a6d4583505dc17c37e02076bfee478104669d215fed7e855610d7a5980c412e`。规则把 `?s <urn:input> ?o` 复制为 `?s <urn:derived> ?o`。复用 `v4_build_budget_bench sources.json datalog-v1 --rules rules.json --checked`。每次核对 50 万条显式事实、50 万条推导、两轮。通过 `--verify-pack` 比较基线普通、基线受控和本版受控三份 Pack，SHA-256 均为 `b9567289419b1ff25664182e5c97f480a989ccadd91d4b94fbb174cdf68f0c47`。
+
+Linux 同核交错 15 对 Release 完整构建。冻结源就绪后，耗时中位数 1,361.42 → 1,393.28 ms，配对差中位数 +55.58 ms。进程 CPU 为 2.327 → 2.387 s，峰值 RSS 为 187,860 → 185,556 KiB。该批完成耗时前后有波动。受控转换的直接收益出现在宽前沿提前停止时，完成路径付出分段归并成本。

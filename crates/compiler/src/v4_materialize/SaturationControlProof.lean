@@ -3,9 +3,10 @@ import crates.compiler.src.v4.BuildBudget
 
 /-! K32. The source projection fixes the candidate and pivot steps, the
 shared terminal evaluation and binding rollback, and the frontier/delivery
-gates. The same bucket, binding, head and frontier operations are used by
-the ordinarily extracted materializer. The window counts admitted visits.
-It does not bound one index lookup, a frontier transition or cleanup. -/
+gates. The same bucket, binding and rule head operations are used by the
+ordinarily extracted materializer. The window counts admitted visits.
+One index lookup and cleanup are outside this count. K37 covers
+the subsequent frontier transition. -/
 namespace SaturationControl
 
 theorem counterscanwindow :

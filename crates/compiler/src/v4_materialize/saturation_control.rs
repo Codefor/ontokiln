@@ -152,8 +152,14 @@ pub(super) fn run<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketStore<(u32, u3
                 evaluations = evaluations.saturating_add(rule.body.len());
             }
             check()?;
-            let Some(upcoming) =
-                frontier::advance_with(&mut known, &mut all, &mut inferred, output, plan)
+            let Some(upcoming) = frontier::advance_checked(
+                &mut known,
+                &mut all,
+                &mut inferred,
+                output,
+                plan,
+                check,
+            )?
             else {
                 break;
             };

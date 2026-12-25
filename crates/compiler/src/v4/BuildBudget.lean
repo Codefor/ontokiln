@@ -53,3 +53,18 @@ def replay (step : Nat → Bool → Option Nat) : List α → Nat → Option (Li
       pure (visit :: rest)
 
 end SaturationControl
+
+namespace BuildFrontier
+
+/-- Check before filtering or installing the first row of a new window. -/
+def mayVisit (processed : Nat) (live : Bool) : Bool :=
+  live || decide (processed % 4096 ≠ 0)
+
+/-- Each sort observes the request and then processes at most this many rows. -/
+def sortRows (left : Nat) : Nat := min left 4096
+
+/-- Consuming the last head removes its run. Otherwise expose the next row. -/
+def successor (position endOfRun : Nat) : Option Nat :=
+  if position + 1 = endOfRun then none else some (position + 1)
+
+end BuildFrontier

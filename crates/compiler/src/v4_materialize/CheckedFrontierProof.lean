@@ -1,0 +1,52 @@
+import DecisionRust
+import crates.compiler.src.v4.BuildSortProof
+
+/-! K37. Filtering and installation both check before each window. The
+projection pins the membership filter, full and delta inserts, bounded
+sort calls and merge cursor. Slice sorting and the minimum heap rely on
+their Rust library contracts. -/
+namespace BuildFrontier
+
+theorem counterfrontierwindow :
+    Captured.ruleFrontierContinue 4096 false = false ∧
+      Captured.ruleFrontierRows 4097 = 4096 := by decide
+
+theorem visit_gate (processed : Nat) (live : Bool) :
+    Captured.ruleFrontierContinue processed live = mayVisit processed live := by
+  unfold Captured.ruleFrontierContinue Captured.ruleFrontierWindow mayVisit
+  by_cases h : processed % 4096 = 0 <;> simp [h]
+
+theorem window_bound (block : Nat) :
+    Captured.ruleFrontierContinue (4096 * block) false = false := by
+  simp [visit_gate, mayVisit, Nat.mul_comm 4096 block]
+
+theorem sort_window (left : Nat) (more : 0 < left) :
+    Captured.ruleFrontierRows left = sortRows left ∧
+      0 < Captured.ruleFrontierRows left ∧ Captured.ruleFrontierRows left ≤ 4096 ∧
+      Captured.ruleFrontierRows left ≤ left := by
+  simp only [Captured.ruleFrontierRows, Captured.ruleFrontierWindow, sortRows, true_and]
+  omega
+
+theorem cursor_step (position endOfRun : Nat) (inside : position < endOfRun) :
+    Captured.ruleFrontierCursor position endOfRun = successor position endOfRun := by
+  unfold Captured.ruleFrontierCursor successor
+  by_cases first : position + 1 < endOfRun
+  · have ne : position + 1 ≠ endOfRun := by omega
+    simp [first, ne]
+  · have last : position + 1 = endOfRun := by omega
+    simp [last]
+
+theorem least_head {key : α → Nat} {chosen : α} {runs : List (List α)}
+    (ordered : ∀ head tail, head :: tail ∈ runs →
+      (head :: tail).Pairwise (fun a b => key a ≤ key b))
+    (headMin : ∀ head tail, head :: tail ∈ runs → key chosen ≤ key head) :
+    BuildSort.leastKey key chosen runs :=
+  BuildSort.least_head ordered headMin
+
+theorem take_preserves {α : Type} (front rest : List (List α)) (x : α) (tail : List α) :
+    (front ++ (x :: tail) :: rest).flatten.Perm
+      (x :: (front ++ tail :: rest).flatten) := by
+  simp only [List.flatten_append, List.flatten_cons, List.cons_append]
+  exact List.perm_middle
+
+end BuildFrontier

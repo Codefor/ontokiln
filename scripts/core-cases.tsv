@@ -319,3 +319,5 @@ K35	src/engine/Cost	CostCases	index_cursor_span		"decide (4 * (distance + 1) ≤
 K36	src/engine/Cost	CostCases	primary_graph_runs		"def spoGraphRuns (count : Nat) : Bool := decide (count ≤ 64)"	"def spoGraphRuns (count : Nat) : Bool := decide (count < 64)"
 K36	src/engine/Cost	CostCases	primary_histogram		"def spoHistogramFits (rows terms : Nat) : Bool := decide (0 < terms ∧ 4 * terms ≤ rows)"	"def spoHistogramFits (rows terms : Nat) : Bool := decide (0 < terms ∧ 4 * terms < rows)"
 K36	src/engine/Cost	CostCases	primary_take_head		"if position + 1 = endOfRun then none else some (position + 1)"	"if position = endOfRun then none else some (position + 1)"
+K37	crates/compiler/src/v4/BuildBudget	BuildBudgetCases	frontier_visit		"live || decide (processed % 4096 ≠ 0)"	"live || decide (processed % 4097 ≠ 0)"
+K37	crates/compiler/src/v4/BuildBudget	BuildBudgetCases	frontier_sort		"min left 4096"	"min left 4097"

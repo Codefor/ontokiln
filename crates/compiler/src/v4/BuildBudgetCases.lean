@@ -11,3 +11,7 @@ theorem stopped_run :
 theorem stopped_round :
     SaturationControl.mayAdvance true false = false ∧
       SaturationControl.mayAdvance false true = false := by decide
+theorem frontier_visit :
+    BuildFrontier.mayVisit 0 false = false ∧ BuildFrontier.mayVisit 4095 false = true ∧
+      BuildFrontier.mayVisit 4096 false = false := by decide
+theorem frontier_sort : BuildFrontier.sortRows 4097 = 4096 := by decide
