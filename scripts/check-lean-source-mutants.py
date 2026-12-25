@@ -1942,6 +1942,11 @@ cases = {
         "Cell::Fixed(id) => id,\n        Cell::Var(_) => 0,",
         "Cell::Fixed(id) => id,\n        Cell::Var(_) => 1,",
     ),
+    "cost-headvisits": (
+        "crates/compiler/src/v4_materialize/governed.rs",
+        "let prior = rising.saturating_sub(1);",
+        "let prior = rising.saturating_sub(2);",
+    ),
     "cost-frontierprefix": (
         "crates/compiler/src/v4_materialize/governed.rs",
         "pivot.is_some_and(|p| level < p)",
@@ -2155,6 +2160,7 @@ decision_modules = {
     "cost-frontierprefix": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-pivotslot": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-headmin": "crates/compiler/src/v4_materialize/governed/ForecastProof",
+    "cost-headvisits": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-feed": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-empty": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-price": "crates/compiler/src/v4_materialize/governed/ForecastProof",

@@ -49,6 +49,13 @@ fn frontier_limit(free: u64) -> u64 {
     free / 20 + 1
 }
 
+// Each earlier head attempt can retain at most one row, up to the lease limit.
+fn head_probe_upper(attempts: u64, capacity: u64) -> u128 {
+    let rising = u128::from(attempts.min(capacity));
+    let prior = rising.saturating_sub(1);
+    rising * prior / 2 + (u128::from(attempts) - rising) * u128::from(capacity)
+}
+
 /// A conservative envelope conditioned on the granted slab. None denotes
 /// overflow of the work bound, never a prediction of zero cost.
 #[derive(Debug, serde::Serialize)]
@@ -589,12 +596,19 @@ impl Task<'_> {
             return Some(0);
         }
         let mut total = plan.scratch_bytes / 4;
+        let mut head_attempts = 0;
         for (r, steps) in plan.steps.iter().enumerate() {
             for step in steps.iter().filter(|step| step.hash_slot.is_some()) {
                 total = total.checked_add(self.scan_upper(step))?;
             }
-            total =
-                total.checked_add(self.pass_upper(r, steps, plan.reduction, inferred, None)?)?;
+            total = total.checked_add(self.pass_upper(
+                r,
+                steps,
+                plan.reduction,
+                inferred,
+                None,
+                &mut head_attempts,
+            )?)?;
             if inferred > 0 {
                 for (level, step) in steps.iter().enumerate() {
                     if self.dynamic[r][step.atom] {
@@ -604,12 +618,14 @@ impl Task<'_> {
                             plan.reduction,
                             inferred,
                             Some(level),
+                            &mut head_attempts,
                         )?)?;
                     }
                 }
             }
         }
-        Some(total)
+        let existing = u64::try_from(head_probe_upper(head_attempts, inferred)).ok()?;
+        total.checked_add(existing)
     }
 
     fn pass_upper(
@@ -619,6 +635,7 @@ impl Task<'_> {
         reduction: Reduction,
         inferred: u64,
         pivot: Option<usize>,
+        head_attempts: &mut u64,
     ) -> Option<u64> {
         let mut parents = 1u64;
         let mut work = 0u64;
@@ -690,6 +707,7 @@ impl Task<'_> {
             }
         }
         let terminal = if self.is_rules() {
+            *head_attempts = head_attempts.checked_add(parents)?;
             let rule = &self.program[r];
             // A fixed term outside the Pack dictionary rules out the
             // physical probe for every instantiation of this head.
@@ -698,7 +716,7 @@ impl Task<'_> {
             } else {
                 0
             };
-            (rule.filters.len() as u64).checked_add(2 + pack + inferred)?
+            (rule.filters.len() as u64).checked_add(2 + pack)?
         } else if reduction == Reduction::Table {
             2u64.checked_add(self.key_limit(parents))?
         } else if self.distinct {
@@ -1136,5 +1154,21 @@ impl<'t, 'g> Execution<'t, 'g> {
         }
         self.count += 1;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::head_probe_upper;
+
+    #[test]
+    fn head_probe_upper_prices_growth_and_full_capacity() {
+        assert_eq!(head_probe_upper(0, 7), 0);
+        assert_eq!(head_probe_upper(7, 0), 0);
+        assert_eq!(head_probe_upper(3, 5), 3);
+        assert_eq!(head_probe_upper(5, 2), 7);
+        let max = u128::from(u64::MAX);
+        assert_eq!(head_probe_upper(u64::MAX, u64::MAX), max / 2 * max);
+        assert_eq!(head_probe_upper(u64::MAX, 1), max - 1);
     }
 }

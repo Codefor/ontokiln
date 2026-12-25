@@ -273,7 +273,7 @@ fn deep_chain(out: &mut impl Write, engine: &OntologyEngine, order: NodeOrder) -
     };
     let envelope = task.envelope(wide).expect("recursive envelope");
     ensure!(
-        envelope.work_upper.is_some_and(|upper| upper < 17_000_000),
+        envelope.work_upper.is_some_and(|upper| upper < 9_000_000),
         "conservative deep-chain bound: {:?}",
         envelope.work_upper
     );

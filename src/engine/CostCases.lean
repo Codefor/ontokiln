@@ -176,6 +176,10 @@ theorem frontier_batches :
     perPivot 3 [2, 1, 4] = 21 ∧ perPivot 3 [] = 0 ∧
     pivotRounds [2, 0, 1, 4] = 3 ∧ frontierWidths 1 [3, 4, 8] = [2, 1, 4] := by decide
 
+theorem head_visit_budget :
+    headVisitBudget 7 0 = 0 ∧ headVisitBudget 0 7 = 0 ∧
+      headVisitBudget 5 3 = 3 ∧ headVisitBudget 2 5 = 7 := by decide
+
 theorem index_checkpoint :
     indexWindowEnd 0 8193 = 4096 ∧ indexWindowEnd 8192 8193 = 8193 ∧
     continueIndex true true = true ∧ continueIndex true false = false ∧

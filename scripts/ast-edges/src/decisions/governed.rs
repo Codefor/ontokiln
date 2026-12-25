@@ -418,19 +418,66 @@ pub(super) fn extract() {
             }
         }
     })), parse_quote!(pivot != Some(level)));
+    let head_price = body(core, "head_probe_upper");
+    let price = Sites::new(&head_price);
+    assert_eq!(*price.local("rising"), parse_quote!(u128::from(attempts.min(capacity))));
+    let Expr::MethodCall(prior) = price.local("prior") else { panic!("head price predecessor") };
+    assert_eq!(*prior.receiver, parse_quote!(rising));
+    assert_eq!(prior.method, "saturating_sub");
+    assert_eq!(prior.args.len(), 1);
+    let earlier = term(&prior.args[0], &[]);
+    let total = term(tail(&head_price), &[
+        (parse_quote!(rising), "rising"), (parse_quote!(prior), "prior"),
+        (parse_quote!(u128::from(attempts)), "attempts"),
+        (parse_quote!(u128::from(capacity)), "capacity"),
+    ]);
+    println!("def headProbeUpper (attempts capacity : Nat) : Nat :=
+  let rising := min attempts capacity
+  let prior := rising - {earlier}
+  {total}");
+    fixed(core,"Prepared::envelope","{
+        let choice=self.forecast.choose(limits)?;
+        let plan=self.forecast.plan(choice);
+        let reservation=self.forecast.reservation(choice,limits);
+        let mut max_rounds=if self.task.is_rules() {
+            frontier_limit(reservation-plan.scratch_bytes)
+        } else {1};
+        let mut work_upper=self.task.work_upper(plan,max_rounds-1);
+        if self.can_retry(choice,reservation,0,limits.work) {
+            let bind=&self.forecast.bind;
+            let extra=if self.task.is_rules() {
+                frontier_limit(reservation-bind.scratch_bytes)
+            } else {1};
+            max_rounds+=extra;
+            work_upper=work_upper.and_then(|first| first.checked_add(self.task.work_upper(bind,extra-1)?));
+        }
+        Ok(Envelope{choice,reservation,max_rounds,work_upper,})
+    }");
     let bound = body(core, "Task::work_upper");
-    Sites::new(&bound).sequence(parse_quote!({
-        total = total.checked_add(self.pass_upper(r, steps, plan.reduction, inferred, None)?)?;
-        if inferred > 0 {
-            for (level, step) in steps.iter().enumerate() {
-                if self.dynamic[r][step.atom] {
-                    total = total.checked_add(self.pass_upper(
-                        r, steps, plan.reduction, inferred, Some(level),
-                    )?)?;
+    assert_eq!(bound, parse_quote!({
+        if self.limit == 0 { return Some(0); }
+        let mut total = plan.scratch_bytes / 4;
+        let mut head_attempts = 0;
+        for (r, steps) in plan.steps.iter().enumerate() {
+            for step in steps.iter().filter(|step| step.hash_slot.is_some()) {
+                total = total.checked_add(self.scan_upper(step))?;
+            }
+            total = total.checked_add(self.pass_upper(
+                r, steps, plan.reduction, inferred, None, &mut head_attempts,
+            )?)?;
+            if inferred > 0 {
+                for (level, step) in steps.iter().enumerate() {
+                    if self.dynamic[r][step.atom] {
+                        total = total.checked_add(self.pass_upper(
+                            r, steps, plan.reduction, inferred, Some(level), &mut head_attempts,
+                        )?)?;
+                    }
                 }
             }
         }
-    }));
+        let existing = u64::try_from(head_probe_upper(head_attempts, inferred)).ok()?;
+        total.checked_add(existing)
+    }), "review {core} Task::work_upper");
     let pass = body(core, "Task::pass_upper");
     let prices = Sites::new(&pass);
     assert_eq!(*prices.condition(parse_quote!({
@@ -493,12 +540,15 @@ pub(super) fn extract() {
         step.hash_slot.is_none() && delta==0 && shares_single_pivot_key(
             &self.program[r].body[steps[0].atom], &self.program[r].body[step.atom],
         )));
-    prices.sequence(parse_quote!({
+    let Expr::If(terminal) = prices.local("terminal") else { panic!("terminal price") };
+    assert_eq!(*terminal.cond, parse_quote!(self.is_rules()));
+    assert_eq!(terminal.then_branch, parse_quote!({
+        *head_attempts = head_attempts.checked_add(parents)?;
         let rule = &self.program[r];
         let pack = if probe_pack_head(self.pack.term_count(), rule.head.map(head_minimum)) {
             access_cost(self.probes, self.pack.quad_count() as u64)
         } else {0};
-        (rule.filters.len() as u64).checked_add(2 + pack + inferred)?
+        (rule.filters.len() as u64).checked_add(2 + pack)?
     }));
     Sites::new(&walk).sequence(parse_quote!({
         let [_, s, p, o] = pattern;

@@ -380,6 +380,18 @@ def keyedVisits (keys rows : List Nat) : Nat :=
 possibility of membership. Fixed graph IDs retain the default sentinel. -/
 def headMinimum (fixed : Option Nat) : Nat := fixed.getD 0
 
+/-- Each rule-head attempt can retain at most one fact. Before attempt
+`n` (zero-based), only earlier attempts can have created a row to probe.
+The lease also limits the number of retained rows. -/
+def headVisitBudget (capacity : Nat) : Nat → Nat
+  | 0 => 0
+  | n + 1 => headVisitBudget capacity n + min n capacity
+
+def boundedHeadVisits (capacity : Nat) : Nat → List Nat → Prop
+  | _, [] => True
+  | prior, visits :: rest =>
+      visits ≤ min prior capacity ∧ boundedHeadVisits capacity (prior + 1) rest
+
 /-- The maximum work admitted by one dense index traversal checkpoint. -/
 def indexWindowEnd (start rows : Nat) := min (start + 4096) rows
 

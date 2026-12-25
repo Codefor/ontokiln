@@ -137,6 +137,79 @@ theorem pivot_lookup_price (keys rows : List Nat) (depth parents width : Nat)
   · exact Nat.mul_le_mul_right (2 * depth) count
   · exact Nat.le_trans (pivot_lookup keys rows disjoint) base
 
+private theorem triangular_step (n : Nat) :
+    n * (n - 1) + 2 * n = (n + 1) * n := by
+  cases n with
+  | zero => decide
+  | succ n =>
+    simp only [Nat.succ_sub_one, Nat.add_mul, Nat.mul_add, Nat.one_mul, Nat.mul_one]
+    omega
+
+private theorem head_budget_twice (capacity attempts : Nat) :
+    let rising := min attempts capacity
+    2 * headVisitBudget capacity attempts =
+      rising * (rising - 1) + 2 * ((attempts - rising) * capacity) := by
+  induction attempts with
+  | zero => simp [headVisitBudget]
+  | succ n ih =>
+    by_cases filling : n < capacity
+    · have old : min n capacity = n := Nat.min_eq_left (by omega)
+      have new : min (n + 1) capacity = n + 1 := Nat.min_eq_left (by omega)
+      simp only [old, Nat.sub_self, Nat.zero_mul] at ih
+      simp only [headVisitBudget, old, new, Nat.sub_self, Nat.zero_mul,
+        Nat.add_sub_cancel, Nat.mul_add, ih]
+      exact triangular_step n
+    · have old : min n capacity = capacity := Nat.min_eq_right (by omega)
+      have new : min (n + 1) capacity = capacity := Nat.min_eq_right (by omega)
+      have next : n + 1 - capacity = (n - capacity) + 1 := by omega
+      simp only [old] at ih
+      simp only [headVisitBudget, old, new, next, Nat.add_mul, Nat.one_mul, Nat.mul_add, ih]
+      omega
+
+theorem counterheadvisits :
+    Captured.headProbeUpper 0 7 = 0 ∧ Captured.headProbeUpper 7 0 = 0 ∧
+      Captured.headProbeUpper 3 5 = 3 ∧ Captured.headProbeUpper 5 2 = 7 := by decide
+
+theorem head_visit_price (attempts capacity : Nat) :
+    Captured.headProbeUpper attempts capacity = headVisitBudget capacity attempts := by
+  have twice := head_budget_twice capacity attempts
+  dsimp [Captured.headProbeUpper] at twice ⊢
+  omega
+
+private theorem head_budget_mono (capacity a b : Nat) (before : a ≤ b) :
+    headVisitBudget capacity a ≤ headVisitBudget capacity b := by
+  induction b with
+  | zero => simp [show a = 0 by omega]
+  | succ b ih =>
+    by_cases earlier : a ≤ b
+    · have step := ih earlier
+      simp only [headVisitBudget]
+      omega
+    · simp [show a = b + 1 by omega]
+
+private theorem head_visit_prefix (visits : List Nat) (capacity prior : Nat)
+    (bounded : boundedHeadVisits capacity prior visits) :
+    visits.sum + headVisitBudget capacity prior ≤
+      headVisitBudget capacity (prior + visits.length) := by
+  induction visits generalizing prior with
+  | nil => simp
+  | cons cost later ih =>
+    obtain ⟨visit, tail⟩ := bounded
+    have rest := ih (prior + 1) tail
+    rw [show prior + (cost :: later).length = (prior + 1) + later.length by simp; omega]
+    simp only [List.sum_cons, headVisitBudget] at *
+    omega
+
+/-- Repeated or rejected heads may scan existing rows without retaining
+another row. An early stop uses a prefix of the same attempt allowance. -/
+theorem head_visit_trace (visits : List Nat) (attempts capacity : Nat)
+    (bounded : boundedHeadVisits capacity 0 visits) (count : visits.length ≤ attempts) :
+    visits.sum ≤ Captured.headProbeUpper attempts capacity := by
+  rw [head_visit_price]
+  have cost := head_visit_prefix visits capacity 0 bounded
+  simp only [Nat.zero_add, headVisitBudget, Nat.add_zero] at cost
+  exact Nat.le_trans cost (head_budget_mono capacity visits.length attempts count)
+
 theorem counterprice : Captured.accessCost 3 7 = 13 := by decide
 theorem counterrepeat : Captured.repeatCost 3 7 = 21 := by decide
 theorem counterwords : Captured.hashWords 4 = 24 := by decide
@@ -294,5 +367,23 @@ theorem widened (a b : Nat) (ha : a < 2^64) (hb : b < 2^64) :
     Captured.repeatCost a b < 2^128 := by
   exact Nat.lt_of_le_of_lt (Nat.mul_le_mul (Nat.le_of_lt_succ ha) (Nat.le_of_lt_succ hb))
     (by decide)
+
+private theorem head_budget_rectangle (attempts capacity : Nat) :
+    headVisitBudget capacity attempts ≤ attempts * capacity := by
+  induction attempts with
+  | zero => simp [headVisitBudget]
+  | succ attempts ih =>
+    simp only [headVisitBudget, Nat.succ_mul]
+    exact Nat.add_le_add ih (Nat.min_le_right ..)
+
+theorem head_visit_widened (attempts capacity : Nat)
+    (a : attempts < 2^64) (c : capacity < 2^64) :
+    min attempts capacity * (min attempts capacity - 1) < 2^128 ∧
+      Captured.headProbeUpper attempts capacity < 2^128 := by
+  have cap : min attempts capacity ≤ capacity := Nat.min_le_right ..
+  have rect := widened attempts capacity a c
+  refine ⟨Nat.lt_of_le_of_lt (Nat.mul_le_mul (Nat.min_le_left ..) (by omega)) rect, ?_⟩
+  rw [head_visit_price]
+  exact Nat.lt_of_le_of_lt (head_budget_rectangle attempts capacity) rect
 
 end Cost.Forecast

@@ -267,6 +267,7 @@ K15	src/engine/Cost	CostCases	pivot_lookup_cases		"(keys.filter (· == row)).len
 K15	src/engine/Cost	CostCases	pivot_lookup_cases		"headMinimum (fixed : Option Nat) : Nat := fixed.getD 0"	"headMinimum (fixed : Option Nat) : Nat := fixed.getD 1"
 K15	src/engine/Cost	CostCases	frontier_batches		"width * parents"	"width + parents"
 K15	src/engine/Cost	CostCases	frontier_batches		"(stop - start) :: frontierWidths stop rest"	"(stop - start) :: frontierWidths start rest"
+K15	src/engine/Cost	CostCases	head_visit_budget		"headVisitBudget capacity n + min n capacity"	"headVisitBudget capacity n + min n (capacity - 1)"
 K15	src/engine/Cost	CostCases	pack_quad		"s < terms ∧ p < terms ∧ o < terms"	"s < terms ∧ p ≤ terms ∧ o < terms"
 K15	src/engine/Cost	CostCases	pack_quad		"(g = defaultGraph ∨ g < terms)"	"(g < terms)"
 K15	src/engine/Cost	CostCases	unseen_head		"decide (key ∉ bucket)"	"decide (key ∈ bucket)"
