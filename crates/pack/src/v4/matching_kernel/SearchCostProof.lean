@@ -1,5 +1,6 @@
 import DecisionRust
 import src.engine.Cost
+import crates.pack.src.v4.dataset_union
 
 /-! Work semantics of matching_kernel::{partition,range,Matches::next}.
 The AST checker fixes both calls, the single probe per loop and the final
@@ -56,6 +57,38 @@ theorem scan_bound {lo hi k : Nat} (v : Visits hi lo k) : k ≤ hi-lo := by
   induction v with
   | pause => omega
   | visit h _ ih => unfold Captured.stride at ih; omega
+
+/-- A checked default-union pull lends the existing cursor a prefix of its
+physical interval. Each visit in that window uses the unchanged iterator. -/
+theorem checked_union_window (lo hi k : Nat) (v : Visits (min hi (lo + Captured.unionWindow)) lo k) :
+    k ≤ 256 ∧ k ≤ hi - lo := by
+  have bound := scan_bound v
+  have le := Nat.min_le_right hi (lo + Captured.unionWindow)
+  have hiBound := Nat.min_le_left hi (lo + Captured.unionWindow)
+  unfold Captured.unionWindow at *
+  omega
+
+theorem checked_union_progress (lo hi limit : Nat) (pending : lo < hi) (fits : hi ≤ limit) :
+    lo < min hi (min limit (lo + Captured.unionWindow)) ∧
+      min hi (min limit (lo + Captured.unionWindow)) = min hi (lo + Captured.unionWindow) := by
+  unfold Captured.unionWindow
+  constructor <;> omega
+
+/-- Adjacent deduplication can pause at any physical boundary while carrying
+the last visible key. An empty or filtered prefix preserves the old key. -/
+theorem checked_union_resume (previous : Option DatasetUnion.Triple)
+    (xs ys : List DatasetUnion.Triple) :
+    DatasetUnion.adjacent previous (xs ++ ys) =
+      DatasetUnion.adjacent previous xs ++ DatasetUnion.adjacent (xs.getLast? <|> previous) ys := by
+  induction xs generalizing previous with
+  | nil => rfl
+  | cons x xs ih =>
+    have last : ((x :: xs).getLast? <|> previous) = (xs.getLast? <|> some x) := by
+      cases xs <;> rfl
+    rw [last, List.cons_append, DatasetUnion.adjacent, DatasetUnion.adjacent, ih (some x)]
+    split <;> simp_all only [List.cons_append]
+
+theorem counterunionwindow : Captured.unionWindow = 256 := by decide
 
 def execute (keyed : Bool) (n visits : Nat) : Option Nat := do
   if !keyed then return visits

@@ -29,6 +29,10 @@ PREDICATE = "crates/compiler/src/v4_materialize/governed/predicate.rs"
 BLOCKS = "crates/compiler/src/v4_materialize/governed/blocks.rs"
 SAMPLE = "crates/compiler/src/v4_materialize/governed/sample.rs"
 CASES = [
+    (KERNEL, f"{KERNEL} checked_union",
+     "end = matches.cursor;\n                return Some(Err(error));",
+     "end = matches.end + 1;\n                return Some(Err(error));"),
+    (CONTROL, "controlled query scan scope", "scope: Some(self),", "scope: None,"),
     (BLOCKS, f"{BLOCKS} Task::block_payload", "self.slots.iter().flatten().all(", "self.slots.iter().flatten().any("),
     (BLOCKS, f"{BLOCKS} Execution::finish_block", "high(n) as u32;", "low(n) as u32;"),
     (BLOCKS, f"{BLOCKS} decode", "u64::from(block[1])", "u64::from(block[0])"),

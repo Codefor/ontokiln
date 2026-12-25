@@ -1722,6 +1722,11 @@ cases = {
         "total - 24 * rows",
         "total - 20 * rows",
     ),
+    "cost-unionwindow": (
+        "crates/pack/src/v4/matching_kernel.rs",
+        "const UNION_WINDOW: usize = 256;",
+        "const UNION_WINDOW: usize = 1024;",
+    ),
     "cost-position": (
         "crates/compiler/src/v4_materialize/governed/sample.rs",
         "(2 * i + 1) * width / 64",
@@ -1943,6 +1948,7 @@ decision_modules = {
     "cost-batch": "crates/compiler/src/v4_materialize/governed/BatchProof",
     "cost-penalty": "crates/compiler/src/v4_materialize/governed/HybridProof",
     "cost-freed": "crates/compiler/src/v4_materialize/governed/HybridProof",
+    "cost-unionwindow": "crates/pack/src/v4/matching_kernel/SearchCostProof",
     "cost-position": "crates/compiler/src/v4_materialize/governed/SampleProof",
     "cost-scale": "crates/compiler/src/v4_materialize/governed/SampleProof",
     "cost-mean": "crates/compiler/src/v4_materialize/governed/SampleProof",

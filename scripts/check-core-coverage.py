@@ -250,7 +250,7 @@ def main():
         observed, dependencies, premises = obligations.compiled_evidence(entries, boundaries)
         required = {
             *(("cost", "rust", "DecisionRust", "Captured." + name) for name in (
-                "cut stride bodySize pageSize newPage overBudget peak release fixedPivot variablePivot "
+                "cut stride unionWindow bodySize pageSize newPage overBudget peak release fixedPivot variablePivot "
                 "bucketRoute bucketTick bucketEnd ospColumn posColumn iriEligible iriHit "
                 "firstWidth growth mergeMore span increment requestsDelta scansDelta planDelta "
                 "joinsDelta pathsDelta sortsDelta badRelease outstanding deliver hashSlot hashResume hashFallback "

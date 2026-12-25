@@ -175,7 +175,7 @@ impl<'a> Execution<'a> {
         io::Error::other("query execution stopped")
     }
 
-    fn check(&self) -> io::Result<()> {
+    pub(super) fn check(&self) -> io::Result<()> {
         if let Some(status) = self.stop.get() {
             return Err(self.halt(status));
         }
@@ -338,6 +338,7 @@ impl<'a> Execution<'a> {
                     &engine.named_closure,
                 ),
                 overlay: &overlay,
+                scope: Some(self),
             },
             scope: self,
         };
@@ -685,6 +686,7 @@ mod tests {
                         view: View::Closure,
                         names: &[],
                         overlay: &overlay,
+                        scope: Some(scope),
                     },
                     scope,
                 }

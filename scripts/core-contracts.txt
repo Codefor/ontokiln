@@ -122,7 +122,7 @@ E2 decisions src/scenario/WorldProof src/scenario.rs budget missing_world cumula
 M7 decisions crates/compiler/src/v4_materialize/ReuseProof crates/compiler/src/v4/reuse.rs hit unchanged_recipe sweep_grows fixed rederive remap documents assertions mark_changes first_delta insertion physical deletion affected partition_result
 Q4 decisions src/diff/DeltaProof src/diff.rs multiplicity samples complete_only per_key frequency sample_append exact_stream bag transition cursors modes columns once_per_key loss_spec
 # Physical work and space. These decisions share the production AST extraction.
-K1 cost crates/pack/src/v4/matching_kernel/SearchCostProof crates/pack/src/v4/matching_kernel.rs halves exact_probes scan_bound lookup repeated
+K1 cost crates/pack/src/v4/matching_kernel/SearchCostProof crates/pack/src/v4/matching_kernel.rs halves exact_probes scan_bound lookup repeated checked_union_window checked_union_progress checked_union_resume
 K2 cost crates/pack/src/v4/SpaceCostProof crates/pack/src/v4/wire_layout.rs wire_exact rows page_bound sort_bound
 K3 cost crates/reasoner/src/v4/MeterCostProof crates/reasoner/src/v4/controlled.rs no_wrap event trace bounded cleanup payload
 K4 cost crates/pack/src/v4/StreamCostProof crates/pack/src/v4/stream.rs progress append save_bound load_bound acceptance

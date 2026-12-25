@@ -343,6 +343,20 @@ impl PackV4 {
         matching_kernel::UnionTriples::new(self.matching(s, p, o, None, view))
     }
 
+    /// Scan the same default union, checking before each physical window.
+    /// The first callback error ends the scan and is yielded once.
+    #[doc(hidden)]
+    pub fn checked_union_triples<'a, E: 'a>(
+        &'a self,
+        s: Option<u32>,
+        p: Option<u32>,
+        o: Option<u32>,
+        view: View,
+        check: impl FnMut() -> std::result::Result<(), E> + 'a,
+    ) -> impl Iterator<Item = std::result::Result<[u32; 3], E>> + 'a {
+        matching_kernel::checked_union(self.matching(s, p, o, None, view), check)
+    }
+
     pub fn save(&self, path: &Path) -> Result<()> {
         let directory = path
             .parent()
@@ -783,6 +797,57 @@ mod matching_verification;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checked_union_keeps_its_key_and_can_stop_inside_hidden_rows() {
+        let graphs = 700;
+        let mut terms: Vec<_> = (0..graphs).map(|g| format!("<urn:g{g:04}>")).collect();
+        terms.extend(["<urn:o>", "<urn:p>", "<urn:s>", "<urn:z>"].map(str::to_owned));
+        let [o, p, s, z] = [graphs, graphs + 1, graphs + 2, graphs + 3];
+        let rows = (0..graphs)
+            .map(|g| Statement {
+                quad: [g, s, p, o],
+                asserted: true,
+                sources: vec![],
+            })
+            .chain([Statement {
+                quad: [DEFAULT_GRAPH, z, p, o],
+                asserted: false,
+                sources: vec![],
+            }])
+            .collect();
+        let pack = PackV4::from_statements(terms, rows, Metadata::new("test", true)).unwrap();
+        for (view, expected) in [
+            (View::Asserted, vec![[s, p, o]]),
+            (View::Inferred, vec![[z, p, o]]),
+            (View::Closure, vec![[s, p, o], [z, p, o]]),
+        ] {
+            let mut checks = 0;
+            let complete = pack
+                .checked_union_triples(None, Some(p), None, view, || {
+                    checks += 1;
+                    Ok::<_, &str>(())
+                })
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .unwrap();
+            assert_eq!(complete, expected);
+            assert_eq!(checks, 3);
+
+            let mut checks = 0;
+            let mut rows = pack.checked_union_triples(None, Some(p), None, view, || {
+                checks += 1;
+                if checks == 2 { Err("stop") } else { Ok(()) }
+            });
+            if view != View::Inferred {
+                assert_eq!(rows.next(), Some(Ok([s, p, o])));
+            }
+            assert_eq!(rows.next(), Some(Err("stop")));
+            assert_eq!(rows.next(), None);
+            drop(rows);
+            assert_eq!(checks, 2);
+        }
+    }
+
     fn fixture() -> PackV4 {
         let terms = vec![
             "<urn:g>".to_owned(),

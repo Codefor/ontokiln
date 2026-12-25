@@ -255,6 +255,35 @@ impl Iterator for UnionTriples<'_> {
     }
 }
 
+const UNION_WINDOW: usize = 256;
+
+/// Reuse the same union cursor inside physical windows. Both skipped view
+/// rows and cross-graph duplicates use up space in the current window.
+pub(crate) fn checked_union<E>(
+    mut matches: Matches<'_>,
+    mut check: impl FnMut() -> Result<(), E>,
+) -> impl Iterator<Item = Result<Triple, E>> {
+    let mut end = matches.end;
+    matches.end = matches.cursor;
+    let mut source = UnionTriples::new(matches);
+    std::iter::from_fn(move || {
+        loop {
+            if let Some(triple) = source.next() {
+                return Some(Ok(triple));
+            }
+            let matches = &mut source.matches;
+            if matches.cursor == end {
+                return None;
+            }
+            if let Err(error) = check() {
+                end = matches.cursor;
+                return Some(Err(error));
+            }
+            matches.end = end.min(matches.cursor.saturating_add(UNION_WINDOW));
+        }
+    })
+}
+
 #[inline]
 fn binding(opt: Option<u32>, default: u32) -> u32 {
     match opt {

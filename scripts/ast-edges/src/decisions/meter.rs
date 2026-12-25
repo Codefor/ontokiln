@@ -282,6 +282,28 @@ pub(super) fn extract() {
         )
     }"##,
     );
+    let query = body(file, "Execution::with_overlay");
+    let sites = Sites::new(&query);
+    let expected: Expr = parse_quote!(Metered {
+        source: Dataset {
+            pack: &engine.pack,
+            view,
+            names: delivery::names_for(
+                view,
+                &engine.named_asserted,
+                &engine.named_inferred,
+                &engine.named_closure,
+            ),
+            overlay: &overlay,
+            scope: Some(self),
+        },
+        scope: self,
+    });
+    assert_eq!(
+        sites.local("graph"),
+        &expected,
+        "review controlled query scan scope"
+    );
     fixed(
         file,
         "Metered::internal_named_graphs",

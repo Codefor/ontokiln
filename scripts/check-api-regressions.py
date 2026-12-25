@@ -14,12 +14,14 @@ VIEWS = "v4_api_composition", "public_views_match_reachability_before_and_after_
 PATH_CASE = "v4_shacl", "compact_property_path_never_becomes_a_wildcard"
 ADAPTER = "ontokiln-reasoner", "v4::tests::dataset_bound_rows_match_direct_filtering"
 PULL = "ontokiln-reasoner", "v4::tests::lazy_streams_stop_at_each_visible_row"
+UNION_WINDOW = "ontokiln-pack", "v4::tests::checked_union_keeps_its_key_and_can_stop_inside_hidden_rows"
 NATIVE_CACHE = "ontokiln", "engine::tests::full_shacl_core_runs_on_memory_pack"
 DEFERRED = "ontokiln", "engine::tests::external_pack_validation_defers_graph_until_sparql"
 OVERLAY = {"overlay-skip", "overlay-match", "overlay-overlap", "overlay-external-identity",
            "overlay-build-object", "dataset-overlay-only"}
 PROJECTION = "ontokiln-compiler", "v4::tests::subject_type_filters_use_late_types_and_keep_scoped_blank_nodes"
 EXPECTED = {
+    "cost-unionwindow": UNION_WINDOW,
     **{"cost-" + name: ("v4_governed", "filter_scope_and_truth")
        for name in ("both", "either", "ops")},
     **{"cost-" + name: ("v4_governed", "skew_sampling")
@@ -173,7 +175,7 @@ EXPECTED = {
 
 def run(root, env, case, expected):
     suite, name = case
-    target = ["-p", suite, "--lib"] if case in (ADAPTER, PULL, DEFERRED, NATIVE_CACHE, PROJECTION) else ["--test", suite]
+    target = ["-p", suite, "--lib"] if case in (ADAPTER, PULL, DEFERRED, NATIVE_CACHE, PROJECTION, UNION_WINDOW) else ["--test", suite]
     result = subprocess.run(
         ["cargo", "test", "--locked", *target, "--", "--exact", name],
         cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -193,7 +195,7 @@ def main():
         "eval-scope", "union-", "constraint-logic-", "constraint-sibling-", "constraint-visit-save", "constraint-visit-cycle",
     )
     entries = {k for k in controls if k.startswith(prefixes) or k in OVERLAY or k in
-               ("cost-meter", "cost-bucket", "cost-resume", "cost-fallback",
+               ("cost-meter", "cost-bucket", "cost-resume", "cost-fallback", "cost-unionwindow",
                 "cost-both", "cost-either", "cost-ops", "cost-position", "cost-mean", "cost-raise", "cost-scale",
                 "cost-batch", "cost-penalty", "cost-freed", "cost-reclaim", "cost-water",
                 "cost-blocksize", "cost-stable", "cost-copies", "cost-decode", "cost-attempt",

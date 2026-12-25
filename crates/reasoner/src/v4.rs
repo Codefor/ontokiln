@@ -240,6 +240,7 @@ impl EngineV4 {
             view,
             names,
             overlay: &overlay,
+            scope: None,
         };
         // Spareval exposes initial variables to all optimizer passes before
         // evaluation, preserving FILTER-only inputs and projection scopes.
@@ -272,6 +273,7 @@ pub fn closure_dataset(pack: &PackV4) -> impl QueryableDataset<'_> {
         view: View::Closure,
         names: &[],
         overlay: &EMPTY,
+        scope: None,
     }
 }
 
@@ -280,6 +282,7 @@ struct Dataset<'a> {
     view: View,
     names: &'a [u32],
     overlay: &'a HashSet<[Encoded; 3]>,
+    scope: Option<&'a controlled::Execution<'a>>,
 }
 impl<'a> QueryableDataset<'a> for Dataset<'a> {
     type InternalTerm = Encoded;
@@ -334,6 +337,17 @@ impl<'a, A: Iterator<Item = [Encoded; 3]> + 'a> delivery::Streams<A, Rows<'a>> f
     }
 
     fn union(&self, [s, p, o]: [Option<u32>; 3], view: View, mut extra: A) -> Rows<'a> {
+        if let Some(scope) = self.scope {
+            let overlay = self.overlay;
+            let rows = self
+                .pack
+                .checked_union_triples(s, p, o, view, || scope.check());
+            let packed = rows.filter_map(move |row| match row {
+                Ok(row) => overlay::base(overlay, row).map(default_quad),
+                Err(error) => Some(Err(error)),
+            });
+            return Box::new(packed.chain(extra.map(default_quad)));
+        }
         let overlay = self.overlay;
         let mut packed = Some(self.pack.union_triples(s, p, o, view));
         Box::new(
@@ -513,6 +527,7 @@ mod tests {
                     view,
                     names,
                     overlay: &overlay,
+                    scope: None,
                 };
                 let terms = terms
                     .each_ref()

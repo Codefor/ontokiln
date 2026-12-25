@@ -1037,6 +1037,7 @@ fn dataset(e: &Bodies, r: &Bodies) -> bool {
                 view,
                 names,
                 overlay: &overlay,
+                scope: None,
             };
             let evaluator = QueryEvaluator::new();
             let mut prepared = evaluator.prepare(query);
@@ -1239,6 +1240,17 @@ fn dataset(e: &Bodies, r: &Bodies) -> bool {
             "Dataset",
             parse_quote! {
                 fn union(&self, [s, p, o]: [Option<u32>; 3], view: View, mut extra: A) -> Rows<'a> {
+                    if let Some(scope) = self.scope {
+                        let overlay = self.overlay;
+                        let rows = self
+                            .pack
+                            .checked_union_triples(s, p, o, view, || scope.check());
+                        let packed = rows.filter_map(move |row| match row {
+                            Ok(row) => overlay::base(overlay, row).map(default_quad),
+                            Err(error) => Some(Err(error)),
+                        });
+                        return Box::new(packed.chain(extra.map(default_quad)));
+                    }
                     let overlay = self.overlay;
                     let mut packed = Some(self.pack.union_triples(s, p, o, view));
                     Box::new(
@@ -1616,6 +1628,7 @@ fn validation_graph(g: &Bodies, r: &Bodies) -> bool {
             view: View::Closure,
             names: &[],
             overlay: &EMPTY,
+            scope: None,
         }
     }) && route!(g, "PreparedQueries::query_bindings", {
         ..;

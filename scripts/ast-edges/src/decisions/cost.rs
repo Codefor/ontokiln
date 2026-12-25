@@ -83,6 +83,45 @@ fn search() {
         "review {file} Matches::next"
     );
     emit("stride : Nat", advance, &[]);
+    let module = syn::parse_file(&std::fs::read_to_string(file).unwrap()).unwrap();
+    let window = unique(
+        module.items.iter().filter_map(|item| match item {
+            syn::Item::Const(c) if c.ident == "UNION_WINDOW" => Some(&*c.expr),
+            _ => None,
+        }),
+        "default union scan window",
+    );
+    emit("unionWindow : Nat", window, &[]);
+    fixed(
+        file,
+        "checked_union",
+        "{
+        let mut end = matches.end;
+        matches.end = matches.cursor;
+        let mut source = UnionTriples::new(matches);
+        std::iter::from_fn(move || { loop {
+            if let Some(triple) = source.next() {
+                return Some(Ok(triple));
+            }
+            let matches = &mut source.matches;
+            if matches.cursor == end {
+                return None;
+            }
+            if let Err(error) = check() {
+                end = matches.cursor;
+                return Some(Err(error));
+            }
+            matches.end = end.min(matches.cursor.saturating_add(UNION_WINDOW));
+        } })
+    }",
+    );
+    fixed(
+        "crates/pack/src/v4.rs",
+        "PackV4::checked_union_triples",
+        "{
+        matching_kernel::checked_union(self.matching(s, p, o, None, view), check)
+    }",
+    );
 }
 
 fn pages() {
