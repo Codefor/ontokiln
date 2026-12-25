@@ -459,6 +459,7 @@ pub(super) fn extract() {
         let mut total = plan.scratch_bytes / 4;
         let mut head_attempts = 0;
         for (r, steps) in plan.steps.iter().enumerate() {
+            let prior = head_attempts;
             for step in steps.iter().filter(|step| step.hash_slot.is_some()) {
                 total = total.checked_add(self.scan_upper(step))?;
             }
@@ -473,6 +474,11 @@ pub(super) fn extract() {
                         )?)?;
                     }
                 }
+            }
+            let attempts = head_attempts - prior;
+            if attempts != 0 {
+                let price = self.head_pack_cost(self.program[r].head);
+                total = total.checked_add(attempts.checked_mul(price)?)?;
             }
         }
         let existing = u64::try_from(head_probe_upper(head_attempts, inferred)).ok()?;
@@ -525,6 +531,39 @@ pub(super) fn extract() {
     let unknown=term(&variable.body,&[]);
     println!("def headMinimum (fixed : Option Nat) : Nat := fixed.getD {unknown}");
 
+    let head = body(core, "Task::head_pack_cost");
+    let sites = Sites::new(&head);
+    let matching = unique(sites.exprs.iter().filter_map(|e| match e {
+        Expr::MethodCall(m) if m.method == "matching" => Some(m),
+        _ => None,
+    }), "head Pack interval");
+    assert_eq!(matching.args.len(), 5);
+    let sub = &matching.args[0];
+    let pred = &matching.args[1];
+    let obj = &matching.args[2];
+    let graph = &matching.args[3];
+    assert_eq!(matching.args[4], parse_quote!(View::Closure));
+    assert_eq!(head, parse_quote!({
+        if !probe_pack_head(self.pack.term_count(), head.map(head_minimum)) {
+            return 0;
+        }
+        let [_g, s, p, o] = head.map(|cell| match cell {
+            Cell::Fixed(id) => Some(id),
+            Cell::Var(_) => None,
+        });
+        let width = self.pack.matching(#sub, #pred, #obj, #graph, View::Closure)
+            .size_hint().1.expect("Pack interval") as u64;
+        access_cost(self.probes, width)
+    }), "review {core} Task::head_pack_cost");
+    let inputs = [(parse_quote!(_g),"graph"),(parse_quote!(s),"subject"),
+        (parse_quote!(p),"predicate"),(parse_quote!(o),"object"),
+        (parse_quote!(None),"none")];
+    println!("def ruleHeadLookup {{α : Type}} (graph subject predicate object : Option α) :
+  Option α × Option α × Option α × Option α := ({}, {}, {}, {})",
+        term(graph, &inputs), term(sub, &inputs), term(pred, &inputs), term(obj, &inputs));
+    fixed("crates/pack/src/v4/matching_kernel.rs","Matches::size_hint",
+        "{ (0, Some(self.end - self.cursor)) }");
+
     let partition_price: Block=parse_quote!({
         let visits = u64::try_from(plan::batch_read(
             self.probes.into(), parents.into(), step.physical_width.into(),
@@ -544,11 +583,7 @@ pub(super) fn extract() {
     assert_eq!(*terminal.cond, parse_quote!(self.is_rules()));
     assert_eq!(terminal.then_branch, parse_quote!({
         *head_attempts = head_attempts.checked_add(parents)?;
-        let rule = &self.program[r];
-        let pack = if probe_pack_head(self.pack.term_count(), rule.head.map(head_minimum)) {
-            access_cost(self.probes, self.pack.quad_count() as u64)
-        } else {0};
-        (rule.filters.len() as u64).checked_add(2 + pack)?
+        (self.program[r].filters.len() as u64).checked_add(2)?
     }));
     Sites::new(&walk).sequence(parse_quote!({
         let [_, s, p, o] = pattern;

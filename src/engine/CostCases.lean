@@ -180,6 +180,12 @@ theorem head_visit_budget :
     headVisitBudget 7 0 = 0 ∧ headVisitBudget 0 7 = 0 ∧
       headVisitBudget 5 3 = 3 ∧ headVisitBudget 2 5 = 7 := by decide
 
+theorem head_pack_scope :
+    headPackMayRead (some 3) (some 4) none (0, 3, 4, 8) ∧
+      headPackMayRead (some 3) (some 4) none (4294967295, 3, 4, 8) ∧
+      ¬ headPackMayRead (some 3) (some 4) none (0, 3, 8, 4) := by
+  simp [headPackMayRead, fitsCoordinate]
+
 theorem index_checkpoint :
     indexWindowEnd 0 8193 = 4096 ∧ indexWindowEnd 8192 8193 = 8193 ∧
     continueIndex true true = true ∧ continueIndex true false = false ∧

@@ -36,6 +36,7 @@ jobs:
           cargo run --locked --example v4_estimate_quality > target/budget-acceptance/estimate.jsonl
           cargo run --locked --example v4_estimate_quality -- --deep padded > target/budget-acceptance/estimate-padded.jsonl
           cargo run --locked --example v4_estimate_quality -- --deep mixed-width > target/budget-acceptance/estimate-mixed-width.jsonl
+          cargo run --locked --example v4_estimate_quality -- --wide-head > target/budget-acceptance/estimate-wide-head.jsonl
       - name: Whole-process budget and delivery
         if: runner.os == 'Linux'
         env:

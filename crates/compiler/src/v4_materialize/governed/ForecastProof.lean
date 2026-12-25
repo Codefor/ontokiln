@@ -1,5 +1,6 @@
 import DecisionRust
 import src.engine.Cost
+import crates.pack.src.v4.matching
 
 /-! K15. Pack interval access, repeat cost before saturation, packed hash
 payload. Input fanout is a forecast. K1 bounds the two actual searches.
@@ -265,6 +266,30 @@ theorem head_exclusion (terms defaultGraph g s p o : Nat)
   by_cases member : (g, s, p, o) ∈ visible
   · simp [member, (head_domain terms defaultGraph g s p o).mpr (valid _ member)]
   · simp [member]
+
+theorem counterheadlookup :
+    Captured.ruleHeadLookup (some (7 : Nat)) (some 3) (some 4) none =
+      (none, some 3, some 4, none) := by decide
+
+theorem head_lookup_scope (g s p o : Option Nat) (row : Nat × Nat × Nat × Nat) :
+    let (graph, subject, predicate, object) := Captured.ruleHeadLookup g s p o
+    (fitsCoordinate graph row.1 ∧ fitsCoordinate subject row.2.1 ∧
+      fitsCoordinate predicate row.2.2.1 ∧ fitsCoordinate object row.2.2.2) ↔
+    headPackMayRead s p o row := by
+  simp [Captured.ruleHeadLookup, headPackMayRead, fitsCoordinate]
+
+theorem head_interval_upper (pack : PackMatching.Pack) (valid : pack.Valid) (probes : Nat)
+    (g s p o : Option PackMatching.Word) (subject predicate object : PackMatching.Word)
+    (hs : PackMatching.permits s subject = true) (hp : PackMatching.permits p predicate = true)
+    (ho : PackMatching.permits o object = true) :
+    let (graph, s', p', o') := Captured.ruleHeadLookup g s p o
+    let q : PackMatching.Query := { subject := s', predicate := p', object := o', graph }
+    let ground : PackMatching.Query := {
+      subject := some subject, predicate := some predicate, object := some object }
+    Captured.accessCost probes (PackMatching.candidates ground pack).length ≤
+      Captured.accessCost probes (PackMatching.candidates q pack).length := by
+  exact Nat.add_le_add_left (PackMatching.ground_candidate_ceiling pack valid s p o
+    subject predicate object hs hp ho) (2 * probes)
 
 theorem counterfeed :
     Captured.sameFixed 1 1 = true ∧ Captured.sameFixed 1 2 = false := by decide

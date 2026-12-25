@@ -52,6 +52,11 @@ def refinedInterval (base bound : List Nat) : Prop :=
 def fitsCoordinate (pattern : Option Nat) (key : Nat) : Prop :=
   pattern = none ∨ pattern = some key
 
+/-- A head lookup can visit any physical graph sharing the fixed SPO
+coordinates, including rows later rejected by graph or visibility. -/
+def headPackMayRead (s p o : Option Nat) (row : Nat × Nat × Nat × Nat) : Prop :=
+  fitsCoordinate s row.2.1 ∧ fitsCoordinate p row.2.2.1 ∧ fitsCoordinate o row.2.2.2
+
 /-- Pack v4 checksummed body only. Inputs count distinct terms, physical
 quads, source references, dictionary bytes and serialized metadata bytes. -/
 def body (t q r d m : Nat) :=

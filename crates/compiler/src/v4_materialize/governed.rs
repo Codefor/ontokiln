@@ -598,6 +598,7 @@ impl Task<'_> {
         let mut total = plan.scratch_bytes / 4;
         let mut head_attempts = 0;
         for (r, steps) in plan.steps.iter().enumerate() {
+            let prior = head_attempts;
             for step in steps.iter().filter(|step| step.hash_slot.is_some()) {
                 total = total.checked_add(self.scan_upper(step))?;
             }
@@ -623,9 +624,33 @@ impl Task<'_> {
                     }
                 }
             }
+            let attempts = head_attempts - prior;
+            if attempts != 0 {
+                // The Pack interval depends on the rule, not its pivot.
+                let price = self.head_pack_cost(self.program[r].head);
+                total = total.checked_add(attempts.checked_mul(price)?)?;
+            }
         }
         let existing = u64::try_from(head_probe_upper(head_attempts, inferred)).ok()?;
         total.checked_add(existing)
+    }
+
+    fn head_pack_cost(&self, head: [Cell; 4]) -> u64 {
+        if !probe_pack_head(self.pack.term_count(), head.map(head_minimum)) {
+            return 0;
+        }
+        let [_g, s, p, o] = head.map(|cell| match cell {
+            Cell::Fixed(id) => Some(id),
+            Cell::Var(_) => None,
+        });
+        // Include every physical graph that the ground lookup can traverse.
+        let width = self
+            .pack
+            .matching(s, p, o, None, View::Closure)
+            .size_hint()
+            .1
+            .expect("Pack interval") as u64;
+        access_cost(self.probes, width)
     }
 
     fn pass_upper(
@@ -708,15 +733,7 @@ impl Task<'_> {
         }
         let terminal = if self.is_rules() {
             *head_attempts = head_attempts.checked_add(parents)?;
-            let rule = &self.program[r];
-            // A fixed term outside the Pack dictionary rules out the
-            // physical probe for every instantiation of this head.
-            let pack = if probe_pack_head(self.pack.term_count(), rule.head.map(head_minimum)) {
-                access_cost(self.probes, self.pack.quad_count() as u64)
-            } else {
-                0
-            };
-            (rule.filters.len() as u64).checked_add(2 + pack)?
+            (self.program[r].filters.len() as u64).checked_add(2)?
         } else if reduction == Reduction::Table {
             2u64.checked_add(self.key_limit(parents))?
         } else if self.distinct {

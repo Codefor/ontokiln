@@ -21,6 +21,8 @@ const DEEP: usize = 4_096;
 struct Args {
     #[arg(long, value_enum)]
     deep: Option<NodeOrder>,
+    #[arg(long, conflicts_with = "deep")]
+    wide_head: bool,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -87,6 +89,125 @@ fn dataset(deep: Option<NodeOrder>) -> String {
         }
     }
     graph
+}
+
+fn wide_head_data() -> String {
+    let mut graph = String::from(concat!(
+        "@prefix : <urn:head-interval:> .\n",
+        ":root :seed :present, :named, :new .\n",
+        ":root :retained :present .\n",
+    ));
+    for i in 1..=8 {
+        writeln!(graph, ":g{i:02} {{ :root :retained :present, :named . }}").unwrap();
+    }
+    for i in 0..100_000 {
+        writeln!(graph, ":f{i:06} :noise :value .").unwrap();
+    }
+    graph
+}
+
+fn wide_head(out: &mut impl Write, engine: &OntologyEngine) -> Result<()> {
+    const ROOT: &str = "<urn:head-interval:root>";
+    const SEED: &str = "<urn:head-interval:seed>";
+    const HEAD: &str = "<urn:head-interval:retained>";
+    const NAMED: &str = "<urn:head-interval:g01>";
+    const HEAD_ROWS: u64 = 17;
+    let rules: Vec<Rule> = serde_json::from_value(json!([
+        {"rule_id":"default","head":[ROOT,HEAD,"?v"],"body":[[ROOT,SEED,"?v"]]},
+        {"rule_id":"named","head":[NAMED,ROOT,HEAD,"?v"],"body":[[ROOT,SEED,"?v"]]}
+    ]))?;
+    let start = Instant::now();
+    let task = governed::rules(engine, Closure, &rules)?;
+    let prepare_ms = start.elapsed().as_secs_f64() * 1_000.0;
+    let forecast = task.estimate();
+    let scratch = forecast.bind.scratch_bytes;
+    let limits = Limits {
+        bytes: scratch + 6 * 20,
+        work: u64::MAX,
+    };
+    let envelope = task.envelope(limits).expect("wide head envelope");
+    ensure!(envelope.choice == governed::Choice::Bind && !forecast.recursive);
+    // The two identical three-row bodies supply six heads. All 17 physical
+    // head rows are possible across their fixed SPO prefix. Six attempts
+    // fit the lease and can inspect at most 0 + 1 + 2 + 3 + 4 + 5 retained rows.
+    let endpoints = 2 * forecast.probe_bound;
+    let bound = scratch / 4 + 2 * (endpoints + 3) + 6 * (2 + endpoints + HEAD_ROWS) + 15;
+    let upper = envelope.work_upper.context("wide head envelope overflow")?;
+    ensure!(
+        upper >= bound,
+        "wide head Pack interval underquoted: {upper} < {bound}"
+    );
+
+    const REPEATS: u32 = 100_000;
+    let start = Instant::now();
+    for _ in 0..REPEATS {
+        let estimate = std::hint::black_box(&task)
+            .envelope(std::hint::black_box(limits))
+            .expect("wide head envelope");
+        std::hint::black_box(estimate);
+    }
+    let envelope_ns = start.elapsed().as_secs_f64() * 1e9 / f64::from(REPEATS);
+    let check = |answer: &Answer<'_, '_>| -> Result<()> {
+        let actual: Vec<_> = answer
+            .facts()
+            .map(|[g, s, p, o]| {
+                ensure!(task.term(s) == Some(ROOT) && task.term(p) == Some(HEAD));
+                Ok((task.term(g), task.term(o)))
+            })
+            .collect::<Result<_>>()?;
+        ensure!(
+            actual
+                == [
+                    (None, Some("<urn:head-interval:named>")),
+                    (None, Some("<urn:head-interval:new>")),
+                    (Some(NAMED), Some("<urn:head-interval:new>"))
+                ]
+        );
+        Ok(())
+    };
+    let pool = Governor::new(limits.bytes);
+    let answer = task.execute(&pool, limits)?;
+    check(&answer)?;
+    let usage = answer.usage();
+    ensure!(usage.work <= upper && usage.peak_bytes == scratch + 3 * 20);
+    drop(answer);
+    let exact = Limits {
+        work: usage.work,
+        ..limits
+    };
+    check(&task.execute(&pool, exact)?)?;
+    for (cap, reason) in [
+        (
+            Limits {
+                work: exact.work - 1,
+                ..exact
+            },
+            Stop::Work,
+        ),
+        (
+            Limits {
+                bytes: exact.bytes - 1,
+                ..limits
+            },
+            Stop::AdmissionBytes,
+        ),
+    ] {
+        let error = task
+            .execute(&pool, cap)
+            .err()
+            .context("expected wide head refusal")?;
+        ensure!(error.reason == reason && pool.live_bytes() == 0);
+    }
+    writeln!(
+        out,
+        "{}",
+        json!({
+            "case": "wide_head_pack", "head_physical_rows": HEAD_ROWS, "prepare_ms": prepare_ms,
+            "envelope_ns": envelope_ns, "envelope": envelope, "usage": usage,
+            "first_round_work": forecast.bind.work,
+        })
+    )?;
+    Ok(())
 }
 
 fn degree(key: usize) -> usize {
@@ -331,15 +452,23 @@ fn main() -> Result<()> {
     let mut out = io::BufWriter::new(io::stdout().lock());
     let mut outcomes = Outcomes::default();
     let dir = tempfile::tempdir()?;
-    let graph = dataset(args.deep);
+    let graph = if args.wide_head {
+        wide_head_data()
+    } else {
+        dataset(args.deep)
+    };
     let digest = format!("{:x}", Sha256::digest(graph.as_bytes()));
-    let path = dir.path().join("fixed.ttl");
+    let path = dir.path().join(if args.wide_head {
+        "fixed.trig"
+    } else {
+        "fixed.ttl"
+    });
     fs::write(&path, &graph)?;
     let (engine, stats) = OntologyEngine::build(
         &[Source {
             path,
             document_id: "estimator-v1".into(),
-            format: "turtle".into(),
+            format: if args.wide_head { "trig" } else { "turtle" }.into(),
             base_iri: None,
             expected_sha256: digest.clone(),
         }],
@@ -352,6 +481,9 @@ fn main() -> Result<()> {
         json!({"suite":"v4-estimate-quality/v1","source_sha256":digest,
         "explicit_facts":stats.explicit_facts,"kernel":ontokiln::identity::kernel()})
     )?;
+    if args.wide_head {
+        return wide_head(&mut out, &engine);
+    }
     if let Some(order) = args.deep {
         return deep_chain(&mut out, &engine, order);
     }

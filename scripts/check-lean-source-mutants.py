@@ -1947,6 +1947,11 @@ cases = {
         "let prior = rising.saturating_sub(1);",
         "let prior = rising.saturating_sub(2);",
     ),
+    "cost-headlookup": (
+        "crates/compiler/src/v4_materialize/governed.rs",
+        ".matching(s, p, o, None, View::Closure)\n            .size_hint()",
+        ".matching(p, s, o, None, View::Closure)\n            .size_hint()",
+    ),
     "cost-frontierprefix": (
         "crates/compiler/src/v4_materialize/governed.rs",
         "pivot.is_some_and(|p| level < p)",
@@ -2161,6 +2166,7 @@ decision_modules = {
     "cost-pivotslot": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-headmin": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-headvisits": "crates/compiler/src/v4_materialize/governed/ForecastProof",
+    "cost-headlookup": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-feed": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-empty": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-price": "crates/compiler/src/v4_materialize/governed/ForecastProof",
