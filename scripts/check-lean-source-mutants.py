@@ -2220,6 +2220,13 @@ decision_modules = {
     "decision-16": "src/diff/DeltaProof",
 }
 
+decision_witnesses = {
+    "cost-spo-count-fits": "counterspocount",
+    "cost-spo-graph-limit": "countergraphlimit",
+    "cost-radix-span": "counterspan",
+    "cost-radix-byte": "counterbyte",
+}
+
 rule_cases = {
     "index-prior", "index-po", "index-partial", "index-extra",
     "rule-constants-column",
@@ -2317,7 +2324,8 @@ for kind, (filename, before, after) in list(cases.items())[index - 1::count]:
                               Path("src/delivery/RebuildProof.lean"),
                               ("Tactic `decide` proved that the proposition",))
         elif kind in decision_modules:
-            check_failed_goal("counter" + kind.split("-")[1], result.stdout,
+            witness = decision_witnesses.get(kind, "counter" + kind.split("-")[1])
+            check_failed_goal(witness, result.stdout,
                               Path(decision_modules[kind] + ".lean"),
                               ("Tactic `decide` proved that the proposition",))
         elif chain_control:

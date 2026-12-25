@@ -126,10 +126,13 @@ def check(guarded, chains):
         instrument(root, "join", "if active(body[pivot][2], delta)", " || !crate::GUARDED")
         quad = extract("crates/pack/src/v4/matching_kernel.rs", r"^pub type Quad = .*;$")
         graph = extract("crates/pack/src/v4.rs", r"^pub const DEFAULT_GRAPH: .*;$")
+        prepare_check = extract("crates/compiler/src/v4.rs", r"^pub\(crate\) type PrepareCheck.*;$")
         program = extract(SOURCE.with_suffix(".rs"), r"^struct Program \{[^}]*\}")
         modules = "".join(f"mod {m};\n" for m in MODULES)
         (root / "main.rs").write_text(
-            f"extern crate self as ontokiln_pack; pub mod v4 {{ {quad} {graph} }}\n"
+            "extern crate self as anyhow; extern crate self as ontokiln_pack;\n"
+            "pub type Result<T> = std::result::Result<T, ()>;\n"
+            f"pub mod v4 {{ use crate::Result; {quad} {graph} {prepare_check} }}\n"
             f"const GUARDED: bool = {str(guarded).lower()};\n{modules}{program}\n{DRIVER}")
         subprocess.run(["rustc", "--edition=2024", "-Adead_code", "-O", "main.rs"], cwd=root, check=True)
         subprocess.run([root / "main", str(chains)], check=True)
