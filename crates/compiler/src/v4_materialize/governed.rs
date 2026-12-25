@@ -107,8 +107,21 @@ type Run<T> = Result<T, Stop>;
 const NIL: u32 = u32::MAX;
 type Env = [Option<u32>; 64];
 
-fn could_feed(head: Cell, body: Cell) -> bool {
-    !matches!((head,body),(Cell::Fixed(a),Cell::Fixed(b)) if a!=b)
+fn shared_id(head: u32, body: u32) -> bool {
+    head == body
+}
+
+fn empty_body_interval(rules: bool, width: u64) -> bool {
+    rules && width == 0
+}
+
+fn could_feed(head: &[Cell; 4], body: &[Cell; 4]) -> bool {
+    head.iter()
+        .zip(body)
+        .all(|(head, body)| match (head, body) {
+            (Cell::Fixed(a), Cell::Fixed(b)) => shared_id(*a, *b),
+            _ => true,
+        })
 }
 
 impl<'a> Prepared<'a> {
@@ -312,7 +325,7 @@ impl<'a> Prepared<'a> {
                             && task
                                 .program
                                 .iter()
-                                .any(|other| could_feed(other.head[2], atom[2]))
+                                .any(|other| could_feed(&other.head, atom))
                     })
                     .collect(),
             );
@@ -735,6 +748,11 @@ impl<'t, 'g> Execution<'t, 'g> {
         pattern: [Option<u32>; 4],
         mut visit: impl FnMut(&mut Self, Quad) -> Run<bool>,
     ) -> Run<()> {
+        // The immutable Pack interval can only shrink as slots bind.
+        // Inferred rows are visited independently by expand.
+        if empty_body_interval(self.task.is_rules(), step.physical_width) {
+            return Ok(());
+        }
         let atom = &self.task.program[r].body[step.atom];
         let [_, s, p, o] = pattern;
         let pack = self.task.pack;

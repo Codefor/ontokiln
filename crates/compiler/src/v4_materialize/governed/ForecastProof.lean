@@ -43,6 +43,47 @@ theorem head_exclusion (terms defaultGraph g s p o : Nat)
   · simp [member, (head_domain terms defaultGraph g s p o).mpr (valid _ member)]
   · simp [member]
 
+theorem counterfeed :
+    Captured.sameFixed 1 1 = true ∧ Captured.sameFixed 1 2 = false := by decide
+
+theorem counterempty :
+    Captured.emptyBodyInterval true 0 = true ∧
+    Captured.emptyBodyInterval true 1 = false ∧
+    Captured.emptyBodyInterval false 0 = false := by decide
+
+def coordinatesCanFeed : Option Nat → Option Nat → Bool
+  | some a, some b => Captured.sameFixed a b
+  | _, _ => true
+
+theorem coordinate_exact (head body : Option Nat) :
+    coordinatesCanFeed head body = true ↔ sharedCoordinate head body := by
+  cases head <;> cases body <;> simp [coordinatesCanFeed, Captured.sameFixed, sharedCoordinate, eq_comm]
+
+theorem matching_feed (head body : Fin 4 → Option Nat) (row : Fin 4 → Nat)
+    (matches_head : ∀ i, fitsCoordinate (head i) (row i))
+    (matches_body : ∀ i, fitsCoordinate (body i) (row i)) :
+    ∀ i, coordinatesCanFeed (head i) (body i) = true := by
+  intro i
+  exact (coordinate_exact ..).mpr ⟨row i, matches_head i, matches_body i⟩
+
+theorem empty_body (rules : Bool) (base bound delta : List Nat)
+    (refines : refinedInterval base bound) :
+    (if Captured.emptyBodyInterval rules base.length then [] else bound) ++ delta =
+      bound ++ delta := by
+  split
+  · rename_i skipped
+    have empty : base = [] := by
+      have width : base.length = 0 := by
+        simp only [Captured.emptyBodyInterval, Bool.and_eq_true, decide_eq_true_eq] at skipped
+        exact skipped.2
+      simpa using width
+    have bound_empty : bound = [] := by
+      cases bound with
+      | nil => rfl
+      | cons x xs => simpa [empty] using refines x (by simp)
+    simp [bound_empty]
+  · rfl
+
 /-- The cached key is the maximum of the appended heads in lexicographic
 rank order. None is possible only before any row has been published. -/
 def Maximum (top : Option Nat) (heads : List Nat) : Prop :=

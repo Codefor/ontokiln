@@ -38,6 +38,8 @@ CASES = [
      "if probe_pack_head(self.task.pack.quad_count(), q) {"),
     (GOVERNED, f"{GOVERNED} Execution::derive",
      "self.max_head = Some(pos);", "self.max_head = Some(index);"),
+    (GOVERNED, f"{GOVERNED} could_feed",
+     ".all(|(head, body)|", ".any(|(head, body)|"),
     (SAMPLE, f"{SAMPLE} Task::sample",
      "self.bind_sample(atom, rows.physical_at(0)?, &mut env)?;",
      "self.bind_sample(left, rows.physical_at(0)?, &mut env)?;"),

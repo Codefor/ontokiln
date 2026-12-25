@@ -137,6 +137,11 @@ theorem unseen_head :
 theorem singleton_sample :
     oneWitness 0 = false ∧ oneWitness 1 = true ∧ oneWitness 2 = false := by decide
 
+theorem coordinate_feeding :
+    sharedCoordinate (some 1) (some 1) ∧ sharedCoordinate none (some 2) ∧
+      ¬sharedCoordinate (some 1) (some 2) := by
+  simp [sharedCoordinate]
+
 theorem ceiling :
     reserveAll 12 4 [4,4] = some 12 ∧ reserveAll 12 4 [4,5] = none ∧
     reserve 0 0 0 = some 0 ∧ reserve 0 1 0 = none ∧

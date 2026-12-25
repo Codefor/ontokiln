@@ -1772,6 +1772,16 @@ cases = {
         "free / 20 + 1",
         "free / 16 + 1",
     ),
+    "cost-feed": (
+        "crates/compiler/src/v4_materialize/governed.rs",
+        "head == body\n}",
+        "head != body\n}",
+    ),
+    "cost-empty": (
+        "crates/compiler/src/v4_materialize/governed.rs",
+        "rules && width == 0",
+        "rules && width <= 1",
+    ),
     "cost-price": (
         "crates/compiler/src/v4_materialize/governed.rs",
         "2 * probes + rows",
@@ -1935,6 +1945,8 @@ decision_modules = {
     "cost-bits": "crates/compiler/src/v4_materialize/governed/DistinctProof",
     "cost-absent": "crates/compiler/src/v4_materialize/governed/DistinctProof",
     "cost-turns": "crates/compiler/src/v4_materialize/governed/ForecastProof",
+    "cost-feed": "crates/compiler/src/v4_materialize/governed/ForecastProof",
+    "cost-empty": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-price": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-head-graph": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-limit": "crates/compiler/src/v4_materialize/governed/ForecastProof",

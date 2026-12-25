@@ -26,6 +26,19 @@ def unseenHead (key : Nat) (bucket : List Nat) : Bool := decide (key ∉ bucket)
 contains one physical witness. Empty or wider intervals have different weights. -/
 def oneWitness (physical : Nat) : Bool := decide (physical = 1)
 
+/-- A body atom can receive a derived row only if both heads can bind the
+same value in each coordinate. An unbound coordinate supplies no restriction. -/
+def sharedCoordinate (head body : Option Nat) : Prop :=
+  ∃ id, (head = none ∨ head = some id) ∧ (body = none ∨ body = some id)
+
+/-- A later grounding cannot widen the relation seen during preparation. -/
+def refinedInterval (base bound : List Nat) : Prop :=
+  ∀ key ∈ bound, key ∈ base
+
+/-- A ground row must agree with every fixed cell. -/
+def fitsCoordinate (pattern : Option Nat) (key : Nat) : Prop :=
+  pattern = none ∨ pattern = some key
+
 /-- Pack v4 checksummed body only. Inputs count distinct terms, physical
 quads, source references, dictionary bytes and serialized metadata bytes. -/
 def body (t q r d m : Nat) :=

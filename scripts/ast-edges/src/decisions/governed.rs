@@ -181,6 +181,30 @@ pub(super) fn extract() {
     emit("frontierLimit (free : Nat) : Nat",tail(&body(core,"frontier_limit")),&[(parse_quote!(free),"free")]);
     emit("accessCost (probes rows : Nat) : Nat", tail(&body(core, "access_cost")),
         &[(parse_quote!(probes), "probes"),(parse_quote!(rows),"rows")]);
+    emit("sameFixed (head body : Nat) : Bool",tail(&body(core,"shared_id")),
+        &[(parse_quote!(head),"head"),(parse_quote!(body),"body")]);
+    emit("emptyBodyInterval (rules : Bool) (width : Nat) : Bool",tail(&body(core,"empty_body_interval")),
+        &[(parse_quote!(rules),"rules"),(parse_quote!(width),"width")]);
+    fixed(core,"could_feed","{
+        head.iter().zip(body).all(|(head,body)| match (head,body) {
+            (Cell::Fixed(a),Cell::Fixed(b))=>shared_id(*a,*b),
+            _=>true,
+        })
+    }");
+    let prepare=body(core,"Prepared::prepare");
+    Sites::new(&prepare).sequence(parse_quote!({
+        task.dynamic.push(
+            p.body.iter().map(|atom| {
+                task.is_rules() && task.program.iter().any(|other| could_feed(&other.head,atom))
+            }).collect(),
+        );
+        task.widths.push(
+            p.body.iter().map(|atom| {
+                let [_,s,p,o]=atom_pattern(atom,&task.conditions.seed);
+                pack.matching(s,p,o,None,View::Closure).size_hint().1.expect("Pack interval") as u64
+            }).collect(),
+        );
+    }));
     let head_src = read(core);
     let (sig, guard) = unique(head_src.get("probe_pack_head").into_iter().flatten(), "rule head Pack guard");
     let expected: syn::ItemFn = parse_quote!(fn probe_pack_head(terms: usize, [g,s,p,o]: Quad) -> bool {});
@@ -324,9 +348,24 @@ pub(super) fn extract() {
     }));
     let walk=body(core,"Execution::visit_pack");
     Sites::new(&walk).sequence(parse_quote!({
+        if empty_body_interval(self.task.is_rules(),step.physical_width) {return Ok(());}
+        let atom=&self.task.program[r].body[step.atom];
+    }));
+    Sites::new(&walk).sequence(parse_quote!({
         self.memory.charge(1)?;
         self.memory.usage.physical_rows+=1;
         let (id,mut q)=rows.next().expect("full index prefix");
+    }));
+    Sites::new(&expand).sequence(parse_quote!({
+        if self.front!=0 && self.task.dynamic[r][step.atom] {
+            let begin=if pivot==Some(level) {self.front} else {(self.plan.scratch_bytes/4) as usize};
+            for i in (begin..self.end).step_by(5) {
+                self.memory.charge(1)?;
+                self.memory.usage.delta_visits+=1;
+                if accept(self,self.quad(i))? {return Ok(true);}
+            }
+        }
+        Ok(false)
     }));
     let pack = "crates/pack/src/v4.rs";
     fixed(pack,"PackV4::term_count","{self.terms.len()}");

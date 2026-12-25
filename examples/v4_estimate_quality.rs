@@ -91,15 +91,21 @@ fn check_roots(answer: &Answer<'_, '_>) -> Result<()> {
     Ok(())
 }
 
-fn check_chain(answer: &Answer<'_, '_>, length: usize) -> Result<()> {
+fn check_chain(
+    answer: &Answer<'_, '_>,
+    length: usize,
+    graph: Option<&str>,
+    pred: &str,
+) -> Result<()> {
     let result: Vec<_> = answer.facts().collect();
     ensure!(answer.count() == length as u64 && result.len() == length);
     let term = |id| answer.prepared().term(id);
-    for (i, &[graph, s, p, o]) in result.iter().enumerate() {
+    for (i, &[g, s, p, o]) in result.iter().enumerate() {
         ensure!(
-            graph == DEFAULT_GRAPH
+            (g == DEFAULT_GRAPH || term(g).is_some())
+                && term(g) == graph
                 && term(s) == Some("<urn:estimate:n000>")
-                && term(p) == Some("<urn:estimate:reach>")
+                && term(p) == Some(pred)
                 && term(o) == Some(name("n", i + 1).as_str())
         );
     }
@@ -373,9 +379,92 @@ fn main() -> Result<()> {
             &format!("recursive_{relation}"),
             &task,
             WIDE,
-            |a| check_chain(a, length),
+            |a| check_chain(a, length, None, "<urn:estimate:reach>"),
         )?;
     }
+    // The asserted chain and the output reuse one predicate. Only the
+    // named atom can consume derived rows.
+    let graph = "<urn:estimate:derived>";
+    let pred = "<urn:estimate:long>";
+    let program: Vec<Rule> = serde_json::from_value(json!([
+        {"rule_id":"seed","head":[graph,"<urn:estimate:n000>",pred,"?v"],
+         "body":[["<urn:estimate:n000>",pred,"?v"]]},
+        {"rule_id":"walk","head":[graph,"<urn:estimate:n000>",pred,"?v"],
+         "body":[[graph,"<urn:estimate:n000>",pred,"?u"],["?u",pred,"?v"]]}
+    ]))?;
+    let task = governed::rules(&engine, Closure, &program)?;
+    let pool = Governor::new(WIDE);
+    let result = task.execute(
+        &pool,
+        Limits {
+            bytes: WIDE,
+            work: u64::MAX,
+        },
+    )?;
+    check_chain(&result, 128, Some(graph), pred)?;
+    let usage = result.usage();
+    drop(result);
+    let exact = Limits {
+        bytes: usage.peak_bytes,
+        work: usage.work,
+    };
+    check_chain(&task.execute(&pool, exact)?, 128, Some(graph), pred)?;
+    let short = task
+        .execute(
+            &pool,
+            Limits {
+                work: exact.work - 1,
+                ..exact
+            },
+        )
+        .err()
+        .context("expected a work rejection")?;
+    ensure!(short.reason == Stop::Work && pool.live_bytes() == 0);
+    let short = task
+        .execute(
+            &pool,
+            Limits {
+                bytes: exact.bytes - 1,
+                ..exact
+            },
+        )
+        .err()
+        .context("expected a byte rejection")?;
+    ensure!(short.reason == Stop::Bytes && pool.live_bytes() == 0);
+    writeln!(out, "{}", json!({"case":"named_frontier", "usage":usage}))?;
+    let carry = "<urn:estimate:carry>";
+    let program: Vec<Rule> = serde_json::from_value(json!([
+        {"rule_id":"move","head":[carry,"?x",pred,"?y"],
+         "body":[["?x",pred,"?y"]]},
+        {"rule_id":"side","head":[graph,"?x",pred,"?y"],
+         "body":[[carry,"?x",pred,"?y"]]},
+        {"rule_id":"wrong_graph","head":[graph,"?x",pred,"?y"],
+         "body":[["<urn:estimate:unreachable>","?x",pred,"?y"]]}
+    ]))?;
+    let copied = governed::rules(&engine, Closure, &program)?;
+    let answer = copied.execute(
+        &pool,
+        Limits {
+            bytes: WIDE,
+            work: u64::MAX,
+        },
+    )?;
+    ensure!(answer.count() == 256 && answer.facts().count() == 256);
+    // The Pack predicate interval is POS (object, then subject).
+    for (i, [g, s, p, o]) in answer.facts().enumerate() {
+        let term = |id| answer.prepared().term(id);
+        ensure!(
+            term(g) == Some(if i < 128 { carry } else { graph })
+                && term(s) == Some(name("n", i % 128).as_str())
+                && term(p) == Some(pred)
+                && term(o) == Some(name("n", i % 128 + 1).as_str())
+        );
+    }
+    writeln!(
+        out,
+        "{}",
+        json!({"case":"disjoint_frontiers", "usage":answer.usage()})
+    )?;
     let trials = outcomes.complete
         + outcomes.admission_work
         + outcomes.admission_bytes
