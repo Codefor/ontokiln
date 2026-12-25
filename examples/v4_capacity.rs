@@ -384,6 +384,9 @@ fn main() -> Result<()> {
     exercise(&loaded, &args, root.path(), nodes, inferred)?;
     stage("governed", || governed(&loaded, nodes as u64))?;
     if !args.plain {
+        if args.facts == 100_000_000 {
+            stage("grouped_admission", || grouped_admission(&loaded, nodes))?;
+        }
         explanations(&loaded, nodes, &rules, &sources)?;
     }
     emit(
@@ -551,6 +554,85 @@ fn projection_blocks(engine: &OntologyEngine, edges: u64, work: u64) -> Result<(
         json!({"block_rows":u.solutions,"block_quote":plan.estimated_bytes,
         "block_peak":u.peak_bytes,"block_reserved":u.reserved_bytes,
         "block_live":pool.live_bytes(),"block_work":u.work}),
+    )
+}
+
+// For one chain, the two :next patterns give nine roots. The :reach
+// patterns produce 9+...+1 partial matches and 9²+...+1² complete rows.
+fn grouped_admission(engine: &OntologyEngine, nodes: usize) -> Result<()> {
+    use ontokiln::engine::governed::{Choice, Governor, Limits, Stop, query};
+    let task = query(
+        engine,
+        "PREFIX : <urn:scale:> SELECT ?s WHERE { ?s :next ?a . ?s :next ?b . ?s :reach ?c . ?s :reach ?d }",
+        View::Closure,
+    )?;
+    let chains = nodes as u64 / 10;
+    let (edges, partial, expected) = (9 * chains, 45 * chains, 285 * chains);
+    let facts = 1045 * chains;
+    let endpoints = 2 * (1 + u64::from((facts - 1).ilog2() + 1));
+    let work = endpoints * (1 + 2 * edges + partial) + 2 * edges + partial + 2 * expected;
+    let bytes = 12 * edges;
+    let pool = Governor::new(bytes);
+    let estimate = &task.estimate().bind;
+    ensure!(estimate.grouped && estimate.work > work);
+    let limits = Limits { bytes, work };
+    let answer = task.execute(&pool, limits)?;
+    let used = answer.usage();
+    ensure!(
+        answer.choice() == Choice::Bind
+            && answer.retried_from().is_none()
+            && answer.count() == expected
+            && used.work == work
+            && used.peak_bytes == bytes
+            && used.reserved_bytes == bytes
+    );
+    let mut seen = vec![false; nodes];
+    let mut rows = answer.rows();
+    for _ in 0..edges {
+        let row = rows.next().context("missing reach block")?;
+        let subject: usize = task
+            .term(row[0])
+            .and_then(|term| term.strip_prefix("<urn:scale:n"))
+            .and_then(|term| term.strip_suffix('>'))
+            .context("invalid reach subject")?
+            .parse()?;
+        ensure!(subject < nodes && subject % 10 != 9 && !seen[subject]);
+        seen[subject] = true;
+        let reach = 9 - subject % 10;
+        ensure!((1..reach * reach).all(|_| rows.next() == Some(row)));
+    }
+    ensure!(rows.next().is_none());
+    drop(rows);
+    drop(answer);
+    ensure!(pool.live_bytes() == 0);
+    let low = task
+        .execute(
+            &pool,
+            Limits {
+                work: work - 1,
+                ..limits
+            },
+        )
+        .err()
+        .context("insufficient work completed")?;
+    ensure!(low.reason == Stop::Work && low.usage.work == work - 1 && pool.live_bytes() == 0);
+    let short = task
+        .execute(
+            &pool,
+            Limits {
+                bytes: bytes - 1,
+                ..limits
+            },
+        )
+        .err()
+        .context("insufficient workspace admitted")?;
+    ensure!(
+        short.reason == Stop::AdmissionBytes && short.usage.work == 0 && pool.live_bytes() == 0
+    );
+    emit(
+        json!({"admission_rows":expected,"admission_quote":estimate.work,"admission_work":used.work,
+        "admission_peak":used.peak_bytes,"admission_low_work":low.usage.work,
+        "admission_low_bytes_work":short.usage.work,"admission_live":pool.live_bytes()}),
     )
 }
 

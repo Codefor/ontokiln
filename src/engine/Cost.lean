@@ -385,4 +385,11 @@ def blockBytes (columns roots : Nat) := roots * (8 + 4 * columns)
 def preferBlocks (stable : Bool) (columns roots flat : Nat) :=
   decide (stable = true ∧ blockBytes columns roots < flat)
 
+/-- K26. After quoted plans are exhausted, a binding plan can still
+attempt a grouped SELECT if its maximum payload fits the byte allowance
+and the caller provided work credit. The work estimate is advisory for
+this attempt. The charge trace must independently fit the original cap. -/
+def mayTryBlocks (grouped : Bool) (maximum available cap : Nat) :=
+  decide (grouped = true ∧ maximum ≤ available ∧ 0 < cap)
+
 end Cost

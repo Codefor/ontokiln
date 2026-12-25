@@ -29,7 +29,7 @@ EXPECTED = {
     **{"cost-" + name: ("v4_governed", "distinct_chooses_bounded_storage")
        for name in ("bitmap", "entry", "bits", "absent")},
     **{"cost-" + name: ("v4_governed", "projection_blocks")
-       for name in ("blocksize", "stable", "copies", "decode")},
+       for name in ("blocksize", "stable", "copies", "decode", "attempt")},
     "cost-reclaim": ("v4_governed", "recover_output_space"),
     "cost-water": ("v4_governed", "recover_output_space"),
     "cost-batch": ("v4_governed", "skew_sampling"),
@@ -193,7 +193,7 @@ def main():
                ("cost-meter", "cost-bucket", "cost-resume", "cost-fallback",
                 "cost-both", "cost-either", "cost-ops", "cost-position", "cost-mean", "cost-raise", "cost-scale",
                 "cost-batch", "cost-penalty", "cost-freed", "cost-reclaim", "cost-water",
-                "cost-blocksize", "cost-stable", "cost-copies", "cost-decode",
+                "cost-blocksize", "cost-stable", "cost-copies", "cost-decode", "cost-attempt",
                 "cost-outer", "cost-floor", "cost-bitmap", "cost-entry", "cost-bits", "cost-absent",
                 "cost-turns", "cost-price", "cost-repeat", "cost-words", "cost-room", "cost-seek", "cost-choice",
                 "dataset-graph", "dataset-dispatch", "dataset-project")}

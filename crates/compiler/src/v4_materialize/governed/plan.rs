@@ -80,6 +80,10 @@ fn keyed(index: u64, scan: u64) -> bool {
 fn prefer_hash(bind: bool, hash: bool, a: u64, b: u64) -> bool {
     hash && (!bind || b < a)
 }
+// K26. A grouped binding plan has a deterministic workspace bound.
+fn can_try_blocks(grouped: bool, maximum: u64, available: u64, work: u64) -> bool {
+    grouped && maximum <= available && work > 0
+}
 fn access(mask: [bool; 3]) -> Access {
     match mask {
         [true, true, _] | [true, false, false] => Access::Spo,
@@ -129,6 +133,14 @@ impl Forecast {
         }
         if let Some(choice) = best {
             return Ok(choice);
+        }
+        if can_try_blocks(
+            self.bind.grouped,
+            self.bind.maximum_bytes,
+            available,
+            limits.work,
+        ) {
+            return Ok(Choice::Bind);
         }
         if !fits_bytes {
             Err(Stop::AdmissionBytes)

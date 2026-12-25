@@ -1682,6 +1682,11 @@ cases = {
         "lo + hi * 4_294_967_296",
         "lo + 1 + hi * 4_294_967_296",
     ),
+    "cost-attempt": (
+        "crates/compiler/src/v4_materialize/governed/plan.rs",
+        "grouped && maximum <= available && work > 0",
+        "grouped && maximum < available && work > 0",
+    ),
     "cost-reclaim": (
         "crates/compiler/src/v4_materialize/governed/budget.rs",
         "fallback < primary && need <= held",
@@ -1897,6 +1902,7 @@ decision_modules = {
     "cost-stable": "crates/compiler/src/v4_materialize/governed/BlockProof",
     "cost-copies": "crates/compiler/src/v4_materialize/governed/BlockProof",
     "cost-decode": "crates/compiler/src/v4_materialize/governed/BlockProof",
+    "cost-attempt": "crates/compiler/src/v4_materialize/governed/AdmissionProof",
     "cost-reclaim": "crates/compiler/src/v4_materialize/governed/RetryProof",
     "cost-water": "crates/compiler/src/v4_materialize/governed/RetryProof",
     "cost-batch": "crates/compiler/src/v4_materialize/governed/BatchProof",

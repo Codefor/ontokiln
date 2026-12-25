@@ -39,6 +39,17 @@ def verify(path, facts):
             row[key] += 1
             reject(changed, "mismatch " + key)
         changed = copy.deepcopy(rows)
+        admission = next((r for r in changed if "admission_quote" in r), None)
+        if admission is not None:
+            admission["admission_quote"] = admission["admission_work"]
+            reject(changed, "admission quote must exceed metered work")
+            for key in ("admission_rows", "admission_work", "admission_peak",
+                        "admission_low_work", "admission_low_bytes_work", "admission_live"):
+                changed = copy.deepcopy(rows)
+                row, = (r for r in changed if key in r)
+                row[key] += 1
+                reject(changed, "mismatch " + key)
+        changed = copy.deepcopy(rows)
         triple, = (r for r in changed if "hybrid_work" in r)
         triple["hybrid_work"] = triple["hybrid_cap"] + 1
         reject(changed, "hybrid work outside budget")

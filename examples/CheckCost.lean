@@ -123,6 +123,21 @@ def check (facts : Nat) (rows : List Json) : Read Nat := do
   expect blocks "block_reserved" (toJson (Cost.blockBytes 1 edges))
   expect blocks "block_live" (toJson 0)
   expect blocks "block_work" (toJson price)
+  if !plain && facts == 100000000 then
+    let admission ← one rows "admission_rows"
+    let intermediate := 45 * (n / 10)
+    let full := 285 * (n / 10)
+    let depth := Cost.boundProbes q
+    let actual := Cost.work true q edges + Cost.batchRead depth edges edges +
+      Cost.batchRead depth edges intermediate + Cost.batchRead depth intermediate full + full
+    expect admission "admission_rows" (toJson full)
+    expect admission "admission_work" (toJson actual)
+    expect admission "admission_peak" (toJson (Cost.blockBytes 1 edges))
+    expect admission "admission_low_work" (toJson (actual - 1))
+    expect admission "admission_low_bytes_work" (toJson 0)
+    expect admission "admission_live" (toJson 0)
+    let quote ← (← admission.getObjVal? "admission_quote").getNat?
+    unless actual < quote do throw "admission quote must exceed metered work"
   expect batch "hybrid_count" (toJson (7 * (n / 10)))
   expect batch "hybrid_peak" (toJson (Cost.hashPayload edges))
   expect batch "hybrid_live" (toJson 0)

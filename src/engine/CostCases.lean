@@ -199,4 +199,8 @@ theorem projection_blocks :
     preferBlocks true 1 3 37 ∧ ¬preferBlocks true 1 3 36 ∧
     ¬preferBlocks false 1 3 37 := by decide
 
+theorem bound_block_attempt :
+    mayTryBlocks true 48 48 5 ∧ ¬mayTryBlocks false 48 48 5 ∧
+    ¬mayTryBlocks true 48 47 5 ∧ ¬mayTryBlocks true 48 48 0 := by decide
+
 end Cost.Cases

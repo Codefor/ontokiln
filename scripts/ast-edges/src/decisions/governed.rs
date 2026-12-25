@@ -1,4 +1,4 @@
-//! K15–K25. Translate the arithmetic and predicates. Require the exact
+//! K15–K26. Translate the arithmetic and predicates. Require the exact
 //! accumulator and allocation protocol and the critical call sites. This
 //! does not translate the parser, allocator or recursive join implementation.
 use super::*;
@@ -147,6 +147,10 @@ pub(super) fn extract() {
         &[(parse_quote!(index),"index"),(parse_quote!(scan),"scan")]);
     emit("preferHash (bind hash : Bool) (a b : Nat) : Bool",tail(&body(plan,"prefer_hash")),
         &[(parse_quote!(bind),"bind"),(parse_quote!(hash),"hash"),(parse_quote!(a),"a"),(parse_quote!(b),"b")]);
+    emit("tryBlocks (grouped : Bool) (maximum available cap : Nat) : Bool",
+        tail(&body(plan,"can_try_blocks")),
+        &[(parse_quote!(grouped),"grouped"),(parse_quote!(maximum),"maximum"),
+          (parse_quote!(available),"available"),(parse_quote!(work),"cap")]);
 
     fixed(budget, "Memory::charge", "{
         if !room(self.usage.work, amount, self.limit) {return Err(Stop::Work);}
@@ -174,6 +178,15 @@ pub(super) fn extract() {
     }");
     fixed(budget,"Lease::drop","{ self.pool.live.fetch_sub(self.bytes, Ordering::AcqRel); }");
     let loan=body(budget,"Governor::admit");
+    Sites::new(&loan).sequence(parse_quote!({
+        let available=self.limit-used;
+        let local=Limits{bytes:limits.bytes.min(available),..limits};
+        let choice=if local.bytes==limits.bytes {
+            desired
+        } else {
+            forecast.choose(local).map_err(|_| Stop::Busy)?
+        };
+    }));
     Sites::new(&loan).sequence(parse_quote!({
         let bytes=forecast.reservation(choice,local);
         if !room(used, bytes, self.limit) { return Err(Stop::Busy); }
@@ -231,6 +244,9 @@ pub(super) fn extract() {
             }
         }
         if let Some(choice)=best {return Ok(choice);}
+        if can_try_blocks(self.bind.grouped,self.bind.maximum_bytes,available,limits.work,) {
+            return Ok(Choice::Bind);
+        }
     }));
     let step=body(plan,"Task::step");
     Sites::new(&step).sequence(parse_quote!({
@@ -360,6 +376,17 @@ pub(super) fn extract() {
         let maximum_bytes=if self.is_rules(){MAX_BYTES}else{
             scratch_bytes.saturating_add(blocks.unwrap_or_else(||self.payload(reduction,upper)))
         };
+        Plan{
+            steps,
+            reduction,
+            grouped:blocks.is_some(),
+            work:if self.limit==0 {0}else{total},
+            scratch_bytes,
+            estimated_bytes,
+            estimated_rows,
+            maximum_bytes,
+            heads,
+        }
     }));
     fixed(blocks,"Task::block_payload","{
         if self.distinct || !matches!(self.output, Output::Select(_)) {

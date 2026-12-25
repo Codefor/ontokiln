@@ -290,3 +290,5 @@ K25	src/engine/Cost	CostCases	projection_blocks		"List.replicate n row"	"List.re
 K25	src/engine/Cost	CostCases	projection_blocks		"8 + 4 * columns"	"4 + 4 * columns"
 K25	src/engine/Cost	CostCases	projection_blocks		"stable = true ∧ blockBytes"	"stable = false ∧ blockBytes"
 K25	src/engine/Cost	CostCases	projection_blocks		"blockBytes columns roots < flat"	"blockBytes columns roots ≤ flat"
+K26	src/engine/Cost	CostCases	bound_block_attempt		"grouped = true ∧ maximum ≤ available ∧ 0 < cap"	"grouped = true ∧ maximum < available ∧ 0 < cap"
+K26	src/engine/Cost	CostCases	bound_block_attempt		"maximum ≤ available ∧ 0 < cap"	"maximum ≤ available ∧ 0 ≤ cap"

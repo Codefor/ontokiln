@@ -1296,8 +1296,55 @@ fn projection_blocks() {
     assert!(f.hash.as_ref().unwrap().grouped);
     assert_eq!(h.usage().reserved_bytes, 129 * 24 + cap);
     assert!(h.rows().eq(a.rows()));
+    let exact = Limits {
+        work: a.usage().work,
+        ..limits
+    };
+    assert!(exact.work < f.bind.work);
     drop((a, h));
     assert_eq!(pool.live_bytes(), 0);
+
+    let envelope = p.envelope(exact).unwrap();
+    assert_eq!((envelope.choice, envelope.reservation), (Choice::Bind, cap));
+    let small_pool = Governor::new(cap - 1);
+    let busy = p.execute(&small_pool, exact).err().unwrap();
+    assert_eq!(
+        (busy.reason, busy.usage.work, small_pool.live_bytes()),
+        (Stop::Busy, 0, 0)
+    );
+    let zero = p.execute(&pool, Limits { work: 0, ..exact }).err().unwrap();
+    assert_eq!(
+        (zero.reason, zero.usage.work, pool.live_bytes()),
+        (Stop::AdmissionWork, 0, 0)
+    );
+    let p_tight = p.execute(&pool, exact).unwrap();
+    assert_eq!(p_tight.choice(), Choice::Bind);
+    assert_eq!(p_tight.retried_from(), None);
+    assert_eq!(p_tight.usage().work, exact.work);
+    assert_eq!(p_tight.usage().reserved_bytes, cap);
+    assert_eq!(p_tight.usage().peak_bytes, 128 * 12);
+    let expected = (0..128).flat_map(|i| std::iter::repeat_n(format!("<urn:x{i:03}>"), 129));
+    assert!(
+        p_tight
+            .rows()
+            .map(|row| p.term(row[0]).unwrap())
+            .eq(expected)
+    );
+    drop(p_tight);
+    let denied = p
+        .execute(
+            &pool,
+            Limits {
+                work: exact.work - 1,
+                ..exact
+            },
+        )
+        .err()
+        .unwrap();
+    assert_eq!(
+        (denied.reason, denied.usage.work, pool.live_bytes()),
+        (Stop::Work, exact.work - 1, 0)
+    );
 
     // Projected IDs must stay fixed for the entire subtree. DISTINCT has
     // its own key storage, and an OPTIONAL-only slot can vary or be absent.
