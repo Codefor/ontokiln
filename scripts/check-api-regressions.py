@@ -24,7 +24,9 @@ DEFERRED = "ontokiln", "engine::tests::external_pack_validation_defers_graph_unt
 OVERLAY = {"overlay-skip", "overlay-match", "overlay-overlap", "overlay-external-identity",
            "overlay-build-object", "dataset-overlay-only"}
 PROJECTION = "ontokiln-compiler", "v4::tests::subject_type_filters_use_late_types_and_keep_scoped_blank_nodes"
+PREPARE_WINDOW = "ontokiln-compiler", "v4::tests::checked_parser_stops_before_a_late_syntax_error"
 EXPECTED = {
+    "cost-prepare": PREPARE_WINDOW,
     "api-validate-native-publication": NATIVE_PUBLICATION,
     "api-validate-native-wait": NATIVE_WAIT,
     "api-validate-core-stop": CORE_STOP,
@@ -190,7 +192,7 @@ def run(root, env, case, expected):
     suite, name = case
     target = ["-p", suite, "--lib"] if case in (
         ADAPTER, PULL, DEFERRED, NATIVE_CACHE, NATIVE_PUBLICATION, NATIVE_WAIT, PROJECTION,
-        UNION_WINDOW, NAMED_STOP, CORE_STOP,
+        UNION_WINDOW, NAMED_STOP, CORE_STOP, PREPARE_WINDOW,
     ) else ["--test", suite]
     result = subprocess.run(
         ["cargo", "test", "--locked", *target, "--", "--exact", name],
@@ -211,7 +213,7 @@ def main():
         "eval-scope", "union-", "constraint-logic-", "constraint-sibling-", "constraint-visit-save", "constraint-visit-cycle",
     )
     entries = {k for k in controls if k.startswith(prefixes) or k in OVERLAY or k in
-               ("cost-meter", "cost-bucket", "cost-resume", "cost-fallback", "cost-unionwindow", "cost-outputedge",
+               ("cost-prepare", "cost-meter", "cost-bucket", "cost-resume", "cost-fallback", "cost-unionwindow", "cost-outputedge",
                 "cost-both", "cost-either", "cost-ops", "cost-position", "cost-mean", "cost-raise", "cost-scale",
                 "cost-batch", "cost-penalty", "cost-freed", "cost-reclaim", "cost-water",
                 "cost-blocksize", "cost-stable", "cost-copies", "cost-decode", "cost-attempt",

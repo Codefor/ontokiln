@@ -1,7 +1,8 @@
-//! Request budgets for SPARQL, SHACL and Pack delivery.
+//! Request budgets for RDF preparation, SPARQL, SHACL and Pack delivery.
 use super::{BoundRequest, InitialTerms, OntologyEngine};
 use crate::query::request::{self, Execution};
 use anyhow::Result;
+use ontokiln_compiler::v4::{self as compiler, PreparedSources, Source};
 use ontokiln_pack::v4::{SaveCheckpoint, View};
 use ontokiln_reasoner::parameters::{Parameter, ValuesTable};
 use ontokiln_reasoner::v4::controlled::Execution as Scope;
@@ -13,6 +14,56 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Instant;
+
+pub struct PrepareResponse {
+    /// Complete frozen sources, available only after a successful preparation.
+    pub prepared: Option<PreparedSources>,
+    pub status: Status,
+    pub elapsed_ms: f64,
+    pub error: Option<String>,
+}
+
+#[derive(Debug)]
+struct PrepareStopped(Status);
+
+impl std::fmt::Display for PrepareStopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "RDF source preparation stopped: {:?}", self.0)
+    }
+}
+
+impl std::error::Error for PrepareStopped {}
+
+/// Freeze and parse sources under a single cancellation token and timeout.
+/// Later normalization, materialization and Pack construction are separate.
+pub fn prepare_sources(sources: &[Source], options: &Options) -> PrepareResponse {
+    let start = Instant::now();
+    let outcome = compiler::prepare_sources_checked(sources, &|| {
+        if options.cancellation.is_cancelled() {
+            return Err(PrepareStopped(Status::Cancelled).into());
+        }
+        if options
+            .timeout
+            .is_some_and(|limit| start.elapsed() >= limit)
+        {
+            return Err(PrepareStopped(Status::TimedOut).into());
+        }
+        Ok(())
+    });
+    let (prepared, status, error) = match outcome {
+        Ok(prepared) => (Some(prepared), Status::Complete, None),
+        Err(error) => match error.downcast_ref::<PrepareStopped>() {
+            Some(stop) => (None, stop.0, None),
+            None => (None, Status::Failed, Some(format!("{error:#}"))),
+        },
+    };
+    PrepareResponse {
+        prepared,
+        status,
+        elapsed_ms: start.elapsed().as_secs_f64() * 1000.,
+        error,
+    }
+}
 
 #[derive(Debug, serde::Serialize)]
 pub struct SaveReport {

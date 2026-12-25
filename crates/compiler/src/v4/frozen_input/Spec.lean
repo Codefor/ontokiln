@@ -39,4 +39,17 @@ theorem quads_do_not_retry {B P E : Type} (run : Option B → Attempt P E) (file
     decode .nquads none run fileBase = close (run none) := by
   simp [decode, externalBase]
 
+namespace Preparation
+
+/- Each observed snapshot byte is read and hashed before either decoder runs.
+A preparation may only return all documents after its last stop check succeeds.
+Input checks precede the first read and parser pull as well as later windows. -/
+def readBytes : Nat := 65536
+
+def pullDue (accepted : Nat) : Bool := decide (accepted % 256 = 0)
+
+def publish (ready running : Bool) : Bool := ready && running
+
+end Preparation
+
 end FrozenInput

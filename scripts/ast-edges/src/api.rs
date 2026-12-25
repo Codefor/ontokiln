@@ -114,12 +114,42 @@ macro_rules! route {
 }
 
 fn prepare(e: &Bodies, c: &Bodies) -> bool {
-    let verify = parse_quote! {
-        frozen_input::verify::<_, _, _, _, _, OxRdfInput>(
-            &context, &bytes, syntax, source.base_iri.clone(), &source.expected_sha256,
-        )
-    };
-    inputs(c, "parse_source", &[verify])
+    route!(c, "parse_source_with", {
+        ..;
+        let context = SourceContext {
+            source,
+            document,
+            check,
+        };
+        let read_context = || format!("read RDF document {}", source.document_id);
+        let answer = if CHECKED {
+            let file = fs::File::open(&source.path).with_context(read_context)?;
+            let (bytes, observed) = read_snapshot(file, check).with_context(read_context)?;
+            frozen_input::verify_observed::<_, _, _, _, _, OxRdfInput<CHECKED>>(
+                &context,
+                &bytes,
+                syntax,
+                source.base_iri.clone(),
+                &observed,
+                &source.expected_sha256,
+            )
+        } else {
+            let bytes = fs::read(&source.path).with_context(read_context)?;
+            verify_plain_snapshot(source, &context, &bytes, syntax)
+        };
+        match answer {
+            Answer::Accepted(parsed) => Ok(parsed),
+            Answer::DigestMismatch => {
+                anyhow::bail!("RDF source SHA-256 mismatch: {}", source.document_id)
+            }
+            Answer::Failed(error) => Err(error),
+        }
+    })
+        && route!(c, "verify_plain_snapshot", {
+            frozen_input::verify::<_, _, _, _, _, OxRdfInput<false>>(
+                context, bytes, syntax, source.base_iri.clone(), &source.expected_sha256,
+            )
+        })
         && route!(e, "OntologyEngine::build", {
             publication::built(prepare_sources(sources).and_then(|p| p.build(&[], profile, rules)))
         })
@@ -127,10 +157,7 @@ fn prepare(e: &Bodies, c: &Bodies) -> bool {
             publication::built(prepared.build(additional_sources, profile, rules))
         })
         && route!(c, "prepare_sources", {
-            ensure!(!sources.is_empty(), "no RDF sources supplied");
-            Ok(PreparedSources {
-                parsed_sources: parse_sources(sources, 0, BTreeSet::new())?,
-            })
+            prepare_sources_with::<false>(sources, &|| Ok(()))
         })
         && route!(c, "PreparedSources::build", {
             self.build_observed(additional_sources, profile, rules, |_| {})
@@ -143,7 +170,8 @@ fn prepare(e: &Bodies, c: &Bodies) -> bool {
         })
         && route!(c, "PreparedSources::normalize", {
             ..;
-            let additional = parse_sources(additional_sources, self.parsed_sources.len(), seen)?;
+            let check = || Ok(());
+            let additional = parse_sources::<false>(additional_sources, self.parsed_sources.len(), seen, &check)?;
             self.parsed_sources.extend(additional);
             compile_parsed(self.parsed_sources)
         })

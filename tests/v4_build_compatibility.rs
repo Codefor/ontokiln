@@ -404,3 +404,62 @@ fn prepared_and_direct_agree_on_scopes_and_first_error() {
         assert!(observed.contains(error), "{observed}");
     }
 }
+
+#[test]
+fn checked_source_preparation_matches_frozen_pack_and_ordered_errors() {
+    use ontokiln::engine::controlled::{self, Options, Status};
+    use std::time::Duration;
+
+    let root = tempdir().unwrap();
+    let first = source(
+        root.path(),
+        "z.ttl",
+        "first",
+        "turtle",
+        "_:b <urn:p> <relative> .\n<urn:s> <urn:p> <urn:o> .",
+    );
+    let second = source(
+        root.path(),
+        "a.nq",
+        "second",
+        "nquads",
+        "_:b <urn:p> <urn:o> <urn:g> .\n<urn:s> <urn:p> <urn:o> .",
+    );
+    let sources = [first.clone(), second.clone()];
+    let normal = compile_sources(&sources).unwrap();
+    let checked = controlled::prepare_sources(&sources, &Options::default());
+    assert_eq!(checked.status, Status::Complete);
+    let checked = checked.prepared.unwrap().compile(&[]).unwrap();
+    let normal_path = root.path().join("normal.pack");
+    let checked_path = root.path().join("checked.pack");
+    normal.save(&normal_path).unwrap();
+    checked.save(&checked_path).unwrap();
+    assert_eq!(
+        fs::read(normal_path).unwrap(),
+        fs::read(checked_path).unwrap()
+    );
+
+    let expired = Options {
+        timeout: Some(Duration::ZERO),
+        ..Options::default()
+    };
+    let stopped = controlled::prepare_sources(&sources, &expired);
+    assert_eq!(stopped.status, Status::TimedOut);
+    assert!(stopped.prepared.is_none() && stopped.error.is_none());
+    expired.cancellation.cancel();
+    let stopped = controlled::prepare_sources(&sources, &expired);
+    assert_eq!(stopped.status, Status::Cancelled);
+    assert!(stopped.prepared.is_none() && stopped.error.is_none());
+
+    let mut bad_digest = first;
+    bad_digest.expected_sha256 = "0".repeat(64);
+    let mut missing = second;
+    missing.path.set_extension("absent");
+    let failed = controlled::prepare_sources(&[bad_digest, missing], &Options::default());
+    assert_eq!(failed.status, Status::Failed);
+    assert!(failed.prepared.is_none());
+    assert_eq!(
+        failed.error.as_deref(),
+        Some("RDF source SHA-256 mismatch: first")
+    );
+}

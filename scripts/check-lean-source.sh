@@ -29,6 +29,7 @@ case "$kind" in
   frozen-input)
     pkg=ontokiln-compiler
     symbol=ontokiln_compiler::v4::frozen_input::verify
+    symbols+=(--start-from ontokiln_compiler::v4::frozen_input::verify_observed)
     module=FrozenInputRust
     model=crates/compiler/src/v4/frozen_input/Spec
     proof=crates/compiler/src/v4/frozen_input/Proof

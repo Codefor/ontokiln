@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
+use std::io::{self, Read};
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -177,8 +178,44 @@ fn intern(terms: &mut HashMap<Term, u32>, term: Term) -> Result<u32> {
     source_ids::intern(terms, term).context("Pack v4 term ID space exhausted")
 }
 
+type PrepareCheck<'a> = &'a (dyn Fn() -> Result<()> + Sync);
+
+const SNAPSHOT_READ_BYTES: usize = 64 * 1024;
+const PARSE_CHECK_ROWS: usize = 256;
+
+fn read_snapshot(mut file: impl Read, check: PrepareCheck<'_>) -> Result<(Vec<u8>, String)> {
+    let mut bytes = Vec::new();
+    let mut hash = Sha256::new();
+    let mut chunk = [0; SNAPSHOT_READ_BYTES];
+    loop {
+        check()?;
+        let count = match file.read(&mut chunk) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            other => other?,
+        };
+        if count == 0 {
+            break;
+        }
+        let read = &chunk[..count];
+        hash.update(read);
+        bytes.extend_from_slice(read);
+    }
+    Ok((bytes, format!("{:x}", hash.finalize())))
+}
+
 fn parse_source(source: &Source, document: usize) -> Result<ParsedSource> {
+    parse_source_with::<false>(source, document, &|| Ok(()))
+}
+
+fn parse_source_with<const CHECKED: bool>(
+    source: &Source,
+    document: usize,
+    check: PrepareCheck<'_>,
+) -> Result<ParsedSource> {
     use frozen_input::{Answer, Syntax};
+    if CHECKED {
+        check()?;
+    }
     ensure!(
         source.expected_sha256.len() == 64
             && source
@@ -202,16 +239,28 @@ fn parse_source(source: &Source, document: usize) -> Result<ParsedSource> {
     };
     // Both parser attempts use the same observed bytes. In particular a
     // fallback must not reopen the path and use a different snapshot.
-    let bytes = fs::read(&source.path)
-        .with_context(|| format!("read RDF document {}", source.document_id))?;
-    let context = SourceContext { source, document };
-    match frozen_input::verify::<_, _, _, _, _, OxRdfInput>(
-        &context,
-        &bytes,
-        syntax,
-        source.base_iri.clone(),
-        &source.expected_sha256,
-    ) {
+    let context = SourceContext {
+        source,
+        document,
+        check,
+    };
+    let read_context = || format!("read RDF document {}", source.document_id);
+    let answer = if CHECKED {
+        let file = fs::File::open(&source.path).with_context(read_context)?;
+        let (bytes, observed) = read_snapshot(file, check).with_context(read_context)?;
+        frozen_input::verify_observed::<_, _, _, _, _, OxRdfInput<CHECKED>>(
+            &context,
+            &bytes,
+            syntax,
+            source.base_iri.clone(),
+            &observed,
+            &source.expected_sha256,
+        )
+    } else {
+        let bytes = fs::read(&source.path).with_context(read_context)?;
+        verify_plain_snapshot(source, &context, &bytes, syntax)
+    };
+    match answer {
         Answer::Accepted(parsed) => Ok(parsed),
         Answer::DigestMismatch => {
             anyhow::bail!("RDF source SHA-256 mismatch: {}", source.document_id)
@@ -220,15 +269,32 @@ fn parse_source(source: &Source, document: usize) -> Result<ParsedSource> {
     }
 }
 
+fn verify_plain_snapshot(
+    source: &Source,
+    context: &SourceContext<'_>,
+    bytes: &[u8],
+    syntax: frozen_input::Syntax,
+) -> frozen_input::Answer<ParsedSource, anyhow::Error> {
+    frozen_input::verify::<_, _, _, _, _, OxRdfInput<false>>(
+        context,
+        bytes,
+        syntax,
+        source.base_iri.clone(),
+        &source.expected_sha256,
+    )
+}
+
 struct SourceContext<'a> {
     source: &'a Source,
     document: usize,
+    check: PrepareCheck<'a>,
 }
 
-struct OxRdfInput;
+struct OxRdfInput<const CHECKED: bool>;
 
-impl frozen_input::Decoder<SourceContext<'_>, String, String, ParsedSource, anyhow::Error>
-    for OxRdfInput
+impl<const CHECKED: bool>
+    frozen_input::Decoder<SourceContext<'_>, String, String, ParsedSource, anyhow::Error>
+    for OxRdfInput<CHECKED>
 {
     fn digest(bytes: &[u8]) -> String {
         format!("{:x}", Sha256::digest(bytes))
@@ -251,7 +317,14 @@ impl frozen_input::Decoder<SourceContext<'_>, String, String, ParsedSource, anyh
             Syntax::NTriples => RdfFormat::NTriples,
             Syntax::NQuads => RdfFormat::NQuads,
         };
-        match parse_snapshot(context.source, context.document, bytes, format, base) {
+        match parse_snapshot::<CHECKED>(
+            context.source,
+            context.document,
+            bytes,
+            format,
+            base,
+            context.check,
+        ) {
             Ok(parsed) => Attempt::Accepted(parsed),
             Err(error)
                 if matches!(
@@ -291,12 +364,13 @@ pub fn scope_object(mut object: Term, mut scope: impl FnMut(BlankNode) -> BlankN
     object
 }
 
-fn parse_snapshot(
+fn parse_snapshot<const CHECKED: bool>(
     source: &Source,
     document: usize,
     bytes: &[u8],
     format: RdfFormat,
     base: Option<String>,
+    check: PrepareCheck<'_>,
 ) -> Result<ParsedSource> {
     let mut terms = HashMap::new();
     let mut quads = Vec::new();
@@ -316,7 +390,14 @@ fn parse_snapshot(
     };
     let mut subjects = recent::Recent::new();
     let mut predicates = recent::Recent::new();
-    for quad in parser.for_slice(bytes) {
+    let mut parser = parser.for_slice(bytes);
+    loop {
+        if CHECKED && quads.len().is_multiple_of(PARSE_CHECK_ROWS) {
+            check()?;
+        }
+        let Some(quad) = parser.next() else {
+            break;
+        };
         let quad = quad
             .map_err(oxrdfio::RdfParseError::Syntax)
             .with_context(|| format!("parse RDF document {}", source.document_id))?;
@@ -355,16 +436,38 @@ fn parse_snapshot(
 
 /// Parse and verify each original source once, preserving document order and scope.
 pub fn prepare_sources(sources: &[Source]) -> Result<PreparedSources> {
-    ensure!(!sources.is_empty(), "no RDF sources supplied");
-    Ok(PreparedSources {
-        parsed_sources: parse_sources(sources, 0, BTreeSet::new())?,
-    })
+    prepare_sources_with::<false>(sources, &|| Ok(()))
 }
 
-fn parse_sources<'a>(
+/// Observe the caller's stop condition during source snapshot and RDF parsing.
+#[doc(hidden)]
+pub fn prepare_sources_checked(
+    sources: &[Source],
+    check: PrepareCheck<'_>,
+) -> Result<PreparedSources> {
+    prepare_sources_with::<true>(sources, check)
+}
+
+fn prepare_sources_with<const CHECKED: bool>(
+    sources: &[Source],
+    check: PrepareCheck<'_>,
+) -> Result<PreparedSources> {
+    if CHECKED {
+        check()?;
+    }
+    ensure!(!sources.is_empty(), "no RDF sources supplied");
+    let parsed_sources = parse_sources::<CHECKED>(sources, 0, BTreeSet::new(), check)?;
+    if CHECKED {
+        check()?;
+    }
+    Ok(PreparedSources { parsed_sources })
+}
+
+fn parse_sources<'a, const CHECKED: bool>(
     sources: &'a [Source],
     offset: usize,
     mut seen: BTreeSet<&'a str>,
+    check: PrepareCheck<'_>,
 ) -> Result<Vec<ParsedSource>> {
     ensure!(
         offset
@@ -372,25 +475,37 @@ fn parse_sources<'a>(
             .is_some_and(|count| count < u32::MAX as usize),
         "Pack v4 document ID space exhausted"
     );
+    let mut scan = Ok(());
     let source_count = sources
         .iter()
-        .take_while(|source| {
+        .enumerate()
+        .take_while(|(index, source)| {
+            if CHECKED && index.is_multiple_of(PARSE_CHECK_ROWS) {
+                scan = check();
+                if scan.is_err() {
+                    return false;
+                }
+            }
             !source.document_id.is_empty() && seen.insert(source.document_id.as_str())
         })
         .count();
+    scan?;
     let parsed = if source_count == 0 {
         Vec::new()
     } else if source_count == 1 {
-        vec![parse_source(
-            &sources[0],
-            blank_scope::source_number(offset, 0),
-        )]
+        let document =
+            parse_source_with::<CHECKED>(&sources[0], blank_scope::source_number(offset, 0), check);
+        vec![document]
     } else {
         sources[..source_count]
             .par_iter()
             .enumerate()
             .map(|(document, source)| {
-                parse_source(source, blank_scope::source_number(offset, document))
+                parse_source_with::<CHECKED>(
+                    source,
+                    blank_scope::source_number(offset, document),
+                    check,
+                )
             })
             .collect::<Vec<_>>()
     };
@@ -447,7 +562,9 @@ impl PreparedSources {
             .iter()
             .map(|source| source.document.document_id.as_str())
             .collect();
-        let additional = parse_sources(additional_sources, self.parsed_sources.len(), seen)?;
+        let check = || Ok(());
+        let additional =
+            parse_sources::<false>(additional_sources, self.parsed_sources.len(), seen, &check)?;
         self.parsed_sources.extend(additional);
         compile_parsed(self.parsed_sources)
     }
@@ -582,6 +699,68 @@ fn compile_parsed(mut parsed_sources: Vec<ParsedSource>) -> Result<CompiledSourc
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn checked_snapshot_hashes_copies_and_stops_before_the_next_read() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        let bytes = vec![b'z'; 2 * 65536 + 7];
+        let (snapshot, digest) = read_snapshot(bytes.as_slice(), &|| Ok(())).unwrap();
+        assert_eq!(snapshot, bytes);
+        assert_eq!(digest, format!("{:x}", Sha256::digest(&bytes)));
+
+        let mut input = bytes.as_slice();
+        let checks = AtomicUsize::new(0);
+        let result = read_snapshot(&mut input, &|| {
+            ensure!(checks.fetch_add(1, Relaxed) == 0, "read stopped");
+            Ok(())
+        });
+        assert_eq!(result.unwrap_err().to_string(), "read stopped");
+        assert_eq!(input, &bytes[65536..]);
+    }
+
+    #[test]
+    fn checked_parser_stops_before_a_late_syntax_error() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        let mut text = "<urn:s> <urn:p> <urn:o> .\n".repeat(256);
+        text.push_str("invalid Turtle");
+        let input = Source {
+            path: "unopened.ttl".into(),
+            document_id: "late-syntax".into(),
+            format: "turtle".into(),
+            expected_sha256: format!("{:x}", Sha256::digest(text.as_bytes())),
+            base_iri: None,
+        };
+        let checks = AtomicUsize::new(0);
+        let parsed =
+            parse_snapshot::<true>(&input, 0, text.as_bytes(), RdfFormat::Turtle, None, &|| {
+                ensure!(checks.fetch_add(1, Relaxed) == 0, "parser stopped");
+                Ok(())
+            });
+        assert_eq!(parsed.err().unwrap().to_string(), "parser stopped");
+        assert_eq!(checks.load(Relaxed), 2);
+    }
+
+    #[test]
+    fn checked_preparation_requires_the_final_publication_check() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        let fixture = tempfile::NamedTempFile::new().unwrap();
+        let text = b"<urn:s> <urn:p> <urn:o> .";
+        fs::write(fixture.path(), text).unwrap();
+        let input = Source {
+            path: fixture.path().to_path_buf(),
+            document_id: "ready".into(),
+            format: "turtle".into(),
+            expected_sha256: format!("{:x}", Sha256::digest(text)),
+            base_iri: None,
+        };
+        let checks = AtomicUsize::new(0);
+        let result = prepare_sources_checked(&[input], &|| {
+            ensure!(checks.fetch_add(1, Relaxed) < 6, "final stop");
+            Ok(())
+        });
+        assert_eq!(result.err().unwrap().to_string(), "final stop");
+        assert_eq!(checks.load(Relaxed), 7);
+    }
+
     use super::*;
     use ontokiln_pack::v4::View;
     use std::{fs::File, io::Write};

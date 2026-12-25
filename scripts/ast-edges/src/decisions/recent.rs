@@ -58,16 +58,21 @@ pub(super) fn extract() {
         source_ids::intern(terms, term).context("Pack v4 term ID space exhausted")
     }"#);
     let b = body(file, "parse_snapshot");
-    let [terms, quads, _, _, _, _, subjects, predicates, rows, _] = b.stmts.as_slice() else {
+    let [terms, quads, _, _, _, _, subjects, predicates, parser, rows, _] = b.stmts.as_slice() else {
         panic!("failed: review {file} parse_snapshot")
     };
-    assert_eq!([terms, quads, subjects, predicates, rows].map(Clone::clone), [
+    assert_eq!([terms, quads, subjects, predicates, parser, rows].map(Clone::clone), [
         parse_quote!(let mut terms = HashMap::new();),
         parse_quote!(let mut quads = Vec::new();),
         parse_quote!(let mut subjects = recent::Recent::new();),
         parse_quote!(let mut predicates = recent::Recent::new();),
+        parse_quote!(let mut parser = parser.for_slice(bytes);),
         parse_quote! {
-            for quad in parser.for_slice(bytes) {
+            loop {
+                if CHECKED && quads.len().is_multiple_of(PARSE_CHECK_ROWS) {
+                    check()?;
+                }
+                let Some(quad) = parser.next() else { break; };
                 let quad = quad.map_err(oxrdfio::RdfParseError::Syntax)
                     .with_context(|| format!("parse RDF document {}", source.document_id))?;
                 let graph = match quad.graph_name {

@@ -309,6 +309,11 @@ cases = {
         "!D::same_digest(&D::digest(bytes), expected)",
         "D::same_digest(&D::digest(bytes), expected)",
     ),
+    "frozen-observed-digest": (
+        "crates/compiler/src/v4/frozen_input.rs",
+        "!D::same_digest(observed, expected)",
+        "D::same_digest(observed, expected)",
+    ),
     "frozen-base": (
         "crates/compiler/src/v4/frozen_input.rs",
         "matches!(syntax, Syntax::Turtle | Syntax::TriG)",
@@ -1667,6 +1672,11 @@ cases = {
         "while self.failure.is_none() {",
         "while true {",
     ),
+    "cost-prepare": (
+        "crates/compiler/src/v4.rs",
+        "const PARSE_CHECK_ROWS: usize = 256;",
+        "const PARSE_CHECK_ROWS: usize = 257;",
+    ),
     "cost-savebytes": (
         "src/engine/controlled.rs",
         "options.max_output_bytes.is_some_and(|limit| bytes > limit)",
@@ -2056,6 +2066,7 @@ decision_modules = {
     "cost-window": "crates/pack/src/v4/StreamCostProof",
     "cost-accept": "crates/pack/src/v4/StreamCostProof",
     "cost-column": "crates/pack/src/v4/StreamCostProof",
+    "cost-prepare": "crates/compiler/src/v4/frozen_input/PrepareProof",
     "cost-savebytes": "crates/pack/src/v4/SaveControlProof",
     "cost-cut": "crates/pack/src/v4/matching_kernel/SearchCostProof",
     "cost-page": "crates/pack/src/v4/SpaceCostProof",
@@ -2121,6 +2132,7 @@ standalone = {
     "manifest-digest": "manifest",
     "manifest-metadata": "manifest",
     "frozen-digest": "frozen-input",
+    "frozen-observed-digest": "frozen-input",
     "frozen-base": "frozen-input",
 }
 
