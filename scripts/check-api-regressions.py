@@ -17,12 +17,16 @@ NAMED_STOP = "ontokiln-reasoner", "v4::controlled::tests::rejected_named_rows_po
 PULL = "ontokiln-reasoner", "v4::tests::lazy_streams_stop_at_each_visible_row"
 UNION_WINDOW = "ontokiln-pack", "v4::tests::checked_union_keeps_its_key_and_can_stop_inside_hidden_rows"
 NATIVE_CACHE = "ontokiln", "engine::tests::full_shacl_core_runs_on_memory_pack"
+NATIVE_PUBLICATION = "ontokiln", "shacl::native_cache_tests::cancelled_build_can_be_retried_in_the_same_cache"
+NATIVE_WAIT = "ontokiln", "shacl::native_cache_tests::waiting_for_native_graph_obeys_the_readers_deadline"
 CORE_STOP = "ontokiln", "rdf_graph::ordered_shape_tests::core_pack_reads_poll_while_skipping_duplicate_quads"
 DEFERRED = "ontokiln", "engine::tests::external_pack_validation_defers_graph_until_sparql"
 OVERLAY = {"overlay-skip", "overlay-match", "overlay-overlap", "overlay-external-identity",
            "overlay-build-object", "dataset-overlay-only"}
 PROJECTION = "ontokiln-compiler", "v4::tests::subject_type_filters_use_late_types_and_keep_scoped_blank_nodes"
 EXPECTED = {
+    "api-validate-native-publication": NATIVE_PUBLICATION,
+    "api-validate-native-wait": NATIVE_WAIT,
     "api-validate-core-stop": CORE_STOP,
     "decision-09cache": ("v4_shacl", "logical_lists_propagate_late_errors_and_keep_repeated_members"),
     "decision-09report": ("v4_shacl", "direct_select_preserves_each_solution_before_deduplication"),
@@ -184,7 +188,10 @@ EXPECTED = {
 
 def run(root, env, case, expected):
     suite, name = case
-    target = ["-p", suite, "--lib"] if case in (ADAPTER, PULL, DEFERRED, NATIVE_CACHE, PROJECTION, UNION_WINDOW, NAMED_STOP, CORE_STOP) else ["--test", suite]
+    target = ["-p", suite, "--lib"] if case in (
+        ADAPTER, PULL, DEFERRED, NATIVE_CACHE, NATIVE_PUBLICATION, NATIVE_WAIT, PROJECTION,
+        UNION_WINDOW, NAMED_STOP, CORE_STOP,
+    ) else ["--test", suite]
     result = subprocess.run(
         ["cargo", "test", "--locked", *target, "--", "--exact", name],
         cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,

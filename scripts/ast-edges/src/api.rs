@@ -1016,7 +1016,7 @@ fn dataset(e: &Bodies, r: &Bodies) -> bool {
             Self {
                 reasoner: EngineV4::new(pack),
                 validation_graph: OnceLock::new(),
-                native_graph: OnceLock::new(),
+                native_graph: crate::shacl::NativeCache::default(),
                 shacl_schemas: crate::shacl::SchemaCache::default(),
             }
         })
@@ -2031,7 +2031,40 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             }
         }
         Ok(Some(graph))
+    }) && route!(s, "NativeCache::get", {
+        self.ready.get()
+    }) && route!(s, "NativeCache::lock", {
+        let Some(scope) = scope else {
+            return Ok(self.building.lock().unwrap_or_else(PoisonError::into_inner));
+        };
+        loop {
+            scope.check()?;
+            match self.building.try_lock() {
+                Ok(guard) => return Ok(guard),
+                Err(TryLockError::Poisoned(error)) => return Ok(error.into_inner()),
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(1)),
+            }
+        }
+    }) && route!(s, "NativeCache::get_or_build", {
+        crate::rdf_graph::check_scope(scope)?;
+        if let Some(ready) = self.get() {
+            return Self::graph(ready);
+        }
+        let _builder = self.lock(scope)?;
+        crate::rdf_graph::check_scope(scope)?;
+        if let Some(ready) = self.get() {
+            return Self::graph(ready);
+        }
+        let built = build();
+        // A request stop is local. The next reader can start a fresh build.
+        crate::rdf_graph::check_scope(scope)?;
+        Self::graph(self.ready.get_or_init(|| built.map_err(|e| e.to_string())))
+    }) && route!(s, "NativeCache::graph", {
+        ready
+            .as_ref()
+            .map_err(|message| anyhow::anyhow!("SHACL input failed: {message}"))
     }) && route!(s, "native_graph", {
+        crate::rdf_graph::check_scope(scope)?;
         let _build = profile::native_build();
         let mut graph = InMemoryGraph::new();
         if let ValidationData::Pack {
@@ -2039,22 +2072,58 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             graph: crate::rdf_graph::GraphSource::Resident(_),
         } = data
         {
+            // Only decode IDs in the same distinct SPO closure used by data_graph.
+            // Graph names and unused rule constants can occur solely in the dictionary.
             let mut terms = vec![None; pack.term_count()];
-            for ids in pack.union_triples(None, None, None, targets::data_view()) {
+            let mut add = |ids: [u32; 3]| -> Result<()> {
                 for id in ids {
                     let slot = &mut terms[id as usize];
                     if slot.is_none() {
                         *slot = Some(native_term(pack.term(id).expect("validated Pack term"))?);
                     }
                 }
-                let [s, p, o] =
-                    ids.map(|id| terms[id as usize].as_ref().expect("decoded Pack term"));
+                let [s, p, o] = ids.map(|id| terms[id as usize].as_ref().expect("decoded Pack term"));
                 add_native(&mut graph, s, p, o)?;
+                Ok(())
+            };
+            if let Some(scope) = scope {
+                for ids in
+                    pack.checked_union_triples(None, None, None, targets::data_view(), || scope.check())
+                {
+                    add(ids?)?;
+                }
+            } else {
+                for ids in pack.union_triples(None, None, None, targets::data_view()) {
+                    add(ids)?;
+                }
             }
+            crate::rdf_graph::check_scope(scope)?;
             return Ok(graph);
         }
+
+        // Embedded shapes already need the shared data graph for discovery.
         let triples = &data.graph().triples;
-        ..;
+        let mut terms = HashMap::new();
+        for (index, term) in triples.iter().flatten().enumerate() {
+            if index % 256 == 0 {
+                crate::rdf_graph::check_scope(scope)?;
+            }
+            if !terms.contains_key(term.as_str()) {
+                terms.insert(term.as_str(), native_term(term)?);
+            }
+        }
+        for (index, [s, p, o]) in triples.iter().enumerate() {
+            if index % 256 == 0 {
+                crate::rdf_graph::check_scope(scope)?;
+            }
+            add_native(
+                &mut graph,
+                &terms[s.as_str()],
+                &terms[p.as_str()],
+                &terms[o.as_str()],
+            )?;
+        }
+        crate::rdf_graph::check_scope(scope)?;
         Ok(graph)
     }) && route!(s, "add_native", {
         let subject: oxrdf::NamedOrBlankNodeRef<'_> = match s {
@@ -2205,16 +2274,14 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                 } else {
                     None
                 };
+                let scope = self.queries.scope();
                 let native = if let Some(graph) = &local {
                     graph
                 } else if let Some(cache) = self.native_cache {
-                    cache
-                        .get_or_init(|| native_graph(self.data).map_err(|e| e.to_string()))
-                        .as_ref()
-                        .map_err(|message| anyhow::anyhow!("SHACL input failed: {message}"))?
+                    cache.get_or_build(scope, || native_graph(self.data, scope))?
                 } else {
                     if self.native.is_none() {
-                        self.native = Some(native_graph(self.data)?);
+                        self.native = Some(native_graph(self.data, scope)?);
                     }
                     self.native.as_ref().expect("prepared native graph")
                 };

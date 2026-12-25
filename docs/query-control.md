@@ -176,13 +176,37 @@ python3 -B benchmarks/v4_query_control.py --before /tmp/ontokiln-before \
 
 `engine::controlled::validate` 接受已加载的 Engine 和可选的已解析 Shapes。用 `None` 选择嵌入式 Shapes。它复用 `controlled::Options` 的取消令牌和期限，并把扫描、计划行、联接、路径、排序及缓冲条目额度施加于 SHACL-SPARQL，包括 SPARQL 自定义目标。成功返回完整 JSON。校验结果可以是 `conforms=false`。预算耗尽或取消时 `answer=None`，即使内层 EXISTS 吞掉了错误。成功报告和普通校验的 JSON 一致。
 
-过期检查覆盖外部 Shapes 准入、目标和依赖间遍历、每次进入组合约束、SPARQL 求值、汇总及 [JSON 写出](#rust-输出字节上限)。Core 的简单谓词路径、属性对取值和闭合形状的出边读取，在已加载 Pack 上复用每 256 个物理候选的检查窗口。它们保留默认闭包并集去重，以及各自的行数和字节限制。SPARQL 的 `scan_rows` 继续只计进入该求值器的行。Rudof 调用、其他图遍历、缓存构建等待、排序及单次比较仍可能延迟返回。SHACL 只交付完整报告，忽略普通 SELECT 的 `max_rows`、`allow_truncation` 与 `analyze`。
+过期检查覆盖外部 Shapes 准入、目标和依赖间遍历、每次进入组合约束、SPARQL 求值、汇总及 [JSON 写出](#rust-输出字节上限)。Core 的简单谓词路径、属性对取值和闭合形状的出边读取，在已加载 Pack 上复用每 256 个物理候选的检查窗口。它们保留默认闭包并集去重，以及各自的行数和字节限制。SPARQL 的 `scan_rows` 继续只计进入该求值器的行。完整原生数据图的初始化和等待也观察当前请求的期限。Rudof 求值、其他缓存的初始化和等待、排序及单次比较仍可能延迟返回。SHACL 只交付完整报告，忽略普通 SELECT 的 `max_rows`、`allow_truncation` 与 `analyze`。
 
 使用同一个百万物理行 Pack，运行 `v4_union_stop --shacl union.pack`。约束通过子查询计数去重并集。15 次同核 Release 测量中，完整校验中位数为 13.04 ms，均返回一个目标和一条违规。2 ms 截止的返回中位数为 2.04 ms，最大观察值 2.06 ms，均无报告。此处是新入口的绝对观测。独立原生回归核对给一个扫描单位时报告完全一致，少一个单位时即使开启截断也拒绝报告。
 
 使用 `v4_union_stop --core union.pack` 对照 Core 简单谓词路径。Shape 检查一个显式目标的指定值是否存在。完整运行与普通校验的报告一致，包含一个目标和一条违规，`scan_rows=0`。每次超过期限均无部分报告。
 
 用同一个冻结 Pack 对照 `39d859f`，Linux 同核交错 15 对 Release 进程，各先预热一次。2 ms 截止的返回中位数为 9.94 → 2.02 ms，最大观察值为 13.34 → 2.04 ms。完整校验中位数为 13.53 → 13.88 ms。两版完整报告在排除源码版本和内核摘要字段后，SHA-256 均为 `97567dcf9b0af1c189f44bde19a36673e6391032be6a3cdc743ee0b7b07cdfe3`。耗时从已加载 Pack 的受控入口到响应，包含报告写出。
+
+### 原生图初始化与等待
+
+同一 Engine 同时只构建一份完整原生图。受控构建按每 256 个物理候选检查停止状态，在发布前再检查一次。以已解码内存图为输入时，每 256 个词项或三元组检查一次。已观察到停止的构建丢弃临时状态，后续请求可以重试。仍有期限的请求等待其他构建者时，以 1 ms 为睡眠间隔重新检查自己的停止状态。分配、清理、线程调度及单次 Rudof 操作影响实际延迟。
+
+```bash
+cargo build --locked --release --example v4_native_stop
+bin=${CARGO_TARGET_DIR:-target}/release/examples/v4_native_stop
+d=$(mktemp -d)
+"$bin" --build "$d/native.pack"
+"$bin" "$d/native.pack"
+```
+
+冻结 Pack 的 SHA-256 为 `e57b3afb6c1d590d17253dce000dee77a9400330e9e6e05c00bd36c8bbbc30b3`。每版在同一台 Linux 主机的同两个核上预热一轮，再交错运行 15 对 Release 进程。每次从已加载 Pack 开始计时，使用要求完整原生图的单焦点类约束。基线 `2be918b` 加相同示例。
+
+| 场景 | 中位数 |
+|---|---:|
+| 冷构建，5 ms 截止 | 115.23 → 5.85 ms |
+| 冷构建超时的新增堆峰值 | 38,041,484 → 4,373,651 B |
+| 等待并发构建，5 ms 截止 | 109.32 → 5.47 ms |
+| 并发构建者完成 | 122.45 → 120.10 ms |
+| 超时后在同一 Engine 重试 | 0.11 → 116.18 ms |
+
+两种超时均无部分报告。新版冷构建和等待的最大观察值分别为 6.08 ms 和 5.56 ms。基线的超时请求完成并缓存了整张图，重试直接命中。新版重试实际构建一次，其后热读复用该图。重试、热读和并发构建者均按同一报告摘要验收，摘要排除源码版本及内核身份字段。
 
 ## Rust 输出字节上限
 

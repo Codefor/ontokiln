@@ -22,7 +22,6 @@ use ontokiln_reasoner::{
 };
 use oxigraph::io::{RdfFormat, RdfParser};
 use oxrdf::{Term, Variable};
-use rudof_rdf::rdf_impl::InMemoryGraph;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -160,7 +159,7 @@ impl
 pub struct OntologyEngine {
     reasoner: EngineV4,
     validation_graph: OnceLock<Graph>,
-    native_graph: OnceLock<std::result::Result<InMemoryGraph, String>>,
+    native_graph: crate::shacl::NativeCache,
     shacl_schemas: crate::shacl::SchemaCache,
 }
 impl publication::Reader<PackV4, anyhow::Error> for OntologyEngine {
@@ -174,7 +173,7 @@ impl publication::Reader<PackV4, anyhow::Error> for OntologyEngine {
         Self {
             reasoner: EngineV4::new(pack),
             validation_graph: OnceLock::new(),
-            native_graph: OnceLock::new(),
+            native_graph: crate::shacl::NativeCache::default(),
             shacl_schemas: crate::shacl::SchemaCache::default(),
         }
     }
