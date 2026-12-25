@@ -53,16 +53,15 @@ pub(super) fn extract() {
     println!("def indexWindowEnd (start rows : Nat) : Nat := min (start + indexWidth) rows");
     verify(parse_quote! {
         fn distribute<const CHECKED: bool>(
-            quads: &[Quad],
             input: &[u32],
             output: &mut [u32],
             cursors: &mut [u32],
-            column: usize,
+            digit: impl Fn(u32) -> usize,
             check: &dyn Fn() -> Result<()>,
         ) -> Result<()> {
             index_windows::<CHECKED>(input.len(), check, |window| {
                 for &id in &input[window] {
-                    let slot = &mut cursors[quads[id as usize][column] as usize];
+                    let slot = &mut cursors[digit(id)];
                     *slot = increment(*slot);
                 }
             })?;
@@ -76,13 +75,112 @@ pub(super) fn extract() {
             })?;
             index_windows::<CHECKED>(input.len(), check, |window| {
                 for &id in &input[window] {
-                    let slot = &mut cursors[quads[id as usize][column] as usize];
+                    let slot = &mut cursors[digit(id)];
                     output[*slot as usize] = id;
                     *slot = increment(*slot);
                 }
             })
         }
     });
+    let byte = body(file, "radix_byte");
+    let syn::Expr::Call(convert) = tail(&byte) else {
+        panic!("failed: review {file} radix_byte conversion");
+    };
+    let Some(syn::Expr::Index(at)) = convert.args.first() else {
+        panic!("failed: review {file} radix_byte position");
+    };
+    let position = &at.index;
+    verify(parse_quote! { fn radix_byte(key: u32, byte: usize) -> usize {
+        usize::from(key.to_le_bytes()[#position])
+    } });
+    emit("radixBytePosition (byte : Nat) : Nat", position, &[(parse_quote!(byte), "byte")]);
+    println!("def radixByte (key byte : Nat) : Nat := key / 256 ^ (radixBytePosition byte) % 256");
+    verify(parse_quote! {
+        fn radix_column(
+            input: &[u32],
+            output: &mut [u32],
+            mut spare: Option<&mut [u32]>,
+            field: impl Fn(u32) -> u32,
+            check: &dyn Fn() -> Result<()>,
+        ) -> Result<()> {
+            let first = input.first().copied().map_or(0, &field);
+            let mut variation = 0;
+            let mut lower = first;
+            let mut upper = first;
+            index_windows::<true>(input.len(), check, |window| {
+                for &id in &input[window] {
+                    let key = field(id);
+                    variation |= first ^ key;
+                    lower = lower.min(key);
+                    upper = upper.max(key);
+                }
+            })?;
+            let active = variation.to_le_bytes().map(|byte| byte != 0);
+            let passes = active.into_iter().filter(|&active| active).count();
+            if passes == 0 {
+                return index_windows::<true>(input.len(), check, |window| {
+                    output[window.clone()].copy_from_slice(&input[window]);
+                });
+            }
+            let distance = (upper - lower) as usize;
+            if distance < 256 {
+                return distribute::<true>(
+                    input,
+                    output,
+                    &mut [0; 256],
+                    |id| (field(id) - lower) as usize,
+                    check,
+                );
+            }
+            if distance < input.len() / 4
+                && let Some(work) = spare.as_deref_mut()
+            {
+                let cursors = &mut work[..distance + 1];
+                index_windows::<true>(cursors.len(), check, |window| cursors[window].fill(0))?;
+                return distribute::<true>(
+                    input,
+                    output,
+                    cursors,
+                    |id| (field(id) - lower) as usize,
+                    check,
+                );
+            }
+
+            let mut scratch = Vec::new();
+            let spare = match (passes, spare) {
+                (1, _) => &mut [][..],
+                (_, Some(spare)) => spare,
+                _ => {
+                    check()?;
+                    scratch.try_reserve_exact(input.len())?;
+                    index_windows::<true>(input.len(), check, |window| scratch.resize(window.end, 0))?;
+                    scratch.as_mut_slice()
+                }
+            };
+            let (mut source, mut target) = if passes.is_multiple_of(2) {
+                (output, spare)
+            } else {
+                (spare, output)
+            };
+            let mut original = Some(input);
+            for (byte, active) in active.into_iter().enumerate() {
+                if active {
+                    let input = original.take().unwrap_or(&*source);
+                    distribute::<true>(
+                        input,
+                        target,
+                        &mut [0; 256],
+                        |id| radix_byte(field(id), byte),
+                        check,
+                    )?;
+                    std::mem::swap(&mut source, &mut target);
+                }
+            }
+            Ok(())
+        }
+    });
+    println!("def radixVariation (first : Nat) (keys : List Nat) : Nat := keys.foldl (fun mask key => mask ||| (first ^^^ key)) 0");
+    println!("def radixInOutput (passes : Nat) : Bool := passes % 2 != 0");
     let b = body(file, "secondary");
     let sites = Sites::new(&b);
     let object = sites.local("object");
@@ -96,19 +194,37 @@ pub(super) fn extract() {
             pos: &mut [u32],
             check: &dyn Fn() -> Result<()>,
         ) -> Result<()> {
+            let object = #object;
+            let predicate = #predicate;
             if dense(quads.len(), terms) {
-                let object = #object;
-                let predicate = #predicate;
                 let mut cursors = vec![0u32; terms];
-                distribute::<CHECKED>(quads, spo, osp, &mut cursors, object, check)?;
+                distribute::<CHECKED>(
+                    spo,
+                    osp,
+                    &mut cursors,
+                    |id| quads[id as usize][object] as usize,
+                    check,
+                )?;
                 index_windows::<CHECKED>(terms, check, |window| {
                     let cursors = &mut cursors[window];
                     cursors.fill(0);
                 })?;
-                distribute::<CHECKED>(quads, osp, pos, &mut cursors, predicate, check)?;
+                distribute::<CHECKED>(
+                    osp,
+                    pos,
+                    &mut cursors,
+                    |id| quads[id as usize][predicate] as usize,
+                    check,
+                )?;
+            } else if CHECKED && quads.len() >= index_width() {
+                radix_column(spo, osp, Some(pos), |id| quads[id as usize][object], check)?;
+                check()?;
+                radix_column(osp, pos, None, |id| quads[id as usize][predicate], check)?;
             } else {
                 pos.par_sort_unstable_by_key(|&i| key(quads[i as usize], 1));
-                if CHECKED { check()?; }
+                if CHECKED {
+                    check()?;
+                }
                 osp.par_sort_unstable_by_key(|&i| key(quads[i as usize], 2));
             }
             Ok(())

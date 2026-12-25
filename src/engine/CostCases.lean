@@ -181,6 +181,10 @@ theorem index_checkpoint :
     continueIndex true true = true ∧ continueIndex true false = false ∧
     continueIndex false true = false := by decide
 
+theorem index_bytes :
+    indexByte 258 0 = 2 ∧ indexByte 258 1 = 1 ∧
+    indexByte 0x81020304 2 = 2 ∧ indexByte 0x81020304 3 = 129 := by decide
+
 theorem pivot_lookup_cases :
     sharedPivotKey [3, 3] [1, 3] = true ∧
     sharedPivotKey [3, 4] [3] = false ∧ sharedPivotKey [3] [] = false ∧

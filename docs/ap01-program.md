@@ -109,3 +109,23 @@ AP01 的索引阶段依赖 `crates/pack/src/v4/IndexBudgetProof#window_bound` �
 期限从二级索引开始前的检查计时，提前停止计到返回，完整样本计到索引构造后的检查。CPU 和 RSS 覆盖整个探针进程。停止时密集组峰值 RSS 均约 91 MiB，稀疏组均约 131 MiB。60 次停止均无 Pack。两组完成样本逐字节一致，SHA-256 分别为 `9501ea269c263498b5dfab345488feb500d12abe8cc613c0d4be4d07f794fa6d` 和 `5be361b8670bce118a6b815f24ab564164bb8f4f1e4052f74cca008f21739820`。
 
 将本版探针放到两个源码版本。运行 `cargo build --release --locked --example v4_pack_validation_probe` 后，同核交错调用 `v4_pack_validation_probe --index --deadline-ms 2`，稀疏组另加 `--sparse`。基线调用加 `--index-polls 1`。完整阶段省略期限，字节对照另加 `--pack FILE` 后运行 `cmp`。
+
+
+### 稀疏索引的分窗排序
+
+受控稀疏构建从 4,096 行起，给宾语和谓词分别做稳定分桶。宾语沿用 SPO 的同键顺序生成 OSP，再按谓词生成 POS。窄编号区间用一趟计数散射，较宽区间逐字节处理。两阶段在扫描、清零、复制和散射的窗口前检查期限。OSP 复用尚未填充的 POS 行号缓冲区。高基数谓词可能额外需要每行四字节的行号暂存。[K35 规格](cost-model.md#k35-受控稀疏二级索引)
+
+AP01 通过 `crates/pack/src/v4/IndexRadixProof#full_order` 和 `crates/pack/src/v4/IndexRadixProof#compact_order` 核对两种稳定排列，`crates/pack/src/v4/IndexRadixProof#osp_order` 和 `crates/pack/src/v4/IndexRadixProof#pos_order` 接到完整索引键，`crates/pack/src/v4/IndexRadixProof#final_buffer` 核对缓冲轮换的落点。
+
+以 `0bc6d60` 为基线复用上节 225 万行语料。每档在同一台 Linux 主机上预热后交错运行 15 对 Release 进程。用 CPU 亲和性和 Rayon 线程数固定为 1 或 4。截止从索引构造前的检查开始计时，提前停止记录到函数返回，包含部分构建的释放。进程 CPU 和峰值 RSS 用 `wait4` 观察。
+
+| 稀疏二级索引 | 阶段中位数 | 最大观测值 | 进程 CPU 中位数 |
+| --- | ---: | ---: | ---: |
+| 1 核，2 ms 期限 | 537.40 → 18.01 ms | 644.77 → 26.36 ms | 0.797 → 0.287 s |
+| 4 核，2 ms 期限 | 149.34 → 17.90 ms | 176.67 → 24.57 ms | 0.749 → 0.267 s |
+| 1 核，完整 | 955.76 → 176.42 ms | 1,008.86 → 200.45 ms | 1.359 → 0.564 s |
+| 4 核，完整 | 256.57 → 172.94 ms | 304.61 → 208.78 ms | 1.372 → 0.571 s |
+
+两组冻结 Pack 和上轮摘要逐字节一致。60 个期限样本均没有输出 Pack，稀疏峰值 RSS 约 131 MiB。单核密集索引中位数 66.40 → 71.31 ms，配对差 +5.46 ms，包含准备和最终校验的构造中位数 299.61 → 297.03 ms，峰值 RSS 约 91 MiB。稀疏对照语料使用 8 个谓词，未触发宽跨度谓词的行号暂存。
+
+把本版探针放到两版源码并构建 `cargo build --release --locked --example v4_pack_validation_probe`。稀疏调用 `v4_pack_validation_probe --index --sparse`，基线加 `--index-polls 2`。期限档另加 `--deadline-ms 2`。对 225 万行冻结输入，可在两版传相应的 `--index-polls 2` 和 `--index-polls 3441`，跳过探针在准备期的统计。完整档另行用 `--pack FILE` 逐字节核对。

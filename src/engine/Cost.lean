@@ -222,6 +222,8 @@ including the graph as the last tie-breaker. -/
 def distribute {α : Type} (digit : α → Nat) (terms : Nat) (xs : List α) :=
   (List.range terms).flatMap fun k => xs.filter (fun x => digit x == k)
 
+def indexByte (key byte : Nat) := key / 256 ^ byte % 256
+
 structure QuadKey where
   g : Nat
   s : Nat

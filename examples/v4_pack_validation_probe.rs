@@ -52,10 +52,17 @@ fn main() -> Result<()> {
     let terms = (0..term_count)
         .map(|id| format!("<urn:v{id:0width$}>"))
         .collect();
+    // This generator's first object is zero, so OR tracks varying bytes.
+    let sparse_bounds = Cell::new((0usize, 0usize));
     let rows = (0..a.rows).map(|n| {
         let [s, p, o] = if a.sparse {
             let spread = (n as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 17;
-            [n / 8, n % 8, (spread % term_count as u64) as usize]
+            let object = (spread % term_count as u64) as usize;
+            if a.index_polls.is_none() {
+                let (max, variation) = sparse_bounds.get();
+                sparse_bounds.set((max.max(object), variation | object));
+            }
+            [n / 8, n % 8, object]
         } else {
             [n / 1000, 0, n % 1000]
         };
@@ -76,23 +83,46 @@ fn main() -> Result<()> {
     let validation_start = Cell::new(None::<Instant>);
     let polls = Cell::new(0);
     let before_index = a.rows.div_ceil(256) + 3;
-    let index_polls = if term_count <= a.rows / 8 {
-        1 + 4 * a.rows.div_ceil(4096) + 3 * term_count.div_ceil(4096)
-    } else {
-        2
-    };
-    let after_index = before_index + a.index_polls.unwrap_or(index_polls);
+    let after_index = Cell::new(None);
     let deadline = a.deadline_ms.map(Duration::from_millis);
     let check = || -> Result<()> {
         let next = polls.get() + 1;
         polls.set(next);
         if next == before_index {
+            let windows = a.rows.div_ceil(4096);
+            let index_polls = a.index_polls.unwrap_or_else(|| {
+                if term_count <= a.rows / 8 {
+                    1 + 4 * windows + 3 * term_count.div_ceil(4096)
+                } else if a.rows < 4096 {
+                    2
+                } else {
+                    let (distance, variation) = sparse_bounds.get();
+                    let object_polls = if distance == 0 {
+                        windows
+                    } else if distance < 256 {
+                        2 * windows + 1
+                    } else if distance < a.rows / 4 {
+                        2 * windows + 2 * (distance + 1).div_ceil(4096)
+                    } else {
+                        let passes = (variation as u32)
+                            .to_le_bytes()
+                            .into_iter()
+                            .filter(|&byte| byte != 0)
+                            .count();
+                        passes * (2 * windows + 1)
+                    };
+                    // Both field scans, the object passes, a single predicate
+                    // distribution, and the checks between and after orders.
+                    4 * windows + object_polls + 3
+                }
+            });
+            after_index.set(Some(next + index_polls));
             index_start.set(Some(Instant::now()));
         }
-        if next == after_index {
+        if after_index.get() == Some(next) {
             validation_start.set(Some(Instant::now()));
         }
-        if a.index && next > after_index {
+        if a.index && after_index.get().is_some_and(|end| next > end) {
             return Ok(());
         }
         let phase_start = if a.index {

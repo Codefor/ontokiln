@@ -314,3 +314,4 @@ K32	crates/compiler/src/v4/BuildBudget	BuildBudgetCases	stopped_round		"roundDon
 K33	crates/pack/src/v4/ValidationBudget	ValidationBudgetCases	stopped_validation		"valid && live"	"valid || live"
 K34	src/engine/Cost	CostCases	index_checkpoint		"min (start + 4096) rows"	"min (start + 4097) rows"
 K34	src/engine/Cost	CostCases	index_checkpoint		"def continueIndex (complete live : Bool) := complete && live"	"def continueIndex (complete live : Bool) := complete || live"
+K35	src/engine/Cost	CostCases	index_bytes		"def indexByte (key byte : Nat) := key / 256 ^ byte % 256"	"def indexByte (key byte : Nat) := key / 256 ^ (byte + 1) % 256"

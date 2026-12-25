@@ -181,7 +181,7 @@ theorem scatter_exact (xs out : List α) (d : Nat) (fits : ∀ x ∈ xs, digit x
     scatter digit (boundary digit xs) out xs = distribute digit d xs :=
   fill digit xs d fits small unique [] out xs rfl size (by simp)
 
-private theorem ordered {old new : α → α → Prop} (xs : List α) (d : Nat)
+theorem ordered {old new : α → α → Prop} (xs : List α) (d : Nat)
     (prior : xs.Pairwise old)
     (tie : ∀ a b, old a b → digit a = digit b → new a b)
     (different : ∀ a b, digit a < digit b → new a b) :
