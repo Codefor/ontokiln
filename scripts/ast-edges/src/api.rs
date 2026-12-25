@@ -819,7 +819,7 @@ pub(super) fn order_and_index(c: &Bodies, p: &Bodies) -> bool {
             spo.par_sort_unstable_by_key(|&i| key(quads[i as usize], 0));
         }
         if CHECKED { check()?; }
-        index_build::secondary(&quads, terms.len(), &spo, &mut osp, &mut pos);
+        index_build::secondary::<CHECKED>(&quads, terms.len(), &spo, &mut osp, &mut pos, check)?;
         if CHECKED { check()?; }
         let pack = Self::assemble(
             terms,

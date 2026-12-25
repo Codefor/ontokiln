@@ -86,6 +86,24 @@ C1–C4 将冻结数据映射到统一词典与来源列。`crates/compiler/src/
 
 停止样本均无 Pack，完成样本的 Pack 摘要一致。两边在进入最终校验前已构建列和索引，提前停止的峰值 RSS 中位数都约 91 MiB。阶段截止独立于 SDK 的完整构建期限。
 
-在两个源码版本上用同一个 [阶段探针](../examples/v4_pack_validation_probe.rs) 构建 `cargo build --release --locked --example v4_pack_validation_probe`。同核交错运行 `v4_pack_validation_probe --deadline-ms 2`、`--deadline-ms 25` 和不加期限的调用。成功时加 `--pack FILE` 在计时外写出。默认生成 225 万条事实，最后一次索引构建检查是第 `ceil(rows / 256) + 4` 次调用。
+在两个源码版本上用同一个 [阶段探针](../examples/v4_pack_validation_probe.rs) 构建 `cargo build --release --locked --example v4_pack_validation_probe`。同核交错运行 `v4_pack_validation_probe --deadline-ms 2`、`--deadline-ms 25` 和不加期限的调用。成功时加 `--pack FILE` 在计时外写出。默认生成 225 万条事实。对尚无 K34 检查的版本，传入 `--index-polls 1` 时最终校验的计时起点是第 `ceil(rows / 256) + 4` 次调用。
 
 复用百万事实递归链语料和 `v4_build_budget_bench --checked --timeout-ms 210`。15 对同核 Release 构建中，基线 15 次超时，新版 14 次超时、1 次在 208.03 ms 完成。两版都超时的 14 对中，返回中位数为 220.43 → 215.61 ms，最大值为 247.66 → 235.71 ms。无期限的完整受控构建中位数为 229.76 → 227.76 ms。同一语料的普通和受控完成路径 Pack 摘要与上文相同。索引构造和其他阶段仍可能推迟停止。
+
+
+### Pack 二级索引构造的取消检查
+
+密集路径的计数、游标前缀和、重置、散射在每批最多 4,096 项前检查请求。相邻窗口延续同一计数和输出游标，普通构建执行同一遍历并编译掉检查。稀疏路径在 POS 与 OSP 排序之间检查。单次比较排序、SPO 排序、索引向量分配和释放仍可能延迟返回。[K34 规格](cost-model.md#k34-pack-二级索引构造的停止窗口)
+
+以 `7f16e60` 为基线，在同一 Linux 核和一个 Rayon 线程上，每组预热后交错测 15 对 Release 进程。两组均为 225 万行，密集组沿用最终校验样本。稀疏组有 281,266 个词项，每个主语至多八行，谓词序号依次递增，宾语为探针生成的确定性整数序列。
+
+| 二级索引阶段 | 耗时中位数 | 最大观测值 | 进程 CPU 中位数 |
+| --- | ---: | ---: | ---: |
+| 密集，2 ms 期限 | 71.44 → 8.43 ms | 82.68 → 10.46 ms | 0.205 → 0.135 s |
+| 密集，完整 | 65.50 → 69.57 ms | 81.00 → 76.79 ms | 0.286 → 0.294 s |
+| 稀疏，2 ms 期限 | 940.34 → 504.76 ms | 1,013.37 → 554.30 ms | 1.177 → 0.731 s |
+| 稀疏，完整 | 878.99 → 874.43 ms | 982.40 → 973.22 ms | 1.270 → 1.241 s |
+
+期限从二级索引开始前的检查计时，提前停止计到返回，完整样本计到索引构造后的检查。CPU 和 RSS 覆盖整个探针进程。停止时密集组峰值 RSS 均约 91 MiB，稀疏组均约 131 MiB。60 次停止均无 Pack。两组完成样本逐字节一致，SHA-256 分别为 `9501ea269c263498b5dfab345488feb500d12abe8cc613c0d4be4d07f794fa6d` 和 `5be361b8670bce118a6b815f24ab564164bb8f4f1e4052f74cca008f21739820`。
+
+将本版探针放到两个源码版本。运行 `cargo build --release --locked --example v4_pack_validation_probe` 后，同核交错调用 `v4_pack_validation_probe --index --deadline-ms 2`，稀疏组另加 `--sparse`。基线调用加 `--index-polls 1`。完整阶段省略期限，字节对照另加 `--pack FILE` 后运行 `cmp`。

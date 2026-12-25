@@ -252,7 +252,7 @@ def main():
             *(("cost", "rust", "DecisionRust", "Captured." + name) for name in (
                 "cut stride unionWindow rejectOutput outputOffset outputWindow "
                 "bodySize pageSize newPage overBudget peak release fixedPivot variablePivot "
-                "bucketRoute bucketTick bucketEnd ospColumn posColumn iriEligible iriHit "
+                "bucketRoute bucketTick bucketEnd ospColumn posColumn indexWidth indexWindowEnd continueIndex iriEligible iriHit "
                 "firstWidth growth mergeMore span increment requestsDelta scansDelta planDelta "
                 "joinsDelta pathsDelta sortsDelta badRelease outstanding deliver hashSlot hashResume hashFallback "
                 "frontierLimit accessCost probePackHead probeHeadBucket sameFixed emptyBodyInterval repeatCost repeatPrefix usePivotKey headMinimum hashWords room useKey preferHash "

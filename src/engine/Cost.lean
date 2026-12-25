@@ -367,6 +367,12 @@ def keyedVisits (keys rows : List Nat) : Nat :=
 possibility of membership. Fixed graph IDs retain the default sentinel. -/
 def headMinimum (fixed : Option Nat) : Nat := fixed.getD 0
 
+/-- The maximum work admitted by one dense index traversal checkpoint. -/
+def indexWindowEnd (start rows : Nat) := min (start + 4096) rows
+
+/-- No next phase is started after a rejection. -/
+def continueIndex (complete live : Bool) := complete && live
+
 /-- Frontier ends are successive indices in the append-only head arena. -/
 def frontierWidths (start : Nat) : List Nat → List Nat
   | [] => []

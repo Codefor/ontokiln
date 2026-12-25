@@ -322,7 +322,7 @@ impl PackV4 {
         if CHECKED {
             check()?;
         }
-        index_build::secondary(&quads, terms.len(), &spo, &mut osp, &mut pos);
+        index_build::secondary::<CHECKED>(&quads, terms.len(), &spo, &mut osp, &mut pos, check)?;
         if CHECKED {
             check()?;
         }

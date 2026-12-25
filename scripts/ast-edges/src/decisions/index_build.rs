@@ -31,29 +31,56 @@ pub(super) fn extract() {
     emit("bucketEnd (start size : Nat) : Nat", next, &[
         (parse_quote!(start), "start"), (parse_quote!(size), "size"),
     ]);
+    let width = body(file, "index_width");
+    emit("indexWidth : Nat", tail(&width), &[]);
     verify(parse_quote! {
-        fn distribute(
+        fn index_windows<const CHECKED: bool>(
+            rows: usize,
+            check: &dyn Fn() -> Result<()>,
+            mut apply: impl FnMut(Range<usize>),
+        ) -> Result<()> {
+            if CHECKED {
+                for start in (0..rows).step_by(index_width()) {
+                    check()?;
+                    apply(start..start.saturating_add(index_width()).min(rows));
+                }
+            } else {
+                apply(0..rows);
+            }
+            Ok(())
+        }
+    });
+    println!("def indexWindowEnd (start rows : Nat) : Nat := min (start + indexWidth) rows");
+    verify(parse_quote! {
+        fn distribute<const CHECKED: bool>(
             quads: &[Quad],
             input: &[u32],
             output: &mut [u32],
             cursors: &mut [u32],
             column: usize,
-        ) {
-            for &id in input {
-                let slot = &mut cursors[quads[id as usize][column] as usize];
-                *slot = increment(*slot);
-            }
+            check: &dyn Fn() -> Result<()>,
+        ) -> Result<()> {
+            index_windows::<CHECKED>(input.len(), check, |window| {
+                for &id in &input[window] {
+                    let slot = &mut cursors[quads[id as usize][column] as usize];
+                    *slot = increment(*slot);
+                }
+            })?;
             let mut start = 0;
-            for slot in cursors.iter_mut() {
-                let size = *slot;
-                *slot = start;
-                start = advance(start, size);
-            }
-            for &id in input {
-                let slot = &mut cursors[quads[id as usize][column] as usize];
-                output[*slot as usize] = id;
-                *slot = increment(*slot);
-            }
+            index_windows::<CHECKED>(cursors.len(), check, |window| {
+                for slot in &mut cursors[window] {
+                    let size = *slot;
+                    *slot = start;
+                    start = advance(start, size);
+                }
+            })?;
+            index_windows::<CHECKED>(input.len(), check, |window| {
+                for &id in &input[window] {
+                    let slot = &mut cursors[quads[id as usize][column] as usize];
+                    output[*slot as usize] = id;
+                    *slot = increment(*slot);
+                }
+            })
         }
     });
     let b = body(file, "secondary");
@@ -61,26 +88,33 @@ pub(super) fn extract() {
     let object = sites.local("object");
     let predicate = sites.local("predicate");
     verify(parse_quote! {
-        fn secondary(
+        fn secondary<const CHECKED: bool>(
             quads: &[Quad],
             terms: usize,
             spo: &[u32],
             osp: &mut [u32],
             pos: &mut [u32],
-        ) {
+            check: &dyn Fn() -> Result<()>,
+        ) -> Result<()> {
             if dense(quads.len(), terms) {
                 let object = #object;
                 let predicate = #predicate;
                 let mut cursors = vec![0u32; terms];
-                distribute(quads, spo, osp, &mut cursors, object);
-                cursors.fill(0);
-                distribute(quads, osp, pos, &mut cursors, predicate);
+                distribute::<CHECKED>(quads, spo, osp, &mut cursors, object, check)?;
+                index_windows::<CHECKED>(terms, check, |window| {
+                    let cursors = &mut cursors[window];
+                    cursors.fill(0);
+                })?;
+                distribute::<CHECKED>(quads, osp, pos, &mut cursors, predicate, check)?;
             } else {
                 pos.par_sort_unstable_by_key(|&i| key(quads[i as usize], 1));
+                if CHECKED { check()?; }
                 osp.par_sort_unstable_by_key(|&i| key(quads[i as usize], 2));
             }
+            Ok(())
         }
     });
+    println!("def continueIndex (complete live : Bool) : Bool := complete && live");
     emit("ospColumn : Nat", object, &[]);
     emit("posColumn : Nat", predicate, &[]);
 }

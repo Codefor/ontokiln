@@ -181,6 +181,9 @@ mod tests {
             asserted: true,
             sources: vec![],
         });
+        // Four dense row windows and three counter windows precede the
+        // original gate and the first two final validation windows.
+        let stop = 9 + 7;
         let polls = Cell::new(0);
         let result = PackV4::from_sorted_statements_checked(
             terms,
@@ -188,7 +191,7 @@ mod tests {
             Metadata::new("no-rules-v1", true),
             &|| {
                 polls.set(polls.get() + 1);
-                anyhow::ensure!(polls.get() < 9, "final validation stopped");
+                anyhow::ensure!(polls.get() < stop, "final validation stopped");
                 Ok(())
             },
         );
@@ -196,6 +199,6 @@ mod tests {
             result.err().unwrap().to_string(),
             "final validation stopped"
         );
-        assert_eq!(polls.get(), 9);
+        assert_eq!(polls.get(), stop);
     }
 }

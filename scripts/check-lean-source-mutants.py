@@ -2012,6 +2012,11 @@ cases = {
         "key.len() && &self.bytes[..key.len()] == key",
         "key.len()",
     ),
+    "cost-indexwidth": (
+        "crates/pack/src/v4/index_build.rs",
+        "fn index_width() -> usize {\n    4096",
+        "fn index_width() -> usize {\n    4097",
+    ),
     "cost-dense": (
         "crates/pack/src/v4/index_build.rs",
         "terms <= rows / 8",
@@ -2096,6 +2101,7 @@ decision_modules = {
     "cost-length": "crates/compiler/src/v4/RecentCostProof",
     "cost-content": "crates/compiler/src/v4/RecentCostProof",
     "cost-dense": "crates/pack/src/v4/IndexCostProof",
+    "cost-indexwidth": "crates/pack/src/v4/IndexBudgetProof",
     "cost-tick": "crates/pack/src/v4/IndexCostProof",
     "cost-prefix": "crates/pack/src/v4/IndexCostProof",
     "cost-object": "crates/pack/src/v4/IndexCostProof",
