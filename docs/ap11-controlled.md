@@ -27,6 +27,7 @@
 | `crates/compiler/src/v4_materialize/governed/RetryProof#remaining`、`crates/compiler/src/v4_materialize/governed/RetryProof#held`、`crates/compiler/src/v4_materialize/governed/RetryProof#together` | 回退只使用已预留空间和剩余额度。峰值保留较大值，扣费等价于两段连续执行。 |
 | `crates/compiler/src/v4_materialize/governed/BlockProof#sliced`、`crates/compiler/src/v4_materialize/governed/BlockProof#ordered` | 首匹配已确定投影时，每个有结果的首匹配只需一条记录。假设分段及切片正确，按次数展开保持行顺序和重数，记录数不超过首区间宽度与 LIMIT 中较小者。 |
 | `crates/compiler/src/v4_materialize/governed/AdmissionProof#authorized`、`crates/compiler/src/v4_materialize/governed/AdmissionProof#metered` | 报价筛选后若尝试重复投影绑定计划，其最大工作区须装得下，工作额度须为正。仍由原额度限制计量轨迹。 |
+| `crates/compiler/src/v4_materialize/governed/RuleByteAdmissionProof#boundary`、`crates/compiler/src/v4_materialize/governed/RuleByteAdmissionProof#lease_fits`、`crates/compiler/src/v4_materialize/governed/RuleByteAdmissionProof#append_fits` | 规则绑定计划的初始工作区须装入可租用的整字空间，首轮报价须装入正工作额度。追加事实仍逐次核对实际租约。 |
 
 [预算执行](governed.md)是独立入口。限定代数内，计划可改变未排序的枚举顺序，公开结果按 SPARQL 多重集合同判定。固定工作区含紧凑结果，不含准备和序列化。
 
