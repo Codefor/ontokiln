@@ -336,6 +336,7 @@ K39	crates/compiler/src/v4/WordOrder	WordOrderCases	padded_key		"0 :: pad count 
 K39	crates/compiler/src/v4/WordOrder	WordOrderCases	bounded_windows		"min left 4096"	"min left 4097"
 K39	crates/compiler/src/v4/WordOrder	WordOrderCases	merge_output		"left + (right - middle)"	"left + right"
 K39	crates/compiler/src/v4/WordOrder	WordOrderCases	allocation_stop		"allocated && stayedLive"	"allocated || stayedLive"
+K40	src/engine/Cost	CostCases	rule_byte_attempt		"(scratch + 3) / 4 ≤ available / 4"	"(scratch + 3) / 4 < available / 4"
 C3	crates/compiler/src/v4/SourceSpelling	SourceSpellingCases	delimited_iri		"\"<\" ++ iri ++ \">\""	"\"<\" ++ iri ++ \"]\""
 C3	crates/compiler/src/v4/SourceSpelling	SourceSpellingCases	raw_literal_gate		"byte ≠ 34 ∧ byte ≠ 92"	"byte ≠ 35 ∧ byte ≠ 92"
 C3	crates/compiler/src/v4/SourceSpelling	SourceSpellingCases	literal_and_iri_keep_distinct_local_ids		" ++ other.map (fun (key, id) => (Sum.inr key, id))"	""

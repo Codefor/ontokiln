@@ -173,9 +173,22 @@ fn wide_head(out: &mut impl Write, engine: &OntologyEngine) -> Result<()> {
     drop(answer);
     let exact = Limits {
         work: usage.work,
-        ..limits
+        bytes: usage.peak_bytes,
     };
-    check(&task.execute(&pool, exact)?)?;
+    let tight = task.envelope(exact).expect("exact wide head envelope");
+    let answer = task.execute(&pool, exact)?;
+    check(&answer)?;
+    let tight_usage = answer.usage();
+    ensure!(
+        tight.choice == governed::Choice::Bind
+            && answer.choice() == tight.choice
+            && tight.reservation == exact.bytes
+            && tight_usage.reserved_bytes == exact.bytes
+            && tight_usage.peak_bytes == exact.bytes
+            && tight_usage.work == exact.work
+            && tight.work_upper.is_some_and(|bound| exact.work <= bound)
+    );
+    drop(answer);
     for (cap, reason) in [
         (
             Limits {
@@ -187,7 +200,28 @@ fn wide_head(out: &mut impl Write, engine: &OntologyEngine) -> Result<()> {
         (
             Limits {
                 bytes: exact.bytes - 1,
-                ..limits
+                ..exact
+            },
+            Stop::Bytes,
+        ),
+        (
+            Limits {
+                bytes: scratch,
+                ..exact
+            },
+            Stop::Bytes,
+        ),
+        (
+            Limits {
+                bytes: scratch - 1,
+                ..exact
+            },
+            Stop::AdmissionBytes,
+        ),
+        (
+            Limits {
+                work: forecast.bind.work - 1,
+                ..exact
             },
             Stop::AdmissionBytes,
         ),
@@ -196,15 +230,58 @@ fn wide_head(out: &mut impl Write, engine: &OntologyEngine) -> Result<()> {
             .execute(&pool, cap)
             .err()
             .context("expected wide head refusal")?;
-        ensure!(error.reason == reason && pool.live_bytes() == 0);
+        ensure!(
+            error.reason == reason,
+            "wide head boundary ({}, {}) expected {:?}, got {:?}",
+            cap.bytes,
+            cap.work,
+            reason,
+            error.reason
+        );
+        ensure!(
+            error.usage.peak_bytes <= error.usage.reserved_bytes
+                && error.usage.reserved_bytes <= cap.bytes
+                && error.usage.work <= cap.work
+                && pool.live_bytes() == 0
+        );
     }
+
+    let shared = Governor::new(2 * exact.bytes);
+    let first = task.execute(&shared, exact)?;
+    let second = task.execute(
+        &shared,
+        Limits {
+            bytes: limits.bytes,
+            ..exact
+        },
+    )?;
+    check(&first)?;
+    check(&second)?;
+    ensure!(second.usage().reserved_bytes == exact.bytes && shared.live_bytes() == 2 * exact.bytes);
+    drop((first, second));
+    ensure!(shared.live_bytes() == 0);
+
+    let crowded = Governor::new(exact.bytes + scratch - 1);
+    let first = task.execute(&crowded, exact)?;
+    let denied = task
+        .execute(&crowded, limits)
+        .err()
+        .context("expected busy governor")?;
+    ensure!(
+        denied.reason == Stop::Busy
+            && denied.usage.work == 0
+            && crowded.live_bytes() == exact.bytes
+    );
+    drop(first);
+    ensure!(crowded.live_bytes() == 0);
+
     writeln!(
         out,
         "{}",
         json!({
             "case": "wide_head_pack", "head_physical_rows": HEAD_ROWS, "prepare_ms": prepare_ms,
             "envelope_ns": envelope_ns, "envelope": envelope, "usage": usage,
-            "first_round_work": forecast.bind.work,
+            "first_round_work": forecast.bind.work, "tight_envelope": tight, "tight_usage": tight_usage,
         })
     )?;
     Ok(())

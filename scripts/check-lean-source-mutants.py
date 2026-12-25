@@ -1837,6 +1837,11 @@ cases = {
         "grouped && maximum <= available && work > 0",
         "grouped && maximum < available && work > 0",
     ),
+    "cost-rulebytes": (
+        "crates/compiler/src/v4_materialize/governed/plan.rs",
+        "scratch <= whole_word_bytes(available)",
+        "scratch < whole_word_bytes(available)",
+    ),
     "cost-reclaim": (
         "crates/compiler/src/v4_materialize/governed/budget.rs",
         "fallback < primary && need <= held",
@@ -2143,6 +2148,7 @@ decision_modules = {
     "cost-copies": "crates/compiler/src/v4_materialize/governed/BlockProof",
     "cost-decode": "crates/compiler/src/v4_materialize/governed/BlockProof",
     "cost-attempt": "crates/compiler/src/v4_materialize/governed/AdmissionProof",
+    "cost-rulebytes": "crates/compiler/src/v4_materialize/governed/RuleByteAdmissionProof",
     "cost-reclaim": "crates/compiler/src/v4_materialize/governed/RetryProof",
     "cost-water": "crates/compiler/src/v4_materialize/governed/RetryProof",
     "cost-batch": "crates/compiler/src/v4_materialize/governed/BatchProof",

@@ -720,14 +720,25 @@ fn rules_reach_verified_closure_or_publish_nothing() {
         .collect();
     expected.sort_by_key(|row| row.to_string());
     assert_eq!(actual, expected);
+    let closed = rules(&full, Closure, &p).unwrap();
+    assert_eq!(closed.execute(&pool, BIG).unwrap().count(), 0);
+    let scratch = closed.estimate().bind.scratch_bytes;
+    let scratch_only = closed
+        .execute(
+            &pool,
+            Limits {
+                bytes: scratch,
+                ..BIG
+            },
+        )
+        .unwrap();
     assert_eq!(
-        rules(&full, Closure, &p)
-            .unwrap()
-            .execute(&pool, BIG)
-            .unwrap()
-            .count(),
-        0
+        (scratch_only.choice(), scratch_only.count()),
+        (Choice::Bind, 0)
     );
+    assert_eq!(scratch_only.usage().peak_bytes, scratch);
+    assert_eq!(scratch_only.usage().reserved_bytes, scratch);
+    drop(scratch_only);
     let limit = Limits {
         bytes: a.usage().peak_bytes,
         work: a.usage().work,

@@ -232,6 +232,17 @@ pub(super) fn extract() {
         tail(&body(plan,"can_try_blocks")),
         &[(parse_quote!(grouped),"grouped"),(parse_quote!(maximum),"maximum"),
           (parse_quote!(available),"available"),(parse_quote!(work),"cap")]);
+    emit("wholeWordBytes (bytes : Nat) : Nat", tail(&body(plan,"whole_word_bytes")),
+        &[(parse_quote!(bytes),"bytes")]);
+    emit("tryRuleBind (rules : Bool) (scratch available quote cap : Nat) : Bool",
+        tail(&body(plan,"can_try_rule_bind")),
+        &[(parse_quote!(rules),"rules"),(parse_quote!(scratch),"scratch"),
+          (parse_quote!(whole_word_bytes(available)),"wholeWordBytes available"),
+          (parse_quote!(quote),"quote"),(parse_quote!(work),"cap")]);
+    fixed(core,"Task::is_rules","{ matches!(self.output, Output::Inferred) }");
+    fixed(plan,"Forecast::reservation","{
+        whole_word_bytes(self.plan(choice).maximum_bytes.min(limits.bytes).min(MAX_BYTES),)
+    }");
 
     fixed(budget, "Memory::charge", "{
         if !room(self.usage.work, amount, self.limit) {return Err(Stop::Work);}
@@ -328,6 +339,12 @@ pub(super) fn extract() {
         if can_try_blocks(self.bind.grouped,self.bind.maximum_bytes,available,limits.work,) {
             return Ok(Choice::Bind);
         }
+        if can_try_rule_bind(
+            self.bind.rule_output,self.bind.scratch_bytes,available,self.bind.work,limits.work,
+        ) {
+            return Ok(Choice::Bind);
+        }
+        if !fits_bytes { Err(Stop::AdmissionBytes) } else { Err(Stop::AdmissionWork) }
     }));
     let step=body(plan,"Task::step");
     Sites::new(&step).sequence(parse_quote!({
@@ -840,6 +857,7 @@ pub(super) fn extract() {
             estimated_rows,
             maximum_bytes,
             heads,
+            rule_output:self.is_rules(),
         }
     }));
     fixed(blocks,"Task::block_payload","{

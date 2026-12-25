@@ -281,4 +281,11 @@ theorem bound_block_attempt :
     mayTryBlocks true 48 48 5 ∧ ¬mayTryBlocks false 48 48 5 ∧
     ¬mayTryBlocks true 48 47 5 ∧ ¬mayTryBlocks true 48 48 0 := by decide
 
+theorem rule_byte_attempt :
+    mayTryRuleBind true 24 24 318 318 ∧
+    ¬mayTryRuleBind true 24 23 318 318 ∧
+    ¬mayTryRuleBind false 24 24 318 318 ∧
+    ¬mayTryRuleBind true 24 24 318 317 ∧
+    ¬mayTryRuleBind true 24 24 0 0 := by decide
+
 end Cost.Cases

@@ -54,6 +54,8 @@ pub struct Plan {
     pub estimated_rows: u64,
     pub(super) maximum_bytes: u64,
     pub(super) heads: usize,
+    #[serde(skip)]
+    rule_output: bool,
 }
 #[derive(Debug, Serialize)]
 pub struct Forecast {
@@ -84,6 +86,16 @@ fn prefer_hash(bind: bool, hash: bool, a: u64, b: u64) -> bool {
 fn can_try_blocks(grouped: bool, maximum: u64, available: u64, work: u64) -> bool {
     grouped && maximum <= available && work > 0
 }
+
+fn whole_word_bytes(bytes: u64) -> u64 {
+    bytes / 4 * 4
+}
+
+// K40. Estimated head attempts need not all leave a row in the arena.
+fn can_try_rule_bind(rules: bool, scratch: u64, available: u64, quote: u64, work: u64) -> bool {
+    rules && scratch <= whole_word_bytes(available) && quote <= work && work > 0
+}
+
 fn access(mask: [bool; 3]) -> Access {
     match mask {
         [true, true, _] | [true, false, false] => Access::Spo,
@@ -142,6 +154,15 @@ impl Forecast {
         ) {
             return Ok(Choice::Bind);
         }
+        if can_try_rule_bind(
+            self.bind.rule_output,
+            self.bind.scratch_bytes,
+            available,
+            self.bind.work,
+            limits.work,
+        ) {
+            return Ok(Choice::Bind);
+        }
         if !fits_bytes {
             Err(Stop::AdmissionBytes)
         } else {
@@ -149,13 +170,12 @@ impl Forecast {
         }
     }
     pub(super) fn reservation(&self, choice: Choice, limits: Limits) -> u64 {
-        (self
-            .plan(choice)
-            .maximum_bytes
-            .min(limits.bytes)
-            .min(MAX_BYTES)
-            / 4)
-            * 4
+        whole_word_bytes(
+            self.plan(choice)
+                .maximum_bytes
+                .min(limits.bytes)
+                .min(MAX_BYTES),
+        )
     }
 }
 
@@ -368,6 +388,7 @@ impl Task<'_> {
             estimated_rows,
             maximum_bytes,
             heads,
+            rule_output: self.is_rules(),
         }
     }
 

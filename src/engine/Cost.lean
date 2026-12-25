@@ -509,4 +509,10 @@ this attempt. The charge trace must independently fit the original cap. -/
 def mayTryBlocks (grouped : Bool) (maximum available cap : Nat) :=
   decide (grouped = true ∧ maximum ≤ available ∧ 0 < cap)
 
+/-- K40. If no quoted plan fits, a rule's binding plan can start when
+all of its scratch fits in whole arena words and its work quote fits.
+Each retained fact will still need separate authorization. -/
+def mayTryRuleBind (rules : Bool) (scratch available quote cap : Nat) :=
+  decide (rules = true ∧ 0 < cap ∧ quote ≤ cap ∧ (scratch + 3) / 4 ≤ available / 4)
+
 end Cost
