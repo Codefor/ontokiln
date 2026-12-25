@@ -70,7 +70,7 @@ pub struct Forecast {
 
 // K22. Two endpoint probes per lookup, then charge physical candidates
 // once for the batch. Widen before saturating the public u64 forecast.
-fn batch_read(depth: u128, lookups: u128, visits: u128) -> u128 {
+pub(super) fn batch_read(depth: u128, lookups: u128, visits: u128) -> u128 {
     lookups * (2 * depth) + visits
 }
 

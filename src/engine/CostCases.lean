@@ -176,6 +176,14 @@ theorem frontier_batches :
     perPivot 3 [2, 1, 4] = 21 ∧ perPivot 3 [] = 0 ∧
     pivotRounds [2, 0, 1, 4] = 3 ∧ frontierWidths 1 [3, 4, 8] = [2, 1, 4] := by decide
 
+theorem pivot_lookup_cases :
+    sharedPivotKey [3, 3] [1, 3] = true ∧
+    sharedPivotKey [3, 4] [3] = false ∧ sharedPivotKey [3] [] = false ∧
+    pivotRow [some 4, none, none] 3 = [4, 3, 3] ∧
+    keyedVisits [1, 3] [3, 3, 1, 2] = 3 ∧
+    keyedVisits [1, 1] [1, 2] = 2 ∧
+    headMinimum (some 99) = 99 ∧ headMinimum none = 0 := by decide
+
 theorem optional_bag :
     leftBag 3 [] = [3] ∧ leftBag 3 [4, 4] = [4, 4] ∧
     leftCeiling 7 0 = 7 ∧ leftCeiling 2 3 = 6 := by decide

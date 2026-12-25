@@ -272,6 +272,11 @@ fn deep_chain(out: &mut impl Write, engine: &OntologyEngine, order: NodeOrder) -
         work: u64::MAX,
     };
     let envelope = task.envelope(wide).expect("recursive envelope");
+    ensure!(
+        envelope.work_upper.is_some_and(|upper| upper < 17_000_000),
+        "conservative deep-chain bound: {:?}",
+        envelope.work_upper
+    );
     let start = Instant::now();
     let result = task.execute(&pool, wide)?;
     let execute_ms = start.elapsed().as_secs_f64() * 1_000.0;

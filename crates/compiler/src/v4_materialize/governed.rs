@@ -111,6 +111,31 @@ fn shared_id(head: u32, body: u32) -> bool {
     head == body
 }
 
+fn pivot_slot_matches(slot: usize, other: usize) -> bool {
+    slot == other
+}
+
+fn shares_single_pivot_key(first: &[Cell; 4], next: &[Cell; 4]) -> bool {
+    let mut variables = first.iter().filter_map(|cell| match *cell {
+        Cell::Fixed(_) => None,
+        Cell::Var(slot) => Some(slot),
+    });
+    let Some(slot) = variables.next() else {
+        return false;
+    };
+    variables.all(|other| pivot_slot_matches(slot, other))
+        && next[1..]
+            .iter()
+            .any(|cell| matches!(cell, Cell::Var(other) if pivot_slot_matches(slot, *other)))
+}
+
+fn head_minimum(cell: Cell) -> u32 {
+    match cell {
+        Cell::Fixed(id) => id,
+        Cell::Var(_) => 0,
+    }
+}
+
 fn empty_body_interval(rules: bool, width: u64) -> bool {
     rules && width == 0
 }
@@ -627,9 +652,31 @@ impl Task<'_> {
             } else {
                 1
             };
-            let visits = parents.checked_mul(probe + delta)?.checked_mul(rounds)?;
-            work = work.checked_add(visits)?;
-            parents = parents.checked_mul(step.physical_width + delta)?;
+            if pivot == Some(0)
+                && level == 1
+                && step.access != Access::Scan
+                && step.hash_slot.is_none()
+                && delta == 0
+                && shares_single_pivot_key(
+                    &self.program[r].body[steps[0].atom],
+                    &self.program[r].body[step.atom],
+                )
+            {
+                // Distinct frontier rows with one variable yield distinct
+                // keys. Indexed physical intervals for those keys are disjoint.
+                let visits = u64::try_from(plan::batch_read(
+                    self.probes.into(),
+                    parents.into(),
+                    step.physical_width.into(),
+                ))
+                .ok()?;
+                work = work.checked_add(visits)?;
+                parents = step.physical_width;
+            } else {
+                let visits = parents.checked_mul(probe + delta)?.checked_mul(rounds)?;
+                work = work.checked_add(visits)?;
+                parents = parents.checked_mul(step.physical_width + delta)?;
+            }
             if let Some(group) = step.filter_group {
                 let filter = parents
                     .checked_mul(self.conditions.nodes(group))?
@@ -643,9 +690,15 @@ impl Task<'_> {
             }
         }
         let terminal = if self.is_rules() {
-            let n = self.pack.quad_count() as u64;
-            (self.program[r].filters.len() as u64)
-                .checked_add(2 + access_cost(self.probes, n) + inferred)?
+            let rule = &self.program[r];
+            // A fixed term outside the Pack dictionary rules out the
+            // physical probe for every instantiation of this head.
+            let pack = if probe_pack_head(self.pack.term_count(), rule.head.map(head_minimum)) {
+                access_cost(self.probes, self.pack.quad_count() as u64)
+            } else {
+                0
+            };
+            (rule.filters.len() as u64).checked_add(2 + pack + inferred)?
         } else if reduction == Reduction::Table {
             2u64.checked_add(self.key_limit(parents))?
         } else if self.distinct {

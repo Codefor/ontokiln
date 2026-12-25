@@ -71,6 +71,72 @@ theorem pivot_prefix (frontiers : List Nat) (level pivot capacity : Nat)
     (if Captured.repeatPrefix level pivot then pivotRounds frontiers else 1) ≤ capacity := by
   simpa [Captured.repeatPrefix, before] using pivot_rounds frontiers capacity fits
 
+theorem counterpivotslot :
+    Captured.usePivotKey [3, 3] [3] = true ∧ Captured.usePivotKey [3, 4] [3] = false := by decide
+
+theorem counterheadmin :
+    Captured.headMinimum none = 0 ∧ Captured.headMinimum (some 99) = 99 := by decide
+
+theorem pivot_slot (variables keys : List Nat) :
+    Captured.usePivotKey variables keys = sharedPivotKey variables keys := by
+  cases variables with
+  | nil => rfl
+  | cons slot rest =>
+    apply Bool.eq_iff_iff.mpr
+    simp only [Captured.usePivotKey, sharedPivotKey, Captured.pivotSlotMatches,
+      Bool.and_eq_true, List.all_eq_true, List.any_eq_true, List.contains_iff_mem,
+      beq_iff_eq, decide_eq_true_eq]
+    constructor
+    · rintro ⟨same, key, present, rfl⟩
+      exact ⟨fun x hx => (same x hx).symm, present⟩
+    · rintro ⟨same, present⟩
+      exact ⟨fun x hx => (same x hx).symm, slot, present, rfl⟩
+
+/-- All columns are either fixed by the rule or supplied by this one key.
+Equal keys for two distinct frontier rows are therefore impossible. -/
+theorem pivot_key_unique (fixed : List (Option Nat)) (first second : List Nat)
+    (left right : Nat) (l : first = pivotRow fixed left) (r : second = pivotRow fixed right)
+    (distinct : first ≠ second) : left ≠ right := by
+  intro same
+  exact distinct (l.trans (by rw [same, ← r]))
+
+private theorem atMostOne (keys : List Nat) (row : Nat) (disjoint : keys.Nodup) :
+    (keys.filter (· == row)).length ≤ 1 := by
+  induction keys with
+  | nil => simp
+  | cons k rest ih =>
+    have h := List.nodup_cons.mp disjoint
+    by_cases z : k = row
+    · subst row
+      have empty : rest.filter (· == k) = [] := by
+        rw [List.filter_eq_nil_iff]
+        intro x hx
+        simp only [beq_iff_eq]
+        intro equal
+        subst x
+        exact h.1 hx
+      simp [empty]
+    · simpa [List.filter_cons, z] using ih h.2
+
+/-- Physical rows may repeat in the projection, as when the same key
+occurs in several graphs. Each occurrence is charged at most once. -/
+theorem pivot_lookup (keys rows : List Nat) (disjoint : keys.Nodup) :
+    keyedVisits keys rows ≤ rows.length := by
+  induction rows with
+  | nil => simp [keyedVisits]
+  | cons row rest ih =>
+    simp only [keyedVisits, List.map_cons, List.sum_cons, List.length_cons] at *
+    have one := atMostOne keys row disjoint
+    omega
+
+theorem pivot_lookup_price (keys rows : List Nat) (depth parents width : Nat)
+    (disjoint : keys.Nodup) (count : keys.length ≤ parents) (base : rows.length ≤ width) :
+    Captured.batchRead depth keys.length (keyedVisits keys rows) ≤
+      Captured.batchRead depth parents width := by
+  apply Nat.add_le_add
+  · exact Nat.mul_le_mul_right (2 * depth) count
+  · exact Nat.le_trans (pivot_lookup keys rows disjoint) base
+
 theorem counterprice : Captured.accessCost 3 7 = 13 := by decide
 theorem counterrepeat : Captured.repeatCost 3 7 = 21 := by decide
 theorem counterwords : Captured.hashWords 4 = 24 := by decide
@@ -88,6 +154,34 @@ theorem head_domain (terms defaultGraph g s p o : Nat) :
     Captured.probePackHead terms defaultGraph g s p o = true ↔
       packQuad terms defaultGraph (g, s, p, o) := by
   simp [Captured.probePackHead, packQuad, and_assoc, and_comm, and_left_comm]
+
+private theorem minimum_le (cell : Option Nat) (value : Nat)
+    (fits : fitsCoordinate cell value) : Captured.headMinimum cell ≤ value := by
+  cases cell with
+  | none => simp [Captured.headMinimum]
+  | some fixed =>
+    simp [fitsCoordinate] at fits
+    simp [Captured.headMinimum, fits]
+
+/-- A ground head in the Pack's domain implies the same test succeeds
+with the variables set to zero. The reverse is unnecessary for pricing. -/
+theorem head_minimum_domain (terms defaultGraph g s p o : Nat)
+    (cg cs cp co : Option Nat)
+    (fg : fitsCoordinate cg g) (fs : fitsCoordinate cs s)
+    (fp : fitsCoordinate cp p) (fo : fitsCoordinate co o)
+    (ground : Captured.probePackHead terms defaultGraph g s p o = true) :
+    Captured.probePackHead terms defaultGraph
+      (Captured.headMinimum cg) (Captured.headMinimum cs)
+      (Captured.headMinimum cp) (Captured.headMinimum co) = true := by
+  obtain ⟨hs, hp, ho, hg⟩ := (head_domain terms defaultGraph g s p o).mp ground
+  apply (head_domain ..).mpr
+  refine ⟨Nat.lt_of_le_of_lt (minimum_le cs s fs) hs,
+    Nat.lt_of_le_of_lt (minimum_le cp p fp) hp, Nat.lt_of_le_of_lt (minimum_le co o fo) ho, ?_⟩
+  cases cg with
+  | none => right; simpa [Captured.headMinimum] using Nat.zero_lt_of_lt hs
+  | some fixed =>
+    simp [fitsCoordinate] at fg
+    simpa [Captured.headMinimum, fg] using hg
 
 theorem head_exclusion (terms defaultGraph g s p o : Nat)
     (visible : List (Nat × Nat × Nat × Nat))

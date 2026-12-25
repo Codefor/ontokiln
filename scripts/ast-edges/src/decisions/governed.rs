@@ -453,6 +453,64 @@ pub(super) fn extract() {
         work = work.checked_add(visits)?;
         parents = parents.checked_mul(step.physical_width + delta)?;
     }));
+    emit("pivotSlotMatches (slot other : Nat) : Bool",tail(&body(core,"pivot_slot_matches")),
+        &[(parse_quote!(slot),"slot"),(parse_quote!(other),"other")]);
+    fixed(core,"shares_single_pivot_key","{
+        let mut variables=first.iter().filter_map(|cell| match *cell {
+            Cell::Fixed(_)=>None,
+            Cell::Var(slot)=>Some(slot),
+        });
+        let Some(slot)=variables.next() else {return false;};
+        variables.all(|other| pivot_slot_matches(slot,other)) &&
+            next[1..].iter().any(|cell| matches!(cell, Cell::Var(other) if pivot_slot_matches(slot, *other)))
+    }");
+    println!("def usePivotKey (variables keys : List Nat) : Bool := match variables with
+  | [] => false
+  | slot :: rest => rest.all (pivotSlotMatches slot) && keys.any (pivotSlotMatches slot)");
+
+    let minimum=body(core,"head_minimum");
+    let Expr::Match(temp)=tail(&minimum) else {panic!("static head substitution")};
+    assert_eq!(*temp.expr,parse_quote!(cell));
+    let [fixed_arm, variable]: &[_;2]=temp.arms.as_slice().try_into().unwrap();
+    assert_eq!(*fixed_arm, parse_quote!(Cell::Fixed(id) => id,));
+    assert_eq!(variable.pat,parse_quote!(Cell::Var(_)));
+    assert!(variable.guard.is_none());
+    let unknown=term(&variable.body,&[]);
+    println!("def headMinimum (fixed : Option Nat) : Nat := fixed.getD {unknown}");
+
+    let partition_price: Block=parse_quote!({
+        let visits = u64::try_from(plan::batch_read(
+            self.probes.into(), parents.into(), step.physical_width.into(),
+        )).ok()?;
+        work = work.checked_add(visits)?;
+        parents = step.physical_width;
+    });
+    let partition_guard=unique(prices.exprs.iter().filter_map(|expr| match expr {
+        Expr::If(branch) if branch.then_branch==partition_price && branch.else_branch.is_some() => Some(&*branch.cond),
+        _=>None,
+    }),"partitioned pivot price");
+    assert_eq!(*partition_guard,parse_quote!(pivot==Some(0) && level==1 && step.access!=Access::Scan &&
+        step.hash_slot.is_none() && delta==0 && shares_single_pivot_key(
+            &self.program[r].body[steps[0].atom], &self.program[r].body[step.atom],
+        )));
+    prices.sequence(parse_quote!({
+        let rule = &self.program[r];
+        let pack = if probe_pack_head(self.pack.term_count(), rule.head.map(head_minimum)) {
+            access_cost(self.probes, self.pack.quad_count() as u64)
+        } else {0};
+        (rule.filters.len() as u64).checked_add(2 + pack + inferred)?
+    }));
+    Sites::new(&walk).sequence(parse_quote!({
+        let [_, s, p, o] = pattern;
+        let pack = self.task.pack;
+        let mut rows = if step.access == Access::Scan {
+            pack.matching(None, None, None, None, View::Closure)
+        } else {
+            self.memory.charge(access_cost(self.task.probes, 0))?;
+            self.memory.usage.intervals += 1;
+            pack.matching(s, p, o, None, View::Closure)
+        };
+    }));
     let pack = "crates/pack/src/v4.rs";
     fixed(pack,"PackV4::term_count","{self.terms.len()}");
     let validate = body(pack,"PackV4::validate_with_terms");

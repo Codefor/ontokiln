@@ -1872,6 +1872,16 @@ cases = {
         "free / 20 + 1",
         "free / 16 + 1",
     ),
+    "cost-pivotslot": (
+        "crates/compiler/src/v4_materialize/governed.rs",
+        "fn pivot_slot_matches(slot: usize, other: usize) -> bool {\n    slot == other",
+        "fn pivot_slot_matches(slot: usize, other: usize) -> bool {\n    slot <= other",
+    ),
+    "cost-headmin": (
+        "crates/compiler/src/v4_materialize/governed.rs",
+        "Cell::Fixed(id) => id,\n        Cell::Var(_) => 0,",
+        "Cell::Fixed(id) => id,\n        Cell::Var(_) => 1,",
+    ),
     "cost-frontierprefix": (
         "crates/compiler/src/v4_materialize/governed.rs",
         "pivot.is_some_and(|p| level < p)",
@@ -2058,6 +2068,8 @@ decision_modules = {
     "cost-absent": "crates/compiler/src/v4_materialize/governed/DistinctProof",
     "cost-turns": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-frontierprefix": "crates/compiler/src/v4_materialize/governed/ForecastProof",
+    "cost-pivotslot": "crates/compiler/src/v4_materialize/governed/ForecastProof",
+    "cost-headmin": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-feed": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-empty": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-price": "crates/compiler/src/v4_materialize/governed/ForecastProof",

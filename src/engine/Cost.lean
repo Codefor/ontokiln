@@ -348,6 +348,25 @@ def perPivot (parents : Nat) (frontiers : List Nat) : Nat :=
 def pivotRounds (frontiers : List Nat) : Nat :=
   (frontiers.filter (fun width => width != 0)).length
 
+/-- A pivot with one variable supplies one key for its physical row.
+The second input must read that key through a physical index coordinate. -/
+def sharedPivotKey (variables keys : List Nat) : Bool :=
+  match variables with
+  | [] => false
+  | slot :: rest => rest.all (· == slot) && keys.contains slot
+
+def pivotRow (fixed : List (Option Nat)) (key : Nat) : List Nat :=
+  fixed.map (·.getD key)
+
+/-- The same physical row may be read once per matching invocation. The
+row list contains the immutable interval before applying the join key. -/
+def keyedVisits (keys rows : List Nat) : Nat :=
+  (rows.map (fun row => (keys.filter (· == row)).length)).sum
+
+/-- Replacing unbound head cells by the lowest term ID retains any
+possibility of membership. Fixed graph IDs retain the default sentinel. -/
+def headMinimum (fixed : Option Nat) : Nat := fixed.getD 0
+
 /-- Frontier ends are successive indices in the append-only head arena. -/
 def frontierWidths (start : Nat) : List Nat → List Nat
   | [] => []

@@ -615,6 +615,88 @@ fn recursive_envelope_covers_branching_and_multiple_pivots() {
 }
 
 #[test]
+fn recursive_envelope_accounts_for_repeated_pivot_keys() {
+    const WIDTH: usize = 128;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pivot.trig");
+    let mut data = String::from("@prefix : <urn:> .\n:other :out :marker .\n");
+    for i in 0..WIDTH {
+        writeln!(data, ":g{i:03} {{ :root :seed :hub . }}").unwrap();
+        writeln!(data, ":hub :edge :v{i:03} .").unwrap();
+    }
+    fs::write(&path, &data).unwrap();
+    let source = Source {
+        path,
+        document_id: "pivot".into(),
+        format: "trig".into(),
+        base_iri: None,
+        expected_sha256: format!("{:x}", Sha256::digest(&data)),
+    };
+    let (engine, _) = OntologyEngine::build(&[source], "no-rules-v1", &[]).unwrap();
+    let program: Vec<Rule> = serde_json::from_value(json!([
+        {"rule_id":"seed","head":["?g","<urn:root>","<urn:trigger>","?k"],
+            "body":[["?g","<urn:root>","<urn:seed>","?k"]]},
+        {"rule_id":"walk","head":["<urn:root>","<urn:out>","?v"],
+            "body":[["?g","<urn:root>","<urn:trigger>","?k"],["?k","<urn:edge>","?v"]]}
+    ]))
+    .unwrap();
+    let task = rules(&engine, Closure, &program).unwrap();
+    let bind = &task.estimate().bind;
+    assert_eq!(bind.steps[1][0].atom, 0);
+    assert_ne!(bind.steps[1][1].access, Access::Scan);
+    let wide = Limits {
+        bytes: bind.scratch_bytes + 40 * WIDTH as u64,
+        work: u64::MAX,
+    };
+    let envelope = task.envelope(wide).unwrap();
+    assert_eq!(envelope.choice, Choice::Bind);
+    let pool = Governor::new(wide.bytes);
+    let result = task.execute(&pool, wide).unwrap();
+    let mut actual = std::collections::BTreeSet::new();
+    for [g, s, p, o] in result.facts() {
+        assert_eq!(task.term(s), Some("<urn:root>"));
+        assert!(actual.insert((task.term(g), task.term(p).unwrap(), task.term(o).unwrap())));
+    }
+    let graphs: Vec<_> = (0..WIDTH).map(|i| format!("<urn:g{i:03}>")).collect();
+    let values: Vec<_> = (0..WIDTH).map(|i| format!("<urn:v{i:03}>")).collect();
+    let expected: std::collections::BTreeSet<_> = graphs
+        .iter()
+        .map(|g| (Some(g.as_str()), "<urn:trigger>", "<urn:hub>"))
+        .chain(values.iter().map(|v| (None, "<urn:out>", v.as_str())))
+        .collect();
+    assert_eq!(actual, expected);
+    let usage = result.usage();
+    assert!(usage.physical_rows >= (WIDTH * WIDTH) as u64);
+    assert!(
+        usage.work <= envelope.work_upper.unwrap(),
+        "repeated lookup keys underquoted"
+    );
+    drop(result);
+    let exact = Limits {
+        work: usage.work,
+        ..wide
+    };
+    assert_eq!(
+        task.execute(&pool, exact).unwrap().count(),
+        2 * WIDTH as u64
+    );
+    assert_eq!(
+        task.execute(
+            &pool,
+            Limits {
+                work: exact.work - 1,
+                ..exact
+            }
+        )
+        .err()
+        .unwrap()
+        .reason,
+        Stop::Work,
+    );
+    assert_eq!(pool.live_bytes(), 0);
+}
+
+#[test]
 fn rules_reach_verified_closure_or_publish_nothing() {
     let e = engine(false);
     let pool = Governor::new(131072);
