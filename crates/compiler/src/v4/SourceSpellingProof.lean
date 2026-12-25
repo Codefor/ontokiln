@@ -1,9 +1,9 @@
 import DecisionRust
 import crates.compiler.src.v4.SourceSpelling
 
-/-! C3. The production projection binds named-node ownership, reserve,
-insert, push, the kind tag and the fallback formatter. The Rust string
-and OxRDF operations supply the raw IRI and preserve its bytes. -/
+/-! C3. Bind ownership, framing, kind tags and the fallback formatter.
+The literal gate selects short xsd:string values that OxRDF emits without
+escapes. Rust string and OxRDF operations supply the raw lexical bytes. -/
 namespace SourceSpelling
 
 theorem counteririframe : Captured.sourceIri "urn:é/%2F" = "<urn:é/%2F>" := by decide
@@ -16,6 +16,23 @@ theorem iri_bytes (iri : String) :
   have openBytes : "<".utf8ByteSize = 1 := by decide
   have closeBytes : ">".utf8ByteSize = 1 := by decide
   omega
+
+theorem counterrawquote : Captured.sourceLiteralByte 34 = false := by decide
+
+theorem literal_byte (byte : Nat) : Captured.sourceLiteralByte byte = literalAscii byte := by
+  apply Bool.eq_iff_iff.mpr
+  simp [Captured.sourceLiteralByte, literalAscii]
+  omega
+
+theorem literal_eligible (stringType : Bool) (bytes : List Nat) :
+    Captured.sourceLiteralUse stringType bytes.length (bytes.all Captured.sourceLiteralByte) =
+      literalReusable stringType bytes := by
+  have same : Captured.sourceLiteralByte = literalAscii := funext literal_byte
+  simp [Captured.sourceLiteralUse, literalReusable, same]
+
+theorem literal_spelling (value : String) : Captured.sourceLiteral value = literalSpelling value := by
+  have quote : String.singleton (Char.ofNat 34) = "\"" := by decide
+  simp [Captured.sourceLiteral, literalSpelling, quote]
 
 theorem counterlocaltermcount : Captured.localTermCount 3 1 = 4 := by decide
 

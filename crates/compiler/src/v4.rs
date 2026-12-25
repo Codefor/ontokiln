@@ -254,8 +254,24 @@ fn source_spelling(term: Term) -> (String, u8) {
             iri.push('>');
             (iri, b'I')
         }
+        Term::Literal(literal)
+            if literal.datatype() == oxrdf::vocab::xsd::STRING
+                && literal.value().len() <= 128
+                && literal.value().bytes().all(unescaped_ascii) =>
+        {
+            let (mut text, _, _, _) = literal.destruct();
+            text.reserve_exact(2);
+            text.insert(0, '"');
+            text.push('"');
+            (text, b'L')
+        }
         other => (other.to_string(), term_kind(&other)),
     }
+}
+
+#[inline]
+fn unescaped_ascii(byte: u8) -> bool {
+    byte.is_ascii() && !byte.is_ascii_control() && byte != b'"' && byte != b'\\'
 }
 
 /// Frozen parsed RDF. Not queryable; consumed by compilation after optional selection.
@@ -952,6 +968,38 @@ mod tests {
             let kind = term_kind(&term);
             assert_eq!(source_spelling(term), (display, kind));
         }
+    }
+
+    #[test]
+    fn ascii_literal_spelling_matches_oxrdf_at_codec_boundaries() {
+        use super::*;
+        use oxrdf::{BaseDirection, Literal, vocab::xsd};
+
+        let verify = |literal: Literal| {
+            let expected = literal.to_string();
+            assert_eq!(source_spelling(literal.into()), (expected, b'L'));
+        };
+        for byte in 0..=127 {
+            verify(Literal::new_simple_literal(format!(
+                "a{}z",
+                char::from(byte)
+            )));
+        }
+        for value in [
+            String::new(),
+            "x".repeat(128),
+            "x".repeat(129),
+            "é𐐷\u{fffe}\u{ffff}".into(),
+        ] {
+            verify(Literal::new_simple_literal(value));
+        }
+        verify(Literal::new_typed_literal("one", xsd::STRING));
+        verify(Literal::new_typed_literal("001", xsd::INTEGER));
+        verify(Literal::new_language_tagged_literal("text", "en").unwrap());
+        verify(
+            Literal::new_directional_language_tagged_literal("text", "en", BaseDirection::Rtl)
+                .unwrap(),
+        );
     }
 
     #[test]

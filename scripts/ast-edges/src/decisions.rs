@@ -163,6 +163,7 @@ fn term(e: &Expr, inputs: &[(Expr, &str)]) -> String {
         }
         Expr::Lit(l) => match &l.lit {
             Lit::Int(n) => n.base10_parse::<u64>().unwrap().to_string(),
+            Lit::Byte(b) => b.value().to_string(),
             Lit::Bool(b) => b.value.to_string(),
             Lit::Str(s) => quoted(&s.value()),
             _ => panic!("unsupported literal"),

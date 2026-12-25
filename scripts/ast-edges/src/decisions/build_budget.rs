@@ -40,16 +40,21 @@ pub(super) fn extract() {
     let spelling = body(compiler, "source_spelling");
     let Expr::Match(route) = tail(&spelling) else { panic!("expected source term match"); };
     let Expr::Block(named) = &*route.arms[0].body else { panic!("expected IRI spelling block"); };
-    let marker = |index: usize, slot: usize| {
-        let Stmt::Expr(Expr::MethodCall(call), Some(_)) = &named.block.stmts[index] else {
-            panic!("expected IRI framing call");
+    let marker = |block: &Block, index: usize, slot: usize| {
+        let Stmt::Expr(Expr::MethodCall(call), Some(_)) = &block.stmts[index] else {
+            panic!("expected term framing call");
         };
-        let Expr::Lit(literal) = &call.args[slot] else { panic!("expected IRI delimiter"); };
-        let Lit::Char(ch) = &literal.lit else { panic!("expected ASCII IRI delimiter"); };
+        let Expr::Lit(literal) = &call.args[slot] else { panic!("expected term delimiter"); };
+        let Lit::Char(ch) = &literal.lit else { panic!("expected ASCII term delimiter"); };
         ch.clone()
     };
-    let open = marker(2, 1);
-    let close = marker(3, 0);
+    let open = marker(&named.block, 2, 1);
+    let close = marker(&named.block, 3, 0);
+    let literal = &route.arms[1];
+    let Expr::Block(text) = &*literal.body else { panic!("expected literal spelling block"); };
+    let quote_open = marker(&text.block, 2, 1);
+    let quote_close = marker(&text.block, 3, 0);
+    let (_, literal_guard) = literal.guard.as_ref().expect("expected literal guard");
     let expected: Block = parse_quote!({
         match term {
             Term::NamedNode(node) => {
@@ -59,12 +64,31 @@ pub(super) fn extract() {
                 iri.push(#close);
                 (iri, b'I')
             }
+            Term::Literal(literal) if #literal_guard => {
+                let (mut text, _, _, _) = literal.destruct();
+                text.reserve_exact(2);
+                text.insert(0, #quote_open);
+                text.push(#quote_close);
+                (text, b'L')
+            }
             other => (other.to_string(), term_kind(&other)),
         }
     });
     assert_eq!(spelling, expected, "review source_spelling");
     println!("def sourceIri (iri : String) : String := {} ++ iri ++ {}",
         quoted(&open.value().to_string()), quoted(&close.value().to_string()));
+    emit("sourceLiteralUse (stringType : Bool) (width : Nat) (raw : Bool) : Bool", literal_guard, &[
+        (parse_quote!(literal.datatype() == oxrdf::vocab::xsd::STRING), "stringType"),
+        (parse_quote!(literal.value().len()), "width"),
+        (parse_quote!(literal.value().bytes().all(unescaped_ascii)), "raw"),
+    ]);
+    emit("sourceLiteralByte (byte : Nat) : Bool", tail(&body(compiler, "unescaped_ascii")), &[
+        (parse_quote!(byte), "byte"),
+        (parse_quote!(byte.is_ascii()), "decide (byte < 128)"),
+        (parse_quote!(byte.is_ascii_control()), "decide (byte < 32 ∨ byte = 127)"),
+    ]);
+    println!("def sourceLiteral (value : String) : String := String.singleton (Char.ofNat {}) ++ value ++ String.singleton (Char.ofNat {})",
+        quote_open.value() as u32, quote_close.value() as u32);
     Sites::new(&normalize).sequence(parse_quote!({
         if CHECKED && index.is_multiple_of(NORMALIZE_CHECK_ROWS) {
             check()?;

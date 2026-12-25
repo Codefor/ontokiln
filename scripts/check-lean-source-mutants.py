@@ -1697,6 +1697,11 @@ cases = {
         "iri.push('>');",
         "iri.push(']');",
     ),
+    "cost-rawquote": (
+        "crates/compiler/src/v4.rs",
+        "byte != b'\"' && byte != b'\\\\'",
+        "byte != b'#' && byte != b'\\\\'",
+    ),
     "cost-localtermcount": (
         "crates/compiler/src/v4.rs",
         "self.named.len() + self.other.len()",
@@ -2172,6 +2177,7 @@ decision_modules = {
     "cost-wordwindow": "crates/compiler/src/v4/WordOrderProof",
     "cost-wordoutput": "crates/compiler/src/v4/WordOrderProof",
     "cost-iriframe": "crates/compiler/src/v4/SourceSpellingProof",
+    "cost-rawquote": "crates/compiler/src/v4/SourceSpellingProof",
     "cost-localtermcount": "crates/compiler/src/v4/SourceSpellingProof",
     "cost-validationwindow": "crates/pack/src/v4/ValidationBudgetProof",
     "cost-prepare": "crates/compiler/src/v4/frozen_input/PrepareProof",

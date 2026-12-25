@@ -3,7 +3,7 @@ C1 frozen-input crates/compiler/src/v4/frozen_input/Proof crates/compiler/src/v4
 C2 blank-scope crates/compiler/src/v4/blank_scope/Proof crates/compiler/src/v4/blank_scope.rs source_number_correct label_correct
 C2 traversal crates/compiler/src/v4/blank_scope/WalkProof crates/compiler/src/v4.rs scoped_at_both_entries
 C3 compiler crates/compiler/src/v4/SourceIdsProof crates/compiler/src/v4/source_ids.rs allocate_resolves flatten_correct intern_correct
-C3 cost crates/compiler/src/v4/SourceSpellingProof crates/compiler/src/v4.rs iri_spelling iri_bytes local_count local_lookup
+C3 cost crates/compiler/src/v4/SourceSpellingProof crates/compiler/src/v4.rs iri_spelling iri_bytes local_count local_lookup literal_byte literal_eligible literal_spelling
 C3 compiler crates/compiler/src/v4/IntervalProof crates/compiler/src/v4/source_ids.rs fresh_interval grouped_interval
 C3 lifecycle crates/compiler/src/v4/RdfGroupedProof crates/compiler/src/v4_materialize.rs rebuild_layout read_back statement_at regroup compact_again
 C3 lifecycle crates/compiler/src/v4/RdfDictionaryProof crates/compiler/src/v4/source_ids.rs allocation_ranks allocated_dictionary
