@@ -256,7 +256,7 @@ def main():
                 "radixByte radixVariation radixInOutput radixCompactSpan spoGraphRuns spoTakeHead spoObject spoPredicate spoSubject spoCountFits "
                 "firstWidth growth mergeMore span increment requestsDelta scansDelta planDelta "
                 "joinsDelta pathsDelta sortsDelta badRelease outstanding deliver hashSlot hashResume hashFallback "
-                "frontierLimit ruleSeedRows accessCost probePackHead probeHeadBucket sameFixed emptyBodyInterval repeatCost repeatPrefix usePivotKey headMinimum hashWords room useKey preferHash "
+                "frontierLimit ruleSeedRows wordOutputAdvance accessCost probePackHead probeHeadBucket sameFixed emptyBodyInterval repeatCost repeatPrefix usePivotKey headMinimum hashWords room useKey preferHash "
                 "leftFallback needsFloor bitmapWords entryWords preferBits keepKey "
                 "trueAnd falseAnd evalCharge stratum ceilSample useSample scaleSample singletonWitness batchRead extraWork dropTable reclaimable raisePeak tryBlocks"
             ).split()),

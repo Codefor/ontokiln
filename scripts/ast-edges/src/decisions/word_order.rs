@@ -43,25 +43,41 @@ pub(super) fn extract() {
         key[..width].copy_from_slice(&bytes[..width]);
         u64::from_be_bytes(key)
     }"#);
-    fixed(file, "merge", r#"{
+    let merge = body(file, "merge");
+    let sites = Sites::new(&merge);
+    let output: Expr = parse_quote!(output);
+    let advance = unique(sites.exprs.iter().filter_map(|e| match e {
+        Expr::Binary(b) if matches!(b.op, BinOp::AddAssign(_))
+            && *b.left == output => Some(&*b.right),
+        _ => None,
+    }), "dictionary merge write increment");
+    assert_eq!(merge, parse_quote!({
+        saved.clear();
+        for window in keys[..middle].chunks(WORD_SORT_WINDOW) {
+            check()?;
+            saved.extend_from_slice(window);
+        }
         let mut left = 0;
         let mut right = middle;
-        while left < middle || right < keys.len() {
-            if output.len().is_multiple_of(WORD_SORT_WINDOW) {
+        let mut output = 0usize;
+        while left < middle {
+            if output.is_multiple_of(WORD_SORT_WINDOW) {
                 check()?;
             }
             if right == keys.len()
-                || (left < middle && compare(&keys[left], &keys[right]) != Ordering::Greater)
+                || (left < middle && compare(&saved[left], &keys[right]) != Ordering::Greater)
             {
-                output.push(keys[left]);
+                keys[output] = saved[left];
                 left += 1;
             } else {
-                output.push(keys[right]);
+                keys[output] = keys[right];
                 right += 1;
             }
+            output += #advance;
         }
         Ok(())
-    }"#);
+    }), "review {file} merge");
+    emit("wordOutputAdvance : Nat", advance, &[]);
     fixed(file, "order", r#"{
         let prefix = shared_prefix(words, check)?;
         let suffix = |row: usize| &words[row].text.as_bytes()[prefix..];
@@ -75,14 +91,14 @@ pub(super) fn extract() {
             keys.extend((start..end).map(|row| (prefix_key(suffix(row)), row)));
             keys[start..end].sort_unstable_by(compare);
         }
-        let mut scratch = Vec::with_capacity(keys.len());
+        let mut scratch = Vec::new();
         let mut width = WORD_SORT_WINDOW;
         while width < keys.len() {
-            for pair in keys.chunks(width * 2) {
-                merge(pair, pair.len().min(width), &compare, &mut scratch, check)?;
+            for pair in keys.chunks_mut(width * 2) {
+                if pair.len() > width {
+                    merge(pair, width, &compare, &mut scratch, check)?;
+                }
             }
-            std::mem::swap(&mut keys, &mut scratch);
-            scratch.clear();
             width *= 2;
         }
         Ok(keys)

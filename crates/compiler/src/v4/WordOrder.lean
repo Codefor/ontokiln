@@ -11,6 +11,10 @@ def pad : Nat → List Nat → List Nat
 
 def windowRows (left : Nat) : Nat := min left 4096
 
+/-- The next write is at the number of consumed keys. The right cursor
+starts after the copied left run. -/
+def mergeOutput (left middle right : Nat) : Nat := left + (right - middle)
+
 def publishes (allocated stayedLive : Bool) : Bool := allocated && stayedLive
 
 end WordOrder

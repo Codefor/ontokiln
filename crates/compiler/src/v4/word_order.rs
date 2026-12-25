@@ -48,27 +48,36 @@ impl<T, F: FnMut() -> Option<T>> Items<T> for std::iter::FromFn<F> {
 type Key = (u64, usize);
 
 fn merge(
-    keys: &[Key],
+    keys: &mut [Key],
     middle: usize,
     compare: &impl Fn(&Key, &Key) -> Ordering,
-    output: &mut Vec<Key>,
+    saved: &mut Vec<Key>,
     check: PrepareCheck<'_>,
 ) -> Result<()> {
+    saved.clear();
+    for window in keys[..middle].chunks(WORD_SORT_WINDOW) {
+        check()?;
+        saved.extend_from_slice(window);
+    }
     let mut left = 0;
     let mut right = middle;
-    while left < middle || right < keys.len() {
-        if output.len().is_multiple_of(WORD_SORT_WINDOW) {
+    let mut output = 0usize;
+    // The write cursor stays before the unread right run while left is live.
+    // When left is exhausted, the right suffix is already in place.
+    while left < middle {
+        if output.is_multiple_of(WORD_SORT_WINDOW) {
             check()?;
         }
         if right == keys.len()
-            || (left < middle && compare(&keys[left], &keys[right]) != Ordering::Greater)
+            || (left < middle && compare(&saved[left], &keys[right]) != Ordering::Greater)
         {
-            output.push(keys[left]);
+            keys[output] = saved[left];
             left += 1;
         } else {
-            output.push(keys[right]);
+            keys[output] = keys[right];
             right += 1;
         }
+        output += 1;
     }
     Ok(())
 }
@@ -86,14 +95,14 @@ fn order(words: &[Word<String>], check: PrepareCheck<'_>) -> Result<Vec<Key>> {
         keys.extend((start..end).map(|row| (prefix_key(suffix(row)), row)));
         keys[start..end].sort_unstable_by(compare);
     }
-    let mut scratch = Vec::with_capacity(keys.len());
+    let mut scratch = Vec::new();
     let mut width = WORD_SORT_WINDOW;
     while width < keys.len() {
-        for pair in keys.chunks(width * 2) {
-            merge(pair, pair.len().min(width), &compare, &mut scratch, check)?;
+        for pair in keys.chunks_mut(width * 2) {
+            if pair.len() > width {
+                merge(pair, width, &compare, &mut scratch, check)?;
+            }
         }
-        std::mem::swap(&mut keys, &mut scratch);
-        scratch.clear();
         width *= 2;
     }
     Ok(keys)
@@ -168,6 +177,41 @@ mod tests {
             kind: Vec::new(),
             mappings: vec![vec![u32::MAX; count.div_ceil(2)]; 2],
         }
+    }
+
+    #[test]
+    fn in_place_merge_keeps_left_ties_and_unconsumed_right_suffix() {
+        let mut keys = [(2, 0), (5, 1), (5, 2), (1, 3), (5, 4), (7, 5), (9, 6)];
+        let mut saved = Vec::new();
+        merge(
+            &mut keys,
+            3,
+            &|left, right| left.0.cmp(&right.0),
+            &mut saved,
+            &|| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(
+            keys,
+            [(1, 3), (2, 0), (5, 1), (5, 2), (5, 4), (7, 5), (9, 6)]
+        );
+        assert_eq!(saved, [(2, 0), (5, 1), (5, 2)]);
+    }
+
+    #[test]
+    fn left_run_copy_stops_before_the_next_window_and_leaves_keys_intact() {
+        let mut keys: Vec<_> = (0..=4097).map(|row| (row as u64, row)).collect();
+        let expected = keys.clone();
+        let mut saved = Vec::new();
+        let checks = AtomicUsize::new(0);
+        let stop = || {
+            anyhow::ensure!(checks.fetch_add(1, Relaxed) == 0, "stop copying left run");
+            Ok(())
+        };
+        let error = merge(&mut keys, 4097, &Key::cmp, &mut saved, &stop).unwrap_err();
+        assert_eq!(error.to_string(), "stop copying left run");
+        assert_eq!(saved, expected[..4096]);
+        assert_eq!(keys, expected);
     }
 
     #[test]

@@ -1702,6 +1702,11 @@ cases = {
         "const WORD_SORT_WINDOW: usize = 4096;",
         "const WORD_SORT_WINDOW: usize = 4097;",
     ),
+    "cost-wordoutput": (
+        "crates/compiler/src/v4/word_order.rs",
+        "        output += 1;",
+        "        output += 2;",
+    ),
     "cost-frontierwindow": (
         "crates/compiler/src/v4_materialize/frontier.rs",
         "const FRONTIER_WINDOW: usize = 4096;",
@@ -2160,6 +2165,7 @@ decision_modules = {
     "cost-scanwindow": "crates/compiler/src/v4_materialize/SaturationControlProof",
     "cost-frontierwindow": "crates/compiler/src/v4_materialize/CheckedFrontierProof",
     "cost-wordwindow": "crates/compiler/src/v4/WordOrderProof",
+    "cost-wordoutput": "crates/compiler/src/v4/WordOrderProof",
     "cost-iriframe": "crates/compiler/src/v4/SourceSpellingProof",
     "cost-validationwindow": "crates/pack/src/v4/ValidationBudgetProof",
     "cost-prepare": "crates/compiler/src/v4/frozen_input/PrepareProof",

@@ -3,11 +3,13 @@ import crates.compiler.src.v4.WordOrder
 
 /-! K39. The projection checks the prefix scan, zero-filled big-endian
 key, complete comparison on ties, run windows, merge reads and writes,
-and streaming of every row's original metadata. Standard slice and
-integer operations provide byte comparison and safe copying. -/
+and streaming of every row's original metadata. Copying the left run
+allows writes before the live right cursor. Standard slice and integer
+operations provide byte comparison and copying. -/
 namespace WordOrder
 
 theorem counterwordwindow : Captured.wordSortRows 4097 = 4096 := by decide
+theorem counterwordoutput : Captured.wordOutputAdvance = 1 := by decide
 
 theorem key_width : Captured.wordKeyBytes = 8 := rfl
 
@@ -30,6 +32,13 @@ theorem merge_cursor (left middle right length : Nat) (smaller : Bool)
     · cases smaller <;> simp [exhausted, leftOpen] <;> omega
     · simp [exhausted, leftOpen]
       omega
+
+theorem merge_alignment (left middle right : Nat) (fromLeft : Bool) (openRight : middle ≤ right) :
+    (left < middle → mergeOutput left middle right < right) ∧
+    (left = middle → mergeOutput left middle right = right) ∧
+    mergeOutput left middle right + Captured.wordOutputAdvance =
+      (if fromLeft then mergeOutput (left + 1) middle right else mergeOutput left middle (right + 1)) := by
+  cases fromLeft <;> simp [mergeOutput, Captured.wordOutputAdvance] <;> omega
 
 theorem merge_rows {α : Type} (le : α → α → Bool)
     (trans : ∀ a b c, le a b → le b c → le a c)
