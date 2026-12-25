@@ -176,9 +176,13 @@ python3 -B benchmarks/v4_query_control.py --before /tmp/ontokiln-before \
 
 `engine::controlled::validate` 接受已加载的 Engine 和可选的已解析 Shapes。用 `None` 选择嵌入式 Shapes。它复用 `controlled::Options` 的取消令牌和期限，并把扫描、计划行、联接、路径、排序及缓冲条目额度施加于 SHACL-SPARQL，包括 SPARQL 自定义目标。成功返回完整 JSON。校验结果可以是 `conforms=false`。预算耗尽或取消时 `answer=None`，即使内层 EXISTS 吞掉了错误。成功报告和普通校验的 JSON 一致。
 
-过期检查覆盖外部 Shapes 准入、目标和依赖间遍历、每次进入组合约束、SPARQL 求值、汇总及 [JSON 写出](#rust-输出字节上限)。Pack 与索引的常驻内存、原生校验、嵌入式缓存构建、形状索引及报告构造和排序在 JSON 写出前发生。Rudof 调用、一次大规模 Core 路径读取和缓存构建等待仍可能延迟返回。SHACL 只交付完整报告，忽略普通 SELECT 的 `max_rows`、`allow_truncation` 与 `analyze`。
+过期检查覆盖外部 Shapes 准入、目标和依赖间遍历、每次进入组合约束、SPARQL 求值、汇总及 [JSON 写出](#rust-输出字节上限)。Core 的简单谓词路径、属性对取值和闭合形状的出边读取，在已加载 Pack 上复用每 256 个物理候选的检查窗口。它们保留默认闭包并集去重，以及各自的行数和字节限制。SPARQL 的 `scan_rows` 继续只计进入该求值器的行。Rudof 调用、其他图遍历、缓存构建等待、排序及单次比较仍可能延迟返回。SHACL 只交付完整报告，忽略普通 SELECT 的 `max_rows`、`allow_truncation` 与 `analyze`。
 
 使用同一个百万物理行 Pack，运行 `v4_union_stop --shacl union.pack`。约束通过子查询计数去重并集。15 次同核 Release 测量中，完整校验中位数为 13.04 ms，均返回一个目标和一条违规。2 ms 截止的返回中位数为 2.04 ms，最大观察值 2.06 ms，均无报告。此处是新入口的绝对观测。独立原生回归核对给一个扫描单位时报告完全一致，少一个单位时即使开启截断也拒绝报告。
+
+使用 `v4_union_stop --core union.pack` 对照 Core 简单谓词路径。Shape 检查一个显式目标的指定值是否存在。完整运行与普通校验的报告一致，包含一个目标和一条违规，`scan_rows=0`。每次超过期限均无部分报告。
+
+用同一个冻结 Pack 对照 `39d859f`，Linux 同核交错 15 对 Release 进程，各先预热一次。2 ms 截止的返回中位数为 9.94 → 2.02 ms，最大观察值为 13.34 → 2.04 ms。完整校验中位数为 13.53 → 13.88 ms。两版完整报告在排除源码版本和内核摘要字段后，SHA-256 均为 `97567dcf9b0af1c189f44bde19a36673e6391032be6a3cdc743ee0b7b07cdfe3`。耗时从已加载 Pack 的受控入口到响应，包含报告写出。
 
 ## Rust 输出字节上限
 

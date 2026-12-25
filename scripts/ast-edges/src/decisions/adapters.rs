@@ -2,6 +2,22 @@ use super::*;
 
 pub(super) fn extract() {
     let file = "src/shacl.rs";
+    let pair = body("src/shacl/pairs.rs", "Composed::pairs");
+    Sites::new(&pair).sequence(parse_quote!({
+        let mut others = BTreeSet::new();
+        self.data
+            .visit_objects(focus, predicate, self.queries.scope(), |right| {
+                if query.is_some() {
+                    for left in values {
+                        charge(left, right)?;
+                    }
+                } else {
+                    charge("", right)?;
+                }
+                others.insert(right.to_owned());
+                Ok(())
+            })?;
+    }));
     let b = body(file, "Composed::conforms");
     let hit = unique(
         b.stmts.iter().filter_map(|stmt| match stmt {

@@ -328,6 +328,7 @@ impl ValidationData<'_> {
     pub(crate) fn visit_outgoing(
         &self,
         subject: &str,
+        scope: Option<&Execution<'_>>,
         mut visit: impl FnMut(&str, &str) -> Result<()>,
     ) -> Result<()> {
         match self {
@@ -338,14 +339,12 @@ impl ValidationData<'_> {
             }
             Self::Pack { pack, .. } => {
                 if let Some(s) = pack.term_id(subject) {
-                    for [_, p, o] in
-                        pack.union_triples(Some(s), None, None, crate::shacl::targets::data_view())
-                    {
+                    Self::visit_union(pack, s, None, scope, |[_, p, o]| {
                         visit(
                             pack.term(p).expect("validated Pack term"),
                             pack.term(o).expect("validated Pack term"),
-                        )?;
-                    }
+                        )
+                    })?;
                 }
             }
         }
@@ -356,6 +355,7 @@ impl ValidationData<'_> {
         &self,
         subject: &str,
         predicate: &str,
+        scope: Option<&Execution<'_>>,
         mut visit: impl FnMut(&str) -> Result<()>,
     ) -> Result<()> {
         match self {
@@ -366,15 +366,32 @@ impl ValidationData<'_> {
             }
             Self::Pack { pack, .. } => {
                 if let (Some(s), Some(p)) = (pack.term_id(subject), pack.term_id(predicate)) {
-                    for triple in pack.union_triples(
-                        Some(s),
-                        Some(p),
-                        None,
-                        crate::shacl::targets::data_view(),
-                    ) {
-                        visit(pack.term(triple[2]).expect("validated Pack term"))?;
-                    }
+                    Self::visit_union(pack, s, Some(p), scope, |[_, _, o]| {
+                        visit(pack.term(o).expect("validated Pack term"))
+                    })?;
                 }
+            }
+        }
+        Ok(())
+    }
+
+    fn visit_union(
+        pack: &ontokiln_pack::v4::PackV4,
+        subject: u32,
+        predicate: Option<u32>,
+        scope: Option<&Execution<'_>>,
+        mut visit: impl FnMut([u32; 3]) -> Result<()>,
+    ) -> Result<()> {
+        let view = crate::shacl::targets::data_view();
+        if let Some(scope) = scope {
+            for triple in
+                pack.checked_union_triples(Some(subject), predicate, None, view, || scope.check())
+            {
+                visit(triple?)?;
+            }
+        } else {
+            for triple in pack.union_triples(Some(subject), predicate, None, view) {
+                visit(triple)?;
             }
         }
         Ok(())
@@ -481,6 +498,10 @@ pub(crate) fn check_scope(scope: Option<&Execution<'_>>) -> Result<()> {
 impl PreparedQueries<'_> {
     pub(crate) fn check(&self) -> Result<()> {
         check_scope(self.scope)
+    }
+
+    pub(crate) fn scope(&self) -> Option<&Execution<'_>> {
+        self.scope
     }
 
     pub fn select_focus(&self, text: &str, focus: &str) -> Result<Vec<BTreeMap<String, Term>>> {
@@ -683,6 +704,61 @@ impl PreparedQueries<'_> {
 #[cfg(test)]
 mod ordered_shape_tests {
     use super::*;
+
+    #[test]
+    fn core_pack_reads_poll_while_skipping_duplicate_quads() {
+        use ontokiln_pack::v4::{Metadata, PackV4, Statement};
+        use ontokiln_reasoner::v4::controlled::{Options, Status};
+
+        let mut terms: Vec<_> = (0..600).map(|id| format!("<urn:g{id:03}>")).collect();
+        terms.extend(["<urn:o>", "<urn:p>", "<urn:s>"].map(str::to_owned));
+        let rows = (0..600)
+            .map(|graph| Statement {
+                quad: [graph, 602, 601, 600],
+                asserted: true,
+                sources: vec![],
+            })
+            .collect();
+        let pack =
+            PackV4::from_statements(terms, rows, Metadata::new("no-rules-v1", true)).unwrap();
+        let graph = Graph::default();
+        let data = ValidationData::Pack {
+            pack: &pack,
+            graph: GraphSource::Ready(&graph),
+        };
+        for outgoing in [false, true] {
+            let options = Options {
+                max_scan_rows: Some(0),
+                ..Options::default()
+            };
+            let mut seen = 0;
+            let response = Execution::run(&options, |scope| {
+                let receive = |object: &str| {
+                    assert_eq!(object, "<urn:o>");
+                    seen += 1;
+                    options.cancellation.cancel();
+                    Ok(())
+                };
+                let result = if outgoing {
+                    let mut receive = receive;
+                    data.visit_outgoing("<urn:s>", Some(scope), |predicate, object| {
+                        assert_eq!(predicate, "<urn:p>");
+                        receive(object)
+                    })
+                } else {
+                    data.visit_objects("<urn:s>", "<urn:p>", Some(scope), receive)
+                };
+                // The visitor must see an error before the request's final check.
+                assert!(result.is_err());
+                result?;
+                Ok(vec![])
+            });
+            assert_eq!(seen, 1);
+            assert_eq!(response.report.status, Status::Cancelled);
+            assert_eq!(response.report.scan_rows, 0);
+            assert!(response.answer.is_none());
+        }
+    }
 
     #[test]
     fn borrowed_shape_index_agrees_with_canonical_ranges() {

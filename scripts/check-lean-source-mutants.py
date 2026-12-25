@@ -9,6 +9,11 @@ import subprocess
 from spec_matrix import check_chain_failure, check_charge_failure, check_failed_goal, check_pull_failure
 
 cases = {
+    "api-validate-core-stop": (
+        "src/rdf_graph.rs",
+        "pack.checked_union_triples(Some(subject), predicate, None, view, || scope.check())",
+        "pack.checked_union_triples(Some(subject), predicate, None, view, || { let _ = scope; Ok::<(), std::io::Error>(()) })",
+    ),
     "api-validate-composed-focus": (
         "src/shacl.rs",
         "violations.extend(self.evaluate(&child, node)?);",

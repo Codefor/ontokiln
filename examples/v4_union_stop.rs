@@ -9,6 +9,7 @@ use ontokiln::rdf_graph::Graph;
 use ontokiln_pack::v4::{Metadata, PackV4, Statement, View};
 use oxrdf::Literal;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, path::PathBuf, time::Duration};
 
 const GRAPHS: u32 = 1_000_000;
@@ -23,6 +24,8 @@ struct Args {
     build: bool,
     #[arg(long)]
     shacl: bool,
+    #[arg(long, conflicts_with = "shacl")]
+    core: bool,
 }
 
 fn validate_union(engine: &OntologyEngine) -> Result<()> {
@@ -68,6 +71,69 @@ fn validate_union(engine: &OntologyEngine) -> Result<()> {
     Ok(())
 }
 
+fn validate_core(engine: &OntologyEngine) -> Result<()> {
+    let mut shapes = Graph::default();
+    for (property, value) in [
+        ("targetNode", "<urn:s>"),
+        ("path", "<urn:p>"),
+        ("hasValue", "<urn:missing>"),
+    ] {
+        shapes.triples.insert([
+            "<urn:shape>".into(),
+            format!("<http://www.w3.org/ns/shacl#{property}>"),
+            value.into(),
+        ]);
+    }
+    let full = validate(
+        engine,
+        Some(&shapes),
+        None,
+        None,
+        64,
+        &Options {
+            max_scan_rows: Some(0),
+            ..Default::default()
+        },
+    );
+    ensure!(
+        full.report.status == Status::Complete && full.report.scan_rows == 0,
+        "{full:?}"
+    );
+    let mut expected: Value = serde_json::from_slice(&full.answer.unwrap())?;
+    ensure!(expected["report"]["violations"][0]["focus_node"] == "urn:s");
+    ensure!(expected["violations"] == 1 && expected["report"]["target_count"] == 1);
+    let stop = validate(
+        engine,
+        Some(&shapes),
+        None,
+        None,
+        64,
+        &Options {
+            timeout: Some(TIMEOUT),
+            ..Default::default()
+        },
+    );
+    ensure!(
+        stop.report.status == Status::TimedOut && stop.answer.is_none(),
+        "{stop:?}"
+    );
+    ensure!(expected == engine.validate(Some(&shapes), None, None, 64)?);
+    let kernel = expected["report"]["kernel"]
+        .as_object_mut()
+        .expect("kernel");
+    kernel.remove("source_revision");
+    kernel.remove("kernel_sha256");
+    let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&expected)?));
+    println!(
+        "{}",
+        json!({
+            "complete_ms": full.report.elapsed_ms, "stop_ms": stop.report.elapsed_ms,
+            "scan_rows": full.report.scan_rows, "report_sha256": digest,
+        })
+    );
+    Ok(())
+}
+
 fn main() -> Result<()> {
     ensure!(
         !cfg!(debug_assertions),
@@ -90,6 +156,9 @@ fn main() -> Result<()> {
 
     let engine = OntologyEngine::load_pack(&args.pack)?;
     ensure!(engine.pack().quad_count() == GRAPHS as usize, "wrong Pack");
+    if args.core {
+        return validate_core(&engine);
+    }
     if args.shacl {
         return validate_union(&engine);
     }

@@ -1669,6 +1669,57 @@ fn validation_graph(g: &Bodies, r: &Bodies) -> bool {
         self.scope = scope;
         self
     }) && route!(g, "PreparedQueries::check", { check_scope(self.scope) })
+        && route!(g, "PreparedQueries::scope", { self.scope })
+        && route!(g, "ValidationData::visit_union", {
+            let view = crate::shacl::targets::data_view();
+            if let Some(scope) = scope {
+                for triple in pack.checked_union_triples(Some(subject), predicate, None, view, || scope.check()) {
+                    visit(triple?)?;
+                }
+            } else {
+                for triple in pack.union_triples(Some(subject), predicate, None, view) {
+                    visit(triple)?;
+                }
+            }
+            Ok(())
+        })
+        && route!(g, "ValidationData::visit_objects", {
+            match self {
+                Self::Memory(graph) => {
+                    for object in graph.object_terms(subject, predicate) {
+                        visit(object)?;
+                    }
+                }
+                Self::Pack { pack, .. } => {
+                    if let (Some(s), Some(p)) = (pack.term_id(subject), pack.term_id(predicate)) {
+                        Self::visit_union(pack, s, Some(p), scope, |[_, _, o]| {
+                            visit(pack.term(o).expect("validated Pack term"))
+                        })?;
+                    }
+                }
+            }
+            Ok(())
+        })
+        && route!(g, "ValidationData::visit_outgoing", {
+            match self {
+                Self::Memory(graph) => {
+                    for [_, predicate, object] in graph.outgoing(subject) {
+                        visit(predicate, object)?;
+                    }
+                }
+                Self::Pack { pack, .. } => {
+                    if let Some(s) = pack.term_id(subject) {
+                        Self::visit_union(pack, s, None, scope, |[_, p, o]| {
+                            visit(
+                                pack.term(p).expect("validated Pack term"),
+                                pack.term(o).expect("validated Pack term"),
+                            )
+                        })?;
+                    }
+                }
+            }
+            Ok(())
+        })
         && route!(g, "check_scope", {
             if let Some(scope) = scope {
                 scope.check()?;
@@ -2069,8 +2120,60 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
         report["value"] = json!(value(node));
         report["value_term"] = json!(node);
         report
+    }) && route!(s, "original_values", {
+        ..;
+        if compiled.closed() {
+            let allowed: BTreeSet<_> = compiled
+                .allowed_properties()
+                .iter()
+                .map(|p| iri(p.as_str()))
+                .collect();
+            for node in values {
+                data.visit_outgoing(node, scope, |predicate, object| {
+                    if !allowed.contains(predicate) {
+                        ensure!(
+                            rows.len() < 4096,
+                            ShaclBudgetExceeded("SHACL closed report budget exceeded")
+                        );
+                        let mut row = with_value(violation("ClosedConstraintComponent"), object);
+                        row["path"] = json!(predicate);
+                        row["subject_term"] = json!(node);
+                        rows.push(row);
+                    }
+                    Ok(())
+                })?;
+            }
+        }
+        ..;
     }) && route!(s, "Composed::evaluate_inner", {
         ..;
+        let mut values = if let Some(path) = &path {
+            if path.starts_with('<') {
+                let mut values = BTreeSet::new();
+                let mut bytes = 0usize;
+                self.data.visit_objects(focus, path, self.queries.scope(), |value| {
+                    bytes = bytes.saturating_add(focus.len().saturating_add(value.len()));
+                    ensure!(
+                        values.len() < 4096 && bytes <= 1024 * 1024,
+                        ShaclBudgetExceeded("SHACL SELECT result budget exceeded")
+                    );
+                    values.insert(value.to_owned());
+                    Ok(())
+                })?;
+                values
+            } else {
+                self.queries
+                    .select_focus(
+                        &format!("SELECT ?this ?v WHERE {{ ?this {path} ?v }}"),
+                        focus,
+                    )?
+                    .into_iter()
+                    .filter_map(|row| row.get("v").map(ToString::to_string))
+                    .collect::<BTreeSet<_>>()
+            }
+        } else {
+            BTreeSet::from([focus.to_owned()])
+        };
         if values.is_empty()
             && let Some(key) = &path_key
             && !key.starts_with('<')
@@ -2144,7 +2247,13 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                 "shape_ref": value(shape)
             })
         };
-        violations.extend(original_values(self.data, compiled, &values, violation)?);
+        violations.extend(original_values(
+            self.data,
+            compiled,
+            &values,
+            self.queries.scope(),
+            violation,
+        )?);
         violations.extend(self.pairs(shape, focus, &values, violation)?);
         violations.extend(self.languages(shape, &values, violation)?);
         ..;

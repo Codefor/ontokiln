@@ -16,11 +16,13 @@
 
 `src/shacl/TargetsProof#choose_correct` 和 `src/shacl/TargetsProof#discover_correct` 给出根与目标。S1 的 `src/shacl/VisitProof#evaluate_restores` 在结束时恢复访问状态。内置配置使用当前引擎的固定图，外部配置纳入三元组数及全部词项，二者均纳入有序可达集。`src/engine/IsolationProof#fetch_sound` 只在相同配置复用。`src/shacl/ComposedProof#qualified_batch_exact`、`src/shacl/ValueReportProof#aggregate_values_exact` 接通逐值和批量结果。第三方解析、编译、求值依 B4，来源标注见 [AP10](ap10-provenance.md)。
 
+受控的简单属性路径、属性对取值和闭合 Shape 读取使用 [K1 的物理窗口](cost-model.md)。入口检查核对当前作用域、闭包视图以及停止错误传播。普通读取沿用原游标。Rudof 原生调用、约束内比较与属性读取后的工作各自保留现有停止粒度。
+
 ## 独立对照
 
 [数据类型分支对照](../tests/v4_shacl.rs)在新加载的引擎和预先构造全图的引擎间比较五个完整报告与来源。路径分类及组件白名单由 Rust 语法检查固定，Lean 检查布尔准入条件，第三方校验器对单焦点的处理由原生测试核对。
 
-只选择其中一个属性时，其兄弟仍影响计数。改变外部 Shapes、反转组合路径、后续出现环和不同值分别复验。字节分帧证明不对摘要无碰撞作断言。
+只选择其中一个属性时，其兄弟仍影响计数。改变外部 Shapes、反转组合路径、后续出现环和不同值分别复验。跨图重复的游标反例在读取第一个值后取消，要求直接属性与出边读取都能在返回前观察错误。字节分帧证明不对摘要无碰撞作断言。
 
 ## 验收标识
 

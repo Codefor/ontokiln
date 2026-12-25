@@ -854,15 +854,16 @@ impl Composed<'_, '_, '_> {
                 // evaluator when taking this indexed IRI-path fast path.
                 let mut values = BTreeSet::new();
                 let mut bytes = 0usize;
-                self.data.visit_objects(focus, path, |value| {
-                    bytes = bytes.saturating_add(focus.len().saturating_add(value.len()));
-                    ensure!(
-                        values.len() < 4096 && bytes <= 1024 * 1024,
-                        ShaclBudgetExceeded("SHACL SELECT result budget exceeded")
-                    );
-                    values.insert(value.to_owned());
-                    Ok(())
-                })?;
+                self.data
+                    .visit_objects(focus, path, self.queries.scope(), |value| {
+                        bytes = bytes.saturating_add(focus.len().saturating_add(value.len()));
+                        ensure!(
+                            values.len() < 4096 && bytes <= 1024 * 1024,
+                            ShaclBudgetExceeded("SHACL SELECT result budget exceeded")
+                        );
+                        values.insert(value.to_owned());
+                        Ok(())
+                    })?;
                 values
             } else {
                 self.queries
@@ -1044,7 +1045,13 @@ impl Composed<'_, '_, '_> {
                 "shape_ref": value(shape)
             })
         };
-        violations.extend(original_values(self.data, compiled, &values, violation)?);
+        violations.extend(original_values(
+            self.data,
+            compiled,
+            &values,
+            self.queries.scope(),
+            violation,
+        )?);
         violations.extend(self.pairs(shape, focus, &values, violation)?);
         violations.extend(self.languages(shape, &values, violation)?);
         for required in self.shapes.objects(shape, sh_iri!("hasValue")) {
@@ -1360,6 +1367,7 @@ fn original_values(
     data: &ValidationData<'_>,
     compiled: &shacl_ir::compiled::shape::ShapeIR,
     values: &BTreeSet<String>,
+    scope: Option<&ontokiln_reasoner::v4::controlled::Execution<'_>>,
     violation: impl Fn(&str) -> Value,
 ) -> Result<Vec<Value>> {
     use shacl_ir::compiled::component_ir::ComponentIR;
@@ -1371,7 +1379,7 @@ fn original_values(
             .map(|p| iri(p.as_str()))
             .collect();
         for node in values {
-            data.visit_outgoing(node, |predicate, object| {
+            data.visit_outgoing(node, scope, |predicate, object| {
                 if !allowed.contains(predicate) {
                     ensure!(
                         rows.len() < 4096,
