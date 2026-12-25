@@ -26,6 +26,8 @@ struct Args {
     build: bool,
     #[arg(long, conflicts_with = "build")]
     prepared: bool,
+    #[arg(long, conflicts_with_all = ["build", "prepared"])]
+    report: bool,
 }
 
 fn main() -> Result<()> {
@@ -69,6 +71,29 @@ fn main() -> Result<()> {
         format!("<{SH}message>"),
         oxrdf::Literal::new_simple_literal(&message).to_string(),
     ]);
+    if args.report {
+        for case in ["cold", "hot"] {
+            let before = LIVE.load(Relaxed);
+            PEAK.store(before, Relaxed);
+            let (result, stages) =
+                ontokiln::shacl::measure(|| engine.validate(Some(&shapes), None, None, 64));
+            let peak = PEAK.load(Relaxed) - before;
+            let mut report = result?;
+            ensure!(report["report"]["target_count"] == NODES && report["violations"] == NODES);
+            let kernel = report["report"]["kernel"].as_object_mut().expect("kernel");
+            kernel.remove("source_revision");
+            kernel.remove("kernel_sha256");
+            let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&report)?));
+            ensure!(digest == "f995c1dd8a9125cda1615f3f107ea2245820b839bd33563b006f14a9d46c1423");
+            println!(
+                "{}",
+                json!({
+                    "case": case, "stages": stages, "peak_bytes_above_start": peak, "report_sha256": digest
+                })
+            );
+        }
+        return Ok(());
+    }
     if args.prepared {
         return measure_prepared(&engine.validate(Some(&shapes), None, None, 64)?);
     }

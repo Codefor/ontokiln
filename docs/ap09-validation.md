@@ -9,6 +9,7 @@
 | `src/shacl/SiblingsProof#follow`、`src/shacl/SiblingsProof#link_set`、`src/shacl/SiblingsProof#dependency_closure`、`src/shacl/SiblingsProof#reachable` | 从选定根开始按链接追踪依赖。互斥限定计数还要回到父属性寻找兄弟。对结束的工作栈证明结果包含根、对依赖闭合且不加入无关节点。 |
 | `src/shacl/SiblingsProof#direct_only`、`src/shacl/SiblingsProof#path_order`、`src/shacl/SiblingsProof#local_values` | 只在路径匹配且所有原生组件均只依赖值时缩小数据图。无路径时以显式焦点为唯一值，直接属性用索引取值。反向路径既调整方向又调整组合次序，直接取值恰好来自当前焦点和谓词。 |
 | `src/shacl/SiblingsProof#framed_key`、`src/shacl/SiblingsProof#key_injective`、`src/shacl/SiblingsProof#fail_closed` | 可表示的长度前缀使字节段序列可唯一还原。深度耗尽、目标展开或焦点作业错误不能伪装成合规。 |
+| `src/shacl/SiblingsProof#violation_rows` | 已聚合的违规序列原样进入报告数组。生产 AST 检查输入来源与字段接线，数组构造依赖 serde_json。 |
 
 ## 前提如何成立
 
@@ -23,7 +24,7 @@
 ## 验收标识
 
 - [错误规格](../scripts/core-cases.tsv)对应 `sibling`。
-- [单边 Rust 变体](../scripts/check-lean-source-mutants.py)包含 `decision-09`。
-- [原生复验](../scripts/check-api-regressions.py)使用 `selected_property_keeps_native_sibling_constraints`。
+- [单边 Rust 变体](../scripts/check-lean-source-mutants.py)包含 `decision-09`、`decision-09report`。
+- [原生复验](../scripts/check-api-regressions.py)使用 `selected_property_keeps_native_sibling_constraints` 和 `direct_select_preserves_each_solution_before_deduplication`。
 
 [同一提交的生产证明和反例检查](core-v4-decisions.md#复验)须同时通过。

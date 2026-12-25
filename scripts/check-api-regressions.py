@@ -22,6 +22,7 @@ OVERLAY = {"overlay-skip", "overlay-match", "overlay-overlap", "overlay-external
            "overlay-build-object", "dataset-overlay-only"}
 PROJECTION = "ontokiln-compiler", "v4::tests::subject_type_filters_use_late_types_and_keep_scoped_blank_nodes"
 EXPECTED = {
+    "decision-09report": ("v4_shacl", "direct_select_preserves_each_solution_before_deduplication"),
     "cost-outputedge": ("v4_shacl", "controlled_report_bytes_are_exact_and_never_publish_a_prefix"),
     "api-dataset-named-unchecked": NAMED_STOP,
     "api-validate-sparql-unmetered": (

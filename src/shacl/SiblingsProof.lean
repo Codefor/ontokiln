@@ -19,6 +19,14 @@ theorem reachable (p disjoint : Nat) (v : String) (seen links : List Nat) (child
 
 theorem counter09 : Captured.followSibling 1 1 "true" = true := by decide
 
+/-- The JSON envelope keeps the aggregate's entire violation sequence.
+Constructing a JSON array from owned values is the Rust library boundary. -/
+theorem violation_rows {R : Type} (rows coverage : List R) :
+    Captured.shaclViolationRows rows coverage = rows := by rfl
+
+theorem counter09report :
+    Captured.shaclViolationRows [3, 1, 2, 1] [9] = ([3, 1, 2, 1] : List Nat) := by decide
+
 open RDF RDF.Paths
 
 theorem direct_only (wrong closed reified nested empty allLocal : Bool) :

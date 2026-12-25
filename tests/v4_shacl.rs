@@ -644,10 +644,14 @@ fn direct_select_preserves_each_solution_before_deduplication() {
         @prefix sh: <http://www.w3.org/ns/shacl#> .
         <urn:Shape> a sh:NodeShape; sh:targetNode <urn:a>; sh:sparql <urn:Check> .
         <urn:Check> sh:message "fallback";
-          sh:select "SELECT $this ?path ?value ?message WHERE { $this ?path ?value . BIND(STR(?value) AS ?message) }" .
+          sh:select "SELECT $this ?path ?value ?message WHERE { $this ?path ?value . VALUES ?copy { 1 2 } BIND(STR(?value) AS ?message) }" .
     "#;
     let report = validate(root.path(), &engine, shapes);
     assert_eq!(report["violations"], 3, "{report}");
+    assert_eq!(
+        report["report"]["coverage"],
+        serde_json::json!([{"shape":"urn:Shape", "target_count":1, "focus_nodes":["<urn:a>"]}])
+    );
     let rows = report["report"]["violations"].as_array().unwrap();
     let mut actual = Vec::new();
     for row in rows {
@@ -659,13 +663,12 @@ fn direct_select_preserves_each_solution_before_deduplication() {
             row["value"].as_str().unwrap(),
         ));
     }
-    actual.sort_unstable();
     assert_eq!(
         actual,
         [
             ("<urn:p>", "urn:one"),
-            ("<urn:p>", "urn:two"),
-            ("<urn:q>", "urn:one")
+            ("<urn:q>", "urn:one"),
+            ("<urn:p>", "urn:two")
         ]
     );
 }

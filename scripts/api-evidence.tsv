@@ -7,7 +7,7 @@ AP05	src/artifact/InventoryProof	producer,inventory,metadata,document,deliver	em
 AP06	src/query/LocalProof	admission,operators,integer_operations,facets,serialize,delivered,default_once	external_io	decision-06
 AP07	crates/reasoner/src/parameters/TablesProof	table,columns,external_table,correlated_bag,public_only,optional_fallback	wrong_width	decision-07
 AP08	src/engine/ReservationProof	reservation,chain_length,stages,valid_triple,fresh_scope,matches_request,isolated	reserved_write	decision-08
-AP09	src/shacl/SiblingsProof	follow,direct_only,path_order,link_set,dependency_closure,local_values,framed_key,fail_closed,key_injective,reachable	sibling	decision-09
+AP09	src/shacl/SiblingsProof	follow,direct_only,path_order,link_set,dependency_closure,local_values,framed_key,fail_closed,key_injective,reachable,violation_rows	sibling	decision-09,decision-09report
 AP10	src/engine/EdgeProof	select_terms,status,closed_missing,physical,attribution,comparison,local_identity,external_sources,embedded_sources,preserves,exact_edge	wrong_value	decision-10,decision-10focus,decision-10tag
 AP11	crates/reasoner/src/v4/StopProof	boundary,bounded_increment,stop_wins,usage,poll,frame,one_event,sticky,collect_rows,outcome,first_failure,comparisons,ordered	exact_cap,sticky_stop	decision-11,decision-11stop
 AP12	crates/compiler/src/v4_materialize/ReplayProof	connected,receipt,arity,replay_lines,acceptance,generation,recipe_spec,sound,line_iff,replay,all_used	disconnected,reordered_recipe	decision-12,decision-12fp

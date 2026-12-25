@@ -76,10 +76,33 @@ pub(super) fn extract() {
             ),
         ],
     );
-    fixed(
-        file,
-        "validate_composed",
-        r##"{
+    let mut composed = body(file, "validate_composed");
+    let fields = Sites::new(&composed);
+    let rows = fields.local("violations");
+    let Expr::Call(array) = rows else {
+        panic!("expected SHACL violation array");
+    };
+    assert_eq!(*array.func, parse_quote!(Value::Array));
+    assert_eq!(array.args.len(), 1);
+    emit(
+        "shaclViolationRows {R : Type} (rows coverage : List R) : List R",
+        &array.args[0],
+        &[
+            (parse_quote!(result.violations), "rows"),
+            (parse_quote!(coverage.clone()), "coverage"),
+        ],
+    );
+    let slot = unique(
+        composed.stmts.iter_mut().filter(|stmt| {
+            matches!(stmt, Stmt::Local(local)
+                if local.pat == parse_quote!(violations))
+        }),
+        "SHACL violation array binding",
+    );
+    *slot = parse_quote!(let violations = Value::Array(result.violations););
+    assert_eq!(
+        composed,
+        syn::parse_str::<Block>(r##"{
     let schema_configuration = if caches.is_some() {
         let mut hash = Sha256::new();
         if caches.is_some_and(|cache| cache.embedded) {
@@ -129,20 +152,29 @@ pub(super) fn extract() {
             })
         })
         .collect::<Vec<_>>();
+    let violations = Value::Array(result.violations);
     Ok(Validation {
         checked: result.checked,
         count: result.count,
         conforms: result.conforms,
-        report: json!({
-            "conforms": result.conforms,
-            "violations": result.violations,
-            "coverage": coverage,
-            "target_count": result.targets,
-            "kernel": crate::identity::kernel(),
-            "engine": {"name": "ontokiln-rust-shacl", "version": env!("CARGO_PKG_VERSION")}
-        }),
+        report: Value::Object(
+            [
+                ("conforms".into(), Value::Bool(result.conforms)),
+                ("violations".into(), violations),
+                ("coverage".into(), Value::Array(coverage)),
+                ("target_count".into(), Value::from(result.targets)),
+                ("kernel".into(), crate::identity::kernel()),
+                (
+                    "engine".into(),
+                    json!({"name": "ontokiln-rust-shacl", "version": env!("CARGO_PKG_VERSION")}),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        ),
     })
-}"##,
+}"##).unwrap(),
+        "review {file} validate_composed"
     );
     fixed(
         file,

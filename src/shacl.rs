@@ -1676,17 +1676,25 @@ fn validate_composed(
             })
         })
         .collect::<Vec<_>>();
+    let violations = Value::Array(result.violations);
     Ok(Validation {
         checked: result.checked,
         count: result.count,
         conforms: result.conforms,
-        report: json!({
-            "conforms": result.conforms,
-            "violations": result.violations,
-            "coverage": coverage,
-            "target_count": result.targets,
-            "kernel": crate::identity::kernel(),
-            "engine": {"name": "ontokiln-rust-shacl", "version": env!("CARGO_PKG_VERSION")}
-        }),
+        report: Value::Object(
+            [
+                ("conforms".into(), Value::Bool(result.conforms)),
+                ("violations".into(), violations),
+                ("coverage".into(), Value::Array(coverage)),
+                ("target_count".into(), Value::from(result.targets)),
+                ("kernel".into(), crate::identity::kernel()),
+                (
+                    "engine".into(),
+                    json!({"name": "ontokiln-rust-shacl", "version": env!("CARGO_PKG_VERSION")}),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        ),
     })
 }

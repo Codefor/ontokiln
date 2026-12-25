@@ -1512,6 +1512,11 @@ cases = {
         "t[1] == disjoint && value(&t[2]) == \"true\"",
         "t[1] == disjoint && value(&t[2]) == \"false\"",
     ),
+    "decision-09report": (
+        "src/shacl.rs",
+        "let violations = Value::Array(result.violations);",
+        "let violations = Value::Array(coverage.clone());",
+    ),
     "decision-10focus": (
         "src/engine/provenance.rs",
         "row[\"subject_term\"]\n            .as_str()\n            .or_else(|| row[\"focus_term\"].as_str())",
@@ -2034,6 +2039,7 @@ decision_modules = {
     "decision-07": "crates/reasoner/src/parameters/TablesProof",
     "decision-08": "src/engine/ReservationProof",
     "decision-09": "src/shacl/SiblingsProof",
+    "decision-09report": "src/shacl/SiblingsProof",
     "decision-10focus": "src/engine/EdgeProof",
     "decision-10tag": "src/engine/EdgeProof",
     "decision-10": "src/engine/EdgeProof",

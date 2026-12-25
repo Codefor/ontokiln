@@ -1740,12 +1740,13 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             scope,
         )?;
         crate::rdf_graph::check_scope(scope)?;
-        Ok(json!({
+        let mut output = json!({
             "conforms":report.conforms,
             "checked_shapes":report.checked,
             "violations":report.count,
-            "report":report.report
-        }))
+        });
+        output["report"] = report.report;
+        Ok(output)
     }) && route!(e, "OntologyEngine::validate_shape_sources", {
         let shapes = read_shape_sources(sources, |_, _| {})?;
         self.validate(Some(&shapes), selected_shapes, focus_node, max_depth)

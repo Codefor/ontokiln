@@ -484,12 +484,13 @@ impl OntologyEngine {
             scope,
         )?;
         crate::rdf_graph::check_scope(scope)?;
-        Ok(json!({
+        let mut output = json!({
             "conforms":report.conforms,
             "checked_shapes":report.checked,
             "violations":report.count,
-            "report":report.report
-        }))
+        });
+        output["report"] = report.report;
+        Ok(output)
     }
 }
 
