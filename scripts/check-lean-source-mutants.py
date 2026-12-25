@@ -1772,6 +1772,11 @@ cases = {
         "2 * probes + rows",
         "1 * probes + rows",
     ),
+    "cost-head-graph": (
+        "crates/compiler/src/v4_materialize/governed.rs",
+        "g == DEFAULT_GRAPH || (g as usize) < terms",
+        "g != DEFAULT_GRAPH || (g as usize) < terms",
+    ),
     "cost-repeat": (
         "crates/compiler/src/v4_materialize/governed.rs",
         "inputs * step",
@@ -1920,6 +1925,7 @@ decision_modules = {
     "cost-absent": "crates/compiler/src/v4_materialize/governed/DistinctProof",
     "cost-turns": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-price": "crates/compiler/src/v4_materialize/governed/ForecastProof",
+    "cost-head-graph": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-repeat": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-words": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-room": "crates/compiler/src/v4_materialize/governed/GovernorProof",

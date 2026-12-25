@@ -18,7 +18,7 @@
 | [K12](../crates/reasoner/src/v4/StageCostProof.lean) | [执行与阶段报告](../crates/reasoner/src/v4/controlled.rs) | 额度边界、饱和、六类计数差值与跨阶段总量 | 事件来源、阶段是否重叠、计时 |
 | [K13](../crates/reasoner/src/v4/RequestCostProof.lean) | [请求交付](../crates/reasoner/src/v4/controlled.rs)、K1–K3、K5、K11–K12 | 归还异常、工作量、多个排序缓冲与共享快照的组合界 | 算子选择、实际行宽、完整内存和自动准入 |
 | [K14](../crates/reasoner/src/v4/HashJoinCostProof.lean) | [哈希连接](../vendor/spareval/src/eval.rs) | 游标、前缀等价、最少访问次数、无条件左连接回退 | 分桶和兼容性判断、表达式、算子选择 |
-| [K15](../crates/compiler/src/v4_materialize/governed/ForecastProof.lean) | [预算执行器](../crates/compiler/src/v4_materialize/governed.rs) | 双端探测、重复访问、哈希字节和剩余容量对应的闭包轮数 | 扇出分布、估计误差、实际调度 |
+| [K15](../crates/compiler/src/v4_materialize/governed/ForecastProof.lean) | [预算执行器](../crates/compiler/src/v4_materialize/governed.rs) | 双端探测、重复访问、哈希字节和剩余容量对应的闭包轮数。规则头跳过 Pack 查找保持成员关系 | 词项域依赖 Pack 验收。匹配与回调沿用现有合同。扇出分布、估计误差和实际调度独立核验 |
 | [K16](../crates/compiler/src/v4_materialize/governed/GovernorProof.lean) | [共享额度](../crates/compiler/src/v4_materialize/governed/budget.rs) | 任意请求收费序列、等额通过、超限拒绝、共享余额和归还 | 原子操作、分配器、全部事件埋点 |
 | [K17](../crates/compiler/src/v4_materialize/governed/StrategyProof.lean) | [计划选择](../crates/compiler/src/v4_materialize/governed/plan.rs) | 扫描与定位的较低代价、两个候选中可行且预计工作较少者 | 贪心枚举、统计误差、全局最优性 |
 | [K18](../crates/compiler/src/v4_materialize/governed/OptionalProof.lean) | [可选连接](../crates/compiler/src/v4_materialize/governed.rs) | 完整匹配、无匹配回退、重数和给定右侧宽度时的解数量上界 | 实际连接遍历、终端事件的完整性 |

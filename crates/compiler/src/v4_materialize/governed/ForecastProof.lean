@@ -19,8 +19,29 @@ theorem counterprice : Captured.accessCost 3 7 = 13 := by decide
 theorem counterrepeat : Captured.repeatCost 3 7 = 21 := by decide
 theorem counterwords : Captured.hashWords 4 = 24 := by decide
 
+theorem counterhead :
+    Captured.probePackHead 4 99 99 1 2 3 = true ∧
+      Captured.probePackHead 4 99 4 1 2 3 = false := by decide
+
 theorem interval (n width : Nat) :
     Captured.accessCost (boundProbes n) width = work true n width := rfl
+
+/-- The guard is evaluated after head validation. It constrains only Pack
+membership, which is independent of membership in the request's own output. -/
+theorem head_domain (terms defaultGraph g s p o : Nat) :
+    Captured.probePackHead terms defaultGraph g s p o = true ↔
+      packQuad terms defaultGraph (g, s, p, o) := by
+  simp [Captured.probePackHead, packQuad, and_assoc, and_comm, and_left_comm]
+
+theorem head_exclusion (terms defaultGraph g s p o : Nat)
+    (visible : List (Nat × Nat × Nat × Nat))
+    (valid : ∀ q ∈ visible, packQuad terms defaultGraph q) :
+    (if Captured.probePackHead terms defaultGraph g s p o then
+      decide ((g, s, p, o) ∈ visible) else false) =
+      decide ((g, s, p, o) ∈ visible) := by
+  by_cases member : (g, s, p, o) ∈ visible
+  · simp [member, (head_domain terms defaultGraph g s p o).mpr (valid _ member)]
+  · simp [member]
 
 theorem batch (n parents width : Nat) :
     Captured.repeatCost parents (Captured.accessCost (boundProbes n) width) =

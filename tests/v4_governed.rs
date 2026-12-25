@@ -369,6 +369,45 @@ fn program() -> Vec<Rule> {
         {"rule_id":"scoped","body":[["<urn:g>","?x","<urn:e>","?v"]],"head":["<urn:g>","?x","<urn:edge>","?v"]}
     ])).unwrap()
 }
+
+#[test]
+fn local_head_ids_skip_only_pack_deduplication() {
+    let engine = engine(false);
+    let program: Vec<Rule> = [
+        vec!["<urn:a>", "<urn:e>", "<urn:b>"],
+        vec!["<urn:g>", "<urn:a>", "<urn:e>", "<urn:b>"],
+        vec!["<urn:newGraph>", "<urn:a>", "<urn:e>", "<urn:b>"],
+        vec!["<urn:newSubject>", "<urn:e>", "<urn:b>"],
+        vec!["<urn:a>", "<urn:e>", "<urn:newObject>"],
+        vec!["<urn:newGraph>", "<urn:a>", "<urn:e>", "<urn:b>"],
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, head)| {
+        serde_json::from_value(json!({
+            "rule_id":format!("r{i}"),
+            "head":head,
+            "body":[["<urn:a>","<urn:title>","\"alpha\""]]
+        }))
+        .unwrap()
+    })
+    .collect();
+    let task = rules(&engine, Closure, &program).unwrap();
+    let pool = Governor::new(BIG.bytes);
+    let result = task.execute(&pool, BIG).unwrap();
+    assert_eq!(
+        answer(&result),
+        json!([
+            ["<urn:newGraph>", "<urn:a>", "<urn:e>", "<urn:b>"],
+            [null, "<urn:newSubject>", "<urn:e>", "<urn:b>"],
+            [null, "<urn:a>", "<urn:e>", "<urn:newObject>"]
+        ])
+    );
+    // Each body is a keyed lookup. Only heads with IDs in the Pack
+    // dictionary (including the physical default graph) probe the Pack.
+    assert_eq!(result.usage().intervals, 8);
+}
+
 #[test]
 fn rules_reach_verified_closure_or_publish_nothing() {
     let e = engine(false);

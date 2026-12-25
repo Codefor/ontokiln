@@ -125,6 +125,11 @@ theorem hash_demand :
 theorem forecast :
     seekBatch 8 3 2 = 30 ∧ seekBatch 9 0 10 = 0 ∧ hashPayload 3 = 72 := by decide
 
+theorem pack_quad :
+    packQuad 4 99 (99, 1, 2, 3) ∧ packQuad 4 99 (0, 1, 2, 3) ∧
+    ¬packQuad 4 99 (4, 1, 2, 3) ∧ ¬packQuad 4 99 (99, 1, 4, 3) := by
+  simp [packQuad]
+
 theorem ceiling :
     reserveAll 12 4 [4,4] = some 12 ∧ reserveAll 12 4 [4,5] = none ∧
     reserve 0 0 0 = some 0 ∧ reserve 0 1 0 = none ∧

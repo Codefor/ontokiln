@@ -133,6 +133,15 @@ pub(super) fn extract() {
     emit("frontierLimit (free : Nat) : Nat",tail(&body(core,"frontier_limit")),&[(parse_quote!(free),"free")]);
     emit("accessCost (probes rows : Nat) : Nat", tail(&body(core, "access_cost")),
         &[(parse_quote!(probes), "probes"),(parse_quote!(rows),"rows")]);
+    let head_src = read(core);
+    let (sig, guard) = unique(head_src.get("probe_pack_head").into_iter().flatten(), "rule head Pack guard");
+    let expected: syn::ItemFn = parse_quote!(fn probe_pack_head(terms: usize, [g,s,p,o]: Quad) -> bool {});
+    assert_eq!(sig,&expected.sig,"review {core} probe_pack_head");
+    assert_eq!(guard.stmts.len(),1,"review {core} probe_pack_head");
+    emit("probePackHead (terms defaultGraph g s p o : Nat) : Bool", tail(guard),
+        &[(parse_quote!(terms),"terms"),(parse_quote!(DEFAULT_GRAPH),"defaultGraph"),
+          (parse_quote!(g),"g"),(parse_quote!(g as usize),"g"),(parse_quote!(s as usize),"s"),
+          (parse_quote!(p as usize),"p"),(parse_quote!(o as usize),"o")]);
     emit("repeatCost (inputs step : Nat) : Nat", tail(&body(core, "repeat_cost")),
         &[(parse_quote!(inputs), "inputs"),(parse_quote!(step),"step")]);
     emit("hashWords (rows : Nat) : Nat",tail(&body(core,"hash_words")),&[(parse_quote!(rows),"rows")]);
@@ -271,6 +280,63 @@ pub(super) fn extract() {
         self.memory.usage.physical_rows+=1;
         let (id,mut q)=rows.next().expect("full index prefix");
     }));
+    let pack = "crates/pack/src/v4.rs";
+    fixed(pack,"PackV4::term_count","{self.terms.len()}");
+    let validate = body(pack,"PackV4::validate_with_terms");
+    let checked_ids: Block = parse_quote!({
+        let [g,s,p,o]=*quad;
+        for id in [s,p,o].into_iter().chain((g!=DEFAULT_GRAPH).then_some(g)) {
+            ensure!((id as usize)<terms.len(),"invalid Pack v4 quad term ID");
+        }
+    });
+    assert_eq!(Sites::new(&validate).blocks.iter()
+        .flat_map(|b| b.stmts.windows(checked_ids.stmts.len()))
+        .filter(|w| *w==checked_ids.stmts).count(),
+        1,"review {pack} PackV4::validate_with_terms");
+    fixed(core,"Execution::derive","{
+        let p=&self.task.program[r];
+        for &(filter,slot) in &p.filters {
+            self.memory.charge(1)?;
+            let term=env[slot].ok_or(Stop::InvalidHead)?;
+            if !filters::holds(filter,self.task.kind(term)) {return Ok(());}
+        }
+        let [Some(g),Some(s),Some(pred),Some(o)]=atom_pattern(&p.head,env) else {
+            return Err(Stop::InvalidHead);
+        };
+        let resource=|id| matches!(self.task.kind(id), b'I' | b'B');
+        if !resource(s) || self.task.kind(pred)!=b'I' || o==DEFAULT_GRAPH
+            || (g!=DEFAULT_GRAPH && !resource(g))
+        {
+            return Err(Stop::InvalidHead);
+        }
+        let q=[g,s,pred,o];
+        if probe_pack_head(self.task.pack.term_count(),q) {
+            self.memory.charge(access_cost(self.task.probes,0))?;
+            self.memory.usage.intervals+=1;
+            let mut rows=self.task.pack.matching(Some(s),Some(pred),Some(o),None,View::Closure);
+            for _ in 0..rows.size_hint().1.unwrap() {
+                self.memory.charge(1)?;
+                self.memory.usage.physical_rows+=1;
+                let (id,existing)=rows.next().unwrap();
+                if existing==q && self.task.visible(id) {return Ok(());}
+            }
+        }
+        self.memory.charge(1)?;
+        let index=bucket(hash(q),self.plan.heads);
+        let first=self.memory.data()[index];
+        let mut next=first;
+        while next!=NIL {
+            self.memory.charge(1)?;
+            let i=next as usize;
+            if self.quad(i)==q {return Ok(());}
+            next=self.memory.data()[i];
+        }
+        let pos=self.memory.data().len();
+        self.memory.push(&[first,g,s,pred,o])?;
+        self.memory.slots()[index]=pos as u32;
+        self.count+=1;
+        Ok(())
+    }");
     fixed(core,"Prepared::can_retry","{
         let plan = self.forecast.plan(choice);
         let bind = &self.forecast.bind;

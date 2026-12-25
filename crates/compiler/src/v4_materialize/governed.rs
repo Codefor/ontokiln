@@ -30,6 +30,14 @@ use std::collections::HashMap;
 fn access_cost(probes: u64, rows: u64) -> u64 {
     2 * probes + rows
 }
+
+fn probe_pack_head(terms: usize, [g, s, p, o]: Quad) -> bool {
+    (p as usize) < terms
+        && (s as usize) < terms
+        && (o as usize) < terms
+        && (g == DEFAULT_GRAPH || (g as usize) < terms)
+}
+
 fn repeat_cost(inputs: u128, step: u128) -> u128 {
     inputs * step
 }
@@ -915,18 +923,22 @@ impl<'t, 'g> Execution<'t, 'g> {
             return Err(Stop::InvalidHead);
         }
         let q = [g, s, pred, o];
-        self.memory.charge(access_cost(self.task.probes, 0))?;
-        self.memory.usage.intervals += 1;
-        let mut rows = self
-            .task
-            .pack
-            .matching(Some(s), Some(pred), Some(o), None, View::Closure);
-        for _ in 0..rows.size_hint().1.unwrap() {
-            self.memory.charge(1)?;
-            self.memory.usage.physical_rows += 1;
-            let (id, existing) = rows.next().unwrap();
-            if existing == q && self.task.visible(id) {
-                return Ok(());
+        // Validated Pack rows cannot use task-local IDs. They can still
+        // occur in the inferred rows immediately below.
+        if probe_pack_head(self.task.pack.term_count(), q) {
+            self.memory.charge(access_cost(self.task.probes, 0))?;
+            self.memory.usage.intervals += 1;
+            let mut rows =
+                self.task
+                    .pack
+                    .matching(Some(s), Some(pred), Some(o), None, View::Closure);
+            for _ in 0..rows.size_hint().1.unwrap() {
+                self.memory.charge(1)?;
+                self.memory.usage.physical_rows += 1;
+                let (id, existing) = rows.next().unwrap();
+                if existing == q && self.task.visible(id) {
+                    return Ok(());
+                }
             }
         }
         self.memory.charge(1)?;
