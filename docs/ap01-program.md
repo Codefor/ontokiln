@@ -129,3 +129,19 @@ AP01 通过 `crates/pack/src/v4/IndexRadixProof#full_order` 和 `crates/pack/src
 两组冻结 Pack 和上轮摘要逐字节一致。60 个期限样本均没有输出 Pack，稀疏峰值 RSS 约 131 MiB。单核密集索引中位数 66.40 → 71.31 ms，配对差 +5.46 ms，包含准备和最终校验的构造中位数 299.61 → 297.03 ms，峰值 RSS 约 91 MiB。稀疏对照语料使用 8 个谓词，未触发宽跨度谓词的行号暂存。
 
 把本版探针放到两版源码并构建 `cargo build --release --locked --example v4_pack_validation_probe`。稀疏调用 `v4_pack_validation_probe --index --sparse`，基线加 `--index-polls 2`。期限档另加 `--deadline-ms 2`。对 225 万行冻结输入，可在两版传相应的 `--index-polls 2` 和 `--index-polls 3441`，跳过探针在准备期的统计。完整档另行用 `--pack FILE` 逐字节核对。
+
+### 宽谓词的计数暂存
+
+受控稀疏索引的谓词跨度大于 256 个编号、且不超过行数四分之一时，按跨度分配计数器并做一次稳定散射。[K35 的 `cursor_span`](../crates/pack/src/v4/IndexRadixProof.lean)证明准入等价于计数器载荷不超过物理行数对应的字节数。更大的跨度仍按有效字节处理。
+
+以 `aa6f5dd` 为基线，在 225 万行冻结稀疏语料上把谓词扩到 281,265 个编号。同机按 1 核或 4 核固定亲和性和 Rayon 线程数，每档预热后交错测 15 对 Release 进程。谓词排序的额外数组从 9,000,000 字节降到 1,125,060 字节。
+
+| 宽谓词二级索引 | 阶段中位数 | 含准备及校验的构造中位数 | 进程峰值 RSS 中位数 |
+| --- | ---: | ---: | ---: |
+| 1 核，完整 | 310.21 → 234.84 ms | 818.79 → 735.18 ms | 140.09 → 131.36 MiB |
+| 4 核，完整 | 326.67 → 238.88 ms | 822.75 → 765.65 ms | 140.12 → 131.35 MiB |
+| 1 核，200 ms 期限 | 221.59 → 219.39 ms | 608.17 → 608.80 ms | 140.11 → 131.31 MiB |
+
+期限档计到返回并包含释放，30 次均无 Pack。完整档在计时外保存，三个输入的 Pack 逐字节一致。宽谓词 Pack 的 SHA-256 为 `3f6b138366447f286d3e793561f755f14b7fcae183804ea384c4aeedc0ddb37a`。8 谓词稀疏对照的索引中位数为 171.52 → 155.19 ms，密集为 65.78 → 60.62 ms，两组 RSS 持平。
+
+将本版 [探针](../examples/v4_pack_validation_probe.rs)放到两版源码并构建。在候选版执行 `v4_pack_validation_probe --index --sparse --wide-predicates`，基线另加 `--index-polls 6194`。相同设置加 `--deadline-ms 200` 测期限档。

@@ -113,6 +113,8 @@ CASES = [
      "            spo,\n            pos,\n            &mut cursors,"),
     (INDEX, f"{INDEX} radix_column", "            variation |= first ^ key;", "            variation ^= first ^ key;"),
     (INDEX, f"{INDEX} radix_column", "            std::mem::swap(&mut source, &mut target);", ""),
+    (INDEX, f"{INDEX} radix_column", "scratch = allocate_cursors(distance + 1, check)?;",
+     "scratch = allocate_cursors(input.len(), check)?;"),
     (INDEX, f"{INDEX} secondary", "        check()?;\n        radix_column(osp, pos, None,", "        radix_column(osp, pos, None,"),
     (INDEX, f"{INDEX} secondary", "vec![0u32; terms]", "vec![0u32; quads.len()]"),
     (INDEX, f"{INDEX} distribute", "output[*slot as usize] = id;", "output[0] = id;"),

@@ -23,9 +23,12 @@ struct Args {
     /// Apply the deadline before laying out the secondary indexes.
     #[arg(long)]
     index: bool,
-    /// Use a high-cardinality relation and exercise comparison sorts.
+    /// Use a high-cardinality relation to exercise sparse construction.
     #[arg(long)]
     sparse: bool,
+    /// Spread the predicates across the sparse dictionary as well.
+    #[arg(long, requires = "sparse")]
+    wide_predicates: bool,
     /// Override the number of index polls when testing an older implementation.
     #[arg(long)]
     index_polls: Option<usize>,
@@ -54,15 +57,27 @@ fn main() -> Result<()> {
         .collect();
     // This generator's first object is zero, so OR tracks varying bytes.
     let sparse_bounds = Cell::new((0usize, 0usize));
+    let predicate_bounds = Cell::new((0usize, 0usize));
     let rows = (0..a.rows).map(|n| {
         let [s, p, o] = if a.sparse {
             let spread = (n as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 17;
             let object = (spread % term_count as u64) as usize;
+            let predicate = if a.wide_predicates {
+                let group = (n / 8) as u64;
+                let spread = group.wrapping_mul(0xd6e8_feb8_6659_fd93) >> 19;
+                (spread % (term_count - 7) as u64) as usize + n % 8
+            } else {
+                n % 8
+            };
             if a.index_polls.is_none() {
                 let (max, variation) = sparse_bounds.get();
                 sparse_bounds.set((max.max(object), variation | object));
+                if a.wide_predicates {
+                    let (max, variation) = predicate_bounds.get();
+                    predicate_bounds.set((max.max(predicate), variation | predicate));
+                }
             }
-            [n / 8, n % 8, object]
+            [n / 8, predicate, object]
         } else {
             [n / 1000, 0, n % 1000]
         };
@@ -96,24 +111,30 @@ fn main() -> Result<()> {
                 } else if a.rows < 4096 {
                     2
                 } else {
-                    let (distance, variation) = sparse_bounds.get();
-                    let object_polls = if distance == 0 {
-                        windows
-                    } else if distance < 256 {
-                        2 * windows + 1
-                    } else if distance < a.rows / 4 {
-                        2 * windows + 2 * (distance + 1).div_ceil(4096)
-                    } else {
-                        let passes = (variation as u32)
-                            .to_le_bytes()
-                            .into_iter()
-                            .filter(|&byte| byte != 0)
-                            .count();
-                        passes * (2 * windows + 1)
+                    let passes = |(distance, variation): (usize, usize), spare: bool| {
+                        if distance == 0 {
+                            windows
+                        } else if distance < 256 {
+                            2 * windows + 1
+                        } else if distance < a.rows / 4 {
+                            2 * windows + 2 * (distance + 1).div_ceil(4096) + usize::from(!spare)
+                        } else {
+                            let bytes = (variation as u32)
+                                .to_le_bytes()
+                                .into_iter()
+                                .filter(|&byte| byte != 0)
+                                .count();
+                            bytes * (2 * windows + 1)
+                                + usize::from(!spare && bytes > 1) * (1 + windows)
+                        }
                     };
-                    // Both field scans, the object passes, a single predicate
-                    // distribution, and the checks between and after orders.
-                    4 * windows + object_polls + 3
+                    let predicate = if a.wide_predicates {
+                        predicate_bounds.get()
+                    } else {
+                        (7, 7)
+                    };
+                    // Two field scans and the checks between and after orders.
+                    2 * windows + passes(sparse_bounds.get(), true) + passes(predicate, false) + 2
                 }
             });
             after_index.set(Some(next + index_polls));

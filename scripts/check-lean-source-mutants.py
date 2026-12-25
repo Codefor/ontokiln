@@ -2012,6 +2012,11 @@ cases = {
         "key.len() && &self.bytes[..key.len()] == key",
         "key.len()",
     ),
+    "cost-radix-span": (
+        "crates/pack/src/v4/index_build.rs",
+        "    distance < rows / 4",
+        "    distance <= rows / 4",
+    ),
     "cost-radix-byte": (
         "crates/pack/src/v4/index_build.rs",
         "usize::from(key.to_le_bytes()[byte])",
@@ -2106,6 +2111,7 @@ decision_modules = {
     "cost-length": "crates/compiler/src/v4/RecentCostProof",
     "cost-content": "crates/compiler/src/v4/RecentCostProof",
     "cost-dense": "crates/pack/src/v4/IndexCostProof",
+    "cost-radix-span": "crates/pack/src/v4/IndexRadixProof",
     "cost-radix-byte": "crates/pack/src/v4/IndexRadixProof",
     "cost-indexwidth": "crates/pack/src/v4/IndexBudgetProof",
     "cost-tick": "crates/pack/src/v4/IndexCostProof",

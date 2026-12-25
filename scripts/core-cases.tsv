@@ -315,3 +315,4 @@ K33	crates/pack/src/v4/ValidationBudget	ValidationBudgetCases	stopped_validation
 K34	src/engine/Cost	CostCases	index_checkpoint		"min (start + 4096) rows"	"min (start + 4097) rows"
 K34	src/engine/Cost	CostCases	index_checkpoint		"def continueIndex (complete live : Bool) := complete && live"	"def continueIndex (complete live : Bool) := complete || live"
 K35	src/engine/Cost	CostCases	index_bytes		"def indexByte (key byte : Nat) := key / 256 ^ byte % 256"	"def indexByte (key byte : Nat) := key / 256 ^ (byte + 1) % 256"
+K35	src/engine/Cost	CostCases	index_cursor_span		"decide (4 * (distance + 1) ≤ rows)"	"decide (4 * (distance + 1) < rows)"

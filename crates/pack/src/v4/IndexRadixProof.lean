@@ -177,4 +177,14 @@ theorem final_buffer (n : Nat) (positive : 0 < n) :
     have after : n % 2 = 1 := by omega
     simp [after, before]
 
+theorem cursor_span (distance rows : Nat) :
+    Captured.radixCompactSpan distance rows = Cost.indexSpanFits distance rows := by
+  apply Bool.eq_iff_iff.mpr
+  simp [Captured.radixCompactSpan, Cost.indexSpanFits]
+  omega
+
+theorem counterspan :
+    Captured.radixCompactSpan 256 1028 = true ∧
+    Captured.radixCompactSpan 256 1027 = false := by decide
+
 end IndexRadix

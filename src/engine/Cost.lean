@@ -224,6 +224,8 @@ def distribute {α : Type} (digit : α → Nat) (terms : Nat) (xs : List α) :=
 
 def indexByte (key byte : Nat) := key / 256 ^ byte % 256
 
+def indexSpanFits (distance rows : Nat) : Bool := decide (4 * (distance + 1) ≤ rows)
+
 structure QuadKey where
   g : Nat
   s : Nat

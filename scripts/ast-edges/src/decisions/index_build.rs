@@ -95,11 +95,26 @@ pub(super) fn extract() {
     } });
     emit("radixBytePosition (byte : Nat) : Nat", position, &[(parse_quote!(byte), "byte")]);
     println!("def radixByte (key byte : Nat) : Nat := key / 256 ^ (radixBytePosition byte) % 256");
+    let span = body(file, "compact_span");
+    let limit = tail(&span);
+    verify(parse_quote! { fn compact_span(distance: usize, rows: usize) -> bool { #limit } });
+    emit("radixCompactSpan (distance rows : Nat) : Bool", limit, &[
+        (parse_quote!(distance), "distance"), (parse_quote!(rows), "rows"),
+    ]);
+    verify(parse_quote! {
+        fn allocate_cursors(len: usize, check: &dyn Fn() -> Result<()>) -> Result<Vec<u32>> {
+            check()?;
+            let mut rows = Vec::new();
+            rows.try_reserve_exact(len)?;
+            index_windows::<true>(len, check, |window| rows.resize(window.end, 0))?;
+            Ok(rows)
+        }
+    });
     verify(parse_quote! {
         fn radix_column(
             input: &[u32],
             output: &mut [u32],
-            mut spare: Option<&mut [u32]>,
+            spare: Option<&mut [u32]>,
             field: impl Fn(u32) -> u32,
             check: &dyn Fn() -> Result<()>,
         ) -> Result<()> {
@@ -132,11 +147,16 @@ pub(super) fn extract() {
                     check,
                 );
             }
-            if distance < input.len() / 4
-                && let Some(work) = spare.as_deref_mut()
-            {
-                let cursors = &mut work[..distance + 1];
-                index_windows::<true>(cursors.len(), check, |window| cursors[window].fill(0))?;
+            if compact_span(distance, input.len()) {
+                let mut scratch;
+                let cursors = if let Some(work) = spare {
+                    let cursors = &mut work[..distance + 1];
+                    index_windows::<true>(cursors.len(), check, |window| cursors[window].fill(0))?;
+                    cursors
+                } else {
+                    scratch = allocate_cursors(distance + 1, check)?;
+                    scratch.as_mut_slice()
+                };
                 return distribute::<true>(
                     input,
                     output,
@@ -146,14 +166,12 @@ pub(super) fn extract() {
                 );
             }
 
-            let mut scratch = Vec::new();
+            let mut scratch;
             let spare = match (passes, spare) {
                 (1, _) => &mut [][..],
                 (_, Some(spare)) => spare,
                 _ => {
-                    check()?;
-                    scratch.try_reserve_exact(input.len())?;
-                    index_windows::<true>(input.len(), check, |window| scratch.resize(window.end, 0))?;
+                    scratch = allocate_cursors(input.len(), check)?;
                     scratch.as_mut_slice()
                 }
             };

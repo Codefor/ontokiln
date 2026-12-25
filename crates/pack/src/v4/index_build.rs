@@ -79,13 +79,25 @@ fn radix_byte(key: u32, byte: usize) -> usize {
     usize::from(key.to_le_bytes()[byte])
 }
 
+fn compact_span(distance: usize, rows: usize) -> bool {
+    distance < rows / 4
+}
+
+fn allocate_cursors(len: usize, check: &dyn Fn() -> Result<()>) -> Result<Vec<u32>> {
+    check()?;
+    let mut rows = Vec::new();
+    rows.try_reserve_exact(len)?;
+    index_windows::<true>(len, check, |window| rows.resize(window.end, 0))?;
+    Ok(rows)
+}
+
 // A compact key span uses one stable distribution. Larger spans go from
 // least to most significant byte, omitting bytes shared by all inputs.
 // The POS buffer is still spare while we build OSP.
 fn radix_column(
     input: &[u32],
     output: &mut [u32],
-    mut spare: Option<&mut [u32]>,
+    spare: Option<&mut [u32]>,
     field: impl Fn(u32) -> u32,
     check: &dyn Fn() -> Result<()>,
 ) -> Result<()> {
@@ -118,11 +130,16 @@ fn radix_column(
             check,
         );
     }
-    if distance < input.len() / 4
-        && let Some(work) = spare.as_deref_mut()
-    {
-        let cursors = &mut work[..distance + 1];
-        index_windows::<true>(cursors.len(), check, |window| cursors[window].fill(0))?;
+    if compact_span(distance, input.len()) {
+        let mut scratch;
+        let cursors = if let Some(work) = spare {
+            let cursors = &mut work[..distance + 1];
+            index_windows::<true>(cursors.len(), check, |window| cursors[window].fill(0))?;
+            cursors
+        } else {
+            scratch = allocate_cursors(distance + 1, check)?;
+            scratch.as_mut_slice()
+        };
         return distribute::<true>(
             input,
             output,
@@ -132,14 +149,12 @@ fn radix_column(
         );
     }
 
-    let mut scratch = Vec::new();
+    let mut scratch;
     let spare = match (passes, spare) {
         (1, _) => &mut [][..],
         (_, Some(spare)) => spare,
         _ => {
-            check()?;
-            scratch.try_reserve_exact(input.len())?;
-            index_windows::<true>(input.len(), check, |window| scratch.resize(window.end, 0))?;
+            scratch = allocate_cursors(input.len(), check)?;
             scratch.as_mut_slice()
         }
     };
@@ -212,7 +227,7 @@ pub(super) fn secondary<const CHECKED: bool>(
 #[cfg(test)]
 mod tests {
     use super::super::{DEFAULT_GRAPH, Metadata, PackV4, Quad, Statement};
-    use super::{advance, dense, increment, index_windows, secondary};
+    use super::{advance, compact_span, dense, increment, index_windows, radix_column, secondary};
     use std::cell::Cell;
 
     #[test]
@@ -292,6 +307,37 @@ mod tests {
         secondary::<true>(&rows, terms, &spo, &mut osp, &mut pos, &|| Ok(())).unwrap();
         assert_eq!(osp, expected(&rows, [3, 1, 2, 0]));
         assert_eq!(pos, expected(&rows, [2, 3, 1, 0]));
+    }
+
+    #[test]
+    fn compact_predicate_span_fits_at_the_exact_boundary() {
+        assert!(compact_span(256, 1028));
+        assert!(!compact_span(256, 1027));
+        let input: Vec<u32> = (0..12_289).rev().collect();
+        let predicate = |row| 256 + row % 257;
+        let mut expected = input.clone();
+        expected.sort_by_key(|&id| predicate(id));
+        let mut output = vec![u32::MAX; input.len()];
+        let polls = Cell::new(0);
+        let result = radix_column(&input, &mut output, None, predicate, &|| {
+            polls.set(polls.get() + 1);
+            anyhow::ensure!(polls.get() != 6, "stop before initializing counters");
+            Ok(())
+        });
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "stop before initializing counters"
+        );
+        assert!(output.iter().all(|&id| id == u32::MAX));
+
+        polls.set(0);
+        radix_column(&input, &mut output, None, predicate, &|| {
+            polls.set(polls.get() + 1);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(output, expected);
+        assert_eq!(polls.get(), 15);
     }
 
     #[test]

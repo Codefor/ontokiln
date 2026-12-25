@@ -185,6 +185,9 @@ theorem index_bytes :
     indexByte 258 0 = 2 ∧ indexByte 258 1 = 1 ∧
     indexByte 0x81020304 2 = 2 ∧ indexByte 0x81020304 3 = 129 := by decide
 
+theorem index_cursor_span :
+    indexSpanFits 256 1028 = true ∧ indexSpanFits 256 1027 = false := by decide
+
 theorem pivot_lookup_cases :
     sharedPivotKey [3, 3] [1, 3] = true ∧
     sharedPivotKey [3, 4] [3] = false ∧ sharedPivotKey [3] [] = false ∧
