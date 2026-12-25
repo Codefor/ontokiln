@@ -87,7 +87,7 @@ pub(super) fn extract() {
         );
         check()?;
         let plan = index_plan::for_program(program);
-        let (mut known, mut all) = frontier::seed_with::<I, F, S, P>(initial, plan);
+        let (mut known, mut all) = frontier::seed_checked::<I, F, S, P>(initial, plan, check)?;
         let mut visits = Visits::new(check);
         let mut inferred = Vec::new();
         let mut rounds = 0usize;
@@ -141,6 +141,19 @@ pub(super) fn extract() {
         _ => None,
     }), "rule frontier window");
     emit("ruleFrontierWindow : Nat", width, &[]);
+    fixed(frontier, "seed_checked", r#"{
+        let mut known = F::with_capacity(rows.len());
+        let mut all = IndexedRelation::new();
+        for chunk in rows.chunks(FRONTIER_WINDOW) {
+            check()?;
+            for &quad in chunk {
+                insert_seed(&mut known, &mut all, quad, plan);
+            }
+        }
+        Ok((known, all))
+    }"#);
+    println!("def ruleSeedRows (left : Nat) (live : Bool) : Nat :=");
+    println!("  if live then min left ruleFrontierWindow else 0");
     fixed(frontier, "novel_checked", r#"{
         let mut rows = F::drain(emitted);
         let mut new = Vec::new();

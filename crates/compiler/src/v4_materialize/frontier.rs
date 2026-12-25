@@ -75,13 +75,38 @@ pub(super) fn seed_with<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketStore<(u
     let mut all = IndexedRelation::new();
     let mut i = 0;
     while i < rows.len() {
-        let q = rows[i];
-        if known.insert(q) {
-            all.insert_with(q, plan);
-        }
+        insert_seed(&mut known, &mut all, rows[i], plan);
         i += 1;
     }
     (known, all)
+}
+
+#[inline]
+fn insert_seed<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketStore<(u32, u32)>>(
+    known: &mut F,
+    all: &mut IndexedRelation<S, P>,
+    q: Quad,
+    plan: Plan,
+) {
+    if known.insert(q) {
+        all.insert_with(q, plan);
+    }
+}
+
+pub(super) fn seed_checked<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketStore<(u32, u32)>>(
+    rows: &[Quad],
+    plan: Plan,
+    check: PrepareCheck<'_>,
+) -> Result<(F, IndexedRelation<S, P>)> {
+    let mut known = F::with_capacity(rows.len());
+    let mut all = IndexedRelation::new();
+    for chunk in rows.chunks(FRONTIER_WINDOW) {
+        check()?;
+        for &quad in chunk {
+            insert_seed(&mut known, &mut all, quad, plan);
+        }
+    }
+    Ok((known, all))
 }
 
 /// Return the emitted facts not yet known, in canonical quad order.
@@ -236,6 +261,27 @@ mod tests {
 
     fn row(s: u32, p: u32) -> Quad {
         [s % 17, s, p, s / 13]
+    }
+
+    #[test]
+    fn checked_seed_polls_before_the_next_window_and_preserves_first_occurrences() {
+        let plan = Plan::full();
+        let mut rows = (0..4096).map(|s| row(s, 1)).collect::<Vec<_>>();
+        rows.push(rows[0]);
+        let checks = AtomicUsize::new(0);
+        let stopped: Result<(HashSet<Quad>, Relation)> = seed_checked(&rows, plan, &|| {
+            anyhow::ensure!(checks.fetch_add(1, Relaxed) == 0, "stop seeding");
+            Ok(())
+        });
+        assert_eq!(stopped.err().unwrap().to_string(), "stop seeding");
+        assert_eq!(checks.load(Relaxed), 2);
+
+        rows.push(row(4096, 2));
+        let (known, all): (HashSet<Quad>, Relation) =
+            seed_checked(&rows, plan, &|| Ok(())).unwrap();
+        rows.remove(4096);
+        assert!(all.candidates([None; 4]).eq(&rows));
+        assert_eq!(known, rows.into_iter().collect());
     }
 
     #[test]

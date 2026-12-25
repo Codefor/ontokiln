@@ -15,3 +15,6 @@ theorem frontier_visit :
     BuildFrontier.mayVisit 0 false = false ∧ BuildFrontier.mayVisit 4095 false = true ∧
       BuildFrontier.mayVisit 4096 false = false := by decide
 theorem frontier_sort : BuildFrontier.sortRows 4097 = 4096 := by decide
+theorem frontier_seed :
+    BuildFrontier.seedRows 4097 false = 0 ∧ BuildFrontier.seedRows 4097 true = 4096 ∧
+      BuildFrontier.seedRows 23 true = 23 := by decide

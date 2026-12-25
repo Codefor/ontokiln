@@ -56,6 +56,11 @@ end SaturationControl
 
 namespace BuildFrontier
 
+/-- A stopped request admits no initial fact occurrences. A live request
+may index up to 4,096 remaining occurrences before polling again. -/
+def seedRows (left : Nat) (live : Bool) : Nat :=
+  if live then min 4096 left else 0
+
 /-- Check before filtering or installing the first row of a new window. -/
 def mayVisit (processed : Nat) (live : Bool) : Bool :=
   live || decide (processed % 4096 ≠ 0)

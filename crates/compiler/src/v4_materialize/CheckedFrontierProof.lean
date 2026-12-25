@@ -1,15 +1,20 @@
 import DecisionRust
 import crates.compiler.src.v4.BuildSortProof
 
-/-! K37. Filtering and installation both check before each window. The
-projection pins the membership filter, full and delta inserts, bounded
-sort calls and merge cursor. Slice sorting and the minimum heap rely on
-their Rust library contracts. -/
+/-! K37. Seed indexing, filtering and installation check before each window.
+The projection pins the seed and membership filter, full and delta inserts,
+bounded sort calls and merge cursor. Slice chunking, sorting and the
+minimum heap rely on their Rust library contracts. -/
 namespace BuildFrontier
 
 theorem counterfrontierwindow :
     Captured.ruleFrontierContinue 4096 false = false ∧
-      Captured.ruleFrontierRows 4097 = 4096 := by decide
+      Captured.ruleFrontierRows 4097 = 4096 ∧
+      Captured.ruleSeedRows 4097 false = 0 ∧ Captured.ruleSeedRows 4097 true = 4096 := by decide
+
+theorem seed_window (left : Nat) (live : Bool) :
+    Captured.ruleSeedRows left live = seedRows left live := by
+  simp [Captured.ruleSeedRows, Captured.ruleFrontierWindow, seedRows, Nat.min_comm]
 
 theorem visit_gate (processed : Nat) (live : Bool) :
     Captured.ruleFrontierContinue processed live = mayVisit processed live := by

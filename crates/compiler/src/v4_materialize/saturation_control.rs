@@ -132,7 +132,7 @@ pub(super) fn run<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketStore<(u32, u3
     );
     check()?;
     let plan = index_plan::for_program(program);
-    let (mut known, mut all) = frontier::seed_with::<I, F, S, P>(initial, plan);
+    let (mut known, mut all) = frontier::seed_checked::<I, F, S, P>(initial, plan, check)?;
     let mut visits = Visits::new(check);
     let mut inferred = Vec::new();
     let mut rounds = 0usize;

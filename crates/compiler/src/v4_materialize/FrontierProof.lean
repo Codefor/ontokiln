@@ -54,6 +54,52 @@ structure PlannedSeed (plan : index_plan.Plan) (members : F → Quad → Prop) (
   indexed : RuleRelation.Indexed one two plan all
   distinct : all.rows.val.Nodup
 
+private theorem insert_seed_correct (plan : index_plan.Plan) (facts : FactsContract api members pending)
+    (single : StoreContract m one) (pair : StoreContract n two)
+    (known : F) (all : relation.IndexedRelation S P) (q : Quad)
+    (valid : RuleRelation.Indexed one two plan all) (distinct : all.rows.val.Nodup)
+    (agrees : ∀ x, members known x ↔ x ∈ all.rows.val)
+    (room : all.rows.val.length < Usize.max) :
+    frontier.insert_seed api m n known all q plan ⦃ r =>
+      RuleRelation.Indexed one two plan r.2 ∧ r.2.rows.val.Nodup ∧
+        (∀ x, members r.1 x ↔ x ∈ r.2.rows.val) ∧
+        (∀ x, x ∈ r.2.rows.val ↔ x ∈ all.rows.val ∨ x = q) ∧
+        r.2.rows.val.length ≤ all.rows.val.length + 1 ⦄ := by
+  unfold frontier.insert_seed
+  refine Aeneas.Std.WP.spec_bind (k := fun (added, now) =>
+    if added then do
+      let full ← relation.IndexedRelation.insert_with m n all q plan
+      Result.ok (now, full)
+    else Result.ok (now, all)) (facts.insert known q) ?_
+  rintro ⟨added, now⟩ ⟨didAdd, membersNow⟩
+  cases added with
+  | false =>
+    have knownQ : q ∈ all.rows.val := (agrees q).mp (by simpa using didAdd)
+    simp only [Bool.false_eq_true, ite_false, Aeneas.Std.WP.spec_ok]
+    have kept (x : Quad) : x ∈ all.rows.val ↔ x ∈ all.rows.val ∨ x = q := by
+      constructor
+      · exact Or.inl
+      · rintro (h | rfl)
+        · exact h
+        · exact knownQ
+    exact ⟨valid, distinct, fun x => (membersNow x).trans ((or_congr (agrees x) Iff.rfl).trans (kept x).symm),
+      kept, by omega⟩
+  | true =>
+    simp only [ite_true]
+    refine Aeneas.Std.WP.spec_bind (k := fun full => Result.ok (now, full))
+      (RuleRelation.insert_with_correct single pair all q plan valid room) ?_
+    intro full ⟨appended, good, _⟩
+    rw [Aeneas.Std.WP.spec_ok]
+    have fresh : q ∉ all.rows.val := (didAdd.mp rfl) ∘ (agrees q).mpr
+    have addedMem (x : Quad) : x ∈ full.rows.val ↔ x ∈ all.rows.val ∨ x = q := by
+      rw [appended, List.mem_append, List.mem_singleton]
+    refine ⟨good, ?_, fun x => (membersNow x).trans
+      ((or_congr (agrees x) Iff.rfl).trans (addedMem x).symm), addedMem, by simp [appended]⟩
+    rw [appended, List.nodup_append]
+    refine ⟨distinct, by simp, ?_⟩
+    simp only [List.mem_singleton, forall_eq]
+    exact fun x h eq => fresh (eq ▸ h)
+
 private theorem seed_loop_correct (plan : index_plan.Plan) (facts : FactsContract api members pending)
     (single : StoreContract m one) (pair : StoreContract n two)
     (rows : Slice Quad) (known : F) (all : relation.IndexedRelation S P)
@@ -74,41 +120,10 @@ private theorem seed_loop_correct (plan : index_plan.Plan) (facts : FactsContrac
     apply Aeneas.Std.WP.spec_bind (Slice.index_usize_spec rows i fits)
     intro q read
     rw [← read]
-    apply Aeneas.Std.WP.spec_bind (facts.insert known q)
-    rintro ⟨added, now⟩ ⟨didAdd, membersNow⟩
-    have extend :
-        (if added then relation.IndexedRelation.insert_with m n all q plan else Result.ok all) ⦃ full =>
-          RuleRelation.Indexed one two plan full ∧ full.rows.val.Nodup ∧
-          (∀ x, members now x ↔ x ∈ full.rows.val) ∧
-          (∀ x, x ∈ full.rows.val ↔ x ∈ all.rows.val ∨ x = q) ∧
-          full.rows.val.length ≤ all.rows.val.length + 1 ⦄ := by
-      cases added with
-      | false =>
-        have knownQ : q ∈ all.rows.val := (agrees q).mp (by simpa using didAdd)
-        simp only [Bool.false_eq_true, ite_false, Aeneas.Std.WP.spec_ok]
-        have kept (x : Quad) : x ∈ all.rows.val ↔ x ∈ all.rows.val ∨ x = q := by
-          constructor
-          · exact Or.inl
-          · rintro (h | rfl)
-            · exact h
-            · exact knownQ
-        exact ⟨valid, distinct, fun x => (membersNow x).trans ((or_congr (agrees x) Iff.rfl).trans (kept x).symm),
-          kept, by omega⟩
-      | true =>
-        simp only [ite_true]
-        apply Aeneas.Std.WP.spec_mono (RuleRelation.insert_with_correct single pair all q plan valid (by omega))
-        intro full ⟨appended, good, _⟩
-        have fresh : q ∉ all.rows.val := (didAdd.mp rfl) ∘ (agrees q).mpr
-        have addedMem (x : Quad) : x ∈ full.rows.val ↔ x ∈ all.rows.val ∨ x = q := by
-          rw [appended, List.mem_append, List.mem_singleton]
-        refine ⟨good, ?_, fun x => (membersNow x).trans
-          ((or_congr (agrees x) Iff.rfl).trans (addedMem x).symm), addedMem, by simp [appended]⟩
-        rw [appended, List.nodup_append]
-        refine ⟨distinct, by simp, ?_⟩
-        simp only [List.mem_singleton, forall_eq]
-        exact fun x h eq => fresh (eq ▸ h)
-    apply Aeneas.Std.WP.spec_bind extend
-    intro full ⟨indexed, unique, same, membership, count⟩
+    apply Aeneas.Std.WP.spec_bind
+      (insert_seed_correct plan facts single pair known all q valid distinct agrees (by omega))
+    rintro ⟨now, full⟩ ⟨indexed, unique, same, membership, count⟩
+    dsimp only at indexed unique same membership count
     step as ⟨j, next⟩
     rw [← next] at room ⊢
     apply Aeneas.Std.WP.spec_mono
