@@ -33,6 +33,8 @@ CASES = [
     (REDUCTION, f"{REDUCTION} Execution::contains_key", "self.memory.usage.distinct_visits += 1;",
      "self.memory.usage.distinct_visits += 2;"),
     (ARENA, f"{ARENA} Memory::charge", "self.usage.work += amount;", "self.usage.work += 1;"),
+    (ARENA, f"{ARENA} Memory::rewind", "self.cells.clear();", "self.cells.clear(); self.usage.work = 0;"),
+    (GOVERNED, f"{GOVERNED} Execution::start", "skip: task.skip,", "skip: 0,"),
     (ARENA, f"{ARENA} Memory::check", "let bytes = words as u64 * 4;", "let bytes = words as u64 * 2;"),
     (ARENA, f"{ARENA} Memory::push", "self.check(row.len())?;", ""),
     (ARENA, f"{ARENA} Lease::drop", "fetch_sub(self.bytes,", "fetch_sub(0,"),

@@ -25,6 +25,7 @@ pub enum Stop {
     InvalidHead,
 }
 
+/// Counts include any discarded attempt. Answer::count reports the final output.
 #[derive(Clone, Copy, Debug, Default, Serialize)]
 pub struct Usage {
     pub work: u64,
@@ -48,6 +49,8 @@ pub struct Usage {
 pub struct Rejected {
     pub reason: Stop,
     pub plan: Option<Choice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retried_from: Option<Choice>,
     pub usage: Usage,
 }
 
@@ -61,6 +64,14 @@ impl std::error::Error for Rejected {}
 // K16. Check subtraction before computing it. Addition happens only on success.
 pub(super) fn room(used: u64, increment: u64, cap: u64) -> bool {
     used <= cap && increment <= cap - used
+}
+
+// K24. A retry must actually release scratch space and stay in this lease.
+pub(super) fn reclaimable(primary: u64, fallback: u64, need: u64, held: u64) -> bool {
+    fallback < primary && need <= held
+}
+fn raise_peak(prior: u64, current: u64) -> bool {
+    current > prior
 }
 
 /// Share one pool across readers. A successful answer owns its reservation
@@ -171,8 +182,13 @@ impl<'g> Memory<'g> {
         if !room(used, bytes, self.lease.bytes) {
             return Err(Stop::Bytes);
         }
-        self.usage.peak_bytes = used + bytes;
+        if raise_peak(self.usage.peak_bytes, used + bytes) {
+            self.usage.peak_bytes = used + bytes;
+        }
         Ok(())
+    }
+    pub(super) fn rewind(&mut self) {
+        self.cells.clear();
     }
     pub(super) fn init(&mut self, words: usize) -> Result<(), Stop> {
         self.check(words)?;

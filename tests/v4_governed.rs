@@ -155,6 +155,179 @@ fn enforce_while_running() {
     assert_eq!(pool.live_bytes(), 0);
 }
 #[test]
+fn recover_output_space() {
+    let e = engine(true);
+    let q = query(&e, READ, Closure).unwrap();
+    let limits = Limits {
+        bytes: 9216 + 40,
+        ..BIG
+    };
+    let pool = Governor::new(limits.bytes);
+    let envelope = q.envelope(limits).unwrap();
+    assert_eq!(envelope.choice, Choice::Hash);
+    assert_eq!(envelope.max_rounds, 2);
+    // The pool, not the request, constrains the grant. The original
+    // attempt fills its entire grant before the smaller result succeeds.
+    let result = q.execute(&pool, BIG).unwrap();
+    assert_eq!(result.choice(), Choice::Bind);
+    assert_eq!(result.retried_from(), Some(Choice::Hash));
+    assert_eq!(result.count(), 2304);
+    assert_eq!(
+        bag(answer(&result)),
+        bag(serde_json::from_slice(&e.query(READ, Closure).unwrap()).unwrap())
+    );
+    let usage = result.usage();
+    assert_eq!(usage.rounds, 2);
+    assert!(usage.solutions > result.count());
+    assert_eq!(usage.peak_bytes, limits.bytes);
+    assert_eq!(usage.reserved_bytes, limits.bytes);
+    assert_eq!(pool.live_bytes(), limits.bytes);
+    assert!(usage.work <= envelope.work_upper.unwrap());
+    assert_eq!(q.execute(&pool, BIG).err().unwrap().reason, Stop::Busy);
+    drop(result);
+    assert_eq!(pool.live_bytes(), 0);
+    let exact = Limits {
+        work: usage.work,
+        ..limits
+    };
+    assert_eq!(q.execute(&pool, exact).unwrap().count(), 2304);
+    let low = q
+        .execute(
+            &pool,
+            Limits {
+                work: usage.work - 1,
+                ..limits
+            },
+        )
+        .err()
+        .unwrap();
+    assert_eq!(low.reason, Stop::Work);
+    assert_eq!(low.retried_from, Some(Choice::Hash));
+    assert_eq!(low.usage.work, usage.work - 1);
+    assert_eq!(pool.live_bytes(), 0);
+    // No restart if the remaining work cannot even buy the bind estimate.
+    let bind_work = query(&e, COUNT, Closure)
+        .unwrap()
+        .execute(&pool, Limits { bytes: 0, ..BIG })
+        .unwrap()
+        .usage()
+        .work;
+    let first = usage.work - bind_work;
+    let deny = q
+        .execute(
+            &pool,
+            Limits {
+                work: first + q.estimate().bind.work - 1,
+                ..limits
+            },
+        )
+        .err()
+        .unwrap();
+    assert_eq!(
+        (deny.reason, deny.retried_from, deny.usage.work),
+        (Stop::Bytes, None, first)
+    );
+    let narrow = q
+        .execute(
+            &pool,
+            Limits {
+                bytes: 9215,
+                ..limits
+            },
+        )
+        .err()
+        .unwrap();
+    assert_eq!(
+        (narrow.reason, narrow.plan),
+        (Stop::Bytes, Some(Choice::Bind))
+    );
+    assert_eq!(narrow.retried_from, Some(Choice::Hash));
+    assert_eq!(narrow.usage.rounds, 2);
+    assert_eq!(pool.live_bytes(), 0);
+
+    // Restart resets the slice and discards all partial output, including
+    // linked DISTINCT keys. There is no ORDER BY guarantee.
+    for (text, bytes, count, choice) in [
+        (
+            "SELECT ?x WHERE { ?x <urn:p> ?y . ?y <urn:q> ?z . ?x <urn:p> ?w } OFFSET 7 LIMIT 350",
+            1400,
+            350,
+            Choice::Hybrid(0),
+        ),
+        (
+            "SELECT DISTINCT ?x ?z WHERE { ?x <urn:p> ?y . ?y <urn:q> ?z } OFFSET 7 LIMIT 350",
+            4500,
+            350,
+            Choice::Hash,
+        ),
+    ] {
+        let task = query(&e, text, Closure).unwrap();
+        let ans = task.execute(&pool, Limits { bytes, ..BIG }).unwrap();
+        assert_eq!(ans.retried_from(), Some(choice));
+        assert_eq!((ans.count(), ans.rows().count()), (count, count as usize));
+        if text.contains("DISTINCT") {
+            assert_eq!(
+                ans.rows().collect::<std::collections::BTreeSet<_>>().len(),
+                count as usize
+            );
+        }
+    }
+}
+
+#[test]
+fn recover_rule_frontier() {
+    let e = engine(true);
+    let ruleset: Vec<Rule> = serde_json::from_value(json!([
+        {"rule_id":"r","head":["?x","<urn:seen>","?z"],"body":[["?x","<urn:p>","?y"],["?y","<urn:q>","?z"]]},
+        {"rule_id":"s","head":["?x","<urn:known>","?z"],"body":[["?x","<urn:seen>","?z"]]}
+    ])).unwrap();
+    let task = rules(&e, Asserted, &ruleset).unwrap();
+    let rich = Limits {
+        bytes: 200_000,
+        work: 10_000_000,
+    };
+    let pool = Governor::new(rich.bytes);
+    let all = task.execute(&pool, rich).unwrap();
+    assert_eq!(all.count(), 4608);
+    let expected: std::collections::BTreeSet<_> = all.facts().collect();
+    drop(all);
+    let exact = Limits {
+        bytes: 4608 * 20 + task.estimate().bind.scratch_bytes,
+        ..rich
+    };
+    let env = task.envelope(exact).unwrap();
+    let result = task.execute(&pool, exact).unwrap();
+    assert_eq!(result.retried_from(), Some(Choice::Hash));
+    assert_eq!(result.choice(), Choice::Bind);
+    assert_eq!(result.count(), 4608);
+    assert_eq!(
+        result.facts().collect::<std::collections::BTreeSet<_>>(),
+        expected
+    );
+    assert!(result.usage().rounds <= env.max_rounds);
+    assert!(
+        env.work_upper
+            .is_none_or(|upper| result.usage().work <= upper)
+    );
+    drop(result);
+    let err = task
+        .execute(
+            &pool,
+            Limits {
+                bytes: exact.bytes - 1,
+                ..exact
+            },
+        )
+        .err()
+        .unwrap();
+    assert_eq!(
+        (err.reason, err.retried_from),
+        (Stop::Bytes, Some(Choice::Hash))
+    );
+    assert_eq!(pool.live_bytes(), 0);
+}
+
+#[test]
 fn pool_is_atomic_and_returns_credits() {
     let e = engine(false);
     let q = query(&e, READ, Closure).unwrap();
@@ -328,6 +501,28 @@ fn cli_shows_choices_and_no_partial_output() {
     assert!(estimate.status.success(), "{:?}", estimate.stderr);
     let report: Value = serde_json::from_slice(&estimate.stdout).unwrap();
     assert_eq!(report["selected"], "hash");
+    for bytes in ["9216", "9215"] {
+        let output = run(&[
+            "--query",
+            rq,
+            "--max-work",
+            "100000",
+            "--max-memory-bytes",
+            bytes,
+        ]);
+        let diag: Value = serde_json::from_slice(&output.stderr).unwrap();
+        if bytes == "9216" {
+            assert!(output.status.success());
+            assert_eq!(diag["selected"], "bind");
+            assert_eq!(diag["retried_from"], "hash");
+            let rows: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(rows["results"]["bindings"].as_array().unwrap().len(), 2304);
+        } else {
+            assert!(!output.status.success() && output.stdout.is_empty());
+            assert_eq!(diag["error"]["retried_from"], "hash");
+            assert_eq!(diag["error"]["reason"], "bytes");
+        }
+    }
     for args in [
         &[
             "--query",

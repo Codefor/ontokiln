@@ -364,4 +364,14 @@ def offer (limit available : Nat) (plan : Nat × Nat) : Option Nat :=
 def bestOffer (limit available : Nat) (plans : List (Nat × Nat)) : Option Nat :=
   plans.foldr (fun p rest => cheaper (offer limit available p) rest) none
 
+/-- K24. A retry uses the same reservation and pays for both attempts.
+Replacing a table must actually release space for output or the frontier. -/
+def mayReplan (primary fallback need held spent quote cap : Nat) :=
+  decide (fallback < primary ∧ need ≤ held ∧ spent + quote ≤ cap)
+
+def reusePeak (first second : Nat) := max first second
+
+def retryCharge (cap : Nat) (first second : List Nat) :=
+  reserveAll cap 0 (first ++ second)
+
 end Cost

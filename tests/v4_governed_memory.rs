@@ -112,6 +112,8 @@ fn main() {
         measure(&count, 768, work, Ok((Choice::Hash, 1024)), 768);
         measure(&rows, 127, work, Err(Stop::AdmissionBytes), 0);
         measure(&rows, 128, work, Err(Stop::Bytes), 128);
+        measure(&rows, 4100, work, Ok((Choice::Bind, 1024)), 4100);
+        measure(&rows, 4095, work, Err(Stop::Bytes), 4092);
         measure(&rows, 4864, 500, Err(Stop::Work), 4864);
         measure(&rows, 4864, work, Ok((Choice::Hash, 1024)), 4864);
         measure(&rule, 768, work, Ok((Choice::Bind, 32)), 768);
@@ -124,5 +126,5 @@ fn main() {
         measure(&right, 780, work, Ok((Choice::Hash, 32)), 780);
         measure(&pairs, 1280, work, Ok((Choice::Hash, 32)), 1280);
     }
-    println!("Verified 272 allocator peaks, live balances and full releases");
+    println!("Verified 304 allocator peaks, live balances and full releases");
 }

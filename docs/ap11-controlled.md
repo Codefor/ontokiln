@@ -23,6 +23,7 @@
 | `crates/compiler/src/v4_materialize/governed/SampleProof#inside`、`crates/compiler/src/v4_materialize/governed/SampleProof#bounded`、`crates/compiler/src/v4_materialize/governed/SampleProof#sparse` | 采样位置在物理区间内，校准扇出位于均摊估计与区间上限之间。稀疏样本整批估算匹配数，实际命中数需独立计量。 |
 | `crates/compiler/src/v4_materialize/governed/BatchProof#exact`、`crates/compiler/src/v4_materialize/governed/BatchProof#saving` | 给定一批区间宽度时，批量估价等于逐次定位与物理访问之和。宽度来自采样时，费用仍是预测。 |
 | `crates/compiler/src/v4_materialize/governed/HybridProof#payload`、`crates/compiler/src/v4_materialize/governed/HybridProof#minimum` | 移除单张表保留其他载荷。给定候选及其估价，按两项额度筛选后保留预计工作量最低者。 |
+| `crates/compiler/src/v4_materialize/governed/RetryProof#remaining`、`crates/compiler/src/v4_materialize/governed/RetryProof#held`、`crates/compiler/src/v4_materialize/governed/RetryProof#together` | 回退只使用已预留空间和剩余额度。峰值保留较大值，扣费等价于两段连续执行。 |
 
 [预算执行](governed.md)是独立入口。限定代数内，计划可改变未排序的枚举顺序，公开结果按 SPARQL 多重集合同判定。固定工作区含紧凑结果，不含准备和序列化。
 

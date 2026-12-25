@@ -501,6 +501,7 @@ fn main() -> Result<()> {
                         eprintln!(
                             "{}",
                             json!({"status":"complete","limits":limits,"selected":answer.choice(),
+                            "retried_from":answer.retried_from(),
                             "usage":answer.usage(),"reduction":answer.reduction(),"forecast":analyze.then_some(costs)})
                         );
                         let mut out = io::stdout().lock();

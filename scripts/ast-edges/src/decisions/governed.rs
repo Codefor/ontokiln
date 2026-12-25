@@ -136,6 +136,11 @@ pub(super) fn extract() {
     emit("hashWords (rows : Nat) : Nat",tail(&body(core,"hash_words")),&[(parse_quote!(rows),"rows")]);
     emit("room (used increment cap : Nat) : Bool",tail(&body(budget,"room")),
         &[(parse_quote!(used),"used"),(parse_quote!(increment),"increment"),(parse_quote!(cap),"cap")]);
+    emit("reclaimable (primary fallback need held : Nat) : Bool",tail(&body(budget,"reclaimable")),
+        &[(parse_quote!(primary),"primary"),(parse_quote!(fallback),"fallback"),
+          (parse_quote!(need),"need"),(parse_quote!(held),"held")]);
+    emit("raisePeak (prior current : Nat) : Bool",tail(&body(budget,"raise_peak")),
+        &[(parse_quote!(prior),"prior"),(parse_quote!(current),"current")]);
     emit("useKey (index scan : Nat) : Bool",tail(&body(plan,"keyed")),
         &[(parse_quote!(index),"index"),(parse_quote!(scan),"scan")]);
     emit("preferHash (bind hash : Bool) (a b : Nat) : Bool",tail(&body(plan,"prefer_hash")),
@@ -150,9 +155,10 @@ pub(super) fn extract() {
         let used=self.cells.len() as u64 * 4;
         let bytes=words as u64 * 4;
         if !room(used,bytes,self.lease.bytes){return Err(Stop::Bytes);}
-        self.usage.peak_bytes=used+bytes;
+        if raise_peak(self.usage.peak_bytes,used+bytes){self.usage.peak_bytes=used+bytes;}
         Ok(())
     }");
+    fixed(budget,"Memory::rewind","{self.cells.clear();}");
     fixed(budget,"Memory::init","{
         self.check(words)?;
         self.charge(words as u64)?;
@@ -247,10 +253,88 @@ pub(super) fn extract() {
         self.memory.usage.physical_rows+=1;
         let (id,mut q)=rows.next().expect("full index prefix");
     }));
-    let run=body(core,"Prepared::execute");
-    Sites::new(&run).sequence(parse_quote!({
-        if let Err(reason)=state.run(){
-            return Err(Rejected{reason,plan:Some(choice),usage:state.memory.usage,});
+    fixed(core,"Prepared::can_retry","{
+        let plan = self.forecast.plan(choice);
+        let bind = &self.forecast.bind;
+        matches!(choice, Choice::Hash | Choice::Hybrid(_))
+            && (self.task.row_words() > 0 || plan.reduction == Reduction::Table)
+            && budget::reclaimable(
+                plan.scratch_bytes,
+                bind.scratch_bytes,
+                bind.estimated_bytes,
+                held,
+            )
+            && budget::room(used, bind.work, cap)
+    }");
+    fixed(core,"Execution::start","{
+        Self {
+            task,
+            plan,
+            memory,
+            count: 0,
+            last_key: None,
+            skip: task.skip,
+            front: 0,
+            end: 0,
         }
-    }));
+    }");
+    fixed(core,"Prepared::execute","{
+        let (mut choice, memory) =
+            pool.admit(&self.forecast, limits)
+                .map_err(|reason| Rejected {
+                    reason,
+                    plan: None,
+                    retried_from: None,
+                    usage: Usage::default(),
+                })?;
+        let mut state = Execution::start(&self.task, self.forecast.plan(choice), memory);
+        let mut retried_from = None;
+        let mut outcome = state.run();
+        if outcome == Err(Stop::Bytes)
+            && self.can_retry(
+                choice,
+                state.memory.usage.reserved_bytes,
+                state.memory.usage.work,
+                limits.work,
+            )
+        {
+            retried_from = Some(choice);
+            choice = Choice::Bind;
+            state.memory.rewind();
+            state = Execution::start(&self.task, &self.forecast.bind, state.memory);
+            outcome = state.run();
+        }
+        if let Err(reason) = outcome {
+            return Err(Rejected {
+                reason,
+                plan: Some(choice),
+                retried_from,
+                usage: state.memory.usage,
+            });
+        }
+        let plan = state.plan;
+        Ok(Answer {
+            task: self,
+            choice,
+            retried_from,
+            count: state.count,
+            start: if self.task.row_words() == 0 {
+                state.memory.data().len()
+            } else {
+                (plan.scratch_bytes / 4) as usize
+                    + if plan.reduction == Reduction::Table {
+                        (self.task.skip - state.skip) as usize * (1 + self.task.slots.len())
+                    } else {
+                        0
+                    }
+            },
+            linked: self.task.is_rules() || plan.reduction == Reduction::Table,
+            width: if plan.reduction == Reduction::Table {
+                1 + self.task.slots.len()
+            } else {
+                self.task.row_words()
+            },
+            memory: state.memory,
+        })
+    }");
 }

@@ -327,18 +327,44 @@ impl<'a> Prepared<'a> {
     pub fn estimate(&self) -> &Forecast {
         &self.forecast
     }
+    fn can_retry(&self, choice: Choice, held: u64, used: u64, cap: u64) -> bool {
+        let plan = self.forecast.plan(choice);
+        let bind = &self.forecast.bind;
+        matches!(choice, Choice::Hash | Choice::Hybrid(_))
+            && (self.task.row_words() > 0 || plan.reduction == Reduction::Table)
+            && budget::reclaimable(
+                plan.scratch_bytes,
+                bind.scratch_bytes,
+                bind.estimated_bytes,
+                held,
+            )
+            && budget::room(used, bind.work, cap)
+    }
+
     /// Include the entire fixpoint, even if uniform cardinality estimates
     /// are wrong. Admission uses the estimate, execution enforces the limits.
     pub fn envelope(&self, limits: Limits) -> Run<Envelope> {
         let choice = self.forecast.choose(limits)?;
         let plan = self.forecast.plan(choice);
         let reservation = self.forecast.reservation(choice, limits);
-        let max_rounds = if self.task.is_rules() {
+        let mut max_rounds = if self.task.is_rules() {
             frontier_limit(reservation - plan.scratch_bytes)
         } else {
             1
         };
-        let work_upper = self.task.work_upper(plan, max_rounds - 1);
+        let mut work_upper = self.task.work_upper(plan, max_rounds - 1);
+        // With no work spent yet, include every potentially affordable restart.
+        if self.can_retry(choice, reservation, 0, limits.work) {
+            let bind = &self.forecast.bind;
+            let extra = if self.task.is_rules() {
+                frontier_limit(reservation - bind.scratch_bytes)
+            } else {
+                1
+            };
+            max_rounds += extra;
+            work_upper = work_upper
+                .and_then(|first| first.checked_add(self.task.work_upper(bind, extra - 1)?));
+        }
         Ok(Envelope {
             choice,
             reservation,
@@ -359,34 +385,45 @@ impl<'a> Prepared<'a> {
         pool: &'g Governor,
         limits: Limits,
     ) -> Result<Answer<'t, 'g>, Rejected> {
-        let (choice, memory) = pool
-            .admit(&self.forecast, limits)
-            .map_err(|reason| Rejected {
-                reason,
-                plan: None,
-                usage: Usage::default(),
-            })?;
-        let plan = self.forecast.plan(choice);
-        let mut state = Execution {
-            task: &self.task,
-            plan,
-            memory,
-            count: 0,
-            last_key: None,
-            skip: self.task.skip,
-            front: 0,
-            end: 0,
-        };
-        if let Err(reason) = state.run() {
+        let (mut choice, memory) =
+            pool.admit(&self.forecast, limits)
+                .map_err(|reason| Rejected {
+                    reason,
+                    plan: None,
+                    retried_from: None,
+                    usage: Usage::default(),
+                })?;
+        let mut state = Execution::start(&self.task, self.forecast.plan(choice), memory);
+        let mut retried_from = None;
+        let mut outcome = state.run();
+        // No output has escaped. Discard only the table and partial results.
+        if outcome == Err(Stop::Bytes)
+            && self.can_retry(
+                choice,
+                state.memory.usage.reserved_bytes,
+                state.memory.usage.work,
+                limits.work,
+            )
+        {
+            retried_from = Some(choice);
+            choice = Choice::Bind;
+            state.memory.rewind();
+            state = Execution::start(&self.task, &self.forecast.bind, state.memory);
+            outcome = state.run();
+        }
+        if let Err(reason) = outcome {
             return Err(Rejected {
                 reason,
                 plan: Some(choice),
+                retried_from,
                 usage: state.memory.usage,
             });
         }
+        let plan = state.plan;
         Ok(Answer {
             task: self,
             choice,
+            retried_from,
             count: state.count,
             // Linked DISTINCT keys include skipped rows. Scalar aggregates
             // do not expose their key storage through rows().
@@ -416,6 +453,7 @@ impl<'a> Prepared<'a> {
 pub struct Answer<'t, 'g> {
     task: &'t Prepared<'t>,
     choice: Choice,
+    retried_from: Option<Choice>,
     count: u64,
     width: usize,
     start: usize,
@@ -428,6 +466,10 @@ impl Answer<'_, '_> {
     }
     pub fn choice(&self) -> Choice {
         self.choice
+    }
+    /// The initial plan if the final binding pass reclaimed its scratch space.
+    pub fn retried_from(&self) -> Option<Choice> {
+        self.retried_from
     }
     pub fn count(&self) -> u64 {
         self.count
@@ -596,7 +638,20 @@ fn left_extent(incoming: u64, joined: u64) -> u64 {
     }
 }
 
-impl Execution<'_, '_> {
+impl<'t, 'g> Execution<'t, 'g> {
+    fn start(task: &'t Task<'t>, plan: &'t Plan, memory: Memory<'g>) -> Self {
+        Self {
+            task,
+            plan,
+            memory,
+            count: 0,
+            last_key: None,
+            skip: task.skip,
+            front: 0,
+            end: 0,
+        }
+    }
+
     fn run(&mut self) -> Run<()> {
         if self.task.limit == 0 {
             return Ok(());

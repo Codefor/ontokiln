@@ -184,4 +184,12 @@ theorem mixed_plan :
     bestOffer 120 23 [(120, 24)] = none ∧
     bestOffer 120 48 [(120, 24), (90, 48), (110, 16)] = some 90 := by decide
 
+theorem retry_budget :
+    mayReplan 24 0 48 48 5 7 12 ∧
+    ¬mayReplan 24 24 48 48 5 7 12 ∧
+    ¬mayReplan 24 0 49 48 5 7 12 ∧
+    ¬mayReplan 24 0 48 48 5 7 11 ∧
+    reusePeak 48 32 = 48 ∧ reusePeak 12 32 = 32 ∧
+    retryCharge 12 [2,3] [1,6] = some 12 ∧ retryCharge 11 [2,3] [1,6] = none := by decide
+
 end Cost.Cases

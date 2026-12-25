@@ -1662,6 +1662,16 @@ cases = {
         "nodes * bindings",
         "nodes + bindings",
     ),
+    "cost-reclaim": (
+        "crates/compiler/src/v4_materialize/governed/budget.rs",
+        "fallback < primary && need <= held",
+        "fallback > primary && need <= held",
+    ),
+    "cost-water": (
+        "crates/compiler/src/v4_materialize/governed/budget.rs",
+        "current > prior",
+        "current < prior",
+    ),
     "cost-batch": (
         "crates/compiler/src/v4_materialize/governed/plan.rs",
         "lookups * (2 * depth) + visits",
@@ -1863,6 +1873,8 @@ decision_modules = {
     "cost-both": "crates/compiler/src/v4_materialize/governed/PredicateProof",
     "cost-either": "crates/compiler/src/v4_materialize/governed/PredicateProof",
     "cost-ops": "crates/compiler/src/v4_materialize/governed/PredicateProof",
+    "cost-reclaim": "crates/compiler/src/v4_materialize/governed/RetryProof",
+    "cost-water": "crates/compiler/src/v4_materialize/governed/RetryProof",
     "cost-batch": "crates/compiler/src/v4_materialize/governed/BatchProof",
     "cost-penalty": "crates/compiler/src/v4_materialize/governed/HybridProof",
     "cost-freed": "crates/compiler/src/v4_materialize/governed/HybridProof",

@@ -281,3 +281,8 @@ K23	src/engine/Cost	CostCases	mixed_plan		"(total - old) + fresh"	"total + fresh
 K23	src/engine/Cost	CostCases	mixed_plan		"total - hashPayload rows"	"total - 20 * rows"
 K23	src/engine/Cost	CostCases	mixed_plan		"plan.1 ≤ limit ∧ plan.2 ≤ available"	"plan.1 < limit ∧ plan.2 ≤ available"
 K23	src/engine/Cost	CostCases	mixed_plan		"plan.1 ≤ limit ∧ plan.2 ≤ available"	"plan.1 ≤ limit ∨ plan.2 ≤ available"
+K24	src/engine/Cost	CostCases	retry_budget		"fallback < primary ∧ need ≤ held"	"fallback ≤ primary ∧ need ≤ held"
+K24	src/engine/Cost	CostCases	retry_budget		"fallback < primary ∧ need ≤ held"	"fallback < primary ∧ need < held"
+K24	src/engine/Cost	CostCases	retry_budget		"spent + quote ≤ cap"	"spent + quote < cap"
+K24	src/engine/Cost	CostCases	retry_budget		"max first second"	"first + second"
+K24	src/engine/Cost	CostCases	retry_budget		"reserveAll cap 0 (first ++ second)"	"reserveAll cap 0 (first.take 1 ++ second)"

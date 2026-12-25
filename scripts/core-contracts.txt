@@ -146,3 +146,4 @@ K20 cost crates/compiler/src/v4_materialize/governed/PredicateProof crates/compi
 K21 cost crates/compiler/src/v4_materialize/governed/SampleProof crates/compiler/src/v4_materialize/governed/sample.rs position inside separated machine rounded ceiling calibrated_eq bounded constant batch_eq sparse batch_machine dense
 K22 cost crates/compiler/src/v4_materialize/governed/BatchProof crates/compiler/src/v4_materialize/governed/plan.rs price exact empty saving widened within_budget
 K23 cost crates/compiler/src/v4_materialize/governed/HybridProof crates/compiler/src/v4_materialize/governed/hybrid.rs reprice bytes payload smaller pick combine portfolio minimum
+K24 cost crates/compiler/src/v4_materialize/governed/RetryProof crates/compiler/src/v4_materialize/governed/budget.rs admission remaining peak held restart together
