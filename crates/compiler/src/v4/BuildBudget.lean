@@ -66,6 +66,11 @@ may index up to 4,096 remaining occurrences before polling again. -/
 def seedRows (left : Nat) (live : Bool) : Nat :=
   if live then min 4096 left else 0
 
+/-- Reserve for the next batch only when it crosses the checked short-sort
+window and the request is still live. -/
+def reserveRows (fresh : Nat) (live : Bool) : Nat :=
+  if fresh ≤ 4096 ∨ ¬live then 0 else fresh
+
 /-- Check before filtering or installing the first row of a new window. -/
 def mayVisit (processed : Nat) (live : Bool) : Bool :=
   live || decide (processed % 4096 ≠ 0)

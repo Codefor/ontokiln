@@ -2,7 +2,7 @@
 use super::{
     Program,
     binding::{atom_pattern, bind_atom, undo},
-    frontier::{self, FactSet},
+    frontier::{self, FactSet, ReserveFacts},
     index_plan,
     join::{Output, Status, active, evaluate},
     relation::{BucketStore, IndexedRelation},
@@ -120,7 +120,12 @@ fn controlled_rule<S: BucketStore<u32>, P: BucketStore<(u32, u32)>>(
     Ok(Status::Done)
 }
 
-pub(super) fn run<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketStore<(u32, u32)>>(
+pub(super) fn run<
+    I,
+    F: FactSet<I> + ReserveFacts,
+    S: BucketStore<u32>,
+    P: BucketStore<(u32, u32)>,
+>(
     program: &[Program],
     kinds: &[u8],
     initial: &[Quad],

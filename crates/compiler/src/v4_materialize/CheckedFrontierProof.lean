@@ -16,6 +16,24 @@ theorem seed_window (left : Nat) (live : Bool) :
     Captured.ruleSeedRows left live = seedRows left live := by
   simp [Captured.ruleSeedRows, Captured.ruleFrontierWindow, seedRows, Nat.min_comm]
 
+theorem counterfrontierreserve :
+    Captured.ruleFrontierReservation 4096 true = 0 ∧
+      Captured.ruleFrontierReservation 4097 true = 4097 := by decide
+
+theorem frontier_reservation (fresh : Nat) (live : Bool) :
+    Captured.ruleFrontierReservation fresh live = reserveRows fresh live := by
+  cases live with
+  | false =>
+    simp [Captured.ruleFrontierReservation, reserveRows]
+  | true =>
+    by_cases wide : 4096 < fresh
+    · have notShort : ¬ fresh ≤ 4096 := by omega
+      simp [Captured.ruleFrontierReservation, Captured.ruleFrontierReserveGate,
+        Captured.ruleFrontierWindow, reserveRows, wide, notShort]
+    · have short : fresh ≤ 4096 := by omega
+      simp [Captured.ruleFrontierReservation, Captured.ruleFrontierReserveGate,
+        Captured.ruleFrontierWindow, reserveRows, wide, short]
+
 theorem visit_gate (processed : Nat) (live : Bool) :
     Captured.ruleFrontierContinue processed live = mayVisit processed live := by
   unfold Captured.ruleFrontierContinue Captured.ruleFrontierWindow mayVisit

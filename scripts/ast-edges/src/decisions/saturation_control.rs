@@ -141,6 +141,26 @@ pub(super) fn extract() {
         _ => None,
     }), "rule frontier window");
     emit("ruleFrontierWindow : Nat", width, &[]);
+    let reserve = body(frontier, "reserve_frontier");
+    let reserve_sites = Sites::new(&reserve);
+    let gate = reserve_sites.condition(parse_quote!({
+        check()?;
+        known.reserve_additional(additional);
+    }));
+    assert_eq!(reserve, parse_quote!({
+        if #gate {
+            check()?;
+            known.reserve_additional(additional);
+        }
+        Ok(())
+    }), "review {frontier} reserve_frontier");
+    fixed(frontier, "HashSet::reserve_additional", "{ let _ = self.try_reserve(additional); }");
+    emit("ruleFrontierReserveGate (fresh : Nat) : Bool", gate, &[
+        (parse_quote!(additional), "fresh"),
+        (parse_quote!(FRONTIER_WINDOW), "ruleFrontierWindow"),
+    ]);
+    println!("def ruleFrontierReservation (fresh : Nat) (live : Bool) : Nat :=");
+    println!("  if ruleFrontierReserveGate fresh && live then fresh else 0");
     fixed(frontier, "seed_checked", r#"{
         let mut known = F::with_capacity(rows.len());
         let mut all = IndexedRelation::new();
@@ -196,6 +216,7 @@ pub(super) fn extract() {
         if new.is_empty() {
             return Ok(None);
         }
+        reserve_frontier(known, new.len(), check)?;
         if new.len() <= FRONTIER_WINDOW {
             check()?;
             new.sort_unstable();

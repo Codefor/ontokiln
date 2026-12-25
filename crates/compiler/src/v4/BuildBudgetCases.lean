@@ -21,3 +21,8 @@ theorem frontier_sort : BuildFrontier.sortRows 4097 = 4096 := by decide
 theorem frontier_seed :
     BuildFrontier.seedRows 4097 false = 0 ∧ BuildFrontier.seedRows 4097 true = 4096 ∧
       BuildFrontier.seedRows 23 true = 23 := by decide
+
+theorem frontier_reservation :
+    BuildFrontier.reserveRows 4096 true = 0 ∧
+      BuildFrontier.reserveRows 4097 true = 4097 ∧
+      BuildFrontier.reserveRows 4097 false = 0 := by decide

@@ -60,6 +60,30 @@ impl FactSet<IntoIter<Quad>> for HashSet<Quad> {
     }
 }
 
+/// Reserve ahead of a wide installation while only the old relation is live.
+pub(super) trait ReserveFacts {
+    fn reserve_additional(&mut self, additional: usize);
+}
+
+impl ReserveFacts for HashSet<Quad> {
+    fn reserve_additional(&mut self, additional: usize) {
+        // Keep incremental growth when an early rehash cannot be allocated.
+        let _ = self.try_reserve(additional);
+    }
+}
+
+fn reserve_frontier(
+    known: &mut impl ReserveFacts,
+    additional: usize,
+    check: PrepareCheck<'_>,
+) -> Result<()> {
+    if additional > FRONTIER_WINDOW {
+        check()?;
+        known.reserve_additional(additional);
+    }
+    Ok(())
+}
+
 /// Build the initial fact set and the indexed relation together.
 pub(super) fn seed<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketStore<(u32, u32)>>(
     rows: &[Quad],
@@ -219,7 +243,12 @@ fn take_head(rows: &[Quad], heads: &mut BinaryHeap<Reverse<(Quad, usize, usize)>
 
 /// Sort bounded runs in place and merge directly into the next frontier.
 /// The checked caller owns all mutated state and discards it on error.
-pub(super) fn advance_checked<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketStore<(u32, u32)>>(
+pub(super) fn advance_checked<
+    I,
+    F: FactSet<I> + ReserveFacts,
+    S: BucketStore<u32>,
+    P: BucketStore<(u32, u32)>,
+>(
     known: &mut F,
     all: &mut IndexedRelation<S, P>,
     inferred: &mut Vec<Quad>,
@@ -231,6 +260,7 @@ pub(super) fn advance_checked<I, F: FactSet<I>, S: BucketStore<u32>, P: BucketSt
     if new.is_empty() {
         return Ok(None);
     }
+    reserve_frontier(known, new.len(), check)?;
     if new.len() <= FRONTIER_WINDOW {
         check()?;
         new.sort_unstable();
@@ -352,14 +382,40 @@ mod tests {
             .collect::<HashSet<_>>();
         let checks = AtomicUsize::new(0);
         let stop = || {
-            // Two scans, two in-place sorts, then one live installation window.
-            anyhow::ensure!(checks.fetch_add(1, Relaxed) < 5, "stop installing");
+            // Two scans, one reservation, two sorts, and one installation window.
+            anyhow::ensure!(checks.fetch_add(1, Relaxed) < 6, "stop installing");
             Ok(())
         };
         let stopped = advance_checked(&mut known, &mut all, &mut inferred, emitted, plan, &stop);
         assert_eq!(stopped.err().unwrap().to_string(), "stop installing");
         assert_eq!(inferred.len(), FRONTIER_WINDOW);
         assert_eq!(all.len(), FRONTIER_WINDOW);
+    }
+
+    #[test]
+    fn wide_frontier_reserves_once_after_check() {
+        #[derive(Default)]
+        struct Recorded(Option<usize>);
+
+        impl ReserveFacts for Recorded {
+            fn reserve_additional(&mut self, additional: usize) {
+                assert!(self.0.replace(additional).is_none());
+            }
+        }
+
+        let mut known = Recorded::default();
+        let check = || anyhow::bail!("stopped");
+        reserve_frontier(&mut known, FRONTIER_WINDOW, &check).unwrap();
+        assert!(known.0.is_none());
+        assert_eq!(
+            reserve_frontier(&mut known, FRONTIER_WINDOW + 1, &check)
+                .unwrap_err()
+                .to_string(),
+            "stopped"
+        );
+        assert!(known.0.is_none());
+        reserve_frontier(&mut known, FRONTIER_WINDOW + 1, &|| Ok(())).unwrap();
+        assert_eq!(known.0, Some(FRONTIER_WINDOW + 1));
     }
 
     #[test]
