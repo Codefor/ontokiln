@@ -27,6 +27,7 @@ mod matching_kernel;
 #[path = "v4/provenance.rs"]
 mod provenance;
 pub mod stream;
+mod validation;
 #[path = "v4/wire_layout.rs"]
 mod wire_layout;
 
@@ -38,6 +39,7 @@ use matching_kernel::{is_asserted, key};
 pub const DEFAULT_GRAPH: u32 = u32::MAX;
 pub const FORMAT_VERSION: u32 = 4;
 const COMPACT_CHECK_ROWS: usize = 256;
+const VALIDATION_CHECK_ROWS: usize = 256;
 const MAGIC: &[u8; 8] = b"ONTOKILN";
 const HEADER_BYTES: usize = 8 + 4 + 8 + 32;
 
@@ -337,7 +339,7 @@ impl PackV4 {
             osp,
             metadata,
         );
-        pack.validate_with_terms(Some(&parsed))?;
+        pack.validate_with_terms::<CHECKED>(Some(&parsed), check)?;
         Ok(pack)
     }
 
@@ -601,10 +603,24 @@ impl PackV4 {
     }
 
     fn validate(&self) -> Result<()> {
-        self.validate_with_terms(None)
+        self.validate_with_terms::<false>(None, &|| Ok(()))
     }
 
-    fn validate_with_terms(&self, parsed: Option<&[oxrdf::Term]>) -> Result<()> {
+    fn provenance_integrity(&self) -> provenance::Check {
+        provenance::check(
+            &self.source_offsets,
+            &self.source_ids,
+            self.quads.len(),
+            self.metadata.documents.len(),
+            &self.asserted,
+        )
+    }
+
+    fn validate_with_terms<const CHECKED: bool>(
+        &self,
+        parsed: Option<&[oxrdf::Term]>,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<()> {
         ensure!(
             self.metadata.semantics == "rdf-dataset-union/v1"
                 && !self.metadata.profile_id.is_empty(),
@@ -614,7 +630,10 @@ impl PackV4 {
             self.quads.len() < u32::MAX as usize && self.terms.len() < u32::MAX as usize,
             "Pack v4 ID space exhausted"
         );
-        for pair in self.terms.windows(2) {
+        for (position, pair) in self.terms.windows(2).enumerate() {
+            if CHECKED && position.is_multiple_of(VALIDATION_CHECK_ROWS) {
+                check()?;
+            }
             ensure!(pair[0] < pair[1], "Pack v4 term order is invalid");
         }
         let owned_terms;
@@ -625,6 +644,9 @@ impl PackV4 {
             &owned_terms
         };
         for (row, quad) in self.quads.iter().enumerate() {
+            if CHECKED && row.is_multiple_of(VALIDATION_CHECK_ROWS) {
+                check()?;
+            }
             if row > 0 {
                 ensure!(
                     self.quads[row - 1] < *quad,
@@ -657,19 +679,20 @@ impl PackV4 {
             bitmap::Check::Padding => anyhow::bail!("nonzero Pack v4 unused assertion bits"),
         }
         let mut seen = HashSet::new();
-        for document in &self.metadata.documents {
+        for (position, document) in self.metadata.documents.iter().enumerate() {
+            if CHECKED && position.is_multiple_of(VALIDATION_CHECK_ROWS) {
+                check()?;
+            }
             ensure!(
                 !document.document_id.is_empty() && seen.insert(document.document_id.as_str()),
                 "duplicate or empty Pack v4 document ID"
             );
         }
-        match provenance::check(
-            &self.source_offsets,
-            &self.source_ids,
-            self.quads.len(),
-            self.metadata.documents.len(),
-            &self.asserted,
-        ) {
+        match if CHECKED {
+            validation::sources(self, check)?
+        } else {
+            self.provenance_integrity()
+        } {
             provenance::Check::Valid => {}
             provenance::Check::Offsets => anyhow::bail!("invalid Pack v4 provenance offsets"),
             provenance::Check::Range => anyhow::bail!("invalid source range"),
@@ -681,13 +704,20 @@ impl PackV4 {
             }
             provenance::Check::Order => anyhow::bail!("duplicate provenance source"),
         }
-        match self.index_integrity() {
+        match if CHECKED {
+            validation::indexes(self, check)?
+        } else {
+            self.index_integrity()
+        } {
             matching_kernel::IndexCheck::Valid => {}
             matching_kernel::IndexCheck::Length => anyhow::bail!("invalid Pack v4 index length"),
             matching_kernel::IndexCheck::RowId => anyhow::bail!("Pack v4 index ID out of bounds"),
             matching_kernel::IndexCheck::Order => {
                 anyhow::bail!("duplicate or out-of-order Pack v4 index row")
             }
+        }
+        if CHECKED {
+            check()?;
         }
         Ok(())
     }

@@ -156,3 +156,4 @@ K29 cost crates/compiler/src/v4/frozen_input/PrepareProof crates/compiler/src/v4
 K30 cost crates/compiler/src/v4/BuildBudgetProof crates/compiler/src/v4.rs normalize_window compact_window pack_gate delivery_gate
 K31 cost crates/compiler/src/v4/BuildSortProof crates/compiler/src/v4.rs run_window run_progress stop_gate run_partition least_head
 K32 cost crates/compiler/src/v4_materialize/SaturationControlProof crates/compiler/src/v4_materialize/saturation_control.rs visit_step window_count replay_live advance_gate
+K33 cost crates/pack/src/v4/ValidationBudgetProof crates/pack/src/v4/validation.rs window_due predecessor_carry delivery_gate

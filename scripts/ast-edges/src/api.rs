@@ -834,7 +834,7 @@ pub(super) fn order_and_index(c: &Bodies, p: &Bodies) -> bool {
             osp,
             metadata,
         );
-        pack.validate_with_terms(Some(&parsed))?;
+        pack.validate_with_terms::<CHECKED>(Some(&parsed), check)?;
         Ok(pack)
     }) && route!(p, "PackV4::is_asserted", {
         is_asserted(&self.asserted, row)
@@ -1050,16 +1050,26 @@ fn load(e: &Bodies, a: &Bodies, p: &Bodies) -> bool {
         "PackV4::validate_with_terms",
         &[
             parse_quote!(bitmap::check(&self.asserted, self.quads.len())),
-            parse_quote!(provenance::check(
-                &self.source_offsets,
-                &self.source_ids,
-                self.quads.len(),
-                self.metadata.documents.len(),
-                &self.asserted,
-            )),
-            parse_quote!(self.index_integrity()),
+            parse_quote!(if CHECKED {
+                validation::sources(self, check)?
+            } else {
+                self.provenance_integrity()
+            }),
+            parse_quote!(if CHECKED {
+                validation::indexes(self, check)?
+            } else {
+                self.index_integrity()
+            }),
         ],
-    ) && route!(e, "OntologyEngine::load_pack", {
+    ) && route!(p, "PackV4::provenance_integrity", {
+        provenance::check(
+            &self.source_offsets,
+            &self.source_ids,
+            self.quads.len(),
+            self.metadata.documents.len(),
+            &self.asserted,
+        )
+    }) && route!(e, "OntologyEngine::load_pack", {
         publication::publish(PackV4::load(path))
     }) && route!(e, "OntologyEngine::load_pack_with_manifest", {
         publication::publish(crate::artifact::load_pack(path, manifest))
@@ -1092,7 +1102,7 @@ fn load(e: &Bodies, a: &Bodies, p: &Bodies) -> bool {
                 .map(|index| index as u32)
         })
         && route!(p, "PackV4::quad", { self.quads.get(row).copied() })
-        && route!(p, "PackV4::validate", { self.validate_with_terms(None) })
+        && route!(p, "PackV4::validate", { self.validate_with_terms::<false>(None, &|| Ok(())) })
 }
 
 fn derived_visitor(r: &Bodies) -> bool {

@@ -29,6 +29,7 @@ mod recent;
 mod saturation_control;
 mod stream;
 mod trace;
+mod validation;
 mod wire;
 mod witness;
 
@@ -236,5 +237,6 @@ pub fn extract() {
     stream::extract();
     build_budget::extract();
     saturation_control::extract();
+    validation::extract();
     println!("end Captured");
 }

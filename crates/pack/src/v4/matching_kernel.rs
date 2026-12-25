@@ -59,7 +59,7 @@ pub(crate) enum IndexCheck {
 }
 
 #[inline]
-fn increasing(previous: Option<Quad>, current: Quad) -> bool {
+pub(super) fn increasing(previous: Option<Quad>, current: Quad) -> bool {
     match previous {
         Some(previous) => before(previous, current, false),
         None => true,
