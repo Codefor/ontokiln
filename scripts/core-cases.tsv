@@ -321,3 +321,5 @@ K36	src/engine/Cost	CostCases	primary_histogram		"def spoHistogramFits (rows ter
 K36	src/engine/Cost	CostCases	primary_take_head		"if position + 1 = endOfRun then none else some (position + 1)"	"if position = endOfRun then none else some (position + 1)"
 K37	crates/compiler/src/v4/BuildBudget	BuildBudgetCases	frontier_visit		"live || decide (processed % 4096 ≠ 0)"	"live || decide (processed % 4097 ≠ 0)"
 K37	crates/compiler/src/v4/BuildBudget	BuildBudgetCases	frontier_sort		"min left 4096"	"min left 4097"
+K38	crates/compiler/src/v4_materialize/RuleVocabulary	RuleVocabularyCases	dictionary_position		"words.idxOf? key"	"words.reverse.idxOf? key"
+K38	crates/compiler/src/v4_materialize/RuleVocabulary	RuleVocabularyCases	incremental_only		"| false => 0"	"| false => terms"

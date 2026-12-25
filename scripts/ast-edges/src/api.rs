@@ -375,6 +375,12 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
         self.old
             .binary_search_by(|word| word.as_str().cmp(key))
             .is_ok()
+    }) && route!(m, "SortedVocabulary::id", {
+        let index = self
+            .0
+            .binary_search_by(|word| word.as_str().cmp(key))
+            .ok()?;
+        u32::try_from(index).ok()
     }) && route!(m, "Missing::insert", {
         self.extra.insert(key.to_owned());
     }) && route!(m, "tokens", {
@@ -492,26 +498,28 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
             }
             (words, kinds)
         };
-        let dictionary: HashMap<_, _> = vocabulary
-            .iter()
-            .enumerate()
-            .map(|(id, term)| (term.as_str(), id as u32))
-            .collect();
-        let program = compile_rules(&rules, &dictionary)?;
+        let program = compile_rules(&rules, &SortedVocabulary(&vocabulary))?;
         if CHECKED { check()?; }
         let seed = rule_seed(&program, kind.len(), &quads);
         let recipe = serde_json::to_vec(&(profile, &rules))?;
         if CHECKED { check()?; }
         let resumed = match base {
-            Some(previous) => incremental::attempt(
-                previous,
-                &recipe,
-                &dictionary,
-                &quads,
-                &seed,
-                &program,
-                &kind,
-            )?,
+            Some(previous) => {
+                let dictionary: HashMap<_, _> = vocabulary
+                    .iter()
+                    .enumerate()
+                    .map(|(id, term)| (term.as_str(), id as u32))
+                    .collect();
+                incremental::attempt(
+                    previous,
+                    &recipe,
+                    &dictionary,
+                    &quads,
+                    &seed,
+                    &program,
+                    &kind,
+                )?
+            }
             None => None,
         };
         let result = if let Some(result) = resumed {
@@ -531,7 +539,7 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
         rule_status(result.status)?;
         let inferred = result.inferred;
         let inferred_facts = inferred.len();
-        drop((seed, program, kind, dictionary));
+        drop((seed, program, kind));
         start(BuildPhase::Pack);
         if CHECKED { check()?; }
         let mut metadata = input.metadata;

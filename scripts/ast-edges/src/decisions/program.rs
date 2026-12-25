@@ -368,6 +368,13 @@ pub(super) fn extract() {
         b, expected,
         "inspect member resolution, inverse filters and head generation"
     );
+    fixed(file, "SortedVocabulary::id", r#"{
+        let index = self
+            .0
+            .binary_search_by(|word| word.as_str().cmp(key))
+            .ok()?;
+        u32::try_from(index).ok()
+    }"#);
     let b = body(file, "materialize_inner");
     let s = Sites::new(&b);
     s.sequence(parse_quote!({
@@ -410,21 +417,28 @@ pub(super) fn extract() {
     );
     s.sequence(
         syn::parse_str::<Block>(
-            r##"{    let program = compile_rules(&rules, &dictionary)?;
+            r##"{    let program = compile_rules(&rules, &SortedVocabulary(&vocabulary))?;
     if CHECKED { check()?; }
     let seed = rule_seed(&program, kind.len(), &quads);
     let recipe = serde_json::to_vec(&(profile, &rules))?;
     if CHECKED { check()?; }
     let resumed = match base {
-        Some(previous) => incremental::attempt(
-            previous,
-            &recipe,
-            &dictionary,
-            &quads,
-            &seed,
-            &program,
-            &kind,
-        )?,
+        Some(previous) => {
+            let dictionary: HashMap<_, _> = vocabulary
+                .iter()
+                .enumerate()
+                .map(|(id, term)| (term.as_str(), id as u32))
+                .collect();
+            incremental::attempt(
+                previous,
+                &recipe,
+                &dictionary,
+                &quads,
+                &seed,
+                &program,
+                &kind,
+            )?
+        }
         None => None,
     };
     let result = if let Some(result) = resumed {
@@ -443,7 +457,7 @@ pub(super) fn extract() {
     rule_status(result.status)?;
     let inferred = result.inferred;
     let inferred_facts = inferred.len();
-    drop((seed, program, kind, dictionary));
+    drop((seed, program, kind));
     start(BuildPhase::Pack);
     if CHECKED { check()?; }
     let mut metadata = input.metadata;
@@ -495,4 +509,7 @@ pub(super) fn extract() {
         "def emitBuild {{α : Type}} (status : Nat) (explicit derived : List α) :=
   if status = 0 then some (explicit ++ derived) else none"
     );
+    println!("def ruleTermId (located : Option Nat) : Option Nat :=");
+    println!("  located.bind fun index => if index < 4294967296 then some index else none");
+    println!("def translationRows (previous : Bool) (terms : Nat) : Nat := if previous then terms else 0");
 }

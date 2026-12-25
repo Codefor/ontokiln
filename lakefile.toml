@@ -49,6 +49,7 @@ roots = [
   "crates.compiler.src.v4_materialize.relation",
   "crates.compiler.src.v4_materialize.filters",
   "crates.compiler.src.v4_materialize.RuleCases",
+  "crates.compiler.src.v4_materialize.RuleVocabularyCases",
   "crates.compiler.src.v4_materialize.rule_ir",
   "crates.pack.src.v4.dictionary.Spec",
   "crates.compiler.src.v4.term_remap",

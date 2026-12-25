@@ -226,7 +226,23 @@ fn normalize_rules(rules: &[Rule]) -> Result<Vec<Normalized>> {
     })
 }
 
-fn compile_rules(rules: &[Normalized], terms: &HashMap<&str, u32>) -> Result<Vec<Program>> {
+// Both the source compiler and constant expansion assign IDs in spelling order.
+struct SortedVocabulary<'a>(&'a [String]);
+
+impl rule_ir::Vocabulary<&str> for SortedVocabulary<'_> {
+    fn id(&self, key: &str) -> Option<u32> {
+        let index = self
+            .0
+            .binary_search_by(|word| word.as_str().cmp(key))
+            .ok()?;
+        u32::try_from(index).ok()
+    }
+}
+
+fn compile_rules(
+    rules: &[Normalized],
+    terms: &impl for<'a> rule_ir::Vocabulary<&'a str>,
+) -> Result<Vec<Program>> {
     rule_batch::traverse(rules, |rule: &Normalized| {
         let slots: Vec<_> = rule.slots.iter().map(String::as_str).collect();
         let body: Vec<_> = rule.body.iter().map(tokens).collect();
@@ -761,12 +777,7 @@ fn materialize_inner<const CHECKED: bool>(
         }
         (words, kinds)
     };
-    let dictionary: HashMap<_, _> = vocabulary
-        .iter()
-        .enumerate()
-        .map(|(id, term)| (term.as_str(), id as u32))
-        .collect();
-    let program = compile_rules(&rules, &dictionary)?;
+    let program = compile_rules(&rules, &SortedVocabulary(&vocabulary))?;
     if CHECKED {
         check()?;
     }
@@ -776,15 +787,22 @@ fn materialize_inner<const CHECKED: bool>(
         check()?;
     }
     let resumed = match base {
-        Some(previous) => incremental::attempt(
-            previous,
-            &recipe,
-            &dictionary,
-            &quads,
-            &seed,
-            &program,
-            &kind,
-        )?,
+        Some(previous) => {
+            let dictionary: HashMap<_, _> = vocabulary
+                .iter()
+                .enumerate()
+                .map(|(id, term)| (term.as_str(), id as u32))
+                .collect();
+            incremental::attempt(
+                previous,
+                &recipe,
+                &dictionary,
+                &quads,
+                &seed,
+                &program,
+                &kind,
+            )?
+        }
         None => None,
     };
     let result = if let Some(result) = resumed {
@@ -803,7 +821,7 @@ fn materialize_inner<const CHECKED: bool>(
     rule_status(result.status)?;
     let inferred = result.inferred;
     let inferred_facts = inferred.len();
-    drop((seed, program, kind, dictionary));
+    drop((seed, program, kind));
     start(BuildPhase::Pack);
     if CHECKED {
         check()?;
@@ -1370,6 +1388,39 @@ mod tests {
         ));
         assert!(matches!(&encoded[0].filters[..], [(Check::Resource, 1)]));
         assert!(compile_rules(&normalized, &HashMap::new()).is_err());
+    }
+
+    #[test]
+    fn rule_compilation_uses_the_sorted_vocabulary_positions() {
+        use rule_ir::Vocabulary;
+
+        let words = ["\"a\"", "<urn:g>", "<urn:p>", "<urn:q>"].map(str::to_owned);
+        let dictionary = SortedVocabulary(&words);
+        assert_eq!(dictionary.id("\"a\""), Some(0));
+        assert_eq!(dictionary.id("<urn:outside>"), None);
+        assert_eq!(SortedVocabulary(&[]).id("<urn:g>"), None);
+        let rule = build(
+            "copy",
+            &["?s", "<urn:q>", r#""\u0061""#],
+            &[&["<urn:g>", "?s", "<urn:p>", "?o"]],
+            &[],
+        );
+        let normalized = normalize_rules(&[rule]).unwrap();
+        let program = compile_rules(&normalized, &dictionary).unwrap();
+        assert!(matches!(
+            program[0].head,
+            [
+                Cell::Fixed(DEFAULT_GRAPH),
+                Cell::Var(0),
+                Cell::Fixed(3),
+                Cell::Fixed(0)
+            ]
+        ));
+        assert!(matches!(
+            program[0].body[0],
+            [Cell::Fixed(1), Cell::Var(0), Cell::Fixed(2), Cell::Var(1)]
+        ));
+        assert!(compile_rules(&normalized, &SortedVocabulary(&words[..3])).is_err());
     }
 
     #[test]

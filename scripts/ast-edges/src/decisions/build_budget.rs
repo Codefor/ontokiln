@@ -140,7 +140,7 @@ pub(super) fn extract() {
         rule_status(result.status)?;
         let inferred = result.inferred;
         let inferred_facts = inferred.len();
-        drop((seed, program, kind, dictionary));
+        drop((seed, program, kind));
         start(BuildPhase::Pack);
         if CHECKED { check()?; }
         let mut metadata = input.metadata;

@@ -23,6 +23,7 @@ SATURATION_CONTROL = "crates/compiler/src/v4_materialize/saturation_control.rs"
 INDEX = "crates/pack/src/v4/index_build.rs"
 RECENT = "crates/compiler/src/v4/recent.rs"
 SOURCE = "crates/compiler/src/v4.rs"
+MATERIALIZE = "crates/compiler/src/v4_materialize.rs"
 ARENA = "crates/compiler/src/v4_materialize/governed/budget.rs"
 GOVERNED = "crates/compiler/src/v4_materialize/governed.rs"
 REDUCTION = "crates/compiler/src/v4_materialize/governed/reduction.rs"
@@ -100,6 +101,8 @@ CASES = [
     (SOURCE, f"{SOURCE} source_statements_checked",
      "        let Reverse((quad, index, row)) = *head;",
      "        let Reverse((quad, index, _)) = *head;\n        let row = 0;"),
+    (MATERIALIZE, f"{MATERIALIZE} SortedVocabulary::id",
+     "u32::try_from(index).ok()", "u32::try_from(index + 1).ok()"),
     (SOURCE, f"{SOURCE} parse_snapshot", "predicates.resolve(&mut terms, predicate)?",
      "subjects.resolve(&mut terms, predicate)?"),
     (SOURCE, f"{SOURCE} parse_snapshot", "subjects.resolve(&mut terms, subject)?",
