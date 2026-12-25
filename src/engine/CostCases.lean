@@ -6,6 +6,8 @@ theorem bounds : work true 0 0 = 0 ∧ work true 1 1 = 3 ∧
     work true 8 0 = 8 ∧ work true 9 0 = 10 ∧ work false 9 9 = 9 ∧
     work true 10000000 100 = 150 ∧ work true 100000000 100 = 156 := by decide
 
+theorem output_edges : outputFits 0 0 ∧ outputFits 17 17 ∧ !outputFits 17 16 := by decide
+
 theorem layout : body 0 0 0 0 0 = 56 ∧ body 1 9 3 7 11 = 420 ∧
     body 0 8 0 0 0 = 345 := by decide
 

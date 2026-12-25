@@ -2280,8 +2280,7 @@ pub fn extract() {
                     max_depth,
                     Some(scope),
                 )?;
-                scope.check()?;
-                Ok(serde_json::to_vec(&report)?)
+                scope.encode_json(&report)
             })
         });
     println!("import src.engine.routes\nnamespace Api\ndef extracted : Routes := {{

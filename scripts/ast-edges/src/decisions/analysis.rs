@@ -1,5 +1,85 @@
 use super::*;
 
+fn output(file: &str) {
+    let b = body(file, "OutputBuffer::write");
+    let sites = Sites::new(&b);
+    let rejected = sites.condition(parse_quote!({
+        self.scope.check()?;
+        return Err(self.scope.halt(Status::OutputBudgetExceeded));
+    }));
+    emit(
+        "rejectOutput (held chunk limit : Nat)",
+        rejected,
+        &[
+            (parse_quote!(self.bytes.len()), "held"),
+            (parse_quote!(data.len()), "chunk"),
+            (parse_quote!(limit), "limit"),
+        ],
+    );
+    let offset = sites.local("offset");
+    emit(
+        "outputOffset (held window : Nat) : Nat",
+        offset,
+        &[
+            (parse_quote!(self.bytes.len()), "held"),
+            (parse_quote!(OUTPUT_WINDOW), "window"),
+        ],
+    );
+    let window = unique(
+        syn::parse_file(&std::fs::read_to_string(file).unwrap())
+            .unwrap()
+            .items
+            .into_iter()
+            .filter_map(|i| match i {
+                syn::Item::Const(c) if c.ident == "OUTPUT_WINDOW" => Some(*c.expr),
+                _ => None,
+            }),
+        "output window",
+    );
+    emit("outputWindow : Nat", &window, &[]);
+    assert_eq!(
+        b,
+        parse_quote!({
+            let offset = #offset;
+            if offset == 0 {
+                self.scope.check()?;
+            }
+            let len = data.len().min(OUTPUT_WINDOW - offset);
+            if let Some(limit) = self.scope.options.max_output_bytes {
+                if #rejected {
+                    self.scope.check()?;
+                    return Err(self.scope.halt(Status::OutputBudgetExceeded));
+                }
+                let needed = self.bytes.len() + len;
+                if needed > self.bytes.capacity() {
+                    self.scope.check()?;
+                    let target = self.bytes.capacity().saturating_mul(2).max(OUTPUT_WINDOW).max(needed).min(limit);
+                    self.bytes.try_reserve_exact(target - self.bytes.len()).map_err(io::Error::other)?;
+                }
+            }
+            self.bytes.extend_from_slice(&data[..len]);
+            Ok(len)
+        }),
+        "review OutputBuffer::write"
+    );
+    fixed(
+        file,
+        "Execution::encode_json",
+        "{ self.write_output(|out| { serde_json::to_writer(out, report)?; Ok(()) }) }",
+    );
+    fixed(
+        file,
+        "Execution::write_output",
+        "{
+        self.check()?;
+        let mut output = OutputBuffer { scope: self, bytes: Vec::new(), };
+        write(&mut output)?;
+        self.check()?;
+        Ok(output.bytes)
+    }",
+    );
+}
+
 pub(super) fn extract() {
     let file = "crates/reasoner/src/v4/controlled.rs";
     let b = body(file, "Execution::charge");
@@ -41,15 +121,15 @@ pub(super) fn extract() {
     assert_eq!(
         b,
         parse_quote!({
-            let mut out = Vec::new();
+            self.write_output(|out| {
             let serializer = QueryResultsSerializer::from_format(QueryResultsFormat::Json);
             match results {
                 QueryResults::Boolean(value) => {
-                    serializer.serialize_boolean_to_writer(&mut out, value)?;
+                    serializer.serialize_boolean_to_writer(out, value)?;
                 }
                 QueryResults::Solutions(rows) => {
                     let mut writer = serializer
-                        .serialize_solutions_to_writer(&mut out, rows.variables().to_vec())?;
+                        .serialize_solutions_to_writer(out, rows.variables().to_vec())?;
                     for row in rows {
                         self.check()?;
                         let row = row?;
@@ -68,10 +148,12 @@ pub(super) fn extract() {
                 }
                 QueryResults::Graph(_) => anyhow::bail!("expected SELECT or ASK"),
             }
-            Ok(out)
+                Ok(())
+            })
         }),
         "review Execution::collect"
     );
+    output(file);
     stages(file);
     let b = body(file, "Execution::run");
     let sites = Sites::new(&b);

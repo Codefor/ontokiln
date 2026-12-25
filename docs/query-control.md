@@ -102,6 +102,7 @@ let limits = Options {
     max_path_steps: Some(500_000),
     max_buffered_rows: Some(100_000),
     max_rows: Some(1000),
+    max_output_bytes: Some(1_048_576),
     analyze: true,
     ..Options::default()
 };
@@ -116,7 +117,7 @@ if response.report.status == Status::Complete {
 
 | 字段 | 口径 |
 |---|---|
-| status | complete、truncated、timed_out、cancelled、scan_budget_exceeded、plan_budget_exceeded、join_budget_exceeded、path_budget_exceeded、sort_budget_exceeded、buffer_budget_exceeded、result_budget_exceeded、failed |
+| status | complete、truncated、timed_out、cancelled、scan_budget_exceeded、plan_budget_exceeded、join_budget_exceeded、path_budget_exceeded、sort_budget_exceeded、buffer_budget_exceeded、result_budget_exceeded、output_budget_exceeded、failed |
 | elapsed_ms | 从参数和查询准入到投影、可选诊断结束，排除 Pack 加载 |
 | scan_requests / scan_rows | Dataset 的模式扫描和具名图枚举次数、实际交付的行数。不同扫描重复计费。拒绝超限行前会多探测一行。底层索引跳过或合并的物理行不计入 |
 | plan_rows | 每个执行计划节点成功交付的元组数之和，同一行经过多层分别计量。包含聚合输入和根节点 |
@@ -145,7 +146,7 @@ SELECT (COUNT(*) AS ?n) WHERE {
 
 - 计入连接和 MINUS 的构建行、带条件的可选连接暂存的匹配行、等待消费的排序行、分组键（含隐式组）、DISTINCT 和去重聚合保留的不同键。嵌套算子共享同一额度。笛卡尔积、哈希内连接和无条件哈希左连接每次只生成下一行，LIMIT 提前结束后释放构建侧。
 - 哈希连接按实际尝试计费。若桶尾兼容，取一行只计一个候选。若需跳过不兼容项，每项也计一次。过去因整桶暂存或提前遍历超限的请求，现在可能在同样预算内完成。构建侧仍须先放得下。
-- 行宽、哈希表和向量预留空间、排序索引、静态 VALUES、当前探测行、错误对象、聚合字符串、路径去重集合和序列化结果均不按字节计量。路径展开可另设 `--max-path-steps`。使用[同机实验](../benchmarks/v4_operator_memory.py)单独采集进程峰值。
+- 行宽、哈希表和向量预留空间、排序索引、静态 VALUES、当前探测行、错误对象、聚合字符串和路径去重集合均不按字节计量。路径展开可另设 `--max-path-steps`。使用[同机实验](../benchmarks/v4_operator_memory.py)单独采集进程峰值。
 
 取消和超时为协作式。检查点覆盖准入前、求值准备、Dataset 取行和词项转换、计划节点、连接候选、传递路径、排序比较与分批移动、结果消费和交付前。解析和优化、单次表达式或索引调用、分配和释放仍可能延迟返回。上述上限均不保证进程峰值字节数。
 
@@ -175,9 +176,41 @@ python3 -B benchmarks/v4_query_control.py --before /tmp/ontokiln-before \
 
 `engine::controlled::validate` 接受已加载的 Engine 和可选的已解析 Shapes。用 `None` 选择嵌入式 Shapes。它复用 `controlled::Options` 的取消令牌和期限，并把扫描、计划行、联接、路径、排序及缓冲条目额度施加于 SHACL-SPARQL，包括 SPARQL 自定义目标。成功返回完整 JSON。校验结果可以是 `conforms=false`。预算耗尽或取消时 `answer=None`，即使内层 EXISTS 吞掉了错误。成功报告和普通校验的 JSON 一致。
 
-过期检查覆盖外部 Shapes 准入、目标和依赖间遍历、每次进入组合约束、SPARQL 求值、汇总与序列化的返回边界。Pack 与索引的常驻内存、原生校验、嵌入式缓存构建、形状索引、报告排序和 JSON 序列化没有按字节计量。Rudof 调用、一次大规模 Core 路径读取、缓存构建等待和序列化等阶段可能延迟返回。`max_rows`、`allow_truncation` 与 `analyze` 属于普通 SELECT 的结果和计划选项。当前接口只交付完整报告，不以这些字段截断报告或输出 EXPLAIN。
+过期检查覆盖外部 Shapes 准入、目标和依赖间遍历、每次进入组合约束、SPARQL 求值、汇总及 [JSON 写出](#rust-输出字节上限)。Pack 与索引的常驻内存、原生校验、嵌入式缓存构建、形状索引及报告构造和排序在 JSON 写出前发生。Rudof 调用、一次大规模 Core 路径读取和缓存构建等待仍可能延迟返回。SHACL 只交付完整报告，忽略普通 SELECT 的 `max_rows`、`allow_truncation` 与 `analyze`。
 
 使用同一个百万物理行 Pack，运行 `v4_union_stop --shacl union.pack`。约束通过子查询计数去重并集。15 次同核 Release 测量中，完整校验中位数为 13.04 ms，均返回一个目标和一条违规。2 ms 截止的返回中位数为 2.04 ms，最大观察值 2.06 ms，均无报告。此处是新入口的绝对观测。独立原生回归核对给一个扫描单位时报告完全一致，少一个单位时即使开启截断也拒绝报告。
+
+## Rust 输出字节上限
+
+`Options.max_output_bytes` 可限制受控 SELECT、ASK、派生链的最终答案以及 SHACL 报告。额度按实际 JSON 字节计算，含头、标点、转义和闭合符。恰好 N 字节可交付，少一字节返回 `output_budget_exceeded` 和 `answer=None`。即使允许 SELECT 行数截断，最终前缀编码也必须放得下。
+
+JSON 写出在每个 4 KiB 字节窗口边界、申请有界缓冲前及交付前检查取消与期限。该上限约束答案缓冲的容量请求，分配器占用、SHACL 报告对象、SPARQL 诊断、编码回调之间的工作和进程 RSS 需单独测量。CLI 的输出预算见 [Linux 进程入口](budget-policy.md)。
+
+### 冻结报告对照
+
+复跑示例用 8,192 条显式事实生成 Pack，固定 SHA-256 为 `c1bba7b850e342ac5d102bed44bf14fea32faa1ec70c70480a4d53e6646117a0`。每个焦点产生一条违规，消息包含 Unicode 和引号。完整 JSON 为 4,850,455 字节。示例逐条核对焦点顺序和消息，并单独输出原始摘要，以及排除 `source_revision` 和 `kernel_sha256` 后的报告摘要。
+
+```bash
+cargo build --locked --release --example v4_output_budget
+bin=${CARGO_TARGET_DIR:-target}/release/examples/v4_output_budget
+d=$(mktemp -d)
+"$bin" --build "$d/report.pack"
+"$bin" "$d/report.pack"
+"$bin" --prepared "$d/report.pack"
+```
+
+默认模式测已加载 Pack 上的一次完整校验，以及以 64 KiB 为上限的一次校验。`--prepared` 先准备同一个报告，再比较完整编码后检查大小与写出时检查大小。堆峰值按相对测量开始的新增存活分配采集。
+
+Linux 同核交错 15 对 Release 进程，每版先预热一轮。基线 `3ee20cf` 使用相同示例的两次受控校验，两次都完整序列化，第二次由示例检查报告是否超过 64 KiB。两版完整校验在排除上述两个内核身份字段后有相同的报告摘要 `f995c1dd8a9125cda1615f3f107ea2245820b839bd33563b006f14a9d46c1423`。
+
+| 口径 | 耗时中位数 | 新增堆峰值中位数 |
+|---|---:|---:|
+| 完整请求，无上限 | 272.35 → 275.86 ms | 32,169,824 → 32,169,824 B |
+| 热请求，64 KiB 拒绝 | 244.64 → 244.46 ms | 32,163,527 → 32,163,527 B |
+| 已准备报告，无上限，仅写出 | 9.82 → 13.60 ms | 8,388,608 → 8,388,632 B |
+| 已准备报告，64 KiB 拒绝，仅写出 | 8.09 → 0.54 ms | 8,388,608 → 65,735 B |
+
+截停节省了超过额度的编码与答案缓冲。报告构造仍占据请求堆峰值，热请求的整体耗时没有观察到可分辨的变化。
 
 ## 旧版 Pack 重放
 

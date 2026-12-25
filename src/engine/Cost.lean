@@ -12,6 +12,9 @@ def boundProbes (n : Nat) := if n = 0 then 0 else height n + 1
 def work (keyed : Bool) (n k : Nat) :=
   if keyed then 2 * boundProbes n + k else n
 
+/-- A complete payload fits iff it has at most the published byte allowance. -/
+def outputFits (bytes limit : Nat) : Bool := decide (bytes ≤ limit)
+
 /-- The domain of a validated physical Pack quad. The default graph is
 reserved and is not required to name a dictionary entry. -/
 def packQuad (terms defaultGraph : Nat) (q : Nat × Nat × Nat × Nat) : Prop :=

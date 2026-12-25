@@ -42,6 +42,36 @@ fn engine() -> OntologyEngine {
 const SELECT: &str = "SELECT ?s ?o WHERE { ?s <urn:p> ?o } ORDER BY ?s ?o";
 
 #[test]
+fn output_byte_limit_includes_query_envelope_and_closing_delimiters() {
+    let engine = engine();
+    for text in [
+        SELECT,
+        "ASK { <urn:a> <urn:p> <urn:b> }",
+        "SELECT ?x WHERE { FILTER(false) }",
+    ] {
+        let expected = engine.query(text, View::Closure).unwrap();
+        let run = |bytes| {
+            query(
+                &engine,
+                text,
+                View::Closure,
+                &Options {
+                    max_output_bytes: Some(bytes),
+                    allow_truncation: true,
+                    ..Options::default()
+                },
+            )
+        };
+        let full = run(expected.len());
+        assert_eq!(full.report.status, Status::Complete, "{text}");
+        assert_eq!(full.answer.unwrap(), expected);
+        let short = run(expected.len() - 1);
+        assert_eq!(short.report.status, Status::OutputBudgetExceeded, "{text}");
+        assert!(short.answer.is_none());
+    }
+}
+
+#[test]
 fn bound_lateral_path_preserves_optional_terms_and_bag_after_delivery() {
     let engine = engine();
     let text = "SELECT ?name WHERE { ?root <urn:p>+ ?to . LATERAL { OPTIONAL { ?to <urn:name> ?name } } } ORDER BY ?to";

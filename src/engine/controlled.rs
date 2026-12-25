@@ -30,8 +30,7 @@ pub fn validate(
             max_depth,
             Some(scope),
         )?;
-        scope.check()?;
-        Ok(serde_json::to_vec(&report)?)
+        scope.encode_json(&report)
     })
 }
 

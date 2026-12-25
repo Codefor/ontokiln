@@ -22,6 +22,7 @@ OVERLAY = {"overlay-skip", "overlay-match", "overlay-overlap", "overlay-external
            "overlay-build-object", "dataset-overlay-only"}
 PROJECTION = "ontokiln-compiler", "v4::tests::subject_type_filters_use_late_types_and_keep_scoped_blank_nodes"
 EXPECTED = {
+    "cost-outputedge": ("v4_shacl", "controlled_report_bytes_are_exact_and_never_publish_a_prefix"),
     "api-dataset-named-unchecked": NAMED_STOP,
     "api-validate-sparql-unmetered": (
         "v4_shacl", "controlled_validation_discards_stops_and_preserves_completed_violations"),
@@ -199,7 +200,7 @@ def main():
         "eval-scope", "union-", "constraint-logic-", "constraint-sibling-", "constraint-visit-save", "constraint-visit-cycle",
     )
     entries = {k for k in controls if k.startswith(prefixes) or k in OVERLAY or k in
-               ("cost-meter", "cost-bucket", "cost-resume", "cost-fallback", "cost-unionwindow",
+               ("cost-meter", "cost-bucket", "cost-resume", "cost-fallback", "cost-unionwindow", "cost-outputedge",
                 "cost-both", "cost-either", "cost-ops", "cost-position", "cost-mean", "cost-raise", "cost-scale",
                 "cost-batch", "cost-penalty", "cost-freed", "cost-reclaim", "cost-water",
                 "cost-blocksize", "cost-stable", "cost-copies", "cost-decode", "cost-attempt",

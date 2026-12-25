@@ -9,7 +9,7 @@ AP07	query	query_bound	-	sparql-lateral/v1	RDF.Product.lateral_projection,RDF.Pr
 AP08	overlay	derived_query,query_with_derived	-	-	RDF.Product.chain_iff,RDF.Product.named_read,RDF.Derived.isolation
 AP09	validation	validate,validate_shape_sources	-	shacl/v1	RDF.Product.report_failure,RDF.Product.report_success,RDF.Validation.focus_override
 AP10	validation	-	provenance::validate	shacl-provenance/v1	RDF.Product.provenance
-AP11	control	-	controlled::query,controlled::query_bound,controlled::query_with_derived	controlled-query/v1	ProductControl.complete_iff,ProductControl.first_stop,ProductControl.truncated_iff,ProductControl.analysis_iff,RDF.Product.controlled_chain
+AP11	control	-	controlled::query,controlled::query_bound,controlled::query_with_derived,controlled::validate	controlled-query/v1	ProductControl.complete_iff,ProductControl.first_stop,ProductControl.truncated_iff,ProductControl.analysis_iff,RDF.Product.controlled_chain
 AP12	explanation	-	Recipe::new,Recipe::read,Recipe::explainer,Explainer::new,Explainer::explain,Explainer::verify,Step::fact	ontokiln-recipe/v1	RDF.Product.verified_fact,RDF.Replay.accepted_trace
 AP13	scenario	-	scenario::evaluate,scenario::verify	ontokiln-scenario/v1	Scenario.certify_iff,Scenario.summary_sound,Scenario.least_inputs,ProductAnalysis.within_iff,ProductAnalysis.scenario_iff,ProductAnalysis.refused,ProductAnalysis.determines
 AP14	evolution	-	delivery::rebuild,delivery::rebuild_observed	-	RDF.Product.reuse_iff,RDF.Product.replay_safe,RDF.Product.rebuild_equivalent,RDF.Product.rebuild_delivery

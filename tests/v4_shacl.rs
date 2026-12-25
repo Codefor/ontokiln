@@ -194,6 +194,64 @@ fn controlled_validation_discards_stops_and_preserves_completed_violations() {
 }
 
 #[test]
+fn controlled_report_bytes_are_exact_and_never_publish_a_prefix() {
+    let root = tempdir().unwrap();
+    let engine = build(root.path(), "", "turtle", "no-rules-v1");
+    let subject = "<urn:Shape>";
+    let mut shapes = Graph::default();
+    shapes.triples.extend([
+        [
+            subject.into(),
+            "<http://www.w3.org/ns/shacl#targetNode>".into(),
+            "<urn:s>".into(),
+        ],
+        [
+            subject.into(),
+            "<http://www.w3.org/ns/shacl#sparql>".into(),
+            "<urn:Constraint>".into(),
+        ],
+        [
+            "<urn:Constraint>".into(),
+            "<http://www.w3.org/ns/shacl#select>".into(),
+            oxrdf::Literal::new_simple_literal("SELECT $this WHERE { FILTER($this = <urn:s>) }")
+                .to_string(),
+        ],
+        [
+            "<urn:Constraint>".into(),
+            "<http://www.w3.org/ns/shacl#message>".into(),
+            oxrdf::Literal::new_simple_literal("字\"\n".repeat(2_000)).to_string(),
+        ],
+    ]);
+    let expected = engine.validate(Some(&shapes), None, None, 64).unwrap();
+    assert_eq!(expected["violations"], 1);
+    let expected = serde_json::to_vec(&expected).unwrap();
+    assert!(expected.len() > 4096);
+    for (cap, status) in [
+        (expected.len(), Status::Complete),
+        (expected.len() - 1, Status::OutputBudgetExceeded),
+        (0, Status::OutputBudgetExceeded),
+    ] {
+        let reply = controlled::validate(
+            &engine,
+            Some(&shapes),
+            None,
+            None,
+            64,
+            &Options {
+                max_output_bytes: Some(cap),
+                allow_truncation: true,
+                ..Options::default()
+            },
+        );
+        assert_eq!(reply.report.status, status, "{:?}", reply.report);
+        assert_eq!(
+            reply.answer.as_deref(),
+            (status == Status::Complete).then_some(expected.as_slice())
+        );
+    }
+}
+
+#[test]
 fn shacl_target_class_uses_materialized_rdfs_subclasses() {
     let root = tempdir().unwrap();
     let data = r#"
