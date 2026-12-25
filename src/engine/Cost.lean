@@ -240,6 +240,13 @@ def spo (q r : QuadKey) := before q.s q.p q.o q.g r.s r.p r.o r.g
 def osp (q r : QuadKey) := before q.o q.s q.p q.g r.o r.s r.p r.g
 def pos (q r : QuadKey) := before q.p q.o q.s q.g r.p r.o r.s r.g
 
+def physicalOrder (q r : QuadKey) := before q.g q.s q.p q.o r.g r.s r.p r.o
+
+def spoGraphRuns (count : Nat) : Bool := decide (count ≤ 64)
+
+def spoTakeHead (position endOfRun : Nat) : Option Nat :=
+  if position + 1 = endOfRun then none else some (position + 1)
+
 /-! K10. A lane is the subject or predicate sequence of ONE parser
 attempt. Natural numbers name complete RDF terms, not hashes. The width
 function returns the UTF-8 length of an IRI, zero for all other terms. -/

@@ -31,8 +31,8 @@ mod validation;
 #[path = "v4/wire_layout.rs"]
 mod wire_layout;
 
+use matching_kernel::is_asserted;
 pub use matching_kernel::{Matches, Quad, View};
-use matching_kernel::{is_asserted, key};
 
 /// Reserved graph ID representing the physical default graph. All other graph
 /// IDs refer to terms in the same dictionary as subjects and objects.
@@ -312,13 +312,7 @@ impl PackV4 {
         let mut spo = sequence(count)?;
         let mut pos = spo.clone();
         let mut osp = spo.clone();
-        // With one physical graph, canonical quad order is already SPO order.
-        if quads
-            .first()
-            .is_some_and(|first| quads.iter().any(|quad| quad[0] != first[0]))
-        {
-            spo.par_sort_unstable_by_key(|&i| key(quads[i as usize], 0));
-        }
+        index_build::primary::<CHECKED>(&quads, &mut spo, &mut pos, &mut osp, check)?;
         if CHECKED {
             check()?;
         }

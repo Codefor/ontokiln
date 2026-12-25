@@ -145,3 +145,23 @@ AP01 通过 `crates/pack/src/v4/IndexRadixProof#full_order` 和 `crates/pack/src
 期限档计到返回并包含释放，30 次均无 Pack。完整档在计时外保存，三个输入的 Pack 逐字节一致。宽谓词 Pack 的 SHA-256 为 `3f6b138366447f286d3e793561f755f14b7fcae183804ea384c4aeedc0ddb37a`。8 谓词稀疏对照的索引中位数为 171.52 → 155.19 ms，密集为 65.78 → 60.62 ms，两组 RSS 持平。
 
 将本版 [探针](../examples/v4_pack_validation_probe.rs)放到两版源码并构建。在候选版执行 `v4_pack_validation_probe --index --sparse --wide-predicates`，基线另加 `--index-polls 6194`。相同设置加 `--deadline-ms 200` 测期限档。
+
+### 多图 SPO 的取消检查
+
+受控构建直接归并至多 64 个连续的物理图段。图数更多时按宾语、谓词、主语做三趟稳定分桶，用已有三个索引缓冲区轮转。每次扫描、散射和最多 4,096 行的归并输出前都检查期限。单图直接使用行号顺序，小表用单个有界比较排序。K36 的 `crates/pack/src/v4/IndexPrimaryProof#graph_run`、`crates/pack/src/v4/IndexPrimaryProof#least_head` 和 `crates/pack/src/v4/IndexPrimaryProof#take_preserves` 核对同图排序、跨图选择及行号保全。 [K36 规格](cost-model.md#k36-受控多图-spo-排列)
+
+以 `1a3e6f2` 为基线，固定 225 万行。图内按相同生成器设置主语、谓词和宾语，物理图编号顺序递增，末段使用默认图。每档交错跑 15 对 Release 进程，固定 Linux CPU 亲和性和 Rayon 线程数。数千图样本以 4,096 为目标，按每段 550 行实际写出 4,091 个图。SPO 阶段包含三组行号缓冲区的初始化，停止档计到返回并包含释放。
+
+| 样本 | SPO 阶段中位数 | 含准备、二级索引和校验的构造中位数 |
+| --- | ---: | ---: |
+| 8 图，1 核，10 ms 截止 | 382.43 → 37.74 ms | 590.40 → 244.75 ms |
+| 4,091 图，1 核，10 ms 截止 | 520.16 → 37.13 ms | 738.42 → 251.29 ms |
+| 8 图，1 核，完整 | 371.57 → 84.81 ms | 947.10 → 660.91 ms |
+| 8 图，4 核，完整 | 164.41 → 78.04 ms | 744.16 → 647.22 ms |
+| 4,091 图，1 核，完整 | 458.88 → 293.55 ms | 1,047.38 → 873.35 ms |
+| 4,091 图，4 核，完整 | 143.70 → 292.31 ms | 716.26 → 825.97 ms |
+| 单图，1 核，完整 | 23.86 → 19.24 ms | 560.69 → 539.29 ms |
+
+两个截止档的最大返回耗时分别为 423.12 → 49.89 ms 与 599.04 → 39.84 ms，60 次均无 Pack。三组完成 Pack 逐字节一致。进程峰值 RSS 约 131 MiB。4 核多图完整档耗时上升，进程 CPU 中位数由 1.112 降到 0.864 s，受控稳定分桶在请求线程上运行。
+
+将本版 [阶段探针](../examples/v4_pack_validation_probe.rs)放到两版源码。运行 `cargo build --release --locked --example v4_pack_validation_probe` 后，交错调用 `v4_pack_validation_probe --primary --sparse --graphs 8` 或 `--graphs 4096`。基线加 `--primary-polls 1`。期限档加 `--deadline-ms 10`，完整档另行用 `--pack FILE` 对照。

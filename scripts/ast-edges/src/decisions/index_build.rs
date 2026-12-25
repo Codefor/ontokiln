@@ -31,6 +31,108 @@ pub(super) fn extract() {
     emit("bucketEnd (start size : Nat) : Nat", next, &[
         (parse_quote!(start), "start"), (parse_quote!(size), "size"),
     ]);
+    let limit = body(file, "graph_run_limit");
+    emit("spoRunLimit : Nat", tail(&limit), &[]);
+    verify(parse_quote! {
+        fn graph_runs(quads: &[Quad], check: &dyn Fn() -> Result<()>) -> Result<Option<Vec<Range<usize>>>> {
+            let mut runs = Vec::new();
+            let mut start = 0;
+            let mut graph = quads[0][0];
+            for (window, rows) in quads.chunks(index_width()).enumerate() {
+                check()?;
+                for (offset, quad) in rows.iter().enumerate() {
+                    if quad[0] != graph {
+                        if runs.len() + 1 == graph_run_limit() {
+                            return Ok(None);
+                        }
+                        let end = window * index_width() + offset;
+                        runs.push(start..end);
+                        start = end;
+                        graph = quad[0];
+                    }
+                }
+            }
+            runs.push(start..quads.len());
+            Ok(Some(runs))
+        }
+    });
+    let primary = body(file, "primary");
+    let sites = Sites::new(&primary);
+    let object = sites.local("object_column");
+    let predicate = sites.local("predicate_column");
+    let subject = sites.local("subject_column");
+    verify(parse_quote! {
+        fn primary<const CHECKED: bool>(
+            quads: &[Quad],
+            spo: &mut [u32],
+            pos: &mut [u32],
+            osp: &mut [u32],
+            check: &dyn Fn() -> Result<()>,
+        ) -> Result<()> {
+            if !CHECKED || quads.len() < index_width() {
+                if quads
+                    .first()
+                    .is_some_and(|first| quads.iter().any(|quad| quad[0] != first[0]))
+                {
+                    spo.par_sort_unstable_by_key(|&id| key(quads[id as usize], 0));
+                }
+                return Ok(());
+            }
+            if quads.first().map(|q| q[0]) == quads.last().map(|q| q[0]) {
+                return Ok(());
+            }
+            let Some(runs) = graph_runs(quads, check)? else {
+                let object_column = #object;
+                let predicate_column = #predicate;
+                let subject_column = #subject;
+                radix_column(
+                    spo,
+                    osp,
+                    Some(pos),
+                    |id| quads[id as usize][object_column],
+                    check,
+                )?;
+                radix_column(
+                    osp,
+                    pos,
+                    Some(spo),
+                    |id| quads[id as usize][predicate_column],
+                    check,
+                )?;
+                return radix_column(
+                    pos,
+                    spo,
+                    Some(osp),
+                    |id| quads[id as usize][subject_column],
+                    check,
+                );
+            };
+            let mut heads = BinaryHeap::new();
+            index_windows::<true>(runs.len(), check, |window| {
+                for run in &runs[window] {
+                    heads.push(Reverse((key(quads[run.start], 0), run.start, run.end)));
+                }
+            })?;
+            index_windows::<true>(spo.len(), check, |window| {
+                for output in &mut spo[window] {
+                    let mut head = heads.peek_mut().expect("one head per nonempty run");
+                    let Reverse((_, position, end)) = *head;
+                    *output = position as u32;
+                    let next = position + 1;
+                    if next == end {
+                        std::collections::binary_heap::PeekMut::pop(head);
+                    } else {
+                        *head = Reverse((key(quads[next], 0), next, end));
+                    }
+                }
+            })
+        }
+    });
+    emit("spoObject : Nat", object, &[]);
+    emit("spoPredicate : Nat", predicate, &[]);
+    emit("spoSubject : Nat", subject, &[]);
+    println!("def spoGraphRuns (count : Nat) : Bool := decide (count ≤ spoRunLimit)");
+    println!("def spoTakeHead (position endOfRun : Nat) : Option Nat := if position + 1 == endOfRun then none else some (position + 1)");
     let width = body(file, "index_width");
     emit("indexWidth : Nat", tail(&width), &[]);
     verify(parse_quote! {

@@ -1,9 +1,11 @@
 //! Secondary indexes for validated Pack rows. For a fixed object, SPO
 //! already orders ties by (subject, predicate, graph). For a fixed predicate
 //! the resulting OSP orders ties by (object, subject, graph).
-use super::{Quad, key};
+use super::{Quad, matching_kernel::key};
 use anyhow::Result;
 use rayon::prelude::*;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::ops::Range;
 
 fn dense(rows: usize, terms: usize) -> bool {
@@ -24,6 +26,101 @@ fn advance(start: u32, size: u32) -> u32 {
 
 fn index_width() -> usize {
     4096
+}
+
+fn graph_run_limit() -> usize {
+    64
+}
+
+// Each physical graph is already sorted by SPOG. Keep one cached key per
+// run. If there are more graphs, stable column passes preserve the existing
+// graph tie order while rotating the three output buffers.
+fn graph_runs(quads: &[Quad], check: &dyn Fn() -> Result<()>) -> Result<Option<Vec<Range<usize>>>> {
+    let mut runs = Vec::new();
+    let mut start = 0;
+    let mut graph = quads[0][0];
+    for (window, rows) in quads.chunks(index_width()).enumerate() {
+        check()?;
+        for (offset, quad) in rows.iter().enumerate() {
+            if quad[0] != graph {
+                if runs.len() + 1 == graph_run_limit() {
+                    return Ok(None);
+                }
+                let end = window * index_width() + offset;
+                runs.push(start..end);
+                start = end;
+                graph = quad[0];
+            }
+        }
+    }
+    runs.push(start..quads.len());
+    Ok(Some(runs))
+}
+
+pub(super) fn primary<const CHECKED: bool>(
+    quads: &[Quad],
+    spo: &mut [u32],
+    pos: &mut [u32],
+    osp: &mut [u32],
+    check: &dyn Fn() -> Result<()>,
+) -> Result<()> {
+    if !CHECKED || quads.len() < index_width() {
+        if quads
+            .first()
+            .is_some_and(|first| quads.iter().any(|quad| quad[0] != first[0]))
+        {
+            spo.par_sort_unstable_by_key(|&id| key(quads[id as usize], 0));
+        }
+        return Ok(());
+    }
+    if quads.first().map(|q| q[0]) == quads.last().map(|q| q[0]) {
+        return Ok(());
+    }
+    let Some(runs) = graph_runs(quads, check)? else {
+        let object_column = 3;
+        let predicate_column = 2;
+        let subject_column = 1;
+        radix_column(
+            spo,
+            osp,
+            Some(pos),
+            |id| quads[id as usize][object_column],
+            check,
+        )?;
+        radix_column(
+            osp,
+            pos,
+            Some(spo),
+            |id| quads[id as usize][predicate_column],
+            check,
+        )?;
+        return radix_column(
+            pos,
+            spo,
+            Some(osp),
+            |id| quads[id as usize][subject_column],
+            check,
+        );
+    };
+    let mut heads = BinaryHeap::new();
+    index_windows::<true>(runs.len(), check, |window| {
+        for run in &runs[window] {
+            heads.push(Reverse((key(quads[run.start], 0), run.start, run.end)));
+        }
+    })?;
+    index_windows::<true>(spo.len(), check, |window| {
+        for output in &mut spo[window] {
+            let mut head = heads.peek_mut().expect("one head per nonempty run");
+            let Reverse((_, position, end)) = *head;
+            *output = position as u32;
+            let next = position + 1;
+            if next == end {
+                std::collections::binary_heap::PeekMut::pop(head);
+            } else {
+                *head = Reverse((key(quads[next], 0), next, end));
+            }
+        }
+    })
 }
 
 fn index_windows<const CHECKED: bool>(
@@ -227,7 +324,10 @@ pub(super) fn secondary<const CHECKED: bool>(
 #[cfg(test)]
 mod tests {
     use super::super::{DEFAULT_GRAPH, Metadata, PackV4, Quad, Statement};
-    use super::{advance, compact_span, dense, increment, index_windows, radix_column, secondary};
+    use super::{
+        advance, compact_span, dense, graph_runs, increment, index_windows, primary, radix_column,
+        secondary,
+    };
     use std::cell::Cell;
 
     #[test]
@@ -338,6 +438,54 @@ mod tests {
         .unwrap();
         assert_eq!(output, expected);
         assert_eq!(polls.get(), 15);
+    }
+
+    #[test]
+    fn primary_orders_graph_runs_and_stable_column_passes_by_the_full_key() {
+        for graph_count in [1u32, 5, 64, 65, 129] {
+            let rows: Vec<Quad> = (0..graph_count)
+                .flat_map(|graph| {
+                    let graph = if graph + 1 == graph_count {
+                        DEFAULT_GRAPH
+                    } else {
+                        graph
+                    };
+                    (0..129).map(move |s| [graph, s, 0, s])
+                })
+                .collect();
+            let order = expected(&rows, [1, 2, 3, 0]);
+            assert_eq!(
+                graph_runs(&rows, &|| Ok(())).unwrap().is_some(),
+                graph_count <= 64
+            );
+            let mut spo: Vec<u32> = (0..rows.len() as u32).collect();
+            let mut pos = spo.clone();
+            let mut osp = spo.clone();
+            primary::<true>(&rows, &mut spo, &mut pos, &mut osp, &|| Ok(())).unwrap();
+            assert_eq!(spo, order, "graphs: {graph_count}");
+        }
+    }
+
+    #[test]
+    fn primary_checks_again_before_emitting_the_second_window() {
+        let rows: Vec<Quad> = [0, DEFAULT_GRAPH]
+            .into_iter()
+            .flat_map(|g| (0..2200).map(move |s| [g, s, 0, s]))
+            .collect();
+        let expected = expected(&rows, [1, 2, 3, 0]);
+        let mut spo = vec![u32::MAX; rows.len()];
+        let mut pos = vec![];
+        let mut osp = vec![];
+        let polls = Cell::new(0);
+        let error = primary::<true>(&rows, &mut spo, &mut pos, &mut osp, &|| {
+            polls.set(polls.get() + 1);
+            anyhow::ensure!(polls.get() != 5, "stop during SPO merge");
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "stop during SPO merge");
+        assert_eq!(&spo[..4096], &expected[..4096]);
+        assert_eq!(spo[4096], u32::MAX);
     }
 
     #[test]

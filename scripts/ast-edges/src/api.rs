@@ -812,12 +812,7 @@ pub(super) fn order_and_index(c: &Bodies, p: &Bodies) -> bool {
         let mut spo = sequence(count)?;
         let mut pos = spo.clone();
         let mut osp = spo.clone();
-        if quads
-            .first()
-            .is_some_and(|first| quads.iter().any(|quad| quad[0] != first[0]))
-        {
-            spo.par_sort_unstable_by_key(|&i| key(quads[i as usize], 0));
-        }
+        index_build::primary::<CHECKED>(&quads, &mut spo, &mut pos, &mut osp, check)?;
         if CHECKED { check()?; }
         index_build::secondary::<CHECKED>(&quads, terms.len(), &spo, &mut osp, &mut pos, check)?;
         if CHECKED { check()?; }

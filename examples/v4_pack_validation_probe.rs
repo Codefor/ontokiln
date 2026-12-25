@@ -1,4 +1,4 @@
-//! Measure secondary index construction and final validation independently.
+//! Measure SPO order, secondary index construction and final validation.
 //! Start the optional deadline at the check before the requested phase.
 //! Save successful Packs outside the measured intervals.
 
@@ -23,6 +23,15 @@ struct Args {
     /// Apply the deadline before laying out the secondary indexes.
     #[arg(long)]
     index: bool,
+    /// Apply the deadline before the SPO permutation is initialized.
+    #[arg(long, conflicts_with = "index")]
+    primary: bool,
+    /// Spread the same triples across ordered named graphs and the default graph.
+    #[arg(long, default_value_t = 1)]
+    graphs: usize,
+    /// Override the number of SPO polls when testing an older implementation.
+    #[arg(long)]
+    primary_polls: Option<usize>,
     /// Use a high-cardinality relation to exercise sparse construction.
     #[arg(long)]
     sparse: bool,
@@ -46,19 +55,35 @@ impl std::error::Error for Stopped {}
 fn main() -> Result<()> {
     let a = Args::parse();
     ensure!((1..=5_000_000).contains(&a.rows));
-    let term_count = if a.sparse {
+    ensure!((1..=a.rows.min(10_000)).contains(&a.graphs));
+    let term_count = (if a.sparse {
         a.rows.div_ceil(8) + 16
     } else {
         a.rows.div_ceil(1000).max(1000)
+    })
+    .max(a.graphs);
+    let width = if a.sparse || term_count > 10_000 {
+        7
+    } else {
+        4
     };
-    let width = if a.sparse { 7 } else { 4 };
     let terms = (0..term_count)
         .map(|id| format!("<urn:v{id:0width$}>"))
         .collect();
     // This generator's first object is zero, so OR tracks varying bytes.
     let sparse_bounds = Cell::new((0usize, 0usize));
     let predicate_bounds = Cell::new((0usize, 0usize));
-    let rows = (0..a.rows).map(|n| {
+    let subject_bounds = Cell::new((0usize, 0usize));
+    let graph_width = a.rows.div_ceil(a.graphs);
+    let graph_count = a.rows.div_ceil(graph_width);
+    let rows = (0..a.rows).map(|row| {
+        let graph = row / graph_width;
+        let n = row % graph_width;
+        let graph = if graph + 1 == graph_count {
+            DEFAULT_GRAPH
+        } else {
+            graph as u32
+        };
         let [s, p, o] = if a.sparse {
             let spread = (n as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 17;
             let object = (spread % term_count as u64) as usize;
@@ -81,8 +106,18 @@ fn main() -> Result<()> {
         } else {
             [n / 1000, 0, n % 1000]
         };
+        if graph_count > 64 && a.primary_polls.is_none() {
+            let accumulate = |bounds: &Cell<(usize, usize)>, value| {
+                let (max, variation) = bounds.get();
+                bounds.set((max.max(value), variation | value));
+            };
+            accumulate(&subject_bounds, s);
+            if !a.sparse {
+                accumulate(&sparse_bounds, o);
+            }
+        }
         Statement {
-            quad: [DEFAULT_GRAPH, s as u32, p as u32, o as u32],
+            quad: [graph, s as u32, p as u32, o as u32],
             asserted: true,
             sources: vec![0],
         }
@@ -95,46 +130,68 @@ fn main() -> Result<()> {
         base_iri: None,
     });
     let index_start = Cell::new(None::<Instant>);
+    let primary_start = Cell::new(None::<Instant>);
     let validation_start = Cell::new(None::<Instant>);
     let polls = Cell::new(0);
-    let before_index = a.rows.div_ceil(256) + 3;
+    let before_primary = a.rows.div_ceil(256) + 2;
+    let before_index = Cell::new(None);
     let after_index = Cell::new(None);
+    let windows = a.rows.div_ceil(4096);
+    let radix_polls = |(distance, variation): (usize, usize), spare: bool| {
+        let passes = if distance == 0 {
+            windows
+        } else if distance < 256 {
+            2 * windows + 1
+        } else if distance < a.rows / 4 {
+            2 * windows + 2 * (distance + 1).div_ceil(4096) + usize::from(!spare)
+        } else {
+            let bytes = (variation as u32)
+                .to_le_bytes()
+                .into_iter()
+                .filter(|&byte| byte != 0)
+                .count();
+            bytes * (2 * windows + 1) + usize::from(!spare && bytes > 1) * (1 + windows)
+        };
+        windows + passes
+    };
+    let predicates = || {
+        if a.wide_predicates {
+            predicate_bounds.get()
+        } else if a.sparse {
+            let max = (graph_width - 1).min(7);
+            (max, max)
+        } else {
+            (0, 0)
+        }
+    };
     let deadline = a.deadline_ms.map(Duration::from_millis);
     let check = || -> Result<()> {
         let next = polls.get() + 1;
         polls.set(next);
-        if next == before_index {
-            let windows = a.rows.div_ceil(4096);
+        if next == before_primary {
+            let primary_polls = a.primary_polls.unwrap_or_else(|| {
+                if graph_count == 1 || a.rows < 4096 {
+                    1
+                } else if graph_count <= 64 {
+                    2 * windows + 2
+                } else {
+                    1 + (64 * graph_width + 1).div_ceil(4096)
+                        + radix_polls(subject_bounds.get(), true)
+                        + radix_polls(predicates(), true)
+                        + radix_polls(sparse_bounds.get(), true)
+                }
+            });
+            before_index.set(Some(next + primary_polls));
+            primary_start.set(Some(Instant::now()));
+        }
+        if before_index.get() == Some(next) {
             let index_polls = a.index_polls.unwrap_or_else(|| {
                 if term_count <= a.rows / 8 {
                     1 + 4 * windows + 3 * term_count.div_ceil(4096)
                 } else if a.rows < 4096 {
                     2
                 } else {
-                    let passes = |(distance, variation): (usize, usize), spare: bool| {
-                        if distance == 0 {
-                            windows
-                        } else if distance < 256 {
-                            2 * windows + 1
-                        } else if distance < a.rows / 4 {
-                            2 * windows + 2 * (distance + 1).div_ceil(4096) + usize::from(!spare)
-                        } else {
-                            let bytes = (variation as u32)
-                                .to_le_bytes()
-                                .into_iter()
-                                .filter(|&byte| byte != 0)
-                                .count();
-                            bytes * (2 * windows + 1)
-                                + usize::from(!spare && bytes > 1) * (1 + windows)
-                        }
-                    };
-                    let predicate = if a.wide_predicates {
-                        predicate_bounds.get()
-                    } else {
-                        (7, 7)
-                    };
-                    // Two field scans and the checks between and after orders.
-                    2 * windows + passes(sparse_bounds.get(), true) + passes(predicate, false) + 2
+                    radix_polls(sparse_bounds.get(), true) + radix_polls(predicates(), false) + 2
                 }
             });
             after_index.set(Some(next + index_polls));
@@ -143,10 +200,14 @@ fn main() -> Result<()> {
         if after_index.get() == Some(next) {
             validation_start.set(Some(Instant::now()));
         }
-        if a.index && after_index.get().is_some_and(|end| next > end) {
+        if (a.primary && before_index.get().is_some_and(|end| next > end))
+            || (a.index && after_index.get().is_some_and(|end| next > end))
+        {
             return Ok(());
         }
-        let phase_start = if a.index {
+        let phase_start = if a.primary {
+            primary_start.get()
+        } else if a.index {
             index_start.get()
         } else {
             validation_start.get()
@@ -166,12 +227,11 @@ fn main() -> Result<()> {
         });
     let returned = Instant::now();
     let elapsed = returned.duration_since(start);
-    let before = index_start
-        .get()
-        .context("secondary index phase was not reached")?;
+    let primary = primary_start.get().context("SPO phase was not reached")?;
+    let before = index_start.get();
     let validated = validation_start.get();
     ensure!(
-        a.index || validated.is_some(),
+        a.primary || a.index || validated.is_some(),
         "final validator was not reached"
     );
     let index_end = if a.index && pack.is_err() {
@@ -179,7 +239,15 @@ fn main() -> Result<()> {
     } else {
         validated.unwrap_or(returned)
     };
-    let index_ms = index_end.duration_since(before).as_secs_f64() * 1000.;
+    let index_ms = before.map(|at| index_end.duration_since(at).as_secs_f64() * 1000.);
+    let primary_ms = (if a.primary && pack.is_err() {
+        returned
+    } else {
+        before.unwrap_or(returned)
+    })
+    .duration_since(primary)
+    .as_secs_f64()
+        * 1000.;
     let final_ms = validated.map(|at| returned.duration_since(at).as_secs_f64() * 1000.);
     let (status, count, built) = match pack {
         Ok(pack) => {
@@ -192,7 +260,8 @@ fn main() -> Result<()> {
     println!(
         "{}",
         json!({"status":status,"rows":count,"polls":polls.get(),
-                        "elapsed_ms":elapsed.as_secs_f64()*1000.,"index_ms":index_ms,"final_ms":final_ms})
+                        "elapsed_ms":elapsed.as_secs_f64()*1000.,"primary_ms":primary_ms,
+                        "index_ms":index_ms,"final_ms":final_ms})
     );
     if let Some(path) = a.pack {
         built

@@ -159,3 +159,4 @@ K32 cost crates/compiler/src/v4_materialize/SaturationControlProof crates/compil
 K33 cost crates/pack/src/v4/ValidationBudgetProof crates/pack/src/v4/validation.rs window_due predecessor_carry delivery_gate
 K34 cost crates/pack/src/v4/IndexBudgetProof crates/pack/src/v4/index_build.rs window_bound saturating_end count_resume scatter_resume sparse_gate
 K35 cost crates/pack/src/v4/IndexRadixProof crates/pack/src/v4/index_build.rs byte_exact skip_sound prefix_order full_order osp_order pos_order compact_order final_buffer cursor_span
+K36 cost crates/pack/src/v4/IndexPrimaryProof crates/pack/src/v4/index_build.rs graph_limit graph_run cursor_step least_head take_preserves stable_columns
