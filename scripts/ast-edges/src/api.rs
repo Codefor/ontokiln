@@ -205,7 +205,7 @@ fn prepare(e: &Bodies, c: &Bodies) -> bool {
                 if CHECKED { check()?; }
                 let terms = std::mem::take(&mut parsed.terms);
                 mappings.push(vec![DEFAULT_GRAPH; terms.len()]);
-                for (index, (term, local)) in terms.into_iter().enumerate() {
+                for (index, (term, local)) in terms.into_terms().enumerate() {
                     if CHECKED && index.is_multiple_of(NORMALIZE_CHECK_ROWS) { check()?; }
                     let (text, tag) = source_spelling(term);
                     words.push(source_ids::Word {

@@ -40,7 +40,7 @@ pub(super) fn extract() {
         }
     });
     verify("Recent::resolve", parse_quote! {
-        pub(super) fn resolve(&mut self, terms: &mut HashMap<Term, u32>, term: Term) -> Result<u32> {
+        pub(super) fn resolve(&mut self, terms: &mut LocalTerms, term: Term) -> Result<u32> {
             let Term::NamedNode(name) = &term else { return intern(terms, term); };
             let key = name.as_str().as_bytes();
             let width = key.len();
@@ -57,12 +57,49 @@ pub(super) fn extract() {
     fixed(file, "intern", r#"{
         source_ids::intern(terms, term).context("Pack v4 term ID space exhausted")
     }"#);
+    fixed(file, "LocalTerms::get", r#"{
+        match text {
+            Term::NamedNode(name) => self.named.get(name).copied(),
+            other => self.other.get(other).copied(),
+        }
+    }"#);
+    fixed(file, "LocalTerms::get_or_insert", r#"{
+        match text {
+            Term::NamedNode(name) => *self.named.entry(name).or_insert(id),
+            other => *self.other.entry(other).or_insert(id),
+        }
+    }"#);
+    fixed(file, "LocalTerms::into_terms", r#"{
+        self.named
+            .into_iter()
+            .map(|(name, id)| (Term::NamedNode(name), id))
+            .chain(self.other)
+    }"#);
+    fixed(file, "LocalTerms::iter", r#"{
+        self.named
+            .iter()
+            .map(|(name, id)| (LocalTermRef::Named(name), *id))
+            .chain(self.other.iter().map(|(term, id)| (LocalTermRef::Other(term), *id)),)
+    }"#);
+    fixed(file, "LocalTermRef::as_term", r#"{
+        match self {
+            Self::Named(name) => name.as_ref().into(),
+            Self::Other(term) => term.as_ref(),
+        }
+    }"#);
+    let count = body(file, "LocalTerms::len");
+    emit("localTermCount (named other : Nat) : Nat", tail(&count), &[
+        (parse_quote!(self.named.len()), "named"),
+        (parse_quote!(self.other.len()), "other"),
+    ]);
+    println!("def localTermLookup (named : Bool) (iri other : Option Nat) : Option Nat :=");
+    println!("  if named then iri else other");
     let b = body(file, "parse_snapshot");
     let [terms, quads, _, _, _, _, subjects, predicates, parser, rows, _] = b.stmts.as_slice() else {
         panic!("failed: review {file} parse_snapshot")
     };
     assert_eq!([terms, quads, subjects, predicates, parser, rows].map(Clone::clone), [
-        parse_quote!(let mut terms = HashMap::new();),
+        parse_quote!(let mut terms = LocalTerms::default();),
         parse_quote!(let mut quads = Vec::new();),
         parse_quote!(let mut subjects = recent::Recent::new();),
         parse_quote!(let mut predicates = recent::Recent::new();),

@@ -148,6 +148,7 @@ mod recent;
 type Result<T> = std::result::Result<T, ()>;
 #[derive(PartialEq,Eq,Hash,Clone)]
 enum Term { NamedNode(String), Blank }
+type LocalTerms = HashMap<Term, u32>;
 static CALLS: AtomicUsize = AtomicUsize::new(0);
 fn intern(table: &mut HashMap<Term,u32>, term: Term) -> Result<u32> {
     CALLS.fetch_add(1,Relaxed);

@@ -16,11 +16,12 @@ mod word_order;
 
 use anyhow::{Context, Result, ensure};
 use ontokiln_pack::v4::{DEFAULT_GRAPH, Document, Metadata, PackV4, Quad, Statement};
-use oxrdf::{BlankNode, GraphName, NamedOrBlankNode, Term};
+use oxrdf::{BlankNode, GraphName, NamedNode, NamedOrBlankNode, Term, TermRef};
 use oxrdfio::{RdfFormat, RdfParser};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use source_ids::Local;
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, BinaryHeap, HashMap, binary_heap::PeekMut};
 use std::fs;
@@ -264,23 +265,72 @@ pub struct PreparedSources {
 
 struct ParsedSource {
     document: Document,
-    terms: HashMap<Term, u32>,
+    terms: LocalTerms,
     quads: Vec<[u32; 4]>,
 }
 
-impl source_ids::Local<Term> for HashMap<Term, u32> {
-    fn len(&self) -> usize {
-        self.len()
-    }
-    fn get(&self, text: &Term) -> Option<u32> {
-        self.get(text).copied()
-    }
-    fn get_or_insert(&mut self, text: Term, id: u32) -> u32 {
-        *self.entry(text).or_insert(id)
+#[derive(Default)]
+struct LocalTerms {
+    // Named nodes use smaller buckets. Their IDs still span both tables.
+    named: HashMap<NamedNode, u32>,
+    other: HashMap<Term, u32>,
+}
+
+// The projection keeps one compact reference per local ID.
+#[derive(Clone, Copy, Eq, PartialEq, Hash)]
+enum LocalTermRef<'a> {
+    Named(&'a NamedNode),
+    Other(&'a Term),
+}
+
+impl<'a> LocalTermRef<'a> {
+    fn as_term(self) -> TermRef<'a> {
+        match self {
+            Self::Named(name) => name.as_ref().into(),
+            Self::Other(term) => term.as_ref(),
+        }
     }
 }
 
-fn intern(terms: &mut HashMap<Term, u32>, term: Term) -> Result<u32> {
+impl LocalTerms {
+    fn iter(&self) -> impl Iterator<Item = (LocalTermRef<'_>, u32)> {
+        self.named
+            .iter()
+            .map(|(name, id)| (LocalTermRef::Named(name), *id))
+            .chain(
+                self.other
+                    .iter()
+                    .map(|(term, id)| (LocalTermRef::Other(term), *id)),
+            )
+    }
+
+    fn into_terms(self) -> impl Iterator<Item = (Term, u32)> {
+        self.named
+            .into_iter()
+            .map(|(name, id)| (Term::NamedNode(name), id))
+            .chain(self.other)
+    }
+}
+
+impl Local<Term> for LocalTerms {
+    fn len(&self) -> usize {
+        self.named.len() + self.other.len()
+    }
+    fn get(&self, text: &Term) -> Option<u32> {
+        match text {
+            Term::NamedNode(name) => self.named.get(name).copied(),
+            other => self.other.get(other).copied(),
+        }
+    }
+    fn get_or_insert(&mut self, text: Term, id: u32) -> u32 {
+        match text {
+            Term::NamedNode(name) => *self.named.entry(name).or_insert(id),
+            other => *self.other.entry(other).or_insert(id),
+        }
+    }
+}
+
+fn intern(terms: &mut LocalTerms, term: Term) -> Result<u32> {
     source_ids::intern(terms, term).context("Pack v4 term ID space exhausted")
 }
 
@@ -478,7 +528,7 @@ fn parse_snapshot<const CHECKED: bool>(
     base: Option<String>,
     check: PrepareCheck<'_>,
 ) -> Result<ParsedSource> {
-    let mut terms = HashMap::new();
+    let mut terms = LocalTerms::default();
     let mut quads = Vec::new();
     let mut parser = RdfParser::from_format(format);
     if let Some(base) = &base {
@@ -758,7 +808,7 @@ fn compile_parsed_with<const CHECKED: bool>(
         }
         let terms = std::mem::take(&mut parsed.terms);
         mappings.push(vec![DEFAULT_GRAPH; terms.len()]);
-        for (index, (term, local)) in terms.into_iter().enumerate() {
+        for (index, (term, local)) in terms.into_terms().enumerate() {
             if CHECKED && index.is_multiple_of(NORMALIZE_CHECK_ROWS) {
                 check()?;
             }
@@ -859,6 +909,30 @@ fn compile_parsed_with<const CHECKED: bool>(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn split_local_terms_keep_one_id_sequence_and_typed_keys() {
+        use super::*;
+        use oxrdf::{Literal, Triple};
+
+        let iri = NamedNode::new("urn:same").unwrap();
+        let literal = Literal::new_simple_literal("urn:same");
+        let blank = BlankNode::new("local").unwrap();
+        let triple = Triple::new(iri.clone(), iri.clone(), literal.clone());
+        let expected: [Term; 4] = [iri.into(), literal.into(), blank.into(), triple.into()];
+        let mut terms = LocalTerms::default();
+        for (id, term) in expected.iter().enumerate() {
+            assert_eq!(intern(&mut terms, term.clone()).unwrap(), id as u32);
+            assert_eq!(terms.len(), id + 1);
+        }
+        for (id, term) in expected.iter().enumerate().rev() {
+            assert_eq!(terms.get(term), Some(id as u32));
+            assert_eq!(intern(&mut terms, term.clone()).unwrap(), id as u32);
+        }
+        let mut entries: Vec<_> = terms.into_terms().collect();
+        entries.sort_unstable_by_key(|(_, id)| *id);
+        assert!(entries.into_iter().map(|(term, _)| term).eq(expected));
+    }
+
+    #[test]
     fn source_spelling_matches_the_canonical_codec_and_kind() {
         use super::*;
         use oxrdf::{Literal, NamedNode, Triple};
@@ -936,7 +1010,10 @@ mod tests {
                 format: "ntriples".into(),
                 base_iri: None,
             },
-            terms: HashMap::from([("<urn:t>".parse::<Term>().unwrap(), 0)]),
+            terms: LocalTerms {
+                named: HashMap::from([(NamedNode::new("urn:t").unwrap(), 0)]),
+                other: HashMap::new(),
+            },
             quads: (0..257)
                 .map(|i| [DEFAULT_GRAPH, u32::from(i == 256), 0, 0])
                 .collect(),
@@ -1258,7 +1335,8 @@ mod tests {
         assert!(
             explicit
                 .terms
-                .contains_key(&"<https://example.com/rdf/s>".parse::<Term>().unwrap())
+                .get(&"<https://example.com/rdf/s>".parse::<Term>().unwrap())
+                .is_some()
         );
         fs::write(&source.path, b"malformed").unwrap();
         let error = parse_source(&source, 0).err().unwrap();

@@ -52,7 +52,7 @@ pub(crate) fn prepare(
         // assertions below after compiling only the changed RDF.
         Ok(ParsedSource {
             document: documents[i].clone(),
-            terms: HashMap::new(),
+            terms: LocalTerms::default(),
             quads: vec![],
         })
     };

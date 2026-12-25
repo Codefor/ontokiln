@@ -12,7 +12,7 @@
 |---|---|---|
 | C1 | 冻结 RDF 源字节与摘要核验、解析输入构造 | [源码](../crates/compiler/src/v4/frozen_input/Proof.lean)，实际读取的一份不可变字节先校验摘要，再按选定格式和基址解析。只有无基址的 Turtle／TriG 语法错误才可用文件基址重试，重试不会重新读文件。依赖标准文件 I/O、SHA-256、RDF 解析器和 URL 适配器 |
 | C2 | 多文档空白节点之间的隔离 | [源码](../crates/compiler/src/v4/blank_scope/Proof.lean)，实际文档序号及标签编码保持文档与节点序号，互不重叠的文档编号区间不会命名同一节点；解析、并行枚举和 ASCII 到 RDF 标签转换是依赖边界。[嵌套遍历](../crates/compiler/src/v4/blank_scope/WalkProof.lean)对普通 RDF 和外部 Shapes 的两处宾语入口及游标操作做语法投影。给定同一文档的稳定映射，任意深度的三元组主语和末端宾语按映射重命名，非空白部分保持不变。依赖解析、映射实现、语法投影与结果存储 |
-| C3 | 词典与事实 ID、来源映射的构造 | [源码](../crates/compiler/src/v4/SourceIdsProof.lean)核对本地 ID 与来源行。[全局词典](../crates/compiler/src/v4/RdfDictionaryProof.lean)按不同拼写编号。[新文档](../crates/compiler/src/v4/RdfSourceProof.lean)保留空文档槽位。[已有 Pack](../crates/compiler/src/v4/RdfGroupedProof.lean)从对齐的纯断言输入还原全部来源区间。两条路径通过[整行排序](../crates/pack/src/v4/SortProof.lean)均能推出[压实行](../crates/pack/src/v4/RdfCompactProof.lean)所需的来源关系 |
+| C3 | 词典与事实 ID、来源映射的构造 | [源码](../crates/compiler/src/v4/SourceIdsProof.lean)核对本地 ID 与来源行。[本地词典适配](../crates/compiler/src/v4/SourceSpellingProof.lean)核对分表的总词项数与按类型查到的 ID。[全局词典](../crates/compiler/src/v4/RdfDictionaryProof.lean)按不同拼写编号。[新文档](../crates/compiler/src/v4/RdfSourceProof.lean)保留空文档槽位。[已有 Pack](../crates/compiler/src/v4/RdfGroupedProof.lean)从对齐的纯断言输入还原全部来源区间。两条路径通过[整行排序](../crates/pack/src/v4/SortProof.lean)均能推出[压实行](../crates/pack/src/v4/RdfCompactProof.lean)所需的来源关系 |
 | C4 | 词典扩展与四列重编号，保留默认图 ID | [源码](../crates/compiler/src/v4/TermRemapProof.lean)逐列查表，证明每个合法位置的输出唯一。[常量收集](../crates/compiler/src/v4_materialize/RdfConstantsProof.lean)精确覆盖新增拼写。[扩表循环](../crates/compiler/src/v4_materialize/ExpansionProof.lean)写入每个旧词项在新词典中的位置。[RDF 词典](../crates/compiler/src/v4_materialize/RdfExpansionProof.lean)由这些写入推出[重映射](../crates/compiler/src/v4/RdfRemapProof.lean)的查表条件，结果等价于直接按目标词典编码 |
 | M1 | Rule IR 校验、标准化与变量槽分配 | [源码](../crates/compiler/src/v4_materialize/RuleAdmissionProof.lean)，[整批遍历](../crates/compiler/src/v4_materialize/RuleBatchProof.lean)按序保留状态，空或重复 ID、非法规则体和单条错误使整批失败。[常量规范化](../crates/compiler/src/v4_materialize/RuleTextProof.lean)核对变量语法、DEFAULT 与 RDF 列位及解析后输出。主语与非默认图名限 IRI 或空白节点，三元组词项只允许出现在宾语位置。[规则编译](../crates/compiler/src/v4_materialize/RulePlanProof.lean)核对槽位、未绑定头、过滤器、头与规则体逐列编码及变量数。[具名规则编译](../crates/compiler/src/v4_materialize/RdfPlanProof.lean)从合法规则和词典适配器推出槽位、逐列布局和整批程序对应。分段证明的依赖见表后 |
 | M2 | 桶键按正确坐标投影并选择已有绑定数最多的可用索引，无误排除 | [源码](../crates/compiler/src/v4_materialize/BucketKeyProof.lean) |
@@ -111,11 +111,11 @@ E2 的并发结论以标准 Mutex 的互斥性和 OnceLock 的一次初始化语
 | 行为合同 | 69 | 每项的必需定理全部通过才计入。未登记需求和完整调用路径仍须单独评审 |
 | 证明模块 | 163 | 同一合同可能涉及多个模块 |
 | Engine 公开方法 | 13 | 默认构建的固有公开方法，每项绑定合同和入口检查组 |
-| 必需定理 | 750 | 逐条检查编译后的命题和公理依赖 |
+| 必需定理 | 752 | 逐条检查编译后的命题和公理依赖 |
 | 其中入口语法检查 | 6 | 属于必需定理，检查调用位置 |
-| 规格依赖声明 | 3044 | 从命题追溯的本地声明去重计数，含辅助定义、构造器等。只检查已审阅的表达式有没有变 |
-| 错误规格 | 330 | 每项合同都有独立断言。未构造的语义错误仍可能遗漏 |
-| Rust 变体 | 414 | 在隔离的检出目录中更改生产代码，要求对应检查拒绝 |
+| 规格依赖声明 | 3049 | 从命题追溯的本地声明去重计数，含辅助定义、构造器等。只检查已审阅的表达式有没有变 |
+| 错误规格 | 331 | 每项合同都有独立断言。未构造的语义错误仍可能遗漏 |
+| Rust 变体 | 415 | 在隔离的检出目录中更改生产代码，要求对应检查拒绝 |
 | 其中 API 接线变体 | 108 | 同一组变体还在原生测试中复验，计数一次 |
 
 其中 15 个 `decisions` 模块对应 AP15 以外的 15 项产品合同。它们共含 151 条必需定理、21 组独立错误规格和 26 个有原生复验的 Rust 变体。每组的提取范围和组合依据见[逐项证据](core-v4-decisions.md)。CI 单独编译生成的 `DecisionRust.lean`，核对每个变体命中的反例定理。提取器出错、Rust 编译错误、测试被过滤或其他证明失败均不能冒充反例通过。

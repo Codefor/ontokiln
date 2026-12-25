@@ -110,7 +110,7 @@ pub(super) fn extract() {
                     classes.iter().any(|class| {
                         subjects_by_type
                             .get(class)
-                            .is_some_and(|subjects| subjects.contains(terms[*s as usize]))
+                            .is_some_and(|subjects| subjects.contains(&terms[*s as usize]))
                     })
                 })),
                 "typeMatch",

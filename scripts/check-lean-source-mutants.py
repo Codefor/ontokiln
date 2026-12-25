@@ -1697,6 +1697,11 @@ cases = {
         "iri.push('>');",
         "iri.push(']');",
     ),
+    "cost-localtermcount": (
+        "crates/compiler/src/v4.rs",
+        "self.named.len() + self.other.len()",
+        "self.named.len() + self.named.len()",
+    ),
     "cost-wordwindow": (
         "crates/compiler/src/v4/word_order.rs",
         "const WORD_SORT_WINDOW: usize = 4096;",
@@ -2167,6 +2172,7 @@ decision_modules = {
     "cost-wordwindow": "crates/compiler/src/v4/WordOrderProof",
     "cost-wordoutput": "crates/compiler/src/v4/WordOrderProof",
     "cost-iriframe": "crates/compiler/src/v4/SourceSpellingProof",
+    "cost-localtermcount": "crates/compiler/src/v4/SourceSpellingProof",
     "cost-validationwindow": "crates/pack/src/v4/ValidationBudgetProof",
     "cost-prepare": "crates/compiler/src/v4/frozen_input/PrepareProof",
     "cost-savebytes": "crates/pack/src/v4/SaveControlProof",

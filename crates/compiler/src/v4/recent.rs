@@ -1,7 +1,7 @@
 //! The local dictionary only grows during one parser attempt. Retain the
 //! most recent short IRI in each of two independent lanes. Never retain
 //! pointers into the map, borrowed parser input or arbitrary-length keys.
-use super::{HashMap, Result, Term, intern};
+use super::{LocalTerms, Result, Term, intern};
 
 pub(super) struct Recent {
     bytes: [u8; 128],
@@ -28,7 +28,7 @@ impl Recent {
     }
 
     #[inline]
-    pub(super) fn resolve(&mut self, terms: &mut HashMap<Term, u32>, term: Term) -> Result<u32> {
+    pub(super) fn resolve(&mut self, terms: &mut LocalTerms, term: Term) -> Result<u32> {
         let Term::NamedNode(name) = &term else {
             return intern(terms, term);
         };

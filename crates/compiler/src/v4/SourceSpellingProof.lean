@@ -17,4 +17,50 @@ theorem iri_bytes (iri : String) :
   have closeBytes : ">".utf8ByteSize = 1 := by decide
   omega
 
+theorem counterlocaltermcount : Captured.localTermCount 3 1 = 4 := by decide
+
+theorem local_count (named : List (α × Nat)) (other : List (β × Nat)) :
+    Captured.localTermCount named.length other.length = (localRows named other).length := by
+  simp [Captured.localTermCount, localRows]
+
+private theorem find_named [DecidableEq α] [DecidableEq β]
+    (key : α) (named : List (α × Nat)) (other : List (β × Nat)) :
+    localLookup (Sum.inl key) (localRows named other) = localLookup key named := by
+  induction named with
+  | nil =>
+    induction other with
+    | nil => rfl
+    | cons row tail ih =>
+      obtain ⟨word, id⟩ := row
+      simp only [localRows, List.map_nil, List.nil_append, localLookup] at ih
+      simp [localRows, localLookup, ih]
+  | cons row tail ih =>
+    obtain ⟨word, id⟩ := row
+    simp only [localRows] at ih
+    simp [localRows, localLookup, ih]
+
+private theorem find_other [DecidableEq α] [DecidableEq β]
+    (key : β) (named : List (α × Nat)) (other : List (β × Nat)) :
+    localLookup (Sum.inr key) (localRows named other) = localLookup key other := by
+  induction named with
+  | nil =>
+    induction other with
+    | nil => rfl
+    | cons row tail ih =>
+      obtain ⟨word, id⟩ := row
+      simp only [localRows, List.map_nil, List.nil_append] at ih
+      simp [localRows, localLookup, ih]
+  | cons row tail ih =>
+    obtain ⟨word, id⟩ := row
+    simp only [localRows] at ih
+    simp [localRows, localLookup, ih]
+
+theorem local_lookup [DecidableEq α] [DecidableEq β]
+    (named : List (α × Nat)) (other : List (β × Nat)) (iri : α) (rest : β) :
+    Captured.localTermLookup true (localLookup iri named) (localLookup rest other) =
+      localLookup (Sum.inl iri) (localRows named other) ∧
+    Captured.localTermLookup false (localLookup iri named) (localLookup rest other) =
+      localLookup (Sum.inr rest) (localRows named other) :=
+  ⟨(find_named iri named other).symm, (find_other rest named other).symm⟩
+
 end SourceSpelling
