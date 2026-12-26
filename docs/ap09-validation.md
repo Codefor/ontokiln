@@ -38,6 +38,7 @@
 - [单边 Rust 变体](../scripts/check-lean-source-mutants.py)包含 `decision-09`、`decision-09report`、`decision-09cache`、`decision-09sort` 和 `decision-09focus`。 `decision-09cache-key` 调换了两级查键，原生回归 `shacl::tests::repeated_property_child_preserves_the_exact_visit_budget` 检出预算被多扣。
 - [原生复验](../scripts/check-api-regressions.py)使用 `selected_property_keeps_native_sibling_constraints`、`direct_select_preserves_each_solution_before_deduplication`、`logical_lists_propagate_late_errors_and_keep_repeated_members`、`shacl::tests::report_rows_keep_compact_json_order_with_reused_keys` 和 `shacl::tests::report_focus_preview_matches_the_full_json_order`。
 - `decision-09cache-report` 把命中的违规序列替换为空，由 Lean 和 `native_values_preserve_lexical_identity_and_parent_visits` 检出。
+- `api-validate-projection-components` 移除局部原生组件前的请求检查，由入口语法检查与 `shacl::native_cache_tests::projected_native_checks_between_components` 拒绝。
 - 报告检查使用独立反例 `report_check_order`、Rust 变体 `report-before-sort`、`report-after-sort` 及原生测试 `shacl::report::tests::report_stops_before_sort_and_after_sort`。
 
 [同一提交的生产证明和反例检查](core-v4-decisions.md#复验)须同时通过。

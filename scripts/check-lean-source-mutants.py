@@ -1052,6 +1052,11 @@ cases = {
         "for (index, object) in values.iter().enumerate() {\n            if index % 256 == 0 {",
         "for (index, object) in values.iter().enumerate() {\n            if index % 512 == 0 {",
     ),
+    "api-validate-projection-components": (
+        "src/shacl.rs",
+        "for component in shape.components() {\n        check()?;",
+        "for component in shape.components() {",
+    ),
     "api-validate-projection-finish": (
         "src/shacl.rs",
         "    check()?;\n    Ok(Some(graph))",

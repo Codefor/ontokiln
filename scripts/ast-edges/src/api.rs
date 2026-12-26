@@ -2779,19 +2779,26 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
         let mut runner = NativeEngine::new();
         let values = match values {
             Some(values) => values,
-            None => shape.value_nodes(&graph, &FocusNodes::single(focus), &runner)?,
+            None => shape
+                .value_nodes(&graph, &FocusNodes::single(focus), &runner)
+                .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?,
         };
         let mut rows = Vec::new();
         for component in shape.components() {
-            rows.extend(runner.evaluate(
-                &graph,
-                shape,
-                component,
-                &values,
-                Some(shape),
-                shape.path(),
-                schema,
-            )?);
+            check()?;
+            rows.extend(
+                runner
+                    .evaluate(
+                        &graph,
+                        shape,
+                        component,
+                        &values,
+                        Some(shape),
+                        shape.path(),
+                        schema,
+                    )
+                    .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?,
+            );
         }
         Ok(rows)
     }) && route!(s, "add_class_context", {
@@ -3307,7 +3314,9 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                     None
                 };
                 let report = if let Some(projection) = local {
-                    validate_projected(compiled, projection, term, schema)
+                    validate_projected(compiled, projection, term, schema, || {
+                        crate::rdf_graph::check_scope(scope)
+                    })?
                 } else {
                     let native = if let Some(cache) = self.native_cache {
                         cache.get_or_build(scope, || native_graph(self.data, scope))?
@@ -3320,8 +3329,8 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                     let targets = FocusNodes::single(term);
                     let runner = runner.get_or_insert_with(NativeEngine::new);
                     compiled.validate(native, runner, Some(&targets), Some(compiled), schema)
-                }
-                .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?;
+                        .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?
+                };
                 native_rows(shape, focus, path.as_deref(), &values, &report, || {
                     crate::rdf_graph::check_scope(scope)
                 })

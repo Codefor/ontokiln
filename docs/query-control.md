@@ -866,3 +866,9 @@ Pack 由 `v4_output_budget --build` 生成，SHA-256 为 `c1bba7b850e342ac5d102b
 python3 -B tests/controlled_pack_replay.py --writer /tmp/ontokiln-before \
   --reader target/release/ontokiln
 ```
+
+### 局部原生约束之间检查取消
+
+局部原生投影已经为单个焦点准备数据图和值节点。进入每个 Rudof 组件前复查同一个请求作用域。停止错误直接返回，已组装的违规行随请求释放。关闭或其他需要完整图的 Shape 仍交给完整 Rudof 调用。
+
+用 4,095 个不同字面量及共同失败的 `minLength`、`pattern` 两个约束，在首个组件入口触发令牌。单核 Rust 1.95 Debug 的隔离探针中，原版三次都执行两个组件，取消到返回为 26.07–31.56 ms。加入检查后三次都只执行第一个，为 11.44–15.87 ms。停止均无答复，同一实例重试都核对两类共 8,190 行。取消发生在冷 schema 编译入口时，三次仍执行完这段调用，返回耗时为 1.78–2.54 ms。单次第三方组件和 schema 编译内部仍是同步边界。

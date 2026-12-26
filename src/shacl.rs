@@ -33,7 +33,6 @@ use shacl_validation::focus_nodes::FocusNodes;
 use shacl_validation::shacl_engine::engine::Engine;
 use shacl_validation::shacl_engine::native::NativeEngine;
 use shacl_validation::shape_validation::{Validate, ValueNodesOps};
-use shacl_validation::validate_error::ValidateError;
 use shacl_validation::validation_report::result::ValidationResult;
 use shacl_validation::value_nodes::ValueNodes;
 use shapes::ShapeGraph;
@@ -318,6 +317,47 @@ mod native_cache_tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    #[test]
+    fn projected_native_checks_between_components() {
+        let schema = SchemaIR::from_str(
+            r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
+               <urn:S> a sh:PropertyShape; sh:path <urn:p>;
+                   sh:minLength 2; sh:pattern "^Z" ."#,
+            &RDFFormat::Turtle,
+            None,
+            &ReaderMode::default(),
+        )
+        .unwrap();
+        let (_, shape) = schema.iter().next().unwrap();
+        let focus = native_term("<urn:focus>").unwrap();
+        let values = BTreeSet::from([r#""a""#.into()]);
+        let project = || {
+            value_graph(shape, &focus, Some("<urn:p>"), &values, None, || Ok(()))
+                .unwrap()
+                .unwrap()
+        };
+        let options = Options::default();
+        let mut checks = 0;
+        let stopped = Execution::run(&options, |scope| {
+            let report = validate_projected(shape, project(), focus.clone(), &schema, || {
+                checks += 1;
+                if checks == 2 {
+                    options.cancellation.cancel();
+                }
+                scope.check()?;
+                Ok(())
+            });
+            assert!(report.is_err(), "projected evaluation returned a report");
+            report?;
+            Ok(vec![])
+        });
+        assert_eq!(checks, 2);
+        assert_eq!(stopped.report.status, Status::Cancelled);
+        assert!(stopped.answer.is_none());
+        let report = validate_projected(shape, project(), focus, &schema, || Ok(())).unwrap();
+        assert_eq!(report.len(), 2);
     }
 
     #[test]
@@ -1771,7 +1811,9 @@ impl Composed<'_, '_, '_> {
                     None
                 };
                 let report = if let Some(projection) = local {
-                    validate_projected(compiled, projection, term, schema)
+                    validate_projected(compiled, projection, term, schema, || {
+                        crate::rdf_graph::check_scope(scope)
+                    })?
                 } else {
                     let native = if let Some(cache) = self.native_cache {
                         cache.get_or_build(scope, || native_graph(self.data, scope))?
@@ -1783,9 +1825,10 @@ impl Composed<'_, '_, '_> {
                     };
                     let targets = FocusNodes::single(term);
                     let runner = runner.get_or_insert_with(NativeEngine::new);
-                    compiled.validate(native, runner, Some(&targets), Some(compiled), schema)
-                }
-                .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?;
+                    compiled
+                        .validate(native, runner, Some(&targets), Some(compiled), schema)
+                        .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?
+                };
                 native_rows(shape, focus, path.as_deref(), &values, &report, || {
                     crate::rdf_graph::check_scope(scope)
                 })
@@ -2368,7 +2411,8 @@ fn validate_projected(
     projection: ValueProjection,
     focus: oxrdf::Term,
     schema: &SchemaIR,
-) -> std::result::Result<Vec<ValidationResult>, Box<ValidateError>> {
+    mut check: impl FnMut() -> Result<()>,
+) -> Result<Vec<ValidationResult>> {
     if shape.deactivated() {
         return Ok(Vec::new());
     }
@@ -2376,19 +2420,26 @@ fn validate_projected(
     let mut runner = NativeEngine::new();
     let values = match values {
         Some(values) => values,
-        None => shape.value_nodes(&graph, &FocusNodes::single(focus), &runner)?,
+        None => shape
+            .value_nodes(&graph, &FocusNodes::single(focus), &runner)
+            .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?,
     };
     let mut rows = Vec::new();
     for component in shape.components() {
-        rows.extend(runner.evaluate(
-            &graph,
-            shape,
-            component,
-            &values,
-            Some(shape),
-            shape.path(),
-            schema,
-        )?);
+        check()?;
+        rows.extend(
+            runner
+                .evaluate(
+                    &graph,
+                    shape,
+                    component,
+                    &values,
+                    Some(shape),
+                    shape.path(),
+                    schema,
+                )
+                .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?,
+        );
     }
     Ok(rows)
 }
