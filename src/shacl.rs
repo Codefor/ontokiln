@@ -28,10 +28,13 @@ use rudof_rdf::rdf_impl::InMemoryGraph;
 use rudof_rdf::{rdf_core::RDFFormat, rdf_impl::ReaderMode};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use shacl_ir::compiled::{schema_ir::SchemaIR, shape_label_idx::ShapeLabelIdx};
+use shacl_ir::compiled::{schema_ir::SchemaIR, shape::ShapeIR, shape_label_idx::ShapeLabelIdx};
 use shacl_validation::focus_nodes::FocusNodes;
+use shacl_validation::shacl_engine::engine::Engine;
 use shacl_validation::shacl_engine::native::NativeEngine;
-use shacl_validation::shape_validation::Validate;
+use shacl_validation::shape_validation::{Validate, ValueNodesOps};
+use shacl_validation::validate_error::ValidateError;
+use shacl_validation::validation_report::result::ValidationResult;
 use shapes::ShapeGraph;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
@@ -1436,20 +1439,14 @@ impl Composed<'_, '_, '_> {
                     }
                     self.native.as_ref().expect("prepared native graph")
                 };
-                // A projected graph lives for one visit. The outer session
-                // handles any reuse of (shape, focus), so retaining a second
-                // copy in Rudof would increase peak memory.
-                let mut transient;
-                let runner = if local.is_some() {
-                    transient = NativeEngine::new();
-                    &mut transient
-                } else {
-                    runner.get_or_insert_with(NativeEngine::new)
-                };
                 let targets = FocusNodes::single(term);
-                let report = compiled
-                    .validate(native, runner, Some(&targets), Some(compiled), schema)
-                    .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?;
+                let report = if local.is_some() {
+                    validate_projected(compiled, native, &targets, schema)
+                } else {
+                    let runner = runner.get_or_insert_with(NativeEngine::new);
+                    compiled.validate(native, runner, Some(&targets), Some(compiled), schema)
+                }
+                .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?;
                 native_rows(shape, focus, path.as_deref(), &values, &report)
             },
         )?;
@@ -1936,6 +1933,33 @@ fn add_native(
     };
     graph.add_triple_ref(subject, predicate, o.as_ref())?;
     Ok(())
+}
+
+// value_graph admitted a leaf and this runner lives for one focus.
+fn validate_projected(
+    shape: &ShapeIR,
+    graph: &InMemoryGraph,
+    focus: &FocusNodes<InMemoryGraph>,
+    schema: &SchemaIR,
+) -> std::result::Result<Vec<ValidationResult>, Box<ValidateError>> {
+    if shape.deactivated() {
+        return Ok(Vec::new());
+    }
+    let mut runner = NativeEngine::new();
+    let values = shape.value_nodes(graph, focus, &runner)?;
+    let mut rows = Vec::new();
+    for component in shape.components() {
+        rows.extend(runner.evaluate(
+            graph,
+            shape,
+            component,
+            &values,
+            Some(shape),
+            shape.path(),
+            schema,
+        )?);
+    }
+    Ok(rows)
 }
 
 // A node shape sees the explicit singleton focus, even a literal. Its

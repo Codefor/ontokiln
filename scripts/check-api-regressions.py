@@ -140,6 +140,9 @@ EXPECTED = {
     **{name: ("v4_shacl", "named_logical_members_keep_native_constraints_after_reload")
        for name in ("api-validate-logic-names", "api-validate-logic-values",
                     "api-validate-compiled-shape-label")},
+    "api-validate-projected-native-component": (
+        "v4_shacl", "count_only_projection_matches_the_full_native_graph_at_every_focus"
+    ),
     **{name: ("v4_shacl", "logical_lists_propagate_late_errors_and_keep_repeated_members")
        for name in ("api-validate-logic-xone", "constraint-logic-early", "constraint-logic-invert")},
     **{name: ("v4_shacl", "visits_reuse_completed_pairs_only_within_one_validation")

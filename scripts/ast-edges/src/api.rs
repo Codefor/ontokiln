@@ -2577,6 +2577,25 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
         }
         check()?;
         Ok(Some(graph))
+    }) && route!(s, "validate_projected", {
+        if shape.deactivated() {
+            return Ok(Vec::new());
+        }
+        let mut runner = NativeEngine::new();
+        let values = shape.value_nodes(graph, focus, &runner)?;
+        let mut rows = Vec::new();
+        for component in shape.components() {
+            rows.extend(runner.evaluate(
+                graph,
+                shape,
+                component,
+                &values,
+                Some(shape),
+                shape.path(),
+                schema,
+            )?);
+        }
+        Ok(rows)
     }) && route!(s, "add_class_context", {
         let Some(rdf_type) = pack.term_id("<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>") else {
             return Ok(true);
@@ -3007,17 +3026,14 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                 // A projected graph lives for one visit. The outer session
                 // already caches (shape, focus), so retaining Rudof's second
                 // copy of all those foci would only increase peak memory.
-                let mut transient;
-                let runner = if local.is_some() {
-                    transient = NativeEngine::new();
-                    &mut transient
-                } else {
-                    runner.get_or_insert_with(NativeEngine::new)
-                };
                 let targets = FocusNodes::single(term);
-                let report = compiled
-                    .validate(native, runner, Some(&targets), Some(compiled), schema)
-                    .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?;
+                let report = if local.is_some() {
+                    validate_projected(compiled, native, &targets, schema)
+                } else {
+                    let runner = runner.get_or_insert_with(NativeEngine::new);
+                    compiled.validate(native, runner, Some(&targets), Some(compiled), schema)
+                }
+                .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?;
                 native_rows(shape, focus, path.as_deref(), &values, &report)
             },
         )?;

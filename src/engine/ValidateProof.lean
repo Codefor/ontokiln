@@ -129,4 +129,34 @@ theorem compiled_shape_index {Payload : Type}
   | none => rfl
   | some entry => exact indexed entry (List.mem_of_find?_eq_some selected)
 
+/-- A fresh, projected leaf evaluates the given components in order.
+Appending each block yields the same ordered rows as collecting and
+flattening the blocks, including the first component error. -/
+theorem projected_native_rows {Component Row Error : Type}
+    (run : Component → Except Error (List Row))
+    (components : List Component) (before : List Row) :
+    extracted.validate = true ∧
+    components.foldlM (fun rows c => (run c).map (fun found => rows ++ found)) before =
+      (components.mapM run).map (fun blocks => before ++ blocks.flatten) := by
+  refine ⟨validation_path, ?_⟩
+  induction components generalizing before with
+  | nil =>
+    rw [List.foldlM_nil, List.mapM_nil]
+    change Except.ok before = Except.ok (before ++ [])
+    simp
+  | cons c rest ih =>
+    rw [List.foldlM_cons, List.mapM_cons]
+    cases step : run c with
+    | error err => rfl
+    | ok found =>
+      change rest.foldlM (fun rows c => (run c).map (fun more => rows ++ more))
+        (before ++ found) = _
+      rw [ih]
+      cases done : rest.mapM run with
+      | error err => rfl
+      | ok tail =>
+        change Except.ok ((before ++ found) ++ tail.flatten) =
+          Except.ok (before ++ (found :: tail).flatten)
+        simp [List.append_assoc]
+
 end Api

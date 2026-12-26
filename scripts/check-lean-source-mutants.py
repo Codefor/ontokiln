@@ -144,6 +144,11 @@ cases = {
         "text == shape || text == value(shape)",
         "text != shape && text != value(shape)",
     ),
+    "api-validate-projected-native-component": (
+        "src/shacl.rs",
+        "for component in shape.components() {",
+        "for component in shape.components().iter().skip(1) {",
+    ),
     "constraint-visit-save": (
         "src/shacl/budget.rs",
         "ctx.save(key, rows);",
