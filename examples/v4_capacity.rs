@@ -1,5 +1,5 @@
 //! Reproducible vertical scaling probe. Each JSON line survives a later stage failure.
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use ontokiln::{artifact, engine::OntologyEngine, identity};
 use ontokiln_compiler::{
@@ -313,11 +313,13 @@ fn main() -> Result<()> {
         stats.explicit_facts == args.facts
             && stats.inferred_facts == inferred
             && pack.quad_count() == args.facts + inferred
-            && pack.metadata().fixpoint_reached,
+            && pack.metadata().fixpoint_reached
+            && stats.fixpoint_iterations == if args.plain { 0 } else { 10 }
+            && stats.executed_rule_evaluations == if args.plain { 0 } else { 30 },
         "closure mismatch: {stats:?}"
     );
     emit(
-        json!({"explicit":stats.explicit_facts,"inferred":stats.inferred_facts,"closure":pack.quad_count(),"terms":pack.term_count(),"iterations":stats.fixpoint_iterations}),
+        json!({"explicit":stats.explicit_facts,"inferred":stats.inferred_facts,"closure":pack.quad_count(),"terms":pack.term_count(),"iterations":stats.fixpoint_iterations,"logical_pivots":stats.executed_rule_evaluations}),
     )?;
     let engine = stage("init", || OntologyEngine::from_pack(pack))?;
     if args.resident_only {
@@ -328,6 +330,28 @@ fn main() -> Result<()> {
         }
         return emit(json!({"status":"pass","scope":"resident_only"}));
     }
+    // Independent K2 prediction before opening the file. The generator
+    // assigns one origin per explicit fact and none to derived facts.
+    let pack = engine.pack();
+    let terms = pack.term_count() as u64;
+    let quads = pack.quad_count() as u64;
+    let origins = args.facts as u64;
+    let dictionary: u64 = pack.terms().iter().map(|s| s.len() as u64).sum();
+    let metadata = serde_json::to_vec(pack.metadata())?.len() as u64;
+    let predicted =
+        52 + 56 + 8 * terms + 36 * quads + quads.div_ceil(8) + 4 * origins + dictionary + metadata;
+    // K5/K6. This generator has distinct occurrences and no input
+    // offset column. The two reads still cover every byte of the body.
+    emit(json!({
+        "compact_limit_bytes": 33 * quads + 8 * origins + 8,
+        "indexed_payload_bytes": 36 * quads + quads.div_ceil(8) + 4 * origins + 8,
+        "describe_hash_bytes": 3 * (predicted - 52) + 52,
+        "manifest_reload_hash_bytes": 3 * (predicted - 52) + 104
+    }))?;
+    emit(
+        json!({"predicted_pack_bytes":predicted, "terms":terms, "quads":quads,
+                "origins":origins, "dictionary_bytes":dictionary, "metadata_bytes":metadata}),
+    )?;
     stage("before_save", || probe(&engine))?;
     let path = root.path().join("data.pack");
     stage("save", || engine.save_pack(&path))?;
@@ -341,6 +365,10 @@ fn main() -> Result<()> {
         artifact::describe_pack(&path, &identity::kernel())
     })?;
     emit(json!({"inventory":manifest.pack}))?;
+    ensure!(
+        manifest.pack.bytes == predicted,
+        "Pack file length differs from cost model"
+    );
     let reload = if previous.is_some() {
         "verified_reload_with_old_engine"
     } else {
@@ -354,11 +382,447 @@ fn main() -> Result<()> {
         stage("old_engine_after_reload", || probe(&engine))?;
     }
     exercise(&loaded, &args, root.path(), nodes, inferred)?;
+    stage("governed", || governed(&loaded, nodes as u64))?;
     if !args.plain {
+        if args.facts == 100_000_000 {
+            stage("grouped_admission", || grouped_admission(&loaded, nodes))?;
+        }
         explanations(&loaded, nodes, &rules, &sources)?;
     }
     emit(
         json!({"status":"pass","scope":if args.serial_reload { "serial_reload" } else { "overlapping_reload" }}),
+    )
+}
+
+// Same BGP on both sides of an exact byte boundary. A second query puts
+// two broad patterns before a selective anchor. Check the plan and the
+// independent cardinalities, then derive the first chain to a fixpoint.
+fn governed(engine: &OntologyEngine, nodes: u64) -> Result<()> {
+    use ontokiln::engine::governed::{Choice, Governor, Limits, query, rules};
+    let edges = 9 * (nodes / 10);
+    let bytes = 24 * edges;
+    let work = 200 * nodes;
+    let pool = Governor::new(bytes);
+    let request = query(
+        engine,
+        "PREFIX : <urn:scale:> SELECT (COUNT(*) AS ?n) WHERE { ?s :next ?mid . ?mid :next ?end }",
+        View::Closure,
+    )?;
+    let limits = Limits { work, bytes };
+    let hash = stage("governed_hash", || Ok(request.execute(&pool, limits)?))?;
+    ensure!(
+        hash.choice() == Choice::Hash && hash.count() == 8 * (nodes / 10),
+        "hash mismatch"
+    );
+    let measured = hash.usage();
+    // Keep the answer alive: a concurrent zero-scratch COUNT must replan.
+    let bind = stage("governed_bind", || Ok(request.execute(&pool, limits)?))?;
+    ensure!(
+        bind.choice() == Choice::Bind && bind.count() == hash.count(),
+        "bind mismatch"
+    );
+    ensure!(
+        measured.work < bind.usage().work
+            && measured.reserved_bytes == bytes
+            && bind.usage().reserved_bytes == 0,
+        "workspace mismatch"
+    );
+    ensure!(
+        request.estimate().choose(Limits {
+            work,
+            bytes: bytes - 1
+        }) == Ok(Choice::Bind),
+        "wrong budget boundary"
+    );
+    emit(
+        json!({"governed_edges":edges,"hash_bytes":measured.peak_bytes,"hash_count":hash.count(),
+        "bind_count":bind.count(),"bind_work":bind.usage().work,"hash_work":measured.work,
+        "hash_scans":measured.physical_rows,"bind_scans":bind.usage().physical_rows,
+        "probe_bound":request.estimate().probe_bound}),
+    )?;
+    drop((hash, bind));
+    ensure!(pool.live_bytes() == 0, "retained lease");
+
+    distinct_queries(engine, nodes, edges, work)?;
+    stage("filter_and_sample", || {
+        filter_and_sample(engine, edges, work)
+    })?;
+    let narrow = query(
+        engine,
+        "PREFIX : <urn:scale:> SELECT ?v WHERE { ?x :ref ?v . ?x :next ?y . :n0 :next ?y }",
+        View::Closure,
+    )?;
+    let answer = narrow.execute(
+        &pool,
+        Limits {
+            work: 1024,
+            bytes: 400,
+        },
+    )?;
+    ensure!(
+        narrow.estimate().bind.steps[0][0].atom == 2
+            && answer.count() == 99
+            && answer.usage().physical_rows == 101,
+        "anchor mismatch"
+    );
+    let got: BTreeSet<_> = answer
+        .rows()
+        .map(|r| narrow.term(r[0]).unwrap().to_owned())
+        .collect();
+    ensure!(
+        got == (1..100).map(|j| format!("<urn:scale:n{j}>")).collect(),
+        "wrong indexed rows"
+    );
+    let program: Vec<Rule> = serde_json::from_value(json!([
+        {"rule_id":"start","body":[["<urn:scale:n0>","<urn:scale:next>","?y"]],"head":["<urn:scale:n0>","<urn:scale:seen>","?y"]},
+        {"rule_id":"step","body":[["<urn:scale:n0>","<urn:scale:seen>","?x"],["?x","<urn:scale:next>","?y"]],"head":["<urn:scale:n0>","<urn:scale:seen>","?y"]}
+    ]))?;
+    let task = rules(engine, View::Asserted, &program)?;
+    let inferred = task.execute(
+        &pool,
+        Limits {
+            work: 4096,
+            bytes: 256,
+        },
+    )?;
+    let hits: BTreeSet<_> = inferred
+        .facts()
+        .map(|q| task.term(q[3]).unwrap().to_owned())
+        .collect();
+    ensure!(
+        hits == (1..10).map(|j| format!("<urn:scale:n{j}>")).collect(),
+        "governed rule mismatch"
+    );
+    emit(
+        json!({"anchor_reads":answer.usage().physical_rows,"anchor_rows":answer.count(),
+        "governed_derived":inferred.count(),"governed_rounds":inferred.usage().rounds,
+        "rule_peak_bytes":inferred.usage().peak_bytes,"rule_work":inferred.usage().work}),
+    )
+}
+
+// Every nonterminal node contributes one 99-row block. Check the decoded
+// IDs against the generator, without materializing the expanded answer.
+fn projection_blocks(engine: &OntologyEngine, edges: u64, work: u64) -> Result<()> {
+    use ontokiln::engine::governed::{Choice, Governor, Limits, Stop, query};
+    let task = query(
+        engine,
+        "PREFIX : <urn:scale:> SELECT ?s WHERE { ?s :next ?mid . ?s :ref ?v }",
+        View::Closure,
+    )?;
+    let bytes = edges * 12;
+    let pool = Governor::new(bytes);
+    let plan = &task.estimate().bind;
+    ensure!(plan.grouped && plan.estimated_bytes == bytes);
+    let short = task
+        .execute(
+            &pool,
+            Limits {
+                bytes: bytes - 1,
+                work,
+            },
+        )
+        .err()
+        .context("short block budget accepted")?;
+    ensure!(short.reason == Stop::AdmissionBytes && short.usage.work == 0);
+    let answer = task.execute(&pool, Limits { bytes, work })?;
+    let u = answer.usage();
+    ensure!(answer.choice() == Choice::Bind && answer.count() == 99 * edges);
+    ensure!(u.peak_bytes == bytes && u.reserved_bytes == bytes && u.work == work);
+    let mut seen = vec![false; (edges / 9 * 10) as usize];
+    let mut rows = answer.rows();
+    for _ in 0..edges {
+        let row = rows.next().context("missing block")?;
+        ensure!(row.len() == 1);
+        let id: usize = task
+            .term(row[0])
+            .and_then(|t| t.strip_prefix("<urn:scale:n"))
+            .and_then(|t| t.strip_suffix('>'))
+            .context("invalid subject")?
+            .parse()?;
+        ensure!(id < seen.len() && id % 10 != 9 && !seen[id]);
+        seen[id] = true;
+        ensure!(
+            (1..99).all(|_| rows.next() == Some(row)),
+            "incorrect block length"
+        );
+    }
+    ensure!(rows.next().is_none());
+    drop(rows);
+    drop(answer);
+    ensure!(pool.live_bytes() == 0);
+    emit(
+        json!({"block_rows":u.solutions,"block_quote":plan.estimated_bytes,
+        "block_peak":u.peak_bytes,"block_reserved":u.reserved_bytes,
+        "block_live":pool.live_bytes(),"block_work":u.work}),
+    )
+}
+
+// For one chain, the two :next patterns give nine roots. The :reach
+// patterns produce 9+...+1 partial matches and 9²+...+1² complete rows.
+fn grouped_admission(engine: &OntologyEngine, nodes: usize) -> Result<()> {
+    use ontokiln::engine::governed::{Choice, Governor, Limits, Stop, query};
+    let task = query(
+        engine,
+        "PREFIX : <urn:scale:> SELECT ?s WHERE { ?s :next ?a . ?s :next ?b . ?s :reach ?c . ?s :reach ?d }",
+        View::Closure,
+    )?;
+    let chains = nodes as u64 / 10;
+    let (edges, partial, expected) = (9 * chains, 45 * chains, 285 * chains);
+    let facts = 1045 * chains;
+    let endpoints = 2 * (1 + u64::from((facts - 1).ilog2() + 1));
+    let work = endpoints * (1 + 2 * edges + partial) + 2 * edges + partial + 2 * expected;
+    let bytes = 12 * edges;
+    let pool = Governor::new(bytes);
+    let estimate = &task.estimate().bind;
+    ensure!(estimate.grouped && estimate.work > work);
+    let limits = Limits { bytes, work };
+    let answer = task.execute(&pool, limits)?;
+    let used = answer.usage();
+    ensure!(
+        answer.choice() == Choice::Bind
+            && answer.retried_from().is_none()
+            && answer.count() == expected
+            && used.work == work
+            && used.peak_bytes == bytes
+            && used.reserved_bytes == bytes
+    );
+    let mut seen = vec![false; nodes];
+    let mut rows = answer.rows();
+    for _ in 0..edges {
+        let row = rows.next().context("missing reach block")?;
+        let subject: usize = task
+            .term(row[0])
+            .and_then(|term| term.strip_prefix("<urn:scale:n"))
+            .and_then(|term| term.strip_suffix('>'))
+            .context("invalid reach subject")?
+            .parse()?;
+        ensure!(subject < nodes && subject % 10 != 9 && !seen[subject]);
+        seen[subject] = true;
+        let reach = 9 - subject % 10;
+        ensure!((1..reach * reach).all(|_| rows.next() == Some(row)));
+    }
+    ensure!(rows.next().is_none());
+    drop(rows);
+    drop(answer);
+    ensure!(pool.live_bytes() == 0);
+    let low = task
+        .execute(
+            &pool,
+            Limits {
+                work: work - 1,
+                ..limits
+            },
+        )
+        .err()
+        .context("insufficient work completed")?;
+    ensure!(low.reason == Stop::Work && low.usage.work == work - 1 && pool.live_bytes() == 0);
+    let short = task
+        .execute(
+            &pool,
+            Limits {
+                bytes: bytes - 1,
+                ..limits
+            },
+        )
+        .err()
+        .context("insufficient workspace admitted")?;
+    ensure!(
+        short.reason == Stop::AdmissionBytes && short.usage.work == 0 && pool.live_bytes() == 0
+    );
+    emit(
+        json!({"admission_rows":expected,"admission_quote":estimate.work,"admission_work":used.work,
+        "admission_peak":used.peak_bytes,"admission_low_work":low.usage.work,
+        "admission_low_bytes_work":short.usage.work,"admission_live":pool.live_bytes()}),
+    )
+}
+
+fn filter_and_sample(engine: &OntologyEngine, edges: u64, work: u64) -> Result<()> {
+    use ontokiln::engine::governed::{Access, Choice, Governor, Limits, Stop, query};
+    let pool = Governor::new(0);
+    // Only node zero is required. Its 99 refs form a single SPO interval.
+    let direct = query(
+        engine,
+        "PREFIX : <urn:scale:> SELECT (COUNT(*) AS ?n) WHERE { ?s :ref ?v FILTER(?s=:n0 && isIRI(?v)) }",
+        View::Closure,
+    )?;
+    let forecast = direct.estimate();
+    let limits = Limits {
+        bytes: 0,
+        work: forecast.bind.work,
+    };
+    ensure!(forecast.pinned_variables == 1 && forecast.bind.steps[0][0].access == Access::Spo);
+    ensure!(
+        forecast.choose(Limits {
+            work: limits.work - 1,
+            ..limits
+        }) == Err(Stop::AdmissionWork)
+    );
+    let a = direct.execute(&pool, limits)?;
+    ensure!(a.count() == 99 && a.usage().work == limits.work);
+
+    // Preserve only missing successors. An outer FILTER must not turn
+    // a successful right match into an OPTIONAL miss.
+    let last = query(
+        engine,
+        "PREFIX : <urn:scale:> SELECT (COUNT(*) AS ?n) WHERE { ?s :next ?mid OPTIONAL { ?mid :next ?end } FILTER(!BOUND(?end)) }",
+        View::Closure,
+    )?;
+    let b = last.execute(&pool, Limits { bytes: 0, work })?;
+    ensure!(b.count() == edges / 9 && b.usage().solutions == edges && pool.live_bytes() == 0);
+    // Every subject with :next has exactly 99 :ref rows, independently
+    // of the Pack's global ratio and the position in the index.
+    let stat = query(
+        engine,
+        "PREFIX : <urn:scale:> SELECT (COUNT(*) AS ?n) WHERE { ?s :next ?mid . ?s :ref ?v }",
+        View::Closure,
+    )?;
+    let sample = stat.estimate().bind.steps[0][1]
+        .sample
+        .context("missing fanout sample")?;
+    ensure!(sample.probes == 32 && sample.total_width == 32 * 99);
+    // Execute the whole batch, not just the quote. Every :next subject
+    // contributes 99 :ref rows. The two endpoint probes still apply per key.
+    let bound = Limits {
+        bytes: 0,
+        work: stat.estimate().bind.work,
+    };
+    let low = stat
+        .execute(
+            &pool,
+            Limits {
+                work: bound.work - 1,
+                ..bound
+            },
+        )
+        .err()
+        .context("underpriced batch admitted")?;
+    ensure!(low.reason == Stop::AdmissionWork && low.usage.work == 0);
+    let count = stat.execute(&pool, bound)?;
+    ensure!(count.count() == 99 * edges && count.usage().work == bound.work);
+    projection_blocks(engine, edges, bound.work)?;
+    let three = query(
+        engine,
+        "PREFIX : <urn:scale:> SELECT (COUNT(*) AS ?n) WHERE { ?s :next ?a . ?a :next ?b . ?b :next ?c }",
+        View::Closure,
+    )?;
+    let tables = Governor::new(3 * 24 * edges);
+    let f = three.estimate();
+    let all = three.execute(
+        &tables,
+        Limits {
+            work,
+            bytes: 48 * edges,
+        },
+    )?;
+    ensure!(all.choice() == Choice::Hash);
+    // Only one more build fits. Binding every hop exceeds the work budget.
+    let limit = Limits {
+        work: f.bind.work - 1,
+        bytes: 48 * edges,
+    };
+    let partial = three.execute(&tables, limit)?;
+    ensure!(
+        matches!(partial.choice(), Choice::Hybrid(_))
+            && partial.count() == all.count()
+            && partial.count() == 7 * (edges / 9)
+            && tables.live_bytes() == 72 * edges
+    );
+    let hybrid_count = partial.count();
+    let u = partial.usage();
+    let busy = three
+        .execute(&tables, limit)
+        .err()
+        .context("expected a busy pool")?;
+    ensure!(busy.reason == Stop::Busy && busy.usage.work == 0);
+    drop((all, partial));
+    ensure!(tables.live_bytes() == 0);
+    emit(
+        json!({"batch_count":count.count(),"batch_reads":count.usage().physical_rows,
+        "batch_work":count.usage().work,"batch_quote":bound.work,"batch_peak":count.usage().peak_bytes,
+        "hybrid_count":hybrid_count,"hybrid_peak":u.peak_bytes,"hybrid_work":u.work,
+        "hybrid_cap":limit.work,"hybrid_live":tables.live_bytes()}),
+    )?;
+    emit(
+        json!({"pinned_refs":a.count(),"pin_reads":a.usage().physical_rows,
+        "pin_ops":a.usage().filter_ops,"pin_work":a.usage().work,
+        "filter_misses":b.count(),"filter_ops":b.usage().filter_ops,"filter_work":b.usage().work,
+        "sample_probes":sample.probes,"sample_total":sample.total_width,
+        "sample_peak":sample.max_width,"sample_fanout":sample.fanout,
+        "sample_rows":stat.estimate().bind.estimated_rows}),
+    )
+}
+
+// The same request first uses a compact bitmap, then must do without
+// any heap scratch while the first answer still owns the whole pool.
+fn distinct_queries(engine: &OntologyEngine, nodes: u64, edges: u64, work: u64) -> Result<()> {
+    use ontokiln::engine::governed::{Choice, Governor, Limits, Reduction, Stop, query};
+    let bytes = (engine.pack().term_count() as u64 + 1).div_ceil(32) * 4;
+    let pool = Governor::new(bytes);
+    let limits = Limits { work, bytes };
+    let subjects = query(
+        engine,
+        "PREFIX : <urn:scale:> SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE { ?s :next ?mid }",
+        View::Closure,
+    )?;
+    let indexed = stage("distinct_index", || Ok(subjects.execute(&pool, limits)?))?;
+    let ordered = stage("distinct_ordered", || Ok(subjects.execute(&pool, limits)?))?;
+    let dense = indexed.usage();
+    let scan = ordered.usage();
+    ensure!(
+        indexed.choice() == Choice::Bind
+            && indexed.reduction() == Reduction::Bitmap
+            && indexed.count() == edges
+            && dense.reserved_bytes == bytes
+            && dense.peak_bytes == bytes,
+        "indexed DISTINCT mismatch"
+    );
+    ensure!(
+        ordered.choice() == Choice::Ordered
+            && ordered.reduction() == Reduction::Runs
+            && ordered.count() == edges
+            && scan.reserved_bytes == 0
+            && dense.work < scan.work,
+        "ordered DISTINCT mismatch"
+    );
+    ensure!(
+        subjects.estimate().choose(Limits {
+            bytes: bytes - 1,
+            work
+        }) == Ok(Choice::Ordered)
+            && subjects.estimate().choose(Limits {
+                bytes: 0,
+                work: scan.work - 1
+            }) == Err(Stop::AdmissionWork),
+        "ordered DISTINCT budget boundary"
+    );
+    let (indexed_count, ordered_count) = (indexed.count(), ordered.count());
+    drop((ordered, indexed));
+    ensure!(pool.live_bytes() == 0, "DISTINCT lease retained");
+    let two = query(
+        engine,
+        "PREFIX : <urn:scale:> SELECT (COUNT(DISTINCT ?end) AS ?n) WHERE { ?s :next ?mid OPTIONAL { ?mid :next ?end } }",
+        View::Closure,
+    )?;
+    let optional = stage("optional_distinct", || Ok(two.execute(&pool, limits)?))?;
+    let measured = optional.usage();
+    ensure!(
+        optional.count() == 8 * (nodes / 10)
+            && optional.choice() == Choice::Bind
+            && optional.reduction() == Reduction::Bitmap
+            && measured.optional_probes == edges
+            && measured.solutions == edges
+            && measured.optional_misses == nodes / 10
+            && measured.distinct_probes == edges
+            && measured.reserved_bytes == bytes,
+        "OPTIONAL DISTINCT mismatch"
+    );
+    emit(
+        json!({"unique_subjects":indexed_count,"ordered_subjects":ordered_count,
+        "bitmap_bytes":dense.peak_bytes,"ordered_bytes":scan.peak_bytes,
+        "indexed_work":dense.work,"ordered_work":scan.work,"ordered_reads":scan.physical_rows,
+        "optional_rows":measured.solutions,"optional_misses":measured.optional_misses,
+        "unique_ends":optional.count(),"optional_bytes":measured.peak_bytes,
+        "optional_work":measured.work}),
     )
 }
 

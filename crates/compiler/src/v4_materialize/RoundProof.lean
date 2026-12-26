@@ -11,6 +11,84 @@ namespace RuleRound
 def initialSlots (r : Program) : Slots :=
   Slice.from (List.replicate r.variables.val none) (by simp only [List.length_replicate]; scalar_tac)
 
+open RuleBinding.Source in
+private theorem binds_slots {s t : Slots} {a : Atom} {q : Quad}
+    (step : RuleJoin.Binds s t a q) (slot : Usize) :
+    (envOf t slot).isSome = true ↔
+      (envOf s slot).isSome = true ∨ binding.Cell.Var slot ∈ a.val := by
+  have columns : (coordinates a q).map Prod.fst = a.val.map decode :=
+    List.map_fst_zip (by simp)
+  simp only [Option.isSome_iff_exists]
+  constructor
+  · rintro ⟨x, hx⟩
+    rcases step.2.2.2 _ _ hx with old | fresh
+    · exact .inl ⟨_, old⟩
+    · have mem : RuleBinding.Cell.var slot ∈ (coordinates a q).map Prod.fst :=
+        List.mem_map.mpr ⟨_, fresh, rfl⟩
+      rw [columns] at mem
+      obtain ⟨c, hc, eq⟩ := List.mem_map.mp mem
+      cases c <;> simp [decode] at eq
+      exact .inr (eq ▸ hc)
+  · rintro (⟨x, hx⟩ | mem)
+    · exact ⟨x, step.2.1 _ _ hx⟩
+    · have seen : RuleBinding.Cell.var slot ∈ (coordinates a q).map Prod.fst := by
+        rw [columns]
+        exact List.mem_map.mpr ⟨_, mem, rfl⟩
+      obtain ⟨⟨c,x⟩, present, rfl⟩ := List.mem_map.mp seen
+      exact ⟨x, step.2.2.1 _ present⟩
+
+open RuleBinding.Source in
+private theorem prefix_slots {domain : RuleJoin.Domain} {prior : List Atom} {i : Nat} {s t : Slots}
+    (reached : Reaches domain prior i s t) (slot : Usize) :
+    (envOf t slot).isSome = true ↔ (envOf s slot).isSome = true ∨
+      ∃ a ∈ prior, binding.Cell.Var slot ∈ a.val := by
+  induction prior generalizing i s with
+  | nil =>
+    change t = s at reached
+    simp [reached]
+  | cons a rest ih =>
+    obtain ⟨_, _, mid, step, tail⟩ := reached
+    rw [ih tail, binds_slots step]
+    simp [or_and_right, exists_or, or_assoc]
+
+open RuleBinding.Source in
+/-- For any successful prefix, even with a different pivot domain at each
+position, the production atom pattern selects a key included by the plan. -/
+theorem reachable_lookup (program : Slice Program) (r : Program) (member : r ∈ program.val)
+    (prior : List Atom) (a : Atom) (tail : List Atom) (pos : r.body.val = prior ++ a :: tail)
+    (domain : RuleJoin.Domain) (env : Slots) (reached : Reaches domain prior 0 (initialSlots r) env)
+    (valid : Valid a env) :
+    (do let pat ← binding.atom_pattern a env
+        let plan ← index_plan.for_program program
+        let k ← bucket_key.choose (atBinding pat 1) (atBinding pat 2) (atBinding pat 3)
+        let selected ← plan.available k
+        Result.ok (k, selected)) ⦃ out => out.2 = out.1 ⦄ := by
+  classical
+  have shape (c : binding.Cell) : (valueOf env c).isSome = RuleIndex.bound prior c := by
+    cases c with
+    | Fixed => rfl
+    | Var slot =>
+      apply Bool.eq_iff_iff.mpr
+      have empty : envOf (initialSlots r) slot = none := by
+        rw [envOf, initialSlots, Slice.from_val, List.getElem?_replicate]
+        split <;> rfl
+      simpa [valueOf, decode, RuleIndex.bound, empty] using prefix_slots reached slot
+  apply Aeneas.Std.WP.spec_bind (atom_pattern_correct a env valid)
+  intro pat hp
+  apply RuleIndex.planned_lookup
+  have key : RuleIndex.keys prior a ∈ RuleIndex.inputs program.val := by
+    apply List.mem_flatMap.mpr
+    refine ⟨r, member, ?_⟩
+    simp only [RuleIndex.suffixKeys, List.drop_zero, pos]
+    apply List.mem_map.mpr
+    refine ⟨(a, prior.length), List.mk_mem_zipIdx_iff_getElem?.mpr ?_, ?_⟩
+    · simp
+    · simp
+  rw [show atBinding pat 1 = valueOf env (atCell a 1) from hp 1,
+      show atBinding pat 2 = valueOf env (atCell a 2) from hp 2,
+      show atBinding pat 3 = valueOf env (atCell a 3) from hp 3, shape, shape, shape]
+  exact key
+
 def ValidRule (r : Program) : Prop :=
   r.body.val ≠ [] ∧ ProgramValid r.head r.body.val r.filters.val (initialSlots r)
 
@@ -175,7 +253,7 @@ private theorem round_loop_correct
     (single : StoreContract m one) (pair : StoreContract n two)
     (out : OutputContract writer contains) (program : Slice Program)
     (all delta : relation.IndexedRelation S P) (kinds : Slice U8) (before : F)
-    (allValid : WellIndexed one two all) (deltaValid : WellIndexed one two delta)
+    (allValid : RuleRelation.Readable one two all) (deltaValid : RuleRelation.Readable one two delta)
     (inc : delta.rows.val ⊆ all.rows.val)
     (valid : ∀ r ∈ program.val, ValidRule r)
     (evaluations i : Usize) :
@@ -201,7 +279,7 @@ private theorem round_loop_correct
       apply (Slice.eq_iff _ _).mpr
       rw [initialSlots, Slice.from_val]
       exact replicated
-    have checked := RulePivots.all_pivots_correct single pair out r.head
+    have checked := RulePivots.all_pivots_readable single pair out r.head
       (alloc.vec.Vec.deref r.body) (alloc.vec.Vec.deref r.filters) (initialSlots r)
       all delta kinds before allValid deltaValid
       (by simpa [alloc.vec.Vec.deref] using rOk.2) inc
@@ -270,6 +348,22 @@ private theorem round_loop_correct
 termination_by program.val.length - i.val
 decreasing_by scalar_decr_tac
 
+theorem round_readable
+    (single : StoreContract m one) (pair : StoreContract n two)
+    (out : OutputContract writer contains) (program : Slice Program)
+    (all delta : relation.IndexedRelation S P) (kinds : Slice U8) (before : F)
+    (allValid : RuleRelation.Readable one two all) (deltaValid : RuleRelation.Readable one two delta)
+    (inc : delta.rows.val ⊆ all.rows.val) (valid : ∀ r ∈ program.val, ValidRule r)
+    (evaluations : Usize) :
+    saturation.round m n writer program all delta kinds before evaluations ⦃ result =>
+      (result.1 = .Done → ∀ q, contains result.2.1 q ↔ contains before q ∨
+        ReadyDelta program.val kinds all.rows.val delta.rows.val q) ∧
+      (result.1 ≠ .Done → RejectedDelta program.val kinds all.rows.val delta.rows.val result.1) ∧
+      (result.1 = .Done → ∀ e, e ≠ .Done → ¬ RejectedDelta program.val kinds all.rows.val delta.rows.val e) ⦄ := by
+  have zero : (0#usize).val = 0 := by decide
+  simpa only [saturation.round, zero, List.drop_zero] using
+    round_loop_correct single pair out program all delta kinds before allValid deltaValid inc valid evaluations 0#usize
+
 theorem round_checked
     (single : StoreContract m one) (pair : StoreContract n two)
     (out : OutputContract writer contains) (program : Slice Program)
@@ -282,9 +376,8 @@ theorem round_checked
         ReadyDelta program.val kinds all.rows.val delta.rows.val q) ∧
       (result.1 ≠ .Done → RejectedDelta program.val kinds all.rows.val delta.rows.val result.1) ∧
       (result.1 = .Done → ∀ e, e ≠ .Done → ¬ RejectedDelta program.val kinds all.rows.val delta.rows.val e) ⦄ := by
-  have zero : (0#usize).val = 0 := by decide
-  simpa only [saturation.round, zero, List.drop_zero] using
-    round_loop_correct single pair out program all delta kinds before allValid deltaValid inc valid evaluations 0#usize
+  exact round_readable single pair out program all delta kinds before
+    (allValid.for_plan _) (deltaValid.for_plan _) inc valid evaluations
 
 theorem round_correct
     (single : StoreContract m one) (pair : StoreContract n two)

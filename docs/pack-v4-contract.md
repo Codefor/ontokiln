@@ -80,7 +80,7 @@ let engine = OntologyEngine::load_pack_with_manifest(&path, &value)?;
 ```
 
 `describe_pack` 必须显式传入原始 compiler；不能将当前 reader 的 identity 当成
-文件生产者。带 Manifest 的加载对同一次读取的字节计算文件摘要并解码，核对完整
+文件生产者。大文件使用[分块读写](cost-model.md)，在一个文件句柄上先验摘要，再解码并对实际解码的内容复核摘要。带 Manifest 的加载还比对文件长度、完整文件摘要及原始
 metadata，然后才提供 Engine。兼容的 reader 与 compiler 不要求实现 SHA 相同。
 metadata 比较保留原始 JSON 字段和值，包括显式 `base_iri: null`；不从重新序列化的
 类型对象生成描述，也不静默省略原始 metadata 或 document 中的未知字段。
@@ -89,6 +89,34 @@ metadata 比较保留原始 JSON 字段和值，包括显式 `base_iri: null`；
 错误保留 `PACK_MANIFEST_INVALID`（公共字段无效）或 `PACK_MANIFEST_MISMATCH`
 （文件/metadata 不符）的前缀。失败不返回部分 Engine。原有 build、load、save、
 query、SHACL 和四个 CLI 命令不要求新增参数；新能力标记为 `pack-artifact-manifest/v1`。
+
+### 保存期限和输出字节
+
+`engine::controlled::save_pack(&engine, path, &options)` 共享请求的取消令牌和相对期限。期限从进 SDK 开始，覆盖已加载 Pack 的元数据和词典准备、分块写出与安装前检查。两张准备缓冲各以 64 KiB 为复制窗口。大 Pack 每个 64 KiB 写出窗口都检查请求状态。小 Pack 的完整编码小于一个窗口，完成后检查再进入文件同步。
+
+`max_output_bytes` 计 52 字节文件头和完整正文。等额通过，少一字节在创建临时文件前返回 `output_budget_exceeded`。取消、超时及超额时无部分 Pack，目标已存在时保留原内容。父目录可能已经创建。
+
+文件同步前检查一次，同步后在无覆盖安装前最后检查一次。进入安装动作后，保存继续完成目录同步，并报告实际结果。成功安装后目录同步失败时，`SaveReport` 仍给 `installed=true`，同时给 `failed` 和 I/O 错误。单次系统调用、分配和调度会影响返回延迟。字段 `installed` 表示本次调用曾成功安装制品。工作区和进程 RSS 另行计量。
+
+```sh
+cargo build --locked --release --example v4_pack_save
+bin=${CARGO_TARGET_DIR:-target}/release/examples/v4_pack_save
+d=$(mktemp -d)
+"$bin" --build "$d/data.pack"
+"$bin" --checked "$d/data.pack"
+"$bin" --timeout-ms 5 "$d/data.pack"
+```
+
+使用 2,250,000 四元组的同一 Pack，SHA-256 为 `a1ec71b54f0c250375711f7226bf841c8a86ac14aa0f7007df27edddc2039736`，长 81,310,028 字节。以 `26930e2` 为普通保存基线，Linux 同核按轮换顺序运行 15 组 Release 进程，排除加载、预热及答案校验。
+
+| 保存方式 | 返回中位数 |
+|---|---:|
+| 基线普通保存 | 282.27 ms |
+| 新版普通保存 | 273.56 ms |
+| 新版受控保存，输出额度等于文件长度 | 283.90 ms |
+| 新版受控保存，5 ms 期限 | 5.40 ms |
+
+每次完整保存的输出摘要一致。与基线的配对差中位数为普通保存 −11.20 ms、等额受控保存 +1.40 ms。上一轮分别为 −1.92 ms 和 −4.07 ms，完整保存耗时有波动。5 ms 期限下的最大观察值为 15.17 ms，均无部分文件和遗留临时文件。
 
 ## 向后兼容约束
 

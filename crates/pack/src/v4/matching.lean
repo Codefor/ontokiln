@@ -372,6 +372,53 @@ private theorem partition_range_filter (rank : α → Nat) (keep : α → Bool)
     | false => rfl
     | true => have := (inside _ hk).2; omega
 
+/-- Unlike filtered iteration, a physical window also counts rows that
+may be rejected by its caller. Its members are exactly the ranked interval. -/
+private theorem partition_range_exact (rank : α → Nat) (rows : List α)
+    (sorted : rows.Pairwise (fun a b => rank a ≤ rank b)) (low high : Nat)
+    (consistent : low ≤ high) :
+    let start := partitionPoint rows (fun a => decide (rank a < low))
+    let stop := partitionPoint rows (fun a => decide (rank a ≤ high))
+    ((rows.drop start).take (stop - start)) =
+      rows.filter (fun a => decide (low ≤ rank a ∧ rank a ≤ high)) := by
+  let small := fun a => decide (rank a < low)
+  let upto := fun a => decide (rank a ≤ high)
+  let inside := fun a => decide (low ≤ rank a ∧ rank a ≤ high)
+  let start := partitionPoint rows small
+  let stop := partitionPoint rows upto
+  change ((rows.drop start).take (stop - start)) = rows.filter inside
+  have filter := partition_range_filter rank inside rows sorted low high consistent
+    (fun a h => of_decide_eq_true h)
+  have smallDown : ∀ a b, rank a ≤ rank b → small b = true → small a = true := by
+    intro a b h hb
+    simp only [small, decide_eq_true_eq] at *
+    omega
+  have uptoDown : ∀ a b, rank a ≤ rank b → upto b = true → upto a = true := by
+    intro a b h hb
+    simp only [upto, decide_eq_true_eq] at *
+    omega
+  have hs : start = (rows.takeWhile small).length := partitionPoint_correct smallDown sorted
+  have ht : stop = (rows.takeWhile upto).length := partitionPoint_correct uptoDown sorted
+  have all : ∀ a ∈ (rows.drop start).take (stop - start), inside a = true := by
+    intro a member
+    obtain ⟨i, h, eq⟩ := List.mem_iff_getElem.mp member
+    have len := List.length_take_le' (stop - start) (rows.drop start)
+    have hi : start + i < rows.length := by
+      simp only [List.length_drop] at len
+      omega
+    have within : start + i < stop := by
+      have upper := List.length_take_le (stop - start) (rows.drop start)
+      omega
+    rw [← eq, List.getElem_take, List.getElem_drop]
+    have hl := keeps_iff_before smallDown sorted (start + i) hi
+    have hu := keeps_iff_before uptoDown sorted (start + i) hi
+    rw [← hs] at hl
+    rw [← ht] at hu
+    simp only [small, upto, inside] at *
+    simp_all <;> omega
+  rw [← List.filter_eq_self.mpr all]
+  exact filter
+
 end Range
 
 section Cursor
@@ -506,6 +553,81 @@ theorem matchingAll_no_duplicate_ids (q : Query) (pack : Pack) (valid : pack.Val
   have hsub : List.Sublist (fullScan q pack) pack.physical := List.filter_sublist
   have hNoDup : ((fullScan q pack).map Row.id).Nodup := (hsub.map _).nodup valid.1
   exact (((matchingAll_perm_fullScan q pack valid).map Row.id).nodup_iff).mpr hNoDup
+
+private def spoQuery (s p o : Option Word) : Query :=
+  { subject := s, predicate := p, object := o }
+
+private theorem ground_interval (s p o : Word) (row : Row) :
+    let q := spoQuery (some s) (some p) (some o)
+    rankKey (lowKey .spo q) ≤ rowRank .spo row ∧ rowRank .spo row ≤ rankKey (highKey .spo q) ↔
+      matchesRow q row = true := by
+  dsimp only
+  constructor
+  · intro inside
+    have hs := row.quad.subject.isLt
+    have hp := row.quad.predicate.isLt
+    have ho := row.quad.object.isLt
+    have hg := row.quad.graph.isLt
+    have sb := s.isLt
+    have pb := p.isLt
+    have ob := o.isLt
+    simp only [rowRank, rankKey, key, lowKey, highKey, bounds, spoQuery, Option.getD,
+      PackKeyOrder.rank, maxWord, Nat.add_mul] at inside
+    have sb' : row.quad.subject = s := Fin.ext (by omega)
+    have pb' : row.quad.predicate = p := Fin.ext (by omega)
+    have ob' : row.quad.object = o := Fin.ext (by omega)
+    simp [matchesRow, spoQuery, permits, visible, sb', pb', ob']
+  · exact match_inside .spo
+
+private theorem ground_candidate_count (pack : Pack) (valid : pack.Valid) (s p o : Word) :
+    (candidates (spoQuery (some s) (some p) (some o)) pack).length =
+      (fullScan (spoQuery (some s) (some p) (some o)) pack).length := by
+  let q := spoQuery (some s) (some p) (some o)
+  have order : selectOrder q = .spo := rfl
+  have lead : (bounds .spo q).1.isNone = false := rfl
+  change (candidates q pack).length = (fullScan q pack).length
+  unfold candidates
+  simp only [order, lead, Bool.false_eq_true, ite_false]
+  rw [partition_range_exact _ _ (valid.2 .spo).2 _ _ (low_le_high .spo q)]
+  have same : (fun row => decide
+      (rankKey (lowKey .spo q) ≤ rowRank .spo row ∧
+        rowRank .spo row ≤ rankKey (highKey .spo q))) = matchesRow q := by
+    funext row
+    exact Bool.eq_iff_iff.mpr (by simpa using ground_interval s p o row)
+  rw [same]
+  exact ((valid.2 .spo).1.filter _).length_eq
+
+private theorem length_filter_inclusion {α : Type} (rows : List α) (f g : α → Bool)
+    (subset : ∀ row, f row = true → g row = true) :
+    (rows.filter f).length ≤ (rows.filter g).length := by
+  induction rows with
+  | nil => simp
+  | cons row rows ih =>
+    cases h : f row with
+    | false => cases k : g row <;> simp [h, k] <;> omega
+    | true => simp [h, subset row h, ih]
+
+/-- Full SPO selects exactly its physical triples; forgetting bindings can
+only widen the charged interval, even when it selects a different index. -/
+theorem ground_candidate_ceiling (pack : Pack) (valid : pack.Valid)
+    (s p o : Option Word) (subject predicate object : Word)
+    (hs : permits s subject = true) (hp : permits p predicate = true)
+    (ho : permits o object = true) :
+    (candidates (spoQuery (some subject) (some predicate) (some object)) pack).length ≤
+      (candidates (spoQuery s p o) pack).length := by
+  rw [ground_candidate_count pack valid]
+  let q := spoQuery s p o
+  have bound := (matchingAll_perm_fullScan q pack valid).length_eq
+  unfold matchingAll at bound
+  rw [collect_eq_filter _ _ _ (by omega)] at bound
+  apply Nat.le_trans _ (Nat.le_trans (Nat.le_of_eq bound.symm) (List.length_filter_le _ _))
+  apply length_filter_inclusion
+  intro row actual
+  simp [matchesRow, spoQuery, permits, visible] at actual
+  obtain ⟨⟨subj, pred⟩, obj⟩ := actual
+  have graph : permits none row.quad.graph = true := rfl
+  change matchesRow (spoQuery s p o) row = true
+  simp [matchesRow, spoQuery, visible, ← subj, ← pred, ← obj, hs, hp, ho, graph]
 
 section Examples
 

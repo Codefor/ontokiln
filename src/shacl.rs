@@ -8,27 +8,37 @@ mod pairs;
 mod path;
 mod profile;
 mod report;
+mod shapes;
 pub use profile::measure;
 pub(crate) mod targets;
+mod wire;
+pub(crate) use wire::WireViolation;
 
 use crate::engine::isolation;
 use crate::rdf_graph::{
-    Graph, IndexedGraph, PreparedQueries, RDF, SH, ShaclBudgetExceeded, ValidationData, iri,
-    sh_iri, value,
+    Graph, GraphSource, PreparedQueries, RDF, SH, ShaclBudgetExceeded, ValidationData, iri, sh_iri,
+    value,
 };
 use anyhow::{Result, ensure};
 use constraints::Logical;
+use ontokiln_pack::v4::PackV4;
+use ontokiln_reasoner::v4::controlled::Execution;
 use rudof_rdf::rdf_core::SHACLPath;
 use rudof_rdf::rdf_impl::InMemoryGraph;
 use rudof_rdf::{rdf_core::RDFFormat, rdf_impl::ReaderMode};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use shacl_ir::compiled::schema_ir::SchemaIR;
+use shacl_ir::compiled::{schema_ir::SchemaIR, shape::ShapeIR, shape_label_idx::ShapeLabelIdx};
 use shacl_validation::focus_nodes::FocusNodes;
+use shacl_validation::shacl_engine::engine::Engine;
 use shacl_validation::shacl_engine::native::NativeEngine;
-use shacl_validation::shape_validation::Validate;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::{Arc, Mutex, OnceLock};
+use shacl_validation::shape_validation::{Validate, ValueNodesOps};
+use shacl_validation::validation_report::result::ValidationResult;
+use shacl_validation::value_nodes::ValueNodes;
+use shapes::ShapeGraph;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
+use std::time::Duration;
 
 type Schemas = BTreeMap<String, Arc<SchemaIR>>;
 type CachedSchemas = isolation::Cache<String, Schemas>;
@@ -51,7 +61,7 @@ impl isolation::Map<String, Arc<SchemaIR>> for Schemas {
 #[derive(Default)]
 pub(crate) struct SchemaCache {
     configuration: Mutex<CachedSchemas>,
-    embedded_admission: OnceLock<std::result::Result<(), String>>,
+    embedded_admission: NativeCache<std::result::Result<(), String>>,
 }
 impl SchemaCache {
     fn get_or_compile(
@@ -70,12 +80,678 @@ impl SchemaCache {
     }
 }
 
+/// An immutable input shared by ordinary and controlled validation.
+pub(crate) struct NativeCache<T = InMemoryGraph> {
+    ready: OnceLock<std::result::Result<T, String>>,
+    building: Mutex<()>,
+}
+
+impl<T> Default for NativeCache<T> {
+    fn default() -> Self {
+        Self {
+            ready: OnceLock::new(),
+            building: Mutex::new(()),
+        }
+    }
+}
+
+impl<T> NativeCache<T> {
+    pub(crate) fn get(&self) -> Option<&std::result::Result<T, String>> {
+        self.ready.get()
+    }
+
+    fn lock(&self, scope: Option<&Execution<'_>>) -> Result<MutexGuard<'_, ()>> {
+        let Some(scope) = scope else {
+            return Ok(self.building.lock().unwrap_or_else(PoisonError::into_inner));
+        };
+        loop {
+            scope.check()?;
+            match self.building.try_lock() {
+                Ok(guard) => return Ok(guard),
+                Err(TryLockError::Poisoned(error)) => return Ok(error.into_inner()),
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(1)),
+            }
+        }
+    }
+
+    pub(crate) fn get_or_build(
+        &self,
+        scope: Option<&Execution<'_>>,
+        build: impl FnOnce() -> Result<T>,
+    ) -> Result<&T> {
+        crate::rdf_graph::check_scope(scope)?;
+        if let Some(ready) = self.get() {
+            return Self::graph(ready);
+        }
+        let _builder = self.lock(scope)?;
+        crate::rdf_graph::check_scope(scope)?;
+        if let Some(ready) = self.get() {
+            return Self::graph(ready);
+        }
+        let built = build();
+        // A request stop is local. The next reader can start a fresh build.
+        crate::rdf_graph::check_scope(scope)?;
+        Self::graph(self.ready.get_or_init(|| built.map_err(|e| e.to_string())))
+    }
+
+    fn graph(ready: &std::result::Result<T, String>) -> Result<&T> {
+        ready
+            .as_ref()
+            .map_err(|message| anyhow::anyhow!("SHACL input failed: {message}"))
+    }
+}
+
+#[cfg(test)]
+mod native_cache_tests {
+    use super::*;
+    use ontokiln_reasoner::v4::controlled::{Options, Status};
+
+    #[test]
+    fn cancelled_build_can_be_retried_in_the_same_cache() {
+        for transient_error in [false, true] {
+            let cache = NativeCache::default();
+            let options = Options::default();
+            let reply = Execution::run(&options, |scope| {
+                let result = cache.get_or_build(Some(scope), || {
+                    options.cancellation.cancel();
+                    if transient_error {
+                        anyhow::bail!("build interrupted")
+                    }
+                    Ok(InMemoryGraph::new())
+                });
+                assert!(result.is_err());
+                result?;
+                Ok(vec![])
+            });
+            assert_eq!(reply.report.status, Status::Cancelled);
+            assert!(reply.answer.is_none());
+            assert!(cache.get().is_none());
+
+            let graph = cache
+                .get_or_build(None, || Ok(InMemoryGraph::new()))
+                .unwrap();
+            let again = cache
+                .get_or_build(None, || panic!("ready graph rebuilt"))
+                .unwrap();
+            assert!(std::ptr::eq(graph, again));
+        }
+        let cache: NativeCache = NativeCache::default();
+        assert!(
+            cache
+                .get_or_build(None, || anyhow::bail!("invalid RDF"))
+                .is_err()
+        );
+        assert!(
+            cache
+                .get_or_build(None, || panic!("stable error retried"))
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("invalid RDF")
+        );
+    }
+
+    #[test]
+    fn waiting_for_native_graph_obeys_the_readers_deadline() {
+        let cache: NativeCache = NativeCache::default();
+        let guard = cache.building.lock().unwrap();
+        let (sent, received) = std::sync::mpsc::sync_channel(1);
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                let reply = Execution::run(
+                    &Options {
+                        timeout: Some(Duration::from_millis(5)),
+                        ..Options::default()
+                    },
+                    |scope| {
+                        cache.get_or_build(Some(scope), || panic!("competing builder"))?;
+                        Ok(vec![])
+                    },
+                );
+                sent.send(reply).unwrap();
+            });
+            let reply = received.recv_timeout(Duration::from_secs(2));
+            drop(guard);
+            let reply = reply.expect("reader stayed blocked behind the builder");
+            assert_eq!(reply.report.status, Status::TimedOut);
+            assert!(reply.answer.is_none());
+        });
+        assert!(cache.get().is_none());
+    }
+
+    #[test]
+    fn packed_native_build_stops_inside_duplicates_and_before_handoff() {
+        use ontokiln_pack::v4::{Metadata, Statement};
+
+        let mut terms: Vec<_> = (0..600).map(|i| format!("<urn:g{i:03}>")).collect();
+        terms.extend(["<urn:s>", "<urn:p>", "<urn:a>", "<urn:b>"].map(str::to_owned));
+        terms.sort_unstable();
+        let id = |term: &str| terms.binary_search_by(|x| x.as_str().cmp(term)).unwrap() as u32;
+        let (s, p, a) = (id("<urn:s>"), id("<urn:p>"), id("<urn:a>"));
+        let row = |g, o| Statement {
+            quad: [g, s, p, o],
+            asserted: true,
+            sources: Vec::new(),
+        };
+        let mut rows: Vec<_> = (0..600)
+            .map(|i| row(id(&format!("<urn:g{i:03}>")), a))
+            .collect();
+        rows.push(row(id("<urn:g000>"), id("<urn:b>")));
+        let pack =
+            PackV4::from_statements(terms, rows, Metadata::new("no-rules-v1", true)).unwrap();
+        let cache = NativeCache::default();
+        let sparse = || PackNativeTerms::Sparse(HashMap::new());
+        for stop_at in [2, 4] {
+            let options = Options::default();
+            let reply = Execution::run(&options, |scope| {
+                cache.get_or_build(Some(scope), || {
+                    let mut checks = 0;
+                    build_pack_native(
+                        &pack,
+                        sparse(),
+                        Some(|| {
+                            checks += 1;
+                            if checks == stop_at {
+                                options.cancellation.cancel();
+                            }
+                            scope.check()
+                        }),
+                    )
+                })?;
+                Ok(Vec::new())
+            });
+            assert_eq!(reply.report.status, Status::Cancelled);
+            assert!(reply.answer.is_none());
+            assert!(cache.get().is_none());
+        }
+        let graph = cache
+            .get_or_build(None, || {
+                build_pack_native(&pack, sparse(), None::<fn() -> std::io::Result<()>>)
+            })
+            .unwrap();
+        assert_eq!(graph.len(), 2);
+    }
+
+    #[test]
+    fn value_projection_stops_in_the_second_window_and_before_return() {
+        let schema = native_schema(
+            SchemaIR::from_str(
+                &format!(
+                    r#"<urn:S> a <{SH}PropertyShape> ;
+                        <{SH}path> <urn:p> ; <{SH}minCount> 1 ."#
+                ),
+                &RDFFormat::Turtle,
+                None,
+                &ReaderMode::default(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let (_, shape) = schema.iter().next().unwrap();
+        let focus = native_term("<urn:s>").unwrap();
+        let values = (0..257).map(|i| format!("<urn:o:{i}>")).collect();
+        for stop_at in [2, 3] {
+            let options = Options::default();
+            let reply = Execution::run(&options, |scope| {
+                let mut checks = 0;
+                let projected = value_graph(shape, &focus, Some("<urn:p>"), &values, None, || {
+                    checks += 1;
+                    if checks == stop_at {
+                        options.cancellation.cancel();
+                    }
+                    scope.check()?;
+                    Ok(())
+                });
+                assert!(
+                    projected.is_err(),
+                    "projection returned before check {stop_at}"
+                );
+                projected?;
+                Ok(vec![])
+            });
+            assert_eq!(reply.report.status, Status::Cancelled);
+            assert!(reply.answer.is_none());
+        }
+        assert!(
+            value_graph(shape, &focus, Some("<urn:p>"), &values, None, || Ok(()))
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn projected_native_checks_between_components() {
+        let schema = SchemaIR::from_str(
+            r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
+               <urn:S> a sh:PropertyShape; sh:path <urn:p>;
+                   sh:minLength 2; sh:pattern "^Z" ."#,
+            &RDFFormat::Turtle,
+            None,
+            &ReaderMode::default(),
+        )
+        .unwrap();
+        let (_, shape) = schema.iter().next().unwrap();
+        let focus = native_term("<urn:focus>").unwrap();
+        let values = BTreeSet::from([r#""a""#.into()]);
+        let project = || {
+            value_graph(shape, &focus, Some("<urn:p>"), &values, None, || Ok(()))
+                .unwrap()
+                .unwrap()
+        };
+        let options = Options::default();
+        let mut checks = 0;
+        let stopped = Execution::run(&options, |scope| {
+            let report = validate_projected(shape, project(), focus.clone(), &schema, || {
+                checks += 1;
+                if checks == 2 {
+                    options.cancellation.cancel();
+                }
+                scope.check()?;
+                Ok(())
+            });
+            assert!(report.is_err(), "projected evaluation returned a report");
+            report?;
+            Ok(vec![])
+        });
+        assert_eq!(checks, 2);
+        assert_eq!(stopped.report.status, Status::Cancelled);
+        assert!(stopped.answer.is_none());
+        let report = validate_projected(shape, project(), focus, &schema, || Ok(())).unwrap();
+        assert_eq!(report.len(), 2);
+    }
+
+    #[test]
+    fn native_report_stops_inside_lexical_scan_and_alias_expansion() {
+        use rudof_rdf::rdf_core::term::Object;
+        use shacl_ir::severity::CompiledSeverity;
+        use std::cell::Cell;
+
+        let typed_zero = |width| {
+            format!(
+                r#""{}"^^<http://www.w3.org/2001/XMLSchema#integer>"#,
+                "0".repeat(width)
+            )
+        };
+        let native = |text: &str| Object::try_from(native_term(text).unwrap()).unwrap();
+        let result = ValidationResult::new(
+            native("<urn:s>"),
+            native(sh_iri!("class")),
+            CompiledSeverity::Violation,
+        )
+        .with_value(Some(native(&typed_zero(1))));
+        for (stop_at, invalid_tail) in [(3, true), (6, false)] {
+            let mut values: BTreeSet<_> = (1..=256).map(typed_zero).collect();
+            if invalid_tail {
+                // This spelling follows the first 256 legal ones. A late
+                // check would see the decoding failure instead of cancellation.
+                values.insert("\"z".to_owned());
+            } else {
+                values.insert(typed_zero(257));
+            }
+            let options = Options::default();
+            let reply = Execution::run(&options, |scope| {
+                let checks = Cell::new(0);
+                native_rows(
+                    "<urn:S>",
+                    "<urn:s>",
+                    Some("<urn:p>"),
+                    &values,
+                    std::slice::from_ref(&result),
+                    || {
+                        checks.set(checks.get() + 1);
+                        if checks.get() == stop_at {
+                            options.cancellation.cancel();
+                        }
+                        scope.check()?;
+                        Ok(())
+                    },
+                )?;
+                Ok(vec![])
+            });
+            assert_eq!(
+                reply.report.status,
+                Status::Cancelled,
+                "checkpoint {stop_at}"
+            );
+            assert!(reply.answer.is_none());
+            if !invalid_tail {
+                let rows = native_rows(
+                    "<urn:S>",
+                    "<urn:s>",
+                    Some("<urn:p>"),
+                    &values,
+                    std::slice::from_ref(&result),
+                    || Ok(()),
+                )
+                .unwrap();
+                assert!(
+                    rows.iter()
+                        .map(|row| row["value_term"].as_str().unwrap())
+                        .eq(values.iter().map(String::as_str))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn native_report_coalesces_small_passes_but_checks_both_boundaries() {
+        use rudof_rdf::rdf_core::term::Object;
+        use shacl_ir::severity::CompiledSeverity;
+        use std::cell::Cell;
+
+        let native = |text| Object::try_from(native_term(text).unwrap()).unwrap();
+        let result = ValidationResult::new(
+            native("<urn:s>"),
+            native(sh_iri!("class")),
+            CompiledSeverity::Violation,
+        )
+        .with_value(Some(native("<urn:o:0>")));
+        for (result_count, value_count, expected) in
+            [(0, 1, 1), (1, 0, 2), (10, 10, 2), (11, 1, 4), (1, 11, 4)]
+        {
+            let values = (0..value_count).map(|i| format!("<urn:o:{i}>")).collect();
+            let report = vec![result.clone(); result_count];
+            let checks = Cell::new(0);
+            let rows = native_rows("<urn:S>", "<urn:s>", None, &values, &report, || {
+                checks.set(checks.get() + 1);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(
+                checks.get(),
+                expected,
+                "{result_count} results, {value_count} values"
+            );
+            assert_eq!(rows.len(), result_count);
+        }
+        let values = BTreeSet::from(["<urn:o:0>".to_owned()]);
+        for stop_at in [1, 2] {
+            let options = Options::default();
+            let response = Execution::run(&options, |scope| {
+                let checks = Cell::new(0);
+                let rows = native_rows(
+                    "<urn:S>",
+                    "<urn:s>",
+                    None,
+                    &values,
+                    std::slice::from_ref(&result),
+                    || {
+                        checks.set(checks.get() + 1);
+                        if checks.get() == stop_at {
+                            options.cancellation.cancel();
+                        }
+                        scope.check()?;
+                        Ok(())
+                    },
+                )?;
+                Ok(serde_json::to_vec(&rows)?)
+            });
+            assert_eq!(response.report.status, Status::Cancelled);
+            assert!(response.answer.is_none());
+        }
+    }
+
+    #[test]
+    fn original_value_reports_poll_across_components_and_before_return() {
+        use std::cell::Cell;
+
+        let schema = native_schema(
+            SchemaIR::from_str(
+                r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
+                    <urn:S> a sh:PropertyShape ;
+                        sh:path <urn:p> ;
+                        sh:pattern "^Z" ;
+                        sh:minLength 99 ."#,
+                &RDFFormat::Turtle,
+                None,
+                &ReaderMode::default(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let (_, shape) = schema.iter().next().unwrap();
+        let graph = Graph::default();
+        let data = ValidationData::Memory(graph.indexed());
+        for (count, signal) in [(130, 1), (128, 256)] {
+            let values = (0..count).map(|i| format!("\"{i:04}\"")).collect();
+            let rows = original_values(
+                &data,
+                shape,
+                &values,
+                None,
+                |component| json!({"source_constraint_component": component}),
+            )
+            .unwrap();
+            assert_eq!(rows.len(), count * 2);
+            for row in rows {
+                let raw = row["value_term"].as_str().unwrap();
+                assert_eq!(row["value"], raw.trim_matches('"'));
+            }
+
+            let options = Options::default();
+            let visited = Cell::new(0);
+            let response = Execution::run(&options, |scope| {
+                let stopped = original_values(&data, shape, &values, Some(scope), |component| {
+                    visited.set(visited.get() + 1);
+                    if visited.get() == signal {
+                        options.cancellation.cancel();
+                    }
+                    json!({"source_constraint_component": component})
+                });
+                assert!(
+                    stopped.is_err(),
+                    "lexical scan returned an assembled report"
+                );
+                stopped?;
+                Ok(vec![])
+            });
+            assert_eq!(response.report.status, Status::Cancelled);
+            assert!(response.answer.is_none());
+            assert_eq!(visited.get(), 256);
+        }
+    }
+
+    fn language_shape(ranges: &[String]) -> Graph {
+        let nil = iri(&format!("{RDF}nil"));
+        let head = if ranges.is_empty() {
+            nil.clone()
+        } else {
+            "_:r0".into()
+        };
+        let mut triples =
+            BTreeSet::from([["<urn:language>".into(), sh_iri!("languageIn").into(), head]]);
+        for (i, range) in ranges.iter().enumerate() {
+            let node = format!("_:r{i}");
+            let next = if i + 1 == ranges.len() {
+                nil.clone()
+            } else {
+                format!("_:r{}", i + 1)
+            };
+            triples.insert([
+                node.clone(),
+                iri(&format!("{RDF}first")),
+                json!(range).to_string(),
+            ]);
+            triples.insert([node, iri(&format!("{RDF}rest")), next]);
+        }
+        Graph { triples }
+    }
+
+    #[test]
+    fn language_ranges_poll_by_width_and_before_return() {
+        use std::cell::Cell;
+
+        for (width, count, signal, expected) in [
+            (0, 257, 1, 256),
+            (1, 257, 1, 256),
+            (100, 5, 1, 2),
+            (256, 3, 1, 1),
+            (128, 2, 2, 2),
+        ] {
+            let ranges: Vec<_> = (0..width).map(|i| format!("qaa-x-{i}")).collect();
+            let graph = language_shape(&ranges);
+            let shapes = ShapeGraph::Memory(graph.indexed().with_spo());
+            let values = (0..count).map(|i| format!(r#""{i:04}"@en-us"#)).collect();
+            let options = Options::default();
+            let visited = Cell::new(0);
+            let response = Execution::run(&options, |scope| {
+                let stopped = language_values(
+                    &shapes,
+                    "<urn:language>",
+                    &values,
+                    Some(scope),
+                    |component| {
+                        visited.set(visited.get() + 1);
+                        if visited.get() == signal {
+                            options.cancellation.cancel();
+                        }
+                        json!({"component": component})
+                    },
+                );
+                assert!(
+                    stopped.is_err(),
+                    "partially evaluated language rows returned"
+                );
+                stopped?;
+                Ok(vec![])
+            });
+            assert_eq!(response.report.status, Status::Cancelled);
+            assert!(response.answer.is_none());
+            assert_eq!(visited.get(), expected);
+        }
+    }
+
+    #[test]
+    fn language_ranges_keep_wildcard_prefix_and_rdf_value_semantics() {
+        let tagged = [
+            r#""exact"@en-US"#,
+            r#""subtag"@en-US-x-foo"#,
+            r#""sibling"@en-usa"#,
+            r#""other"@fr"#,
+        ];
+        let untagged = [r#""plain""#, "<urn:value>", "_:node"];
+        let values = tagged
+            .into_iter()
+            .chain(untagged)
+            .map(str::to_owned)
+            .collect();
+        for (ranges, rejected) in [
+            (vec!["EN-us".into(), "fr".into()], vec![tagged[2]]),
+            (vec!["bad".into(), "*".into()], vec![]),
+        ] {
+            let graph = language_shape(&ranges);
+            let shapes = ShapeGraph::Memory(graph.indexed().with_spo());
+            let rows = language_values(
+                &shapes,
+                "<urn:language>",
+                &values,
+                None,
+                |component| json!({"component": component}),
+            )
+            .unwrap();
+            for row in &rows {
+                let raw = row["value_term"].as_str().unwrap();
+                let display = match raw {
+                    r#""sibling"@en-usa"# => "sibling",
+                    r#""plain""# => "plain",
+                    "<urn:value>" => "urn:value",
+                    "_:node" => "_:node",
+                    _ => panic!("unexpected language violation {raw}"),
+                };
+                assert_eq!(row["value"], display);
+            }
+            assert_eq!(
+                rows.iter()
+                    .map(|row| row["value_term"].as_str().unwrap())
+                    .collect::<BTreeSet<_>>(),
+                rejected.into_iter().chain(untagged).collect(),
+            );
+        }
+    }
+
+    #[test]
+    fn class_projection_counts_physical_rows_and_checks_duplicate_windows() {
+        use ontokiln_pack::v4::{Metadata, Statement};
+
+        let graphs = 300;
+        let mut terms = ["<urn:p>", "<urn:s>", "<urn:type>"]
+            .map(str::to_owned)
+            .to_vec();
+        terms.extend((0..graphs).map(|i| format!("<urn:unit:g{i:03}>")));
+        let rows = (0..graphs)
+            .map(|i| Statement {
+                quad: [i + 3, 1, 0, 2],
+                asserted: i % 2 == 0,
+                sources: Vec::new(),
+            })
+            .collect();
+        let pack =
+            PackV4::from_statements(terms, rows, Metadata::new("no-rules-v1", true)).unwrap();
+        let mut left = graphs as usize - 1;
+        assert!(
+            !visit_class_rows(
+                &pack,
+                1,
+                0,
+                &mut left,
+                || Ok(()),
+                |_| { panic!("over-budget range read") }
+            )
+            .unwrap()
+        );
+        assert_eq!(left, graphs as usize - 1);
+        let options = Options::default();
+        let reply = Execution::run(&options, |scope| {
+            let mut checks = 0;
+            let mut left = graphs as usize;
+            visit_class_rows(
+                &pack,
+                1,
+                0,
+                &mut left,
+                || {
+                    checks += 1;
+                    if checks == 3 {
+                        options.cancellation.cancel();
+                    }
+                    scope.check()?;
+                    Ok(())
+                },
+                |row| {
+                    assert_eq!(row, [1, 0, 2]);
+                    Ok(())
+                },
+            )?;
+            Ok(Vec::new())
+        });
+        assert_eq!(reply.report.status, Status::Cancelled);
+        assert!(reply.answer.is_none());
+        left = graphs as usize;
+        let mut found = Vec::new();
+        assert!(
+            visit_class_rows(
+                &pack,
+                1,
+                0,
+                &mut left,
+                || Ok(()),
+                |row| {
+                    found.push(row);
+                    Ok(())
+                }
+            )
+            .unwrap()
+        );
+        assert_eq!(found, vec![[1, 0, 2]]);
+        assert_eq!(left, 0);
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct ValidationCaches<'a> {
-    pub native: &'a OnceLock<std::result::Result<InMemoryGraph, String>>,
+    pub native: &'a NativeCache,
     pub schemas: &'a SchemaCache,
     pub pack: &'a ontokiln_pack::v4::PackV4,
-    pub embedded: bool,
 }
 
 pub fn validate_with_depth(
@@ -85,26 +761,28 @@ pub fn validate_with_depth(
     focus: Option<&str>,
     max_depth: usize,
 ) -> Result<Value> {
-    Ok(validate_data(
+    let validation = validate_data::<Value>(
         ValidationData::Memory(data.indexed()),
-        shapes,
-        selected,
+        Some(shapes),
+        Some(selected),
         focus,
         max_depth,
         None,
-    )?
-    .report)
+        None,
+    )?;
+    Ok(ValidationReport::into_value(validation.report))
 }
 
 /// Reuse the immutable native SHACL graph across validations on one Engine.
-pub(crate) fn validate_with_native_cache(
-    data: crate::rdf_graph::GraphSource<'_>,
-    shapes: &Graph,
-    selected: &BTreeSet<String>,
+pub(crate) fn validate_with_native_cache<R: ValidationRow>(
+    data: GraphSource<'_>,
+    shapes: Option<&Graph>,
+    selected: Option<&BTreeSet<String>>,
     focus: Option<&str>,
     max_depth: usize,
     caches: ValidationCaches<'_>,
-) -> Result<Validation> {
+    scope: Option<&ontokiln_reasoner::v4::controlled::Execution<'_>>,
+) -> Result<Validation<R>> {
     validate_data(
         ValidationData::Pack {
             pack: caches.pack,
@@ -115,6 +793,7 @@ pub(crate) fn validate_with_native_cache(
         focus,
         max_depth,
         Some(caches),
+        scope,
     )
 }
 
@@ -127,7 +806,7 @@ const TARGETS: [&str; 5] = [
 ];
 
 struct TargetGraph<'a, 's, 'd> {
-    shapes: &'a IndexedGraph<'s>,
+    shapes: &'a ShapeGraph<'s>,
     data: &'a ValidationData<'d>,
     queries: &'a PreparedQueries<'a>,
 }
@@ -221,32 +900,40 @@ impl targets::Graph<String, BTreeSet<String>, anyhow::Error> for TargetGraph<'_,
     }
 }
 
-fn validate_data(
+fn validate_data<R: ValidationRow>(
     data: ValidationData<'_>,
-    shapes: &Graph,
-    selected: &BTreeSet<String>,
+    shapes: Option<&Graph>,
+    selected: Option<&BTreeSet<String>>,
     focus: Option<&str>,
     max_depth: usize,
     caches: Option<ValidationCaches<'_>>,
-) -> Result<Validation> {
+    scope: Option<&ontokiln_reasoner::v4::controlled::Execution<'_>>,
+) -> Result<Validation<R>> {
     let work_budget = usize::MAX;
     ensure!(max_depth > 0, "invalid SHACL validation depth");
-    if let Some(cache) = caches.filter(|cache| cache.embedded) {
-        cache
-            .schemas
-            .embedded_admission
-            .get_or_init(|| admit_shapes(shapes).map_err(|e| e.to_string()))
-            .as_ref()
-            .map_err(|error| anyhow::anyhow!("{error}"))?;
-    } else {
-        admit_shapes(shapes)?;
-    }
-    let shapes = if let Some(cache) = caches.filter(|cache| cache.embedded) {
-        shapes.indexed().with_pack(cache.pack)
-    } else {
-        shapes.indexed().with_spo()
+    let mut shapes = match (shapes, &data, caches) {
+        (Some(graph), _, _) => {
+            admit_shapes(graph, scope)?;
+            ShapeGraph::Memory(graph.indexed().with_spo())
+        }
+        (None, ValidationData::Pack { pack, graph }, Some(cache)) => {
+            cache
+                .schemas
+                .embedded_admission
+                .get_or_build(scope, || {
+                    Ok(admit_embedded_shapes(pack, *graph, scope).map_err(|e| e.to_string()))
+                })?
+                .as_ref()
+                .map_err(|error| anyhow::anyhow!("{error}"))?;
+            ShapeGraph::pack(pack, scope)
+        }
+        _ => unreachable!("embedded shapes require a Pack"),
     };
-    let queries = data.prepare_queries()?;
+    let queries = data.prepare_queries()?.with_scope(scope);
+    let selected = selected
+        .cloned()
+        .unwrap_or_else(|| targets::discover(&shapes));
+    queries.check()?;
     let graph = TargetGraph {
         shapes: &shapes,
         data: &data,
@@ -254,8 +941,10 @@ fn validate_data(
     };
     let focus = focus.map(str::to_owned);
     let mut foci = Vec::with_capacity(selected.len());
-    for shape in selected {
+    for shape in &selected {
+        queries.check()?;
         let nodes = targets::choose(&graph, shape, focus.as_ref())?;
+        queries.check()?;
         ensure!(
             nodes.len() <= work_budget,
             ShaclBudgetExceeded("SHACL focus budget exceeded")
@@ -264,6 +953,9 @@ fn validate_data(
             shape: shape.clone(),
             nodes: nodes.into_iter().collect(),
         });
+    }
+    if foci.iter().flat_map(|group| &group.nodes).nth(1).is_some() {
+        shapes.reuse_small_objects();
     }
     // Remove unrelated targets while retaining the selected shape dependency
     // closure. Rudof executes Core; published sh:sparql SELECTs execute below.
@@ -302,9 +994,14 @@ fn validate_data(
     let qualified = iri(&format!("{SH}qualifiedValueShape"));
     let mut scanned = BTreeSet::new();
     while let Some(node) = pending.pop() {
+        queries.check()?;
         for t in shapes.outgoing(&node) {
             // A selected property may be reachable without its parent. Compile
             // sibling value shapes, without scheduling their parents as roots.
+            #[expect(
+                clippy::needless_borrow,
+                reason = "retain the approved disjoint sibling counterexample"
+            )]
             if t[1] == disjoint && value(&t[2]) == "true" {
                 for parent in shapes.subjects(&property_link, &node) {
                     for prop in shapes.object_terms(&parent, &property_link) {
@@ -319,23 +1016,24 @@ fn validate_data(
             // Discover every member of a valid list, including IRIs and
             // members behind named tails. Invalid lists are diagnosed only
             // when actually evaluated (e.g. skip deactivated constraints).
-            if logical_lists.contains(&t[1])
-                && scanned.insert(t[2].clone())
-                && let Ok(members) = rdf_list(&shapes, &t[2])
+            if logical_lists.iter().any(|p| p == t[1])
+                && scanned.insert(t[2].to_owned())
+                && let Ok(members) = rdf_list(&shapes, t[2])
             {
                 for member in members {
                     if (member.starts_with('<') || member.starts_with("_:"))
-                        && reachable.insert(member.clone())
+                        && !reachable.contains(member)
                     {
-                        pending.push(member);
+                        reachable.insert(member.to_owned());
+                        pending.push(member.to_owned());
                     }
                 }
             }
             if (t[2].starts_with("_:") || links.iter().any(|p| t[1] == iri(&format!("{SH}{p}"))))
                 && (t[2].starts_with("_:") || t[2].starts_with('<'))
-                && reachable.insert(t[2].clone())
+                && reachable.insert(t[2].to_owned())
             {
-                pending.push(t[2].clone());
+                pending.push(t[2].to_owned());
             }
         }
     }
@@ -346,6 +1044,7 @@ fn validate_data(
     ) {
         let mut pending = vec![component];
         while let Some(node) = pending.pop() {
+            queries.check()?;
             if reachable.insert(node.clone()) {
                 pending.extend(
                     shapes
@@ -354,19 +1053,23 @@ fn validate_data(
                             t[2].starts_with("_:")
                                 || links.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
                         })
-                        .map(|t| t[2].clone()),
+                        .map(|t| t[2].to_owned()),
                 );
             }
         }
     }
-    for t in &shapes.triples {
-        if reachable.contains(&t[0]) {
+    visit_shape_rows(
+        &shapes,
+        &reachable,
+        || queries.check(),
+        |t| {
             ensure!(
-                t[1] != iri(&format!("{SH}js")) && t[1] != iri(&format!("{SH}rule")),
+                t[1] != sh_iri!("js") && t[1] != sh_iri!("rule"),
                 "SHACL JS/rules are outside inference=none, advanced=false validation"
             );
-        }
-    }
+            Ok(())
+        },
+    )?;
     validate_composed(
         &data,
         &queries,
@@ -381,25 +1084,98 @@ fn validate_data(
     )
 }
 
-fn admit_shapes(shapes: &Graph) -> Result<()> {
-    let supported = "targetClass targetNode targetSubjectsOf targetObjectsOf target targetType path inversePath alternativePath zeroOrMorePath oneOrMorePath zeroOrOnePath property node class datatype nodeKind minCount maxCount minExclusive minInclusive maxExclusive maxInclusive minLength maxLength pattern flags languageIn uniqueLang equals disjoint lessThan lessThanOrEquals not and or xone in hasValue closed ignoredProperties qualifiedValueShape qualifiedMinCount qualifiedMaxCount qualifiedValueShapesDisjoint deactivated severity message name description order group defaultValue select ask prefixes declare prefix namespace parameter optional returnType validator sparql labelTemplate";
-    for t in &shapes.triples {
-        if let Some(local) = value(&t[1]).strip_prefix(SH) {
-            ensure!(
-                supported.split_whitespace().any(|p| p == local),
-                "unsupported Shapes predicate: {}",
-                t[1]
-            );
+fn visit_shape_rows(
+    shapes: &ShapeGraph<'_>,
+    reachable: &BTreeSet<String>,
+    mut check: impl FnMut() -> Result<()>,
+    mut visit: impl FnMut([&str; 3]) -> Result<()>,
+) -> Result<()> {
+    check()?;
+    // Sparse selections can seek directly to their subject ranges. Keep the
+    // sequential walk when many distinct subjects could require seeks.
+    if let Some(graph) = shapes.external()
+        && reachable.len().saturating_mul(8) >= graph.triples.len()
+    {
+        for row in &graph.triples {
+            check()?;
+            if reachable.contains(&row[0]) {
+                visit([row[0].as_str(), row[1].as_str(), row[2].as_str()])?;
+            }
         }
-        ensure!(
-            t[1] != iri("http://www.w3.org/2002/07/owl#imports"),
-            "remote Shapes imports are unsupported"
-        );
+        return check();
+    }
+    for subject in reachable {
+        check()?;
+        for row in shapes.outgoing(subject) {
+            check()?;
+            visit(row)?;
+        }
+    }
+    check()
+}
+
+const SHAPES_IRI_PREFIX: &str = concat!("<", sh_iri!());
+const OWL_IMPORTS: &str = "<http://www.w3.org/2002/07/owl#imports>";
+const MAX_ADMISSION_PROBES: usize = 128;
+
+fn supported_shapes_predicate(local: &str) -> bool {
+    let supported = "targetClass targetNode targetSubjectsOf targetObjectsOf target targetType path inversePath alternativePath zeroOrMorePath oneOrMorePath zeroOrOnePath property node class datatype nodeKind minCount maxCount minExclusive minInclusive maxExclusive maxInclusive minLength maxLength pattern flags languageIn uniqueLang equals disjoint lessThan lessThanOrEquals not and or xone in hasValue closed ignoredProperties qualifiedValueShape qualifiedMinCount qualifiedMaxCount qualifiedValueShapesDisjoint deactivated severity message name description order group defaultValue select ask prefixes declare prefix namespace parameter optional returnType validator sparql labelTemplate";
+    supported.split_whitespace().any(|p| p == local)
+}
+
+fn admit_embedded_shapes(
+    pack: &PackV4,
+    shapes: GraphSource<'_>,
+    scope: Option<&Execution<'_>>,
+) -> Result<()> {
+    let has_predicate = |predicate| {
+        pack.matching(None, Some(predicate), None, None, targets::data_view())
+            .next()
+            .is_some()
+    };
+    if pack.term_id(OWL_IMPORTS).is_some_and(has_predicate) {
+        return admit_shapes(shapes.in_scope(scope)?, scope);
+    }
+    // The canonical dictionary is sorted, so the SHACL IRI prefix is one
+    // interval. Only terms used as predicates can fail admission.
+    let terms = pack.terms();
+    let first = terms.partition_point(|term| term.as_str() < SHAPES_IRI_PREFIX);
+    for (offset, term) in terms[first..].iter().enumerate() {
+        let Some(local) = term.strip_prefix(SHAPES_IRI_PREFIX) else {
+            break;
+        };
+        crate::rdf_graph::check_scope(scope)?;
+        let local = local.strip_suffix('>').expect("validated Pack IRI");
+        if offset == MAX_ADMISSION_PROBES
+            || (!supported_shapes_predicate(local) && has_predicate((first + offset) as u32))
+        {
+            // Bound index probes for unusually wide vocabularies and preserve
+            // the first diagnostic in the graph's SPO order.
+            return admit_shapes(shapes.in_scope(scope)?, scope);
+        }
     }
     Ok(())
 }
 
-fn prefixed_query(shapes: &IndexedGraph<'_>, constraint: &str, query: &str) -> Result<String> {
+fn admit_shapes(
+    shapes: &Graph,
+    scope: Option<&ontokiln_reasoner::v4::controlled::Execution<'_>>,
+) -> Result<()> {
+    for t in &shapes.triples {
+        crate::rdf_graph::check_scope(scope)?;
+        if let Some(local) = value(&t[1]).strip_prefix(SH) {
+            ensure!(
+                supported_shapes_predicate(local),
+                "unsupported Shapes predicate: {}",
+                t[1]
+            );
+        }
+        ensure!(t[1] != OWL_IMPORTS, "remote Shapes imports are unsupported");
+    }
+    Ok(())
+}
+
+fn prefixed_query(shapes: &ShapeGraph<'_>, constraint: &str, query: &str) -> Result<String> {
     let mut prefixes = BTreeMap::new();
     for source in shapes.objects(constraint, &iri(&format!("{SH}prefixes"))) {
         for declaration in shapes.objects(&source, &iri(&format!("{SH}declare"))) {
@@ -447,7 +1223,7 @@ impl evaluation::Parameter<String, anyhow::Error> for BTreeMap<String, String> {
 }
 
 fn parameter_bindings(
-    shapes: &IndexedGraph<'_>,
+    shapes: &ShapeGraph<'_>,
     declaration: &str,
     instance: &str,
     required: bool,
@@ -500,22 +1276,29 @@ fn parameter_bindings(
     })
 }
 
-fn rdf_list(shapes: &IndexedGraph<'_>, head: &str) -> Result<Vec<String>> {
-    let mut node = head.to_owned();
+fn list_room(items: usize) -> bool {
+    items < 256
+}
+
+fn rdf_list<'a>(shapes: &'a ShapeGraph<'_>, head: &'a str) -> Result<Vec<&'a str>> {
+    const NIL: &str = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#nil>";
+    const FIRST: &str = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#first>";
+    const REST: &str = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#rest>";
+    let mut node = head;
     let mut result = vec![];
     let mut seen = BTreeSet::new();
-    while node != iri(&format!("{RDF}nil")) {
+    while node != NIL {
         ensure!(
-            seen.insert(node.clone()) && result.len() < 256,
+            seen.insert(node) && list_room(result.len()),
             "invalid or oversized SHACL list"
         );
-        result.push(shapes.one(&node, &iri(&format!("{RDF}first")))?);
-        node = shapes.one(&node, &iri(&format!("{RDF}rest")))?;
+        result.push(shapes.one_term(node, FIRST)?);
+        node = shapes.one_term(node, REST)?;
     }
     Ok(result)
 }
 
-impl path::Graph<String, anyhow::Error> for IndexedGraph<'_> {
+impl path::Graph<String, anyhow::Error> for ShapeGraph<'_> {
     fn iri(key: &String) -> bool {
         key.starts_with('<')
     }
@@ -527,7 +1310,10 @@ impl path::Graph<String, anyhow::Error> for IndexedGraph<'_> {
     }
 
     fn list(&self, head: &String) -> Result<Vec<String>> {
-        rdf_list(self, head)
+        Ok(rdf_list(self, head)?
+            .into_iter()
+            .map(str::to_owned)
+            .collect())
     }
 
     fn single(child: String) -> Vec<String> {
@@ -550,7 +1336,7 @@ impl path::Graph<String, anyhow::Error> for IndexedGraph<'_> {
 // The SELECT evaluator enumerates graph nodes even for a pre-bound
 // variable. SHACL has a fixed focus. A focus absent from the data can
 // still reach itself without consuming an edge (SPARQL 18.5).
-fn allows_empty_path(graph: &IndexedGraph<'_>, key: &String, fuel: usize) -> Result<bool> {
+fn allows_empty_path(graph: &ShapeGraph<'_>, key: &String, fuel: usize) -> Result<bool> {
     use path::{Node, Op};
     ensure!(
         fuel > 0,
@@ -742,14 +1528,15 @@ impl<F: Fn(&str) -> Value> evaluation::Queries<BTreeMap<String, String>, Value, 
 struct Composed<'a, 'data, 'shapes> {
     data: &'a ValidationData<'data>,
     queries: &'a PreparedQueries<'a>,
-    shapes: &'a IndexedGraph<'shapes>,
+    shapes: &'a ShapeGraph<'shapes>,
     reachable: &'a BTreeSet<String>,
     native: Option<InMemoryGraph>,
-    native_cache: Option<&'a OnceLock<std::result::Result<InMemoryGraph, String>>>,
-    schemas: BTreeMap<String, (Arc<SchemaIR>, Option<NativeEngine>)>,
+    native_cache: Option<&'a NativeCache>,
+    schemas: BTreeMap<String, (Arc<SchemaIR>, ShapeLabelIdx, Option<NativeEngine>)>,
     schema_cache: Option<&'a SchemaCache>,
     schema_configuration: String,
-    cache: BTreeMap<VisitKey, Vec<Value>>,
+    cache: BTreeMap<String, FocusCache>,
+    unique_visits: bool,
     active: BTreeSet<VisitKey>,
     visits: usize,
     max_depth: usize,
@@ -759,7 +1546,7 @@ type VisitKey = (String, String);
 
 impl budget::Session<VisitKey, Vec<Value>, anyhow::Error> for Composed<'_, '_, '_> {
     fn cached(&self, key: &VisitKey) -> Option<Vec<Value>> {
-        self.cache.get(key).cloned()
+        self.cached_rows(&key.0, &key.1).cloned()
     }
 
     fn enter(&mut self, key: &VisitKey) -> Option<usize> {
@@ -779,7 +1566,10 @@ impl budget::Session<VisitKey, Vec<Value>, anyhow::Error> for Composed<'_, '_, '
     }
 
     fn save(&mut self, key: VisitKey, result: &Vec<Value>) {
-        self.cache.insert(key, result.clone());
+        if !self.unique_visits {
+            let (shape, key) = key;
+            self.cache.entry(shape).or_default().save(key, result);
+        }
     }
 
     fn reject(reason: budget::Stop) -> anyhow::Error {
@@ -795,9 +1585,45 @@ impl budget::Session<VisitKey, Vec<Value>, anyhow::Error> for Composed<'_, '_, '
     }
 }
 
+#[derive(Default)]
+struct FocusCache {
+    cache: BTreeMap<String, Vec<Value>>,
+}
+
+impl FocusCache {
+    #[expect(clippy::ptr_arg, reason = "preserve the verified cached-report copy")]
+    fn save(&mut self, key: String, result: &Vec<Value>) {
+        self.cache.insert(key, result.clone());
+    }
+}
+
 impl Composed<'_, '_, '_> {
+    fn cached_rows(&self, shape: &str, focus: &str) -> Option<&Vec<Value>> {
+        self.cache.get(shape)?.cache.get(focus)
+    }
+
     fn evaluate(&mut self, shape: &str, focus: &str) -> Result<Vec<Value>> {
-        let key = (shape.to_owned(), focus.to_owned());
+        self.queries.check()?;
+        if let Some(rows) = self.cached_rows(shape, focus) {
+            return Ok(rows.clone());
+        }
+        self.evaluate_key(Self::visit_key(shape, focus))
+    }
+
+    fn conforms(&mut self, shape: &str, focus: &str) -> Result<bool> {
+        self.queries.check()?;
+        if let Some(rows) = self.cached_rows(shape, focus) {
+            return Ok(rows.is_empty());
+        }
+        self.evaluate_key(Self::visit_key(shape, focus))
+            .map(|rows| rows.is_empty())
+    }
+
+    fn visit_key(shape: &str, focus: &str) -> VisitKey {
+        (shape.to_owned(), focus.to_owned())
+    }
+
+    fn evaluate_key(&mut self, key: VisitKey) -> Result<Vec<Value>> {
         budget::evaluate(self, key, self.max_depth, self.visits, self.work_budget)
     }
 
@@ -825,15 +1651,16 @@ impl Composed<'_, '_, '_> {
                 // evaluator when taking this indexed IRI-path fast path.
                 let mut values = BTreeSet::new();
                 let mut bytes = 0usize;
-                self.data.visit_objects(focus, path, |value| {
-                    bytes = bytes.saturating_add(focus.len().saturating_add(value.len()));
-                    ensure!(
-                        values.len() < 4096 && bytes <= 1024 * 1024,
-                        ShaclBudgetExceeded("SHACL SELECT result budget exceeded")
-                    );
-                    values.insert(value.to_owned());
-                    Ok(())
-                })?;
+                self.data
+                    .visit_objects(focus, path, self.queries.scope(), |value| {
+                        bytes = bytes.saturating_add(focus.len().saturating_add(value.len()));
+                        ensure!(
+                            values.len() < 4096 && bytes <= 1024 * 1024,
+                            ShaclBudgetExceeded("SHACL SELECT result budget exceeded")
+                        );
+                        values.insert(value.to_owned());
+                        Ok(())
+                    })?;
                 values
             } else {
                 self.queries
@@ -859,8 +1686,7 @@ impl Composed<'_, '_, '_> {
             );
             values.insert(focus.to_owned());
         }
-        let schema_key = shape.to_owned();
-        if !self.schemas.contains_key(&schema_key) {
+        if !self.schemas.contains_key(shape) {
             let delegated = [
                 "property",
                 "hasValue",
@@ -881,18 +1707,22 @@ impl Composed<'_, '_, '_> {
                 "qualifiedValueShapesDisjoint",
             ];
             let compile = || {
+                let mut rows = Vec::new();
+                visit_shape_rows(
+                    self.shapes,
+                    self.reachable,
+                    || self.queries.check(),
+                    |t| {
+                        if !TARGETS.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
+                            && !delegated.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
+                        {
+                            rows.push(t.map(str::to_owned));
+                        }
+                        Ok(())
+                    },
+                )?;
                 let mut graph = Graph {
-                    triples: self
-                        .shapes
-                        .triples
-                        .iter()
-                        .filter(|t| {
-                            self.reachable.contains(&t[0])
-                                && !TARGETS.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
-                                && !delegated.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
-                        })
-                        .cloned()
-                        .collect(),
+                    triples: rows.into_iter().collect(),
                 };
                 graph.triples.insert([
                     shape.into(),
@@ -922,29 +1752,39 @@ impl Composed<'_, '_, '_> {
                             .insert([shape.into(), iri(&format!("{SH}property")), child]);
                     }
                 }
-                SchemaIR::from_str(
+                self.queries.check()?;
+                let schema = SchemaIR::from_str(
                     &graph.nt(),
                     &RDFFormat::NTriples,
                     None,
                     &ReaderMode::default(),
                 )
                 .map_err(|e| anyhow::anyhow!("SHACL compilation failed: {e}"))
-                .and_then(native_schema)
+                .and_then(native_schema)?;
+                self.queries.check()?;
+                Ok(schema)
             };
             let schema = if let Some(cache) = self.schema_cache {
-                cache.get_or_compile(&self.schema_configuration, &schema_key, compile)?
+                cache.get_or_compile(&self.schema_configuration, shape, compile)?
             } else {
                 Arc::new(compile()?)
             };
-            // Cache entries use schema-local indices, so each schema owns its runner.
-            self.schemas.insert(schema_key.clone(), (schema, None));
+            let label = schema
+                .iter()
+                .find(|(id, _)| {
+                    let text = id.to_string();
+                    text == shape || text == value(shape)
+                })
+                .map(|(id, _)| id)
+                .ok_or_else(|| anyhow::anyhow!("compiled SHACL shape unavailable"))?;
+            let index = schema.get_shape_idx(label).expect("enumerated shape label");
+            // Both the index and the runner belong to this immutable schema.
+            self.schemas.insert(shape.to_owned(), (schema, index, None));
         }
-        let (schema, runner) = self.schemas.get_mut(&schema_key).expect("prepared shape");
+        let (schema, index, runner) = self.schemas.get_mut(shape).expect("prepared shape");
         let compiled = schema
-            .iter()
-            .find(|(id, _)| id.to_string() == shape || id.to_string() == value(shape))
-            .map(|(_, shape)| shape)
-            .ok_or_else(|| anyhow::anyhow!("compiled SHACL shape unavailable"))?;
+            .get_shape_from_idx(index)
+            .expect("prepared shape index");
         // Delegated-only shapes avoid building a second representation of the graph.
         let mut violations = evaluation::native(
             compiled.closed(),
@@ -953,46 +1793,45 @@ impl Composed<'_, '_, '_> {
             focus,
             |focus: &str| -> Result<Vec<Value>> {
                 let term = native_term(focus)?;
+                let scope = self.queries.scope();
                 let local = if self.native_cache.is_some_and(|cache| cache.get().is_none())
-                    && matches!(
-                        self.data,
+                    && matches!(self.data, ValidationData::Pack { .. })
+                {
+                    let embedded = match self.data {
                         ValidationData::Pack {
-                            graph: crate::rdf_graph::GraphSource::Resident(_engine),
-                            ..
-                        }
-                    ) {
-                    value_graph(compiled, &term, path.as_deref(), &values)?
+                            pack,
+                            graph: GraphSource::Embedded(_),
+                        } => Some(*pack),
+                        _ => None,
+                    };
+                    value_graph(compiled, &term, path.as_deref(), &values, embedded, || {
+                        crate::rdf_graph::check_scope(scope)
+                    })?
                 } else {
                     None
                 };
-                let native = if let Some(graph) = &local {
-                    graph
-                } else if let Some(cache) = self.native_cache {
-                    cache
-                        .get_or_init(|| native_graph(self.data).map_err(|e| e.to_string()))
-                        .as_ref()
-                        .map_err(|message| anyhow::anyhow!("SHACL input failed: {message}"))?
+                let report = if let Some(projection) = local {
+                    validate_projected(compiled, projection, term, schema, || {
+                        crate::rdf_graph::check_scope(scope)
+                    })?
                 } else {
-                    if self.native.is_none() {
-                        self.native = Some(native_graph(self.data)?);
-                    }
-                    self.native.as_ref().expect("prepared native graph")
+                    let native = if let Some(cache) = self.native_cache {
+                        cache.get_or_build(scope, || native_graph(self.data, scope))?
+                    } else {
+                        if self.native.is_none() {
+                            self.native = Some(native_graph(self.data, scope)?);
+                        }
+                        self.native.as_ref().expect("prepared native graph")
+                    };
+                    let targets = FocusNodes::single(term);
+                    let runner = runner.get_or_insert_with(NativeEngine::new);
+                    compiled
+                        .validate(native, runner, Some(&targets), Some(compiled), schema)
+                        .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?
                 };
-                // A projected graph lives for one visit. The outer session
-                // already caches (shape, focus), so retaining Rudof's second
-                // copy of all those foci would only increase peak memory.
-                let mut transient;
-                let runner = if local.is_some() {
-                    transient = NativeEngine::new();
-                    &mut transient
-                } else {
-                    runner.get_or_insert_with(NativeEngine::new)
-                };
-                let targets = FocusNodes::single(term);
-                let report = compiled
-                    .validate(native, runner, Some(&targets), Some(compiled), schema)
-                    .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?;
-                native_rows(shape, focus, path.as_deref(), &values, &report)
+                native_rows(shape, focus, path.as_deref(), &values, &report, || {
+                    crate::rdf_graph::check_scope(scope)
+                })
             },
         )?;
         let message = self
@@ -1015,9 +1854,21 @@ impl Composed<'_, '_, '_> {
                 "shape_ref": value(shape)
             })
         };
-        violations.extend(original_values(self.data, compiled, &values, violation)?);
+        violations.extend(original_values(
+            self.data,
+            compiled,
+            &values,
+            self.queries.scope(),
+            violation,
+        )?);
         violations.extend(self.pairs(shape, focus, &values, violation)?);
-        violations.extend(self.languages(shape, &values, violation)?);
+        violations.extend(language_values(
+            self.shapes,
+            shape,
+            &values,
+            self.queries.scope(),
+            violation,
+        )?);
         for required in self.shapes.objects(shape, sh_iri!("hasValue")) {
             if !values.contains(&required) {
                 violations.push(violation("HasValueConstraintComponent"));
@@ -1125,14 +1976,14 @@ impl Composed<'_, '_, '_> {
         };
         for child in self.shapes.objects(shape, sh_iri!("node")) {
             for node in &values {
-                if !self.evaluate(&child, node)?.is_empty() {
+                if !self.conforms(&child, node)? {
                     violations.push(value_violation("NodeConstraintComponent", node));
                 }
             }
         }
         for child in self.shapes.objects(shape, sh_iri!("not")) {
             for node in &values {
-                if self.evaluate(&child, node)?.is_empty() {
+                if self.conforms(&child, node)? {
                     violations.push(value_violation("NotConstraintComponent", node));
                 }
             }
@@ -1142,11 +1993,12 @@ impl Composed<'_, '_, '_> {
             ("and", "AndConstraintComponent", Logical::All),
             ("xone", "XoneConstraintComponent", Logical::ExactlyOne),
         ] {
-            for head in self.shapes.objects(shape, &iri(&format!("{SH}{local}"))) {
-                let children = rdf_list(self.shapes, &head)?;
+            let predicate = iri(&format!("{SH}{local}"));
+            for head in self.shapes.object_terms(shape, &predicate) {
+                let children = rdf_list(self.shapes, head)?;
                 for node in &values {
-                    if !constraints::combine(kind, &children, &mut |child: &String| {
-                        self.evaluate(child, node).map(|rows| rows.is_empty())
+                    if !constraints::combine(kind, &children, &mut |child: &&str| {
+                        self.conforms(child, node)
                     })? {
                         violations.push(value_violation(component, node));
                     }
@@ -1176,9 +2028,9 @@ impl Composed<'_, '_, '_> {
             let siblings: Vec<_> = siblings.into_iter().collect();
             let mut count = 0;
             for node in &values {
-                let passed = self.evaluate(&child, node)?.is_empty();
+                let passed = self.conforms(&child, node)?;
                 if constraints::qualifies(passed, &siblings, |sibling: &String| {
-                    self.evaluate(sibling, node).map(|rows| rows.is_empty())
+                    self.conforms(sibling, node)
                 })? {
                     count += 1u64;
                 }
@@ -1212,17 +2064,46 @@ fn native_rows(
     path: Option<&str>,
     values: &BTreeSet<String>,
     report: &[shacl_validation::validation_report::result::ValidationResult],
+    check: impl Fn() -> Result<()>,
 ) -> Result<Vec<Value>> {
     use rudof_rdf::rdf_core::term::Object;
+    let window = 256;
+    // The two counts bound the total across passes, including spelling
+    // expansion and language diagnostics, to 250 items in a short report.
+    let short = values.len() <= 10 && report.len() <= 10;
+    if short && !report.is_empty() {
+        check()?;
+    }
+    let periodic = || if short { Ok(()) } else { check() };
+    let mut literal_results = false;
+    let mut language_results = false;
+    for candidates in report.chunks(window) {
+        periodic()?;
+        literal_results = literal_results
+            || candidates
+                .iter()
+                .any(|r| matches!(r.value(), Some(Object::Literal(_))));
+        language_results = language_results
+            || candidates.iter().any(|r| {
+                r.message()
+                    .is_some_and(|m| m.starts_with("Unique lang failed for lang "))
+            });
+        if literal_results && language_results {
+            break;
+        }
+    }
     // Reversing a Rudof literal conversion can change its datatype (decimal
     // becomes double) or normalize lexical spelling. Join native values back
     // to their original terms using both datatype and native representation.
     let mut originals = HashMap::new();
-    if report
-        .iter()
-        .any(|r| matches!(r.value(), Some(Object::Literal(_))))
-    {
-        for spelling in values.iter().filter(|s| s.starts_with('"')) {
+    if literal_results {
+        for (lexical_index, spelling) in values.iter().enumerate() {
+            if lexical_index.is_multiple_of(window) {
+                periodic()?;
+            }
+            if !spelling.starts_with('"') {
+                continue;
+            }
             let Object::Literal(lit) = Object::try_from(native_term(spelling)?)? else {
                 anyhow::bail!("expected native literal")
             };
@@ -1233,17 +2114,39 @@ fn native_rows(
         }
     }
     let mut rows = Vec::new();
-    let mut recovered = std::collections::HashSet::new();
+    let mut recovered = HashMap::new();
+    let mut labels = None;
+    let mut row = |component: &str, message: &str| {
+        let (focus, source) = labels.get_or_insert_with(|| (value(focus_term), value(shape)));
+        json!({
+            "focus_node": focus.as_str(), "focus_term": focus_term, "path": path,
+            "message": message,
+            "source_shape": source.as_str(), "shape_ref": source.as_str(),
+            "source_constraint_component": component
+        })
+    };
+    let mut emit = |component: &str, message: &str, spelling: Option<&str>| -> Result<()> {
+        if rows.len().is_multiple_of(window) {
+            periodic()?;
+        }
+        let row = row(component, message);
+        rows.push(match spelling {
+            Some(spelling) => with_value(row, spelling),
+            None => row,
+        });
+        Ok(())
+    };
     // Rudof 0.2.12 formats duplicate languages from an unordered set.
     // Use the original sorted terms solely to render an existing failure.
     // Do not split a human message on commas inside RDF literals.
     let mut languages: BTreeMap<String, Vec<&str>> = BTreeMap::new();
-    if report.iter().any(|r| {
-        r.message()
-            .is_some_and(|m| m.starts_with("Unique lang failed for lang "))
-    }) {
-        for text in values.iter().filter(|s| s.starts_with('"')) {
-            if let oxrdf::Term::Literal(lit) = native_term(text)?
+    if language_results {
+        for (language_index, text) in values.iter().enumerate() {
+            if language_index.is_multiple_of(window) {
+                periodic()?;
+            }
+            if text.starts_with('"')
+                && let oxrdf::Term::Literal(lit) = native_term(text)?
                 && let Some(lang) = lit.language()
             {
                 languages
@@ -1253,7 +2156,10 @@ fn native_rows(
             }
         }
     }
-    for result in report {
+    for (result_index, result) in report.iter().enumerate() {
+        if result_index.is_multiple_of(window) {
+            periodic()?;
+        }
         let Object::Iri(component) = result.component() else {
             anyhow::bail!("SHACL component must be an IRI")
         };
@@ -1293,35 +2199,33 @@ fn native_rows(
             );
             message = &rendered;
         }
-        let row = json!({
-            "focus_node": value(focus_term), "focus_term": focus_term, "path": path,
-            "message": message,
-            "source_shape": value(shape), "shape_ref": value(shape),
-            "source_constraint_component": component.as_str()
-        });
         if let Some(Object::Literal(lit)) = result.value() {
             // Several lexical forms can normalize to the same native value.
             // Expand that bucket just once per component and diagnostic.
-            if !recovered.insert((component, result.message(), lit.datatype(), lit)) {
+            let std::collections::hash_map::Entry::Vacant(entry) =
+                recovered.entry((component, result.message(), lit.datatype(), lit))
+            else {
                 continue;
-            }
+            };
             let spellings = originals
                 .get(&(lit.datatype(), lit.clone()))
                 .ok_or_else(|| anyhow::anyhow!("cannot recover original SHACL literal"))?;
             for spelling in spellings {
-                rows.push(with_value(row.clone(), spelling));
+                emit(&entry.key().0, message, Some(spelling))?;
             }
+            entry.insert(());
         } else if let Some(object) = result.value() {
             ensure!(
                 !matches!(object, Object::Triple { .. }),
                 "unsupported SHACL triple value"
             );
             let term = oxrdf::Term::from(object.clone());
-            rows.push(with_value(row, &term.to_string()));
+            emit(&component, message, Some(&term.to_string()))?;
         } else {
-            rows.push(row);
+            emit(&component, message, None)?;
         }
     }
+    check()?;
     Ok(rows)
 }
 
@@ -1331,6 +2235,7 @@ fn original_values(
     data: &ValidationData<'_>,
     compiled: &shacl_ir::compiled::shape::ShapeIR,
     values: &BTreeSet<String>,
+    scope: Option<&ontokiln_reasoner::v4::controlled::Execution<'_>>,
     violation: impl Fn(&str) -> Value,
 ) -> Result<Vec<Value>> {
     use shacl_ir::compiled::component_ir::ComponentIR;
@@ -1342,7 +2247,7 @@ fn original_values(
             .map(|p| iri(p.as_str()))
             .collect();
         for node in values {
-            data.visit_outgoing(node, |predicate, object| {
+            data.visit_outgoing(node, scope, |predicate, object| {
                 if !allowed.contains(predicate) {
                     ensure!(
                         rows.len() < 4096,
@@ -1357,6 +2262,8 @@ fn original_values(
             })?;
         }
     }
+    let mut lexical_offset = 0usize;
+    let mut checked_lexical = false;
     for check in compiled.components() {
         let component = match check {
             ComponentIR::Pattern(_) => "PatternConstraintComponent",
@@ -1365,6 +2272,11 @@ fn original_values(
             _ => continue,
         };
         for node in values {
+            if lexical_offset == 0 {
+                crate::rdf_graph::check_scope(scope)?;
+                checked_lexical = true;
+            }
+            lexical_offset = (lexical_offset + 1) % 256;
             let text = value(node);
             let pass = !node.starts_with("_:")
                 && match check {
@@ -1378,9 +2290,15 @@ fn original_values(
                     _ => unreachable!(),
                 };
             if !pass {
-                rows.push(with_value(violation(component), node));
+                let mut result = violation(component);
+                result["value"] = Value::String(text);
+                result["value_term"] = json!(node);
+                rows.push(result);
             }
         }
+    }
+    if checked_lexical {
+        crate::rdf_graph::check_scope(scope)?;
     }
     Ok(rows)
 }
@@ -1391,50 +2309,58 @@ fn with_value(mut result: Value, node: &str) -> Value {
     result
 }
 
-impl Composed<'_, '_, '_> {
-    // W3C SHACL §4.4.4 uses basic language ranges, not exact tag membership.
-    fn languages(
-        &self,
-        shape: &str,
-        values: &BTreeSet<String>,
-        violation: impl Fn(&str) -> Value,
-    ) -> Result<Vec<Value>> {
-        let mut rows = Vec::new();
-        for head in self.shapes.object_terms(shape, sh_iri!("languageIn")) {
-            let ranges = rdf_list(self.shapes, head)?
-                .into_iter()
-                .map(|term| {
-                    let oxrdf::Term::Literal(range) = native_term(&term)? else {
-                        anyhow::bail!("sh:languageIn requires string ranges")
-                    };
-                    ensure!(
-                        range.datatype() == oxrdf::vocab::xsd::STRING,
-                        "sh:languageIn requires string ranges"
-                    );
-                    Ok(range.value().to_ascii_lowercase())
-                })
-                .collect::<Result<Vec<_>>>()?;
-            for node in values {
-                let matches = match native_term(node)? {
-                    oxrdf::Term::Literal(literal) => literal.language().is_some_and(|language| {
-                        let tag = language.to_ascii_lowercase();
-                        ranges.iter().any(|r| {
-                            r == "*"
-                                || &tag == r
-                                || tag
-                                    .strip_prefix(r)
-                                    .is_some_and(|suffix| suffix.starts_with('-'))
-                        })
-                    }),
-                    _ => false,
+// W3C SHACL §4.4.4 uses basic language ranges, not exact tag membership.
+fn language_values(
+    shapes: &ShapeGraph<'_>,
+    shape: &str,
+    values: &BTreeSet<String>,
+    scope: Option<&Execution<'_>>,
+    violation: impl Fn(&str) -> Value,
+) -> Result<Vec<Value>> {
+    let mut rows = Vec::new();
+    for head in shapes.object_terms(shape, sh_iri!("languageIn")) {
+        crate::rdf_graph::check_scope(scope)?;
+        let ranges = rdf_list(shapes, head)?
+            .into_iter()
+            .map(|term| {
+                let oxrdf::Term::Literal(range) = native_term(term)? else {
+                    anyhow::bail!("sh:languageIn requires string ranges")
                 };
-                if !matches {
-                    rows.push(with_value(violation("LanguageInConstraintComponent"), node));
-                }
+                ensure!(
+                    range.datatype() == oxrdf::vocab::xsd::STRING,
+                    "sh:languageIn requires string ranges"
+                );
+                Ok(range.value().to_ascii_lowercase())
+            })
+            .collect::<Result<Vec<_>>>()?;
+        // The RDF list cap is 256. A window covers at most 256 range
+        // comparisons and uses the same cap on values for an empty list.
+        let values_per_window = 256 / ranges.len().max(1);
+        for (index, node) in values.iter().enumerate() {
+            if index.is_multiple_of(values_per_window) {
+                crate::rdf_graph::check_scope(scope)?;
+            }
+            let matches = match native_term(node)? {
+                // OxRDF normalizes language tags to ASCII lowercase when parsing.
+                oxrdf::Term::Literal(literal) => literal.language().is_some_and(|tag| {
+                    ranges.iter().any(|r| {
+                        r == "*"
+                            || tag == r
+                            || tag
+                                .strip_prefix(r)
+                                .is_some_and(|suffix| suffix.starts_with('-'))
+                    })
+                }),
+                _ => false,
+            };
+            if !matches {
+                rows.push(with_value(violation("LanguageInConstraintComponent"), node));
             }
         }
-        Ok(rows)
+        // No partially assembled language report escapes on stop.
+        crate::rdf_graph::check_scope(scope)?;
     }
+    Ok(rows)
 }
 
 fn native_term(term: &str) -> Result<oxrdf::Term> {
@@ -1473,93 +2399,318 @@ fn add_native(
     Ok(())
 }
 
+struct ValueProjection {
+    graph: InMemoryGraph,
+    // An overlapping Class path still reads its graph.
+    values: Option<ValueNodes<InMemoryGraph>>,
+}
+
+// value_graph admitted a leaf and this runner lives for one focus.
+fn validate_projected(
+    shape: &ShapeIR,
+    projection: ValueProjection,
+    focus: oxrdf::Term,
+    schema: &SchemaIR,
+    mut check: impl FnMut() -> Result<()>,
+) -> Result<Vec<ValidationResult>> {
+    if shape.deactivated() {
+        return Ok(Vec::new());
+    }
+    let ValueProjection { graph, values } = projection;
+    let mut runner = NativeEngine::new();
+    let values = match values {
+        Some(values) => values,
+        None => shape
+            .value_nodes(&graph, &FocusNodes::single(focus), &runner)
+            .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?,
+    };
+    let mut rows = Vec::new();
+    for component in shape.components() {
+        check()?;
+        rows.extend(
+            runner
+                .evaluate(
+                    &graph,
+                    shape,
+                    component,
+                    &values,
+                    Some(shape),
+                    shape.path(),
+                    schema,
+                )
+                .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?,
+        );
+    }
+    Ok(rows)
+}
+
 // A node shape sees the explicit singleton focus, even a literal. Its
 // value-local components require no triples. For a direct predicate,
-// the indexed path already read all distinct
-// closure values with the usual budgets. Class membership, closed shapes,
-// reification and unknown components require the original graph.
+// the indexed path already read all distinct closure values with the usual
+// budgets. Embedded classes can add a bounded type neighborhood.
+// Closed shapes, reification and unknown components use the original graph.
 // Delegated constraints continue to receive the original ValidationData.
 fn value_graph(
     shape: &shacl_ir::compiled::shape::ShapeIR,
     focus: &oxrdf::Term,
     path: Option<&str>,
     values: &BTreeSet<String>,
-) -> Result<Option<InMemoryGraph>> {
+    embedded: Option<&PackV4>,
+    mut check: impl FnMut() -> Result<()>,
+) -> Result<Option<ValueProjection>> {
     use shacl_ir::compiled::component_ir::ComponentIR;
     let wrong_path = match (shape.path(), path) {
         (None, None) => false,
         (Some(SHACLPath::Predicate { pred }), Some(path)) => path != iri(pred.as_str()),
         _ => true,
     };
+    let value_local = |component: &ComponentIR| {
+        matches!(
+            component,
+            ComponentIR::MinCount(_)
+                | ComponentIR::MaxCount(_)
+                | ComponentIR::NodeKind(_)
+                | ComponentIR::Datatype(_)
+                | ComponentIR::MinInclusive(_)
+                | ComponentIR::MaxInclusive(_)
+                | ComponentIR::MinExclusive(_)
+                | ComponentIR::MaxExclusive(_)
+                | ComponentIR::MinLength(_)
+                | ComponentIR::MaxLength(_)
+                | ComponentIR::Pattern(_)
+                | ComponentIR::UniqueLang(_)
+                | ComponentIR::In(_)
+        )
+    };
     if wrong_path
         || shape.closed()
         || shape.reifier_info().is_some()
         || !shape.property_shapes().is_empty()
         || shape.components().is_empty()
-        || !shape.components().iter().all(|c| {
-            matches!(
-                c,
-                ComponentIR::MinCount(_)
-                    | ComponentIR::MaxCount(_)
-                    | ComponentIR::NodeKind(_)
-                    | ComponentIR::Datatype(_)
-                    | ComponentIR::MinInclusive(_)
-                    | ComponentIR::MaxInclusive(_)
-                    | ComponentIR::MinExclusive(_)
-                    | ComponentIR::MaxExclusive(_)
-                    | ComponentIR::MinLength(_)
-                    | ComponentIR::MaxLength(_)
-                    | ComponentIR::Pattern(_)
-                    | ComponentIR::UniqueLang(_)
-                    | ComponentIR::In(_)
-            )
-        })
+        || !shape
+            .components()
+            .iter()
+            .all(|component| value_local(component) || matches!(component, ComponentIR::Class(_)))
     {
         return Ok(None);
     }
-    let mut graph = InMemoryGraph::new();
-    if let Some(path) = path {
-        let predicate = native_term(path)?;
-        for object in values {
-            add_native(&mut graph, focus, &predicate, &native_term(object)?)?;
-        }
+    // Class is the only eligible component that needs graph context.
+    let has_class = shape
+        .components()
+        .iter()
+        .any(|component| !value_local(component));
+    if has_class && embedded.is_none() {
+        return Ok(None);
     }
+    let mut graph = InMemoryGraph::new();
+    let projected = if let Some(path) = path {
+        let predicate = native_term(path)?;
+        let overlap = has_class
+            && matches!(
+                path,
+                "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>"
+                    | "<http://www.w3.org/2000/01/rdf-schema#subClassOf>"
+            );
+        let subject = matches!(focus, oxrdf::Term::NamedNode(_) | oxrdf::Term::BlankNode(_));
+        let mut objects = HashSet::new();
+        for (index, object) in values.iter().enumerate() {
+            if index % 256 == 0 {
+                check()?;
+            }
+            if overlap {
+                add_native(&mut graph, focus, &predicate, &native_term(object)?)?;
+            } else {
+                let object = native_term(object)?;
+                ensure!(
+                    subject,
+                    "SHACL input failed: subject must be an IRI or blank node"
+                );
+                ensure!(
+                    matches!(predicate, oxrdf::Term::NamedNode(_)),
+                    "SHACL input failed: predicate must be an IRI"
+                );
+                objects.insert(object);
+            }
+        }
+        if overlap {
+            None
+        } else {
+            // Rudof skips invalid path subjects and keeps valid empty sets.
+            let entry = subject.then(|| (focus.clone(), FocusNodes::new(objects)));
+            Some(ValueNodes::new(entry.into_iter()))
+        }
+    } else {
+        Some(ValueNodes::new(std::iter::once((
+            focus.clone(),
+            FocusNodes::single(focus.clone()),
+        ))))
+    };
+    if has_class
+        && let Some(pack) = embedded
+        && !add_class_context(pack, &mut graph, values, &mut check)?
+    {
+        return Ok(None);
+    }
+    let graph = ValueProjection {
+        graph,
+        values: projected,
+    };
+    check()?;
     Ok(Some(graph))
 }
 
-fn native_graph(data: &ValidationData<'_>) -> Result<InMemoryGraph> {
-    let _build = profile::native_build();
-    let mut graph = InMemoryGraph::new();
-    if let ValidationData::Pack {
-        pack,
-        graph: crate::rdf_graph::GraphSource::Resident(_),
-    } = data
-    {
-        // Only decode IDs in the same distinct SPO closure used by data_graph.
-        // Graph names and unused rule constants can occur solely in the dictionary.
-        let mut terms = vec![None; pack.term_count()];
-        for ids in pack.union_triples(None, None, None, targets::data_view()) {
-            for id in ids {
-                let slot = &mut terms[id as usize];
-                if slot.is_none() {
-                    *slot = Some(native_term(pack.term(id).expect("validated Pack term"))?);
-                }
-            }
-            let [s, p, o] = ids.map(|id| terms[id as usize].as_ref().expect("decoded Pack term"));
-            add_native(&mut graph, s, p, o)?;
+fn add_class_context(
+    pack: &PackV4,
+    graph: &mut InMemoryGraph,
+    values: &BTreeSet<String>,
+    mut check: impl FnMut() -> Result<()>,
+) -> Result<bool> {
+    let Some(rdf_type) = pack.term_id("<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>") else {
+        return Ok(true);
+    };
+    // A wider visit can reuse the complete native graph across focus nodes.
+    let mut remaining = 4096;
+    let mut types = BTreeSet::new();
+    let decode = |id| native_term(pack.term(id).expect("validated Pack term"));
+    let mut insert = |[s, p, o]: [u32; 3]| add_native(graph, &decode(s)?, &decode(p)?, &decode(o)?);
+    for value in values {
+        check()?;
+        let Some(subject) = pack.term_id(value) else {
+            continue;
+        };
+        if !visit_class_rows(pack, subject, rdf_type, &mut remaining, &mut check, |row| {
+            types.insert(row[2]);
+            insert(row)
+        })? {
+            return Ok(false);
         }
-        return Ok(graph);
+    }
+    // The pinned native Class validator reads one subclass step from each type.
+    if let Some(subclass) = pack.term_id("<http://www.w3.org/2000/01/rdf-schema#subClassOf>") {
+        for subject in types {
+            if !visit_class_rows(
+                pack,
+                subject,
+                subclass,
+                &mut remaining,
+                &mut check,
+                &mut insert,
+            )? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn visit_class_rows(
+    pack: &PackV4,
+    subject: u32,
+    predicate: u32,
+    remaining: &mut usize,
+    mut check: impl FnMut() -> Result<()>,
+    mut visit: impl FnMut([u32; 3]) -> Result<()>,
+) -> Result<bool> {
+    check()?;
+    let view = targets::data_view();
+    let width = pack
+        .matching(Some(subject), Some(predicate), None, None, view)
+        .size_hint()
+        .1
+        .expect("bounded physical Pack range");
+    let Some(left) = remaining.checked_sub(width) else {
+        return Ok(false);
+    };
+    *remaining = left;
+    for row in pack.checked_union_triples(Some(subject), Some(predicate), None, view, check) {
+        visit(row?)?;
+    }
+    Ok(true)
+}
+
+enum PackNativeTerms {
+    Dense(Vec<Option<oxrdf::Term>>),
+    Sparse(HashMap<u32, oxrdf::Term>),
+}
+
+fn build_pack_native(
+    pack: &PackV4,
+    mut terms: PackNativeTerms,
+    check: Option<impl FnMut() -> std::io::Result<()>>,
+) -> Result<InMemoryGraph> {
+    let mut graph = InMemoryGraph::new();
+    let decode = |id| native_term(pack.term(id).expect("validated Pack term"));
+    let mut add = |ids: [u32; 3]| -> Result<()> {
+        let [s, p, o] = match &mut terms {
+            PackNativeTerms::Dense(terms) => {
+                for id in ids {
+                    let slot = &mut terms[id as usize];
+                    if slot.is_none() {
+                        *slot = Some(decode(id)?);
+                    }
+                }
+                ids.map(|id| terms[id as usize].as_ref().expect("decoded Pack term"))
+            }
+            PackNativeTerms::Sparse(terms) => {
+                for id in ids {
+                    if let std::collections::hash_map::Entry::Vacant(entry) = terms.entry(id) {
+                        entry.insert(decode(id)?);
+                    }
+                }
+                ids.map(|id| &terms[&id])
+            }
+        };
+        add_native(&mut graph, s, p, o)?;
+        Ok(())
+    };
+    if let Some(mut check) = check {
+        for ids in pack.checked_union_triples(None, None, None, targets::data_view(), &mut check) {
+            add(ids?)?;
+        }
+        check()?;
+    } else {
+        for ids in pack.union_triples(None, None, None, targets::data_view()) {
+            add(ids)?;
+        }
+    }
+    Ok(graph)
+}
+
+fn native_graph(data: &ValidationData<'_>, scope: Option<&Execution<'_>>) -> Result<InMemoryGraph> {
+    crate::rdf_graph::check_scope(scope)?;
+    let _build = profile::native_build();
+    let packed = match data {
+        ValidationData::Pack {
+            pack,
+            graph: crate::rdf_graph::GraphSource::Resident(_),
+        } => Some((*pack, PackNativeTerms::Dense(vec![None; pack.term_count()]))),
+        // Graph names can occupy most of the dictionary while contributing no
+        // terms to the native union. Allocate sparse entries only for used IDs.
+        ValidationData::Pack {
+            pack,
+            graph: crate::rdf_graph::GraphSource::Embedded(_),
+        } => Some((*pack, PackNativeTerms::Sparse(HashMap::new()))),
+        _ => None,
+    };
+    if let Some((pack, terms)) = packed {
+        return build_pack_native(pack, terms, scope.map(|scope| move || scope.check()));
     }
 
-    // Embedded shapes already need the shared data graph for discovery.
-    let triples = &data.graph().triples;
+    let mut graph = InMemoryGraph::new();
+    let triples = &data.graph(scope)?.triples;
     let mut terms = HashMap::new();
-    for term in triples.iter().flatten() {
+    for (index, term) in triples.iter().flatten().enumerate() {
+        if index % 256 == 0 {
+            crate::rdf_graph::check_scope(scope)?;
+        }
         if !terms.contains_key(term.as_str()) {
             terms.insert(term.as_str(), native_term(term)?);
         }
     }
-    for [s, p, o] in triples {
+    for (index, [s, p, o]) in triples.iter().enumerate() {
+        if index % 256 == 0 {
+            crate::rdf_graph::check_scope(scope)?;
+        }
         add_native(
             &mut graph,
             &terms[s.as_str()],
@@ -1567,6 +2718,7 @@ fn native_graph(data: &ValidationData<'_>) -> Result<InMemoryGraph> {
             &terms[o.as_str()],
         )?;
     }
+    crate::rdf_graph::check_scope(scope)?;
     Ok(graph)
 }
 
@@ -1575,11 +2727,92 @@ struct ValidationLimits {
     work_budget: usize,
 }
 
-pub(crate) struct Validation {
-    pub report: Value,
-    pub checked: usize,
-    pub count: usize,
-    pub conforms: bool,
+// Field order matches the ordinary JSON object on the wire.
+#[derive(serde::Serialize)]
+pub(crate) struct Validation<R> {
+    #[serde(rename = "checked_shapes")]
+    pub(crate) checked: usize,
+    pub(crate) conforms: bool,
+    pub(crate) report: ValidationReport<R>,
+    #[serde(rename = "violations")]
+    pub(crate) count: usize,
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct ValidationReport<R> {
+    conforms: bool,
+    coverage: Vec<Value>,
+    engine: Value,
+    kernel: Value,
+    target_count: usize,
+    violations: Vec<R>,
+}
+
+impl ValidationReport<Value> {
+    pub(crate) fn into_value(result: Self) -> Value {
+        let coverage = result.coverage;
+        let violations = Value::Array(result.violations);
+        Value::Object(
+            [
+                ("conforms".into(), Value::Bool(result.conforms)),
+                ("violations".into(), violations),
+                ("coverage".into(), Value::Array(coverage)),
+                ("target_count".into(), Value::from(result.target_count)),
+                ("kernel".into(), result.kernel),
+                ("engine".into(), result.engine),
+            ]
+            .into_iter()
+            .collect(),
+        )
+    }
+}
+
+pub(crate) trait ValidationRow: report::Row {
+    fn prepare(rows: Vec<Value>, scope: Option<&Execution<'_>>) -> Result<Vec<Self>>;
+}
+
+impl ValidationRow for Value {
+    fn prepare(rows: Vec<Value>, _scope: Option<&Execution<'_>>) -> Result<Vec<Self>> {
+        Ok(rows)
+    }
+}
+
+fn first_report_focus(row: &Value) -> Option<&Value> {
+    let (key, focus) = row.as_object()?.iter().next()?;
+    (key == "focus_node" && focus.is_string()).then_some(focus)
+}
+
+fn encode_report_keys(
+    left: &Value,
+    right: &Value,
+    left_key: &mut Vec<u8>,
+    right_key: &mut Vec<u8>,
+) {
+    left_key.clear();
+    right_key.clear();
+    serde_json::to_writer(left_key, left).expect("JSON value written to a vector");
+    serde_json::to_writer(right_key, right).expect("JSON value written to a vector");
+}
+
+fn compare_report_rows() -> impl FnMut(&Value, &Value) -> std::cmp::Ordering {
+    let mut left_key = Vec::new();
+    let mut right_key = Vec::new();
+    move |left, right| {
+        let have_focus_order = if let (Some(a), Some(b)) =
+            (first_report_focus(left), first_report_focus(right))
+            && a != b
+        {
+            encode_report_keys(a, b, &mut left_key, &mut right_key);
+            // A differing byte before either focus ends decides the row order.
+            !left_key.starts_with(&right_key) && !right_key.starts_with(&left_key)
+        } else {
+            false
+        };
+        if !have_focus_order {
+            encode_report_keys(left, right, &mut left_key, &mut right_key);
+        }
+        left_key.cmp(&right_key)
+    }
 }
 
 impl report::Row for Value {
@@ -1588,41 +2821,95 @@ impl report::Row for Value {
     }
     fn sort(rows: &mut Vec<Self>) {
         profile::begin_report();
-        rows.sort_by_key(Value::to_string);
+        rows.sort_by(compare_report_rows());
     }
     fn dedup(rows: &mut Vec<Self>) {
         rows.dedup();
     }
 }
 
-impl report::Evaluation<String, Value, anyhow::Error> for Composed<'_, '_, '_> {
-    fn visit(&mut self, shape: &String, node: &String) -> Result<Vec<Value>> {
-        self.evaluate(shape, node)
+impl<R: ValidationRow> report::Evaluation<String, R, anyhow::Error> for Composed<'_, '_, '_> {
+    fn visit(&mut self, shape: &String, node: &String) -> Result<Vec<R>> {
+        R::prepare(self.evaluate(shape, node)?, self.queries.scope())
     }
     fn check(&self) -> Result<()> {
+        self.queries.check()?;
         self.data.check_error()
     }
 }
 
-fn validate_composed(
+impl report::Checkpoint<anyhow::Error> for Option<&Execution<'_>> {
+    fn poll(&mut self) -> Result<()> {
+        crate::rdf_graph::check_scope(*self)
+    }
+}
+
+// A single group schedules distinct foci. Its pathless root passes that
+// same focus to each distinct property shape, and those children never
+// call back into Composed. In this case no later visit can use a saved row.
+fn distinct_report_visits(
+    groups: &[report::Group<String>],
+    shapes: &ShapeGraph<'_>,
+    mut check: impl FnMut() -> Result<()>,
+) -> Result<bool> {
+    let [group] = groups else {
+        return Ok(false);
+    };
+    let simple = |shape: &str| {
+        [
+            sh_iri!("node"),
+            sh_iri!("not"),
+            sh_iri!("and"),
+            sh_iri!("or"),
+            sh_iri!("xone"),
+            sh_iri!("qualifiedValueShape"),
+        ]
+        .into_iter()
+        .all(|predicate| shapes.object_terms(shape, predicate).next().is_none())
+    };
+    if group.nodes.len() < 2
+        || shapes
+            .object_terms(&group.shape, sh_iri!("path"))
+            .next()
+            .is_some()
+        || !simple(&group.shape)
+    {
+        return Ok(false);
+    }
+    for child in shapes.object_terms(&group.shape, sh_iri!("property")) {
+        check()?;
+        if shapes
+            .object_terms(child, sh_iri!("property"))
+            .next()
+            .is_some()
+            || !simple(child)
+        {
+            return Ok(false);
+        }
+    }
+    check()?;
+    Ok(true)
+}
+
+fn validate_composed<R: ValidationRow>(
     data: &ValidationData<'_>,
     queries: &PreparedQueries<'_>,
-    shapes: &IndexedGraph<'_>,
+    shapes: &ShapeGraph<'_>,
     reachable: &BTreeSet<String>,
     foci: &[report::Group<String>],
     limits: ValidationLimits,
     caches: Option<ValidationCaches<'_>>,
-) -> Result<Validation> {
+) -> Result<Validation<R>> {
     let schema_configuration = if caches.is_some() {
         let mut hash = Sha256::new();
-        if caches.is_some_and(|cache| cache.embedded) {
-            hash.update(b"embedded");
-        } else {
+        if let Some(shapes) = shapes.external() {
             hash.update((shapes.triples.len() as u64).to_le_bytes());
             for term in shapes.triples.iter().flatten() {
                 hash.update((term.len() as u64).to_le_bytes());
                 hash.update(term.as_bytes());
             }
+        } else {
+            hash.update(b"embedded");
         }
         hash.update((reachable.len() as u64).to_le_bytes());
         for term in reachable {
@@ -1634,6 +2921,7 @@ fn validate_composed(
         String::new()
     };
     let (schemas, cache, active, visits) = isolation::validation();
+    let unique_visits = distinct_report_visits(foci, shapes, || queries.check())?;
     let context = Composed {
         data,
         queries,
@@ -1645,12 +2933,16 @@ fn validate_composed(
         schema_configuration,
         schemas,
         cache,
+        unique_visits,
         active,
         visits,
         max_depth: limits.max_depth,
         work_budget: limits.work_budget,
     };
-    let result = report::aggregate(foci, context)?;
+    let result = match queries.scope() {
+        Some(scope) => report::aggregate_checked(foci, context, Some(scope))?,
+        None => report::aggregate(foci, context)?,
+    };
     let coverage = result
         .coverage
         .iter()
@@ -1666,13 +2958,141 @@ fn validate_composed(
         checked: result.checked,
         count: result.count,
         conforms: result.conforms,
-        report: json!({
-            "conforms": result.conforms,
-            "violations": result.violations,
-            "coverage": coverage,
-            "target_count": result.targets,
-            "kernel": crate::identity::kernel(),
-            "engine": {"name": "ontokiln-rust-shacl", "version": env!("CARGO_PKG_VERSION")}
-        }),
+        report: ValidationReport {
+            conforms: result.conforms,
+            coverage,
+            engine: json!({"name": "ontokiln-rust-shacl", "version": env!("CARGO_PKG_VERSION")}),
+            kernel: crate::identity::kernel(),
+            target_count: result.targets,
+            violations: result.violations,
+        },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_property_child_preserves_the_exact_visit_budget() {
+        let data = Graph {
+            triples: BTreeSet::from([
+                ["<urn:a>", "<urn:edge>", "<urn:shared>"].map(str::to_owned),
+                ["<urn:b>", "<urn:edge>", "<urn:shared>"].map(str::to_owned),
+            ]),
+        };
+        let data = ValidationData::Memory(data.indexed().with_spo());
+        let queries = data.prepare_queries().unwrap();
+        let groups = [report::Group {
+            shape: "<urn:S>".into(),
+            nodes: vec!["<urn:a>".into(), "<urn:b>".into()],
+        }];
+        let simple = Graph {
+            triples: BTreeSet::from([
+                ["<urn:S>", sh_iri!("property"), "<urn:P>"].map(str::to_owned),
+                ["<urn:P>", sh_iri!("path"), "<urn:edge>"].map(str::to_owned),
+            ]),
+        };
+        let shape = ShapeGraph::Memory(simple.indexed().with_spo());
+        assert!(distinct_report_visits(&groups, &shape, || Ok(())).unwrap());
+        let error =
+            distinct_report_visits(&groups, &shape, || anyhow::bail!("cancelled")).unwrap_err();
+        assert_eq!(error.to_string(), "cancelled");
+
+        let mut nested = simple;
+        nested.triples.extend(
+            [
+                ["<urn:P>", sh_iri!("and"), "_:first"],
+                [
+                    "_:first",
+                    "<http://www.w3.org/1999/02/22-rdf-syntax-ns#first>",
+                    "<urn:child>",
+                ],
+                [
+                    "_:first",
+                    "<http://www.w3.org/1999/02/22-rdf-syntax-ns#rest>",
+                    "_:second",
+                ],
+                [
+                    "_:second",
+                    "<http://www.w3.org/1999/02/22-rdf-syntax-ns#first>",
+                    "<urn:child>",
+                ],
+                [
+                    "_:second",
+                    "<http://www.w3.org/1999/02/22-rdf-syntax-ns#rest>",
+                    "<http://www.w3.org/1999/02/22-rdf-syntax-ns#nil>",
+                ],
+                ["<urn:child>", sh_iri!("hasValue"), "<urn:shared>"],
+            ]
+            .map(|row| row.map(str::to_owned)),
+        );
+        let shape = ShapeGraph::Memory(nested.indexed().with_spo());
+        let reachable = ["<urn:S>", "<urn:P>", "<urn:child>", "_:first", "_:second"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let run = |work_budget| {
+            validate_composed::<Value>(
+                &data,
+                &queries,
+                &shape,
+                &reachable,
+                &groups,
+                ValidationLimits {
+                    max_depth: 3,
+                    work_budget,
+                },
+                None,
+            )
+        };
+        let complete = run(5).expect("four root and property visits, one shared child visit");
+        assert!(complete.conforms);
+        let too_small = run(4).err().expect("one visit below the actual work");
+        assert_eq!(too_small.to_string(), "SHACL evaluation budget exceeded");
+    }
+
+    #[test]
+    fn report_rows_keep_compact_json_order_with_reused_keys() {
+        let ordered = [
+            json!({"message": ""}),
+            json!({"message": "A", "nested": [1, 10]}),
+            json!({"message": "A", "nested": [1, 2]}),
+            json!({"message": "\""}),
+            json!({"message": "\""}),
+            json!({"message": "\\a"}),
+            json!({"message": "字"}),
+        ];
+        let mut rows: Vec<_> = [6, 2, 4, 1, 3, 5, 0]
+            .into_iter()
+            .map(|index| ordered[index].clone())
+            .collect();
+        <Value as report::Row>::sort(&mut rows);
+        assert_eq!(rows, ordered);
+    }
+
+    #[test]
+    fn report_focus_preview_matches_the_full_json_order() {
+        let mut rows = vec![
+            json!({"focus_node": "ex:focus", "message": "z"}),
+            json!({"focus_node": "ex:focus", "message": "a"}),
+            json!({"focus_node": "ex:focus space", "message": "other"}),
+            json!({"focus_node": "ex:focus\"", "value": "quoted"}),
+            json!({"focus_node": "字", "message": "unicode"}),
+            json!({"focus_node": "", "message": "empty"}),
+            json!({"before_focus": "key", "focus_node": "ex:focus"}),
+            json!({"focus_node": 32, "message": "non-string"}),
+            json!({"message": "no focus"}),
+        ];
+        // Every input ordering gives the same reference order. Focus ties
+        // compare suffixes, including when the input arrives in reverse.
+        let mut expected = rows.clone();
+        expected.sort_by_key(Value::to_string);
+        for _ in 0..rows.len() {
+            let mut actual = rows.clone();
+            <Value as report::Row>::sort(&mut actual);
+            assert_eq!(actual, expected);
+            rows.rotate_left(1);
+        }
+    }
 }

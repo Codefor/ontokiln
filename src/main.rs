@@ -64,10 +64,22 @@ enum Command {
         pack: PathBuf,
         #[arg(
             long,
-            required_unless_present = "scenario",
-            conflicts_with = "scenario"
+            required_unless_present_any = ["scenario","infer"],
+            conflicts_with_all = ["scenario","infer"]
         )]
         query: Option<PathBuf>,
+        /// Evaluate Rule IR against this view and return just the new physical quads.
+        #[arg(long, conflicts_with = "scenario")]
+        infer: Option<PathBuf>,
+        /// Report candidate plans without execution.
+        #[arg(long)]
+        estimate: bool,
+        /// Admit only plans within this work budget. Recheck on every charge.
+        #[arg(long)]
+        max_work: Option<u64>,
+        /// Bytes for the fixed-capacity execution arena, including output IDs.
+        #[arg(long)]
+        max_memory_bytes: Option<u64>,
         /// Evaluate a finite RDF input program with ordered temporary facts.
         #[arg(long,conflicts_with_all=["derived","allow_truncation"])]
         scenario: Option<PathBuf>,
@@ -209,11 +221,7 @@ fn explain_pack(path: &Path, goal: &Path, args: &EvidenceArgs) -> Result<()> {
             .context("missing verified Pack digest")?;
         (pack, digest.to_owned())
     } else {
-        let bytes = fs::read(path)?;
-        (
-            PackV4::from_bytes(&bytes)?,
-            format!("{:x}", Sha256::digest(&bytes)),
-        )
+        PackV4::load_with_digest(path)?
     };
     let engine = if let Some(path) = &args.recipe {
         Recipe::read(path)?.explainer(&pack)?
@@ -417,6 +425,10 @@ fn main() -> Result<()> {
         Command::Query {
             pack,
             query,
+            infer,
+            estimate,
+            max_work,
+            max_memory_bytes,
             scenario,
             verify_scenario,
             max_worlds,
@@ -436,6 +448,76 @@ fn main() -> Result<()> {
             allow_truncation,
         } => {
             let engine = OntologyEngine::load_pack(&pack)?;
+            if estimate || infer.is_some() || max_work.is_some() || max_memory_bytes.is_some() {
+                use ontokiln::engine::governed;
+                ensure!(
+                    scenario.is_none()
+                        && derived.is_empty()
+                        && !allow_truncation
+                        && [
+                            timeout_ms,
+                            max_scan_rows,
+                            max_plan_rows,
+                            max_join_candidates,
+                            max_path_steps,
+                            max_sort_comparisons,
+                            max_buffered_rows,
+                            max_rows,
+                            max_worlds.map(|n| n as u64),
+                            max_derived_facts,
+                            max_intermediate_rows
+                        ]
+                        .iter()
+                        .all(Option::is_none),
+                    "cannot mix governed and classic controls"
+                );
+                let request = if let Some(path) = infer {
+                    governed::rules(&engine, view.into(), &rules(Some(&path))?)?
+                } else {
+                    let text = fs::read_to_string(query.context("missing query")?)?;
+                    governed::query(&engine, &text, view.into())?
+                };
+                let limits = governed::Limits {
+                    work: max_work.unwrap_or(u64::MAX),
+                    bytes: max_memory_bytes.unwrap_or(64 * 1024 * 1024),
+                };
+                let costs = request.estimate();
+                if estimate {
+                    let choice = costs.choose(limits);
+                    println!(
+                        "{}",
+                        json!({"limits":limits,"forecast":costs,"selected":choice.ok(),
+                        "envelope":request.envelope(limits).ok(),"rejection":choice.err()})
+                    );
+                    return Ok(());
+                }
+                ensure!(
+                    max_memory_bytes.is_some() && max_work.is_some(),
+                    "governed execution needs --max-work and --max-memory-bytes"
+                );
+                let pool = governed::Governor::new(limits.bytes);
+                match request.execute(&pool, limits) {
+                    Ok(answer) => {
+                        eprintln!(
+                            "{}",
+                            json!({"status":"complete","limits":limits,"selected":answer.choice(),
+                            "retried_from":answer.retried_from(),
+                            "usage":answer.usage(),"reduction":answer.reduction(),"forecast":analyze.then_some(costs)})
+                        );
+                        let mut out = io::stdout().lock();
+                        governed::write_answer(&answer, &mut out)?;
+                        writeln!(out)?;
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "{}",
+                            json!({"status":"rejected","limits":limits,"error":error})
+                        );
+                        std::process::exit(2);
+                    }
+                }
+                return Ok(());
+            }
             ensure!(
                 scenario.is_some()
                     || !derived.is_empty()

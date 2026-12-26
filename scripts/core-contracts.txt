@@ -1,8 +1,9 @@
 # Contract  Capture  Lean module  Rust source owner (repo-relative)  Required theorems
-C1 frozen-input crates/compiler/src/v4/frozen_input/Proof crates/compiler/src/v4/frozen_input.rs verify_correct
+C1 frozen-input crates/compiler/src/v4/frozen_input/Proof crates/compiler/src/v4/frozen_input.rs verify_correct verify_observed_correct
 C2 blank-scope crates/compiler/src/v4/blank_scope/Proof crates/compiler/src/v4/blank_scope.rs source_number_correct label_correct
 C2 traversal crates/compiler/src/v4/blank_scope/WalkProof crates/compiler/src/v4.rs scoped_at_both_entries
 C3 compiler crates/compiler/src/v4/SourceIdsProof crates/compiler/src/v4/source_ids.rs allocate_resolves flatten_correct intern_correct
+C3 cost crates/compiler/src/v4/SourceSpellingProof crates/compiler/src/v4.rs iri_spelling iri_bytes local_count local_lookup literal_byte literal_eligible literal_spelling
 C3 compiler crates/compiler/src/v4/IntervalProof crates/compiler/src/v4/source_ids.rs fresh_interval grouped_interval
 C3 lifecycle crates/compiler/src/v4/RdfGroupedProof crates/compiler/src/v4_materialize.rs rebuild_layout read_back statement_at regroup compact_again
 C3 lifecycle crates/compiler/src/v4/RdfDictionaryProof crates/compiler/src/v4/source_ids.rs allocation_ranks allocated_dictionary
@@ -26,17 +27,17 @@ M1 rule crates/compiler/src/v4_materialize/SlotPlanProof crates/compiler/src/v4_
 M1 rule crates/compiler/src/v4_materialize/RuleContractProof crates/compiler/src/v4_materialize/rule_contract.rs checked_correct
 M2 rule crates/compiler/src/v4_materialize/BucketKeyProof crates/compiler/src/v4_materialize/bucket_key.rs choose_covers chosen_bucket_covers_row
 M3 rule crates/compiler/src/v4_materialize/BucketsProof crates/compiler/src/v4_materialize/buckets.rs map_build_and_match
-M3 rule crates/compiler/src/v4_materialize/RelationProof crates/compiler/src/v4_materialize/relation.rs build_correct
+M3 rule crates/compiler/src/v4_materialize/RelationProof crates/compiler/src/v4_materialize/relation.rs build_correct insert_with_correct candidates_readable
 M4 rule crates/compiler/src/v4_materialize/CandidatesProof crates/compiler/src/v4_materialize/candidates.rs candidates_exhaust_exactly
 M4 rule crates/compiler/src/v4_materialize/AtomScanProof crates/compiler/src/v4_materialize/relation.rs build_and_match_refines_scan
 M5 rule crates/compiler/src/v4_materialize/BindingProof crates/compiler/src/v4_materialize/binding.rs bind_atom_correct bind_then_undo_correct
 M6 rule crates/compiler/src/v4_materialize/FilterProof crates/compiler/src/v4_materialize/filters.rs accepts_exactly
 M6 rule crates/compiler/src/v4_materialize/HeadProof crates/compiler/src/v4_materialize/head.rs evaluate_correct instantiate_correct
-M6 rule crates/compiler/src/v4_materialize/JoinProof crates/compiler/src/v4_materialize/join.rs evaluate_correct
-M6 rule crates/compiler/src/v4_materialize/PivotProof crates/compiler/src/v4_materialize/join.rs all_pivots_correct
-M7 rule crates/compiler/src/v4_materialize/FrontierProof crates/compiler/src/v4_materialize/frontier.rs seed_correct advance_correct
-M7 rule crates/compiler/src/v4_materialize/RoundProof crates/compiler/src/v4_materialize/saturation.rs round_correct round_checked
-M7 rule crates/compiler/src/v4_materialize/SaturationProof crates/compiler/src/v4_materialize/saturation.rs run_returns_least facts_witness store_witness least_unique least_mono run_checked
+M6 rule crates/compiler/src/v4_materialize/JoinProof crates/compiler/src/v4_materialize/join.rs evaluate_correct evaluate_pivot_correct evaluate_readable evaluate_pivot_readable
+M6 rule crates/compiler/src/v4_materialize/PivotProof crates/compiler/src/v4_materialize/join.rs all_pivots_correct all_pivots_readable
+M7 rule crates/compiler/src/v4_materialize/FrontierProof crates/compiler/src/v4_materialize/frontier.rs seed_correct advance_correct advance_cost seed_with_correct advance_with_correct
+M7 rule crates/compiler/src/v4_materialize/RoundProof crates/compiler/src/v4_materialize/saturation.rs round_correct round_checked round_readable reachable_lookup
+M7 rule crates/compiler/src/v4_materialize/SaturationProof crates/compiler/src/v4_materialize/saturation.rs run_returns_least facts_witness store_witness least_unique least_mono run_checked run_cost
 M6 rule crates/compiler/src/v4_materialize/RdfBindingProof crates/compiler/src/v4_materialize/binding.rs encode_inj trace_of_reaches reaches_of_trace
 M6 rule crates/compiler/src/v4_materialize/RdfGroundProof crates/compiler/src/v4_materialize/join.rs readback realize
 M6 rule crates/compiler/src/v4_materialize/RdfTerminalProof crates/compiler/src/v4_materialize/head.rs completion
@@ -88,7 +89,8 @@ S3 shacl src/shacl/ConstraintsProof src/shacl/constraints.rs tally_correct decla
 S3 shacl src/shacl/LogicalProof src/shacl/constraints.rs combine_exact combine_semantics qualifies_state
 S3 shacl src/shacl/NestedProof src/shacl/constraints.rs handler_correct nested_exact
 S3 shacl src/shacl/EvaluationProof src/shacl/evaluation.rs native_correct direct_correct scope_correct check_correct product_correct solution_witness solutions_correct
-S4 shacl src/shacl/ReportProof src/shacl/report.rs aggregate_correct
+S4 shacl src/shacl/ReportProof src/shacl/report.rs aggregate_correct aggregate_checked_correct
+S4 cost src/shacl/WireReportProof src/shacl/wire.rs wire_order wire_dedup compact_string_budget compact_budget mixed_focus_order list_room
 S4 shacl src/shacl/ValueReportProof src/shacl/report.rs emit_exact vector_witness prefix_capacity aggregate_values_exact
 S4 shacl src/shacl/BatchProof src/shacl/report.rs aggregate_exact direct_exact
 S4 shacl src/shacl/VisitReportProof src/shacl/report.rs report_exact
@@ -103,7 +105,7 @@ E1 lifecycle src/engine/GraphDeliveryProof crates/pack/src/v4.rs graph_queries h
 E1 lifecycle src/engine/IndexedDeliveryProof crates/pack/src/v4.rs paired_answers indexed_delivery dynamic_answers dynamic_delivery cursor_answers cursor_delivery routed_answers routed_delivery
 E1 lifecycle src/engine/BudgetDeliveryProof src/engine.rs supply budgeted_answers
 E1 lifecycle src/engine/ApiProof src/engine.rs build save_pack load_pack query query_with_derived save_load_answers query_bound bound_operations_witness rdf_save_load saved_columns
-S4 shacl src/engine/ValidateProof src/engine.rs validate
+S4 shacl src/engine/ValidateProof src/engine.rs validate class_projection unique_property_visits compiled_shape_index projected_native_rows projected_direct_values native_literal_rows native_report_windows short_native_report_work original_value_windows language_range_windows
 E1 rebuild src/delivery/RebuildProof src/delivery.rs comparison required_iff accepts publication product_iff checked_read
 # Core v4 decisions, grouped by existing source contract.
 M1 decisions crates/compiler/src/v4_materialize/ProfileSeedProof crates/compiler/src/v4_materialize.rs profiles user_rules seed templates extensions list_edges step list_guard variable_and_fixed no_invalid_head list_spec published
@@ -114,10 +116,56 @@ P9 decisions src/artifact/InventoryProof src/artifact.rs inventory metadata prod
 Q1 decisions src/query/LocalProof src/query.rs admission operators integer_operations facets serialize delivered default_once
 Q2 decisions crates/reasoner/src/parameters/TablesProof crates/reasoner/src/parameters.rs table columns external_table correlated_bag public_only optional_fallback
 E2 decisions src/engine/ReservationProof src/engine.rs reservation chain_length stages valid_triple fresh_scope matches_request isolated
-S3 decisions src/shacl/SiblingsProof src/shacl.rs follow reachable direct_only path_order link_set dependency_closure local_values key_injective fail_closed framed_key
+S3 decisions src/shacl/SiblingsProof src/shacl.rs follow reachable direct_only path_order link_set dependency_closure local_values key_injective fail_closed framed_key violation_rows cached_conforms violation_order focus_order focus_fallback cached_visit_key cached_report
 S4 decisions src/engine/EdgeProof src/engine/provenance.rs exact_edge physical select_terms status attribution closed_missing local_identity external_sources embedded_sources preserves comparison
 Q4 decisions crates/reasoner/src/v4/StopProof crates/reasoner/src/v4/controlled.rs boundary bounded_increment stop_wins usage poll frame one_event sticky collect_rows outcome first_failure comparisons ordered
 M6 decisions crates/compiler/src/v4_materialize/ReplayProof crates/compiler/src/v4_materialize/witness.rs all_used replay connected receipt arity line_iff replay_lines acceptance generation recipe_spec sound
 E2 decisions src/scenario/WorldProof src/scenario.rs budget missing_world cumulative all_worlds admission injection enumerate every_completion detects truth complete domain_spec bounds witness_indices witness_exists report
 M7 decisions crates/compiler/src/v4_materialize/ReuseProof crates/compiler/src/v4/reuse.rs hit unchanged_recipe sweep_grows fixed rederive remap documents assertions mark_changes first_delta insertion physical deletion affected partition_result
 Q4 decisions src/diff/DeltaProof src/diff.rs multiplicity samples complete_only per_key frequency sample_append exact_stream bag transition cursors modes columns once_per_key loss_spec
+# Physical work and space. These decisions share the production AST extraction.
+K1 cost crates/pack/src/v4/matching_kernel/SearchCostProof crates/pack/src/v4/matching_kernel.rs halves exact_probes scan_bound lookup repeated checked_union_window checked_union_progress checked_union_resume
+K2 cost crates/pack/src/v4/SpaceCostProof crates/pack/src/v4/wire_layout.rs wire_exact rows page_bound sort_bound
+K3 cost crates/reasoner/src/v4/MeterCostProof crates/reasoner/src/v4/controlled.rs no_wrap event trace bounded cleanup payload
+K4 cost crates/pack/src/v4/StreamCostProof crates/pack/src/v4/stream.rs progress append save_bound load_bound acceptance column_visits
+K5 cost crates/compiler/src/v4_materialize/SeedCostProof crates/compiler/src/v4_materialize.rs selected copy_bound seed_work
+K5 cost crates/compiler/src/v4/BuildCostProof crates/compiler/src/v4.rs pop_order schedule at_most_two compact_bound indexed
+K6 cost crates/pack/src/v4/ReadCostProof crates/pack/src/v4/stream.rs domain binding admission work_exact saved
+K7 cost crates/compiler/src/v4_materialize/WorkCostProof crates/compiler/src/v4_materialize/join.rs active_exact level_bound round_bound frontier_count
+K8 rule crates/compiler/src/v4_materialize/IndexProof crates/compiler/src/v4_materialize/index_plan.rs marker_correct plan_exact planned_lookup index_cost
+K9 cost crates/pack/src/v4/IndexCostProof crates/pack/src/v4/index_build.rs budget exclusive permutation counters placement cursor_step scatter_exact secondary
+K10 cost crates/compiler/src/v4/RecentCostProof crates/compiler/src/v4/recent.rs eligible_exact hit_exact lookup_sound preserve trace lane_exact budget
+K11 cost crates/reasoner/src/v4/SortCostProof crates/reasoner/src/v4/controlled.rs prescan merge pass rounds progress bound
+K12 cost crates/reasoner/src/v4/StageCostProof crates/reasoner/src/v4/controlled.rs exact boundary marginal telescope total
+K13 cost crates/reasoner/src/v4/RequestCostProof crates/reasoner/src/v4/controlled.rs checked all_events delivery sort_sum work reader reserved resident
+K14 cost crates/reasoner/src/v4/HashJoinCostProof vendor/spareval/src/eval.rs cursor step prefix_exact minimal visits first
+K15 cost crates/compiler/src/v4_materialize/governed/ForecastProof crates/compiler/src/v4_materialize/governed.rs interval batch hash_bytes machine widened fixpoint rounds frontier_partition pivot_rounds pivot_work pivot_suffix pivot_prefix pivot_slot pivot_key_unique pivot_lookup pivot_lookup_price head_domain head_minimum_domain head_exclusion bucket_guard bucket_update coordinate_exact matching_feed empty_body head_visit_price head_visit_trace head_visit_widened head_lookup_scope head_interval_upper
+K15 cost crates/compiler/src/v4_materialize/governed/HeadRunsProof crates/compiler/src/v4_materialize/governed.rs search run_extend suffix_absent prefix_price prefix_budget_route
+K15 cost crates/compiler/src/v4_materialize/governed/HeadBlocksProof crates/compiler/src/v4_materialize/governed.rs rank_order rank_perm range_search build_charge blocked_probe_price ordered_probe_price attempted_upper widened_price unpaid_install_capped
+K15 cost crates/compiler/src/v4_materialize/governed/HeadBitmapProof crates/compiler/src/v4_materialize/governed.rs fixed_prefix word_bound disjoint_from_facts distinct_slots mask_bit fresh_bit clear_preserves record_exactly installation_membership build_price attempted_upper unpaid_migration_capped machine
+K15 cost crates/compiler/src/v4_materialize/governed/HeadBucketProof crates/compiler/src/v4_materialize/governed.rs factor_inverse low_bits segment ordered_object endpoints covers_split combine tightened unpaid_capped
+K16 cost crates/compiler/src/v4_materialize/governed/GovernorProof crates/compiler/src/v4_materialize/governed/budget.rs boundary exact representable sequence_eq trace pool
+K17 cost crates/compiler/src/v4_materialize/governed/StrategyProof crates/compiler/src/v4_materialize/governed/plan.rs access cheapest_access equivalent optimal
+K18 cost crates/compiler/src/v4_materialize/governed/OptionalProof crates/compiler/src/v4_materialize/governed.rs complete fallback nonempty envelope bagBound
+K19 cost crates/compiler/src/v4_materialize/governed/DistinctProof crates/compiler/src/v4_materialize/governed/reduction.rs accept bitmap minimal address width machine choice runs compare_min portfolio
+K20 cost crates/compiler/src/v4_materialize/governed/PredicateProof crates/compiler/src/v4_materialize/governed/predicate.rs invert conjunction disjunction accepts scope charge bounded
+K21 cost crates/compiler/src/v4_materialize/governed/SampleProof crates/compiler/src/v4_materialize/governed/sample.rs position inside separated machine rounded ceiling calibrated_eq bounded constant batch_eq sparse batch_machine dense middle_gate middle_witness exact_prefix_gate extended_prefix prefix_hash_gate overlap_bound overlap_progress merge_overlap bucket_entries hash_probe_quote hash_probe_machine split_probe_prefix
+K22 cost crates/compiler/src/v4_materialize/governed/BatchProof crates/compiler/src/v4_materialize/governed/plan.rs price exact empty saving widened within_budget
+K23 cost crates/compiler/src/v4_materialize/governed/HybridProof crates/compiler/src/v4_materialize/governed/hybrid.rs reprice bytes payload smaller pick combine portfolio minimum
+K24 cost crates/compiler/src/v4_materialize/governed/RetryProof crates/compiler/src/v4_materialize/governed/budget.rs admission remaining peak held restart together
+K25 cost crates/compiler/src/v4_materialize/governed/BlockProof crates/compiler/src/v4_materialize/governed/blocks.rs price choice capacity machine delta words restore storage productive sliced ordered
+K26 cost crates/compiler/src/v4_materialize/governed/AdmissionProof crates/compiler/src/v4_materialize/governed/plan.rs boundary authorized metered
+K27 cost crates/reasoner/src/v4/OutputCostProof crates/reasoner/src/v4/controlled.rs append_exact exact window_bound
+K28 cost crates/pack/src/v4/SaveControlProof crates/pack/src/v4.rs cap prepare_window publication
+K29 cost crates/compiler/src/v4/frozen_input/PrepareProof crates/compiler/src/v4.rs read_window pull_window publication
+K30 cost crates/compiler/src/v4/BuildBudgetProof crates/compiler/src/v4.rs normalize_window compact_window pack_gate delivery_gate word_reservation
+K31 cost crates/compiler/src/v4/BuildSortProof crates/compiler/src/v4.rs run_window run_progress stop_gate run_partition least_head
+K32 cost crates/compiler/src/v4_materialize/SaturationControlProof crates/compiler/src/v4_materialize/saturation_control.rs visit_step window_count replay_live advance_gate
+K33 cost crates/pack/src/v4/ValidationBudgetProof crates/pack/src/v4/validation.rs window_due predecessor_carry delivery_gate dictionary_roles
+K34 cost crates/pack/src/v4/IndexBudgetProof crates/pack/src/v4/index_build.rs window_bound saturating_end count_resume scatter_resume sparse_gate
+K35 cost crates/pack/src/v4/IndexRadixProof crates/pack/src/v4/index_build.rs byte_exact skip_sound prefix_order full_order osp_order pos_order compact_order final_buffer cursor_span
+K36 cost crates/pack/src/v4/IndexPrimaryProof crates/pack/src/v4/index_build.rs graph_limit graph_run cursor_step least_head take_preserves stable_columns counted_scratch counted_histogram
+K37 cost crates/compiler/src/v4_materialize/CheckedFrontierProof crates/compiler/src/v4_materialize/frontier.rs visit_gate window_bound sort_window cursor_step least_head take_preserves seed_window frontier_reservation known_row_append known_rebuild_capacity known_rebuild_window frontier_new_rows indexed_suffix
+K38 cost crates/compiler/src/v4_materialize/RuleVocabularyProof crates/compiler/src/v4_materialize.rs correct_id translation_rows full_build
+K39 cost crates/compiler/src/v4/WordOrderProof crates/compiler/src/v4/word_order.rs key_width window_rows merge_cursor merge_rows prefix_order publication merge_alignment
+K40 cost crates/compiler/src/v4_materialize/governed/RuleByteAdmissionProof crates/compiler/src/v4_materialize/governed/plan.rs boundary lease_fits append_fits

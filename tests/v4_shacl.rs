@@ -1,6 +1,8 @@
 //! Fixed SHACL regression oracles independent from the deleted SQLite engine.
 //! They exercise Full-era semantics through the only supported Pack v4 path.
 use ontokiln::engine::OntologyEngine;
+use ontokiln::engine::controlled::{self, Options, Status};
+use ontokiln::rdf_graph::Graph;
 use ontokiln_compiler::v4::Source;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -61,6 +63,210 @@ fn shacl_sparql_constraint_and_sequence_path_consume_closure() {
             .unwrap()
             .ends_with("SPARQLConstraintComponent")
     );
+}
+
+#[test]
+fn shacl_sparql_uses_deduplicated_closure_without_named_graphs() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        r#"
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+        <urn:Child> rdfs:subClassOf <urn:Parent> .
+        <urn:s> a <urn:Child> .
+        <urn:g1> { <urn:s> <urn:p> _:b . }
+        <urn:g2> { <urn:s> <urn:p> _:b . }
+        "#,
+        "trig",
+        "rdfs-supported-v1",
+    );
+    let shapes = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:Shape> a sh:NodeShape ; sh:targetNode <urn:s> ;
+          sh:sparql [
+            sh:message "one blank value and an inferred type" ;
+            sh:select """SELECT $this WHERE {
+              { SELECT (COUNT(*) AS ?n) WHERE { <urn:s> <urn:p> ?o . FILTER(isBlank(?o)) } }
+              $this a <urn:Parent> .
+              FILTER(?n = 1 && $this = <urn:s>)
+            }"""
+          ], [
+            sh:message "unexpected unbound named graph" ;
+            sh:select "SELECT $this WHERE { GRAPH ?graph { $this <urn:p> ?o } }"
+          ], [
+            sh:message "unexpected fixed named graph" ;
+            sh:select "SELECT $this WHERE { GRAPH <urn:g1> { $this <urn:p> ?o } }"
+          ] .
+    "#;
+    let expected = validate(root.path(), &engine, shapes);
+    assert_eq!(expected["report"]["target_count"], 1);
+    assert_eq!(expected["conforms"], false, "{expected}");
+    assert_eq!(expected["violations"], 1, "{expected}");
+    assert_eq!(
+        expected["report"]["violations"][0]["message"],
+        "one blank value and an inferred type"
+    );
+    let path = root.path().join("closure.pack");
+    engine.save_pack(&path).unwrap();
+    let loaded = OntologyEngine::load_pack(&path).unwrap();
+    std::thread::scope(|scope| {
+        let query = scope.spawn(|| {
+            loaded
+                .query(
+                    "SELECT ?g WHERE { GRAPH ?g { <urn:s> <urn:p> ?o } } ORDER BY ?g",
+                    ontokiln_pack::v4::View::Closure,
+                )
+                .unwrap()
+        });
+        assert_eq!(validate(root.path(), &loaded, shapes), expected);
+        let solutions: Value = serde_json::from_slice(&query.join().unwrap()).unwrap();
+        assert_eq!(
+            solutions["results"]["bindings"],
+            serde_json::json!([{"g":{"type":"uri","value":"urn:g1"}},
+                               {"g":{"type":"uri","value":"urn:g2"}}])
+        );
+    });
+}
+
+#[test]
+fn controlled_validation_discards_stops_and_preserves_completed_violations() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        "<urn:s> <urn:p> <urn:o> .",
+        "turtle",
+        "no-rules-v1",
+    );
+    // A failed inner scan must not turn NOT EXISTS into a valid result.
+    let mut shapes = Graph::default();
+    for (subject, local, object) in [
+        ("<urn:Shape>", "targetNode", "<urn:s>"),
+        ("<urn:Shape>", "sparql", "<urn:Check>"),
+        (
+            "<urn:Check>",
+            "select",
+            "\"SELECT $this WHERE { FILTER NOT EXISTS { $this <urn:p> <urn:o> } }\"",
+        ),
+        ("<urn:Shape>", "property", "<urn:Property>"),
+        ("<urn:Property>", "path", "<urn:p>"),
+        ("<urn:Property>", "hasValue", "<urn:missing>"),
+    ] {
+        shapes.triples.insert([
+            subject.into(),
+            format!("<http://www.w3.org/ns/shacl#{local}>"),
+            object.into(),
+        ]);
+    }
+    let run =
+        |options: &Options| controlled::validate(&engine, Some(&shapes), None, None, 64, options);
+    let expected = engine.validate(Some(&shapes), None, None, 64).unwrap();
+    assert_eq!(expected["violations"], 1);
+    let reply = run(&Options {
+        max_scan_rows: Some(1),
+        ..Options::default()
+    });
+    assert_eq!(reply.report.status, Status::Complete, "{:?}", reply.report);
+    assert_eq!(reply.report.scan_rows, 1);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&reply.answer.unwrap()).unwrap(),
+        expected
+    );
+    let reply = run(&Options {
+        max_scan_rows: Some(0),
+        allow_truncation: true,
+        ..Options::default()
+    });
+    assert_eq!(reply.report.status, Status::ScanBudgetExceeded);
+    assert!(reply.answer.is_none());
+
+    let cancelled = Options::default();
+    cancelled.cancellation.cancel();
+    assert_eq!(run(&cancelled).report.status, Status::Cancelled);
+    std::thread::scope(|s| {
+        s.spawn(|| assert_eq!(run(&Options::default()).report.status, Status::Complete));
+        let timed_out = run(&Options {
+            timeout: Some(std::time::Duration::ZERO),
+            ..Options::default()
+        });
+        assert_eq!(timed_out.report.status, Status::TimedOut);
+        assert!(timed_out.answer.is_none());
+    });
+}
+
+#[test]
+fn controlled_report_bytes_are_exact_and_never_publish_a_prefix() {
+    let root = tempdir().unwrap();
+    let engine = build(root.path(), "", "turtle", "no-rules-v1");
+    let subject = "<urn:Shape>";
+    let mut shapes = Graph::default();
+    shapes.triples.extend([
+        [
+            subject.into(),
+            "<http://www.w3.org/ns/shacl#targetNode>".into(),
+            "<urn:s>".into(),
+        ],
+        [
+            subject.into(),
+            "<http://www.w3.org/ns/shacl#sparql>".into(),
+            "<urn:Constraint>".into(),
+        ],
+        [
+            "<urn:Constraint>".into(),
+            "<http://www.w3.org/ns/shacl#select>".into(),
+            oxrdf::Literal::new_simple_literal("SELECT $this WHERE { FILTER($this = <urn:s>) }")
+                .to_string(),
+        ],
+        [
+            "<urn:Constraint>".into(),
+            "<http://www.w3.org/ns/shacl#message>".into(),
+            oxrdf::Literal::new_simple_literal("字\"\n".repeat(2_000)).to_string(),
+        ],
+    ]);
+    shapes.triples.extend([
+        [
+            subject.into(),
+            "<http://www.w3.org/ns/shacl#sparql>".into(),
+            "<urn:Small>".into(),
+        ],
+        [
+            "<urn:Small>".into(),
+            "<http://www.w3.org/ns/shacl#select>".into(),
+            oxrdf::Literal::new_simple_literal("SELECT $this WHERE { VALUES ?row { 1 1 } }")
+                .to_string(),
+        ],
+        [
+            "<urn:Small>".into(),
+            "<http://www.w3.org/ns/shacl#message>".into(),
+            oxrdf::Literal::new_simple_literal("small 字\"").to_string(),
+        ],
+    ]);
+    let expected = engine.validate(Some(&shapes), None, None, 64).unwrap();
+    assert_eq!(expected["violations"], 2);
+    let expected = serde_json::to_vec(&expected).unwrap();
+    assert!(expected.len() > 4096);
+    for (cap, status) in [
+        (expected.len(), Status::Complete),
+        (expected.len() - 1, Status::OutputBudgetExceeded),
+        (0, Status::OutputBudgetExceeded),
+    ] {
+        let reply = controlled::validate(
+            &engine,
+            Some(&shapes),
+            None,
+            None,
+            64,
+            &Options {
+                max_output_bytes: Some(cap),
+                allow_truncation: true,
+                ..Options::default()
+            },
+        );
+        assert_eq!(reply.report.status, status, "{:?}", reply.report);
+        assert_eq!(
+            reply.answer.as_deref(),
+            (status == Status::Complete).then_some(expected.as_slice())
+        );
+    }
 }
 
 #[test]
@@ -151,6 +357,160 @@ fn native_shapes_read_distinct_pack_closure_before_and_after_reload() {
         reports.push((accepted, rejected));
     }
     assert_eq!(reports[0], reports[1]);
+}
+
+#[test]
+fn embedded_admission_checks_predicates_in_the_full_pack_closure() {
+    let root = tempdir().unwrap();
+    let data = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix owl: <http://www.w3.org/2002/07/owl#> .
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+        <urn:Shape> a sh:NodeShape ; sh:targetNode <urn:item> .
+        <urn:p> rdfs:subPropertyOf sh:unlisted .
+        <urn:item> <urn:mentions> sh:unlisted, owl:imports, <http://www.w3.org/ns/shacl0#rule> .
+        sh:unlisted <urn:mentions> <urn:item> .
+    "#;
+    let engine = build(root.path(), data, "trig", "rdfs-supported-v1");
+    let report = engine.validate(None, None, None, 64).unwrap();
+    assert_eq!(report["conforms"], true, "{report}");
+    assert_eq!(report["checked_shapes"], 1);
+
+    for (index, (extra, expected)) in [
+        (
+            "<urn:unselected> <urn:p> <urn:item> .",
+            "unsupported Shapes predicate: <http://www.w3.org/ns/shacl#unlisted>",
+        ),
+        (
+            "<urn:g> { <urn:unselected> sh:unlisted <urn:item> . }",
+            "unsupported Shapes predicate: <http://www.w3.org/ns/shacl#unlisted>",
+        ),
+        (
+            "<urn:g> { <urn:aaa> owl:imports <urn:item> . } <urn:zzz> sh:unlisted <urn:item> .",
+            "remote Shapes imports are unsupported",
+        ),
+        (
+            "<urn:aaa> sh:unlisted <urn:item> . <urn:g> { <urn:zzz> owl:imports <urn:item> . }",
+            "unsupported Shapes predicate: <http://www.w3.org/ns/shacl#unlisted>",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let engine = build(
+            root.path(),
+            &format!("{data}\n{extra}"),
+            "trig",
+            "rdfs-supported-v1",
+        );
+        let path = root.path().join(format!("admission-{index}.pack"));
+        engine.save_pack(&path).unwrap();
+        let loaded = OntologyEngine::load_pack(&path).unwrap();
+        for instance in [&engine, &loaded] {
+            for _ in 0..2 {
+                let error = instance.validate(None, None, None, 64).unwrap_err();
+                assert_eq!(error.to_string(), expected, "{extra}");
+            }
+        }
+    }
+}
+
+#[test]
+fn embedded_admission_checks_terms_beyond_the_index_probe_limit() {
+    use std::fmt::Write;
+
+    let root = tempdir().unwrap();
+    let mut data = String::from("@prefix sh: <http://www.w3.org/ns/shacl#> .\n");
+    for index in 0..129 {
+        writeln!(data, "<urn:item> <urn:mentions> sh:a{index:03} .").unwrap();
+    }
+    let engine = build(root.path(), &data, "turtle", "no-rules-v1");
+    assert_eq!(
+        engine.validate(None, None, None, 64).unwrap()["conforms"],
+        true
+    );
+
+    data.push_str("<urn:item> sh:zzz <urn:item> .");
+    let engine = build(root.path(), &data, "turtle", "no-rules-v1");
+    let error = engine.validate(None, None, None, 64).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "unsupported Shapes predicate: <http://www.w3.org/ns/shacl#zzz>"
+    );
+}
+
+#[test]
+fn reachable_schema_projection_keeps_the_first_constraint_in_both_walks() {
+    use std::fmt::Write;
+
+    let root = tempdir().unwrap();
+    let mut data = String::from(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:Shape> sh:targetNode <urn:focus>; sh:property <urn:Property> .
+        <urn:Property> sh:minCount 2; sh:path <urn:p> .
+        <urn:focus> <urn:p> <urn:value> .
+        "#,
+    );
+    for unrelated in [0, 128] {
+        for index in 0..unrelated {
+            writeln!(data, "<urn:unrelated:{index:03}> <urn:p> <urn:value> .").unwrap();
+        }
+        let engine = build(root.path(), &data, "turtle", "no-rules-v1");
+        let report = engine.validate(None, None, None, 64).unwrap();
+        let external = source(root.path(), "same-shapes.ttl", "turtle", &data);
+        let external = engine
+            .validate_shape_sources(&[external], None, None, 64)
+            .unwrap();
+        assert_eq!(report, external);
+        assert_eq!(report["checked_shapes"], 1, "{report}");
+        assert_eq!(report["report"]["target_count"], 1, "{report}");
+        let violations = report["report"]["violations"].as_array().unwrap();
+        assert_eq!(violations.len(), 1, "{report}");
+        assert_eq!(violations[0]["focus_node"], "urn:focus");
+        assert_eq!(
+            violations[0]["source_constraint_component"],
+            "http://www.w3.org/ns/shacl#MinCountConstraintComponent"
+        );
+    }
+}
+
+#[test]
+fn embedded_shape_lookup_uses_inferred_and_named_constraints() {
+    let root = tempdir().unwrap();
+    let data = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+        <urn:minimum> rdfs:subPropertyOf sh:minCount .
+        <urn:Property> <urn:minimum> 2 .
+        <urn:focus> <urn:p> <urn:value> .
+        <urn:shape-graph> {
+            <urn:Shape> sh:targetNode <urn:focus>; sh:property <urn:Property> .
+            <urn:Property> sh:path <urn:p> .
+        }
+        <urn:duplicate> { <urn:Property> sh:path <urn:p> . }
+    "#;
+    let engine = build(root.path(), data, "trig", "rdfs-supported-v1");
+    let path = root.path().join("embedded.pack");
+    engine.save_pack(&path).unwrap();
+    let loaded = OntologyEngine::load_pack(&path).unwrap();
+    for instance in [&engine, &loaded] {
+        let report = instance.validate(None, None, None, 64).unwrap();
+        assert_eq!(report["checked_shapes"], 1, "{report}");
+        assert_eq!(report["violations"], 1, "{report}");
+        let row = &report["report"]["violations"][0];
+        assert_eq!(row["focus_node"], "urn:focus");
+        assert_eq!(
+            row["source_constraint_component"],
+            "http://www.w3.org/ns/shacl#MinCountConstraintComponent"
+        );
+        let reply = controlled::validate(instance, None, None, None, 64, &Options::default());
+        assert_eq!(reply.report.status, Status::Complete);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&reply.answer.unwrap()).unwrap(),
+            report
+        );
+    }
 }
 
 #[test]
@@ -456,10 +816,14 @@ fn direct_select_preserves_each_solution_before_deduplication() {
         @prefix sh: <http://www.w3.org/ns/shacl#> .
         <urn:Shape> a sh:NodeShape; sh:targetNode <urn:a>; sh:sparql <urn:Check> .
         <urn:Check> sh:message "fallback";
-          sh:select "SELECT $this ?path ?value ?message WHERE { $this ?path ?value . BIND(STR(?value) AS ?message) }" .
+          sh:select "SELECT $this ?path ?value ?message WHERE { $this ?path ?value . VALUES ?copy { 1 2 } BIND(STR(?value) AS ?message) }" .
     "#;
     let report = validate(root.path(), &engine, shapes);
     assert_eq!(report["violations"], 3, "{report}");
+    assert_eq!(
+        report["report"]["coverage"],
+        serde_json::json!([{"shape":"urn:Shape", "target_count":1, "focus_nodes":["<urn:a>"]}])
+    );
     let rows = report["report"]["violations"].as_array().unwrap();
     let mut actual = Vec::new();
     for row in rows {
@@ -471,13 +835,12 @@ fn direct_select_preserves_each_solution_before_deduplication() {
             row["value"].as_str().unwrap(),
         ));
     }
-    actual.sort_unstable();
     assert_eq!(
         actual,
         [
             ("<urn:p>", "urn:one"),
-            ("<urn:p>", "urn:two"),
-            ("<urn:q>", "urn:one")
+            ("<urn:q>", "urn:one"),
+            ("<urn:p>", "urn:two")
         ]
     );
 }
@@ -1160,6 +1523,8 @@ fn logical_lists_propagate_late_errors_and_keep_repeated_members() {
         ("sh:or (<urn:N> <urn:Y>)", true),
         ("sh:and (<urn:Y> <urn:N>)", false),
         ("sh:xone (<urn:Y> <urn:Y>)", false),
+        ("sh:and (<urn:Y> <urn:Y>)", true),
+        ("sh:or (<urn:N> <urn:N>)", false),
         ("sh:and ()", true),
         ("sh:or ()", false),
         ("sh:xone ()", false),
@@ -1170,6 +1535,7 @@ fn logical_lists_propagate_late_errors_and_keep_repeated_members() {
         ("sh:or (<urn:Y> <urn:F>)", 2, "failure=true"),
         ("sh:and (<urn:N> <urn:F>)", 2, "failure=true"),
         ("sh:xone (<urn:Y> <urn:Y> <urn:F>)", 2, "failure=true"),
+        ("sh:or (<urn:N> <urn:N> <urn:F>)", 2, "failure=true"),
         ("sh:or (<urn:Y> <urn:R>)", 2, "recursive SHACL"),
         ("sh:or (<urn:Y>)", 1, "depth budget"),
         ("sh:and <urn:loop>", 2, "invalid or oversized SHACL list"),
@@ -1180,6 +1546,36 @@ fn logical_lists_propagate_late_errors_and_keep_repeated_members() {
     assert_eq!(
         run("sh:deactivated true; sh:or <urn:loop>", 1).unwrap()["conforms"],
         true
+    );
+}
+
+#[test]
+fn logical_list_keeps_the_exact_input_limit() {
+    let dir = tempdir().unwrap();
+    let engine = build(
+        dir.path(),
+        "<urn:f> <urn:p> <urn:y> .",
+        "turtle",
+        "no-rules-v1",
+    );
+    let run = |count| {
+        let members = "<urn:Y> ".repeat(count);
+        let ttl = format!(
+            "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             <urn:R> sh:targetNode <urn:f>; sh:and ({members}) .\n\
+             <urn:Y> sh:hasValue <urn:f> ."
+        );
+        engine.validate_shape_sources(
+            &[source(dir.path(), "list.ttl", "turtle", &ttl)],
+            None,
+            None,
+            2,
+        )
+    };
+    assert_eq!(run(256).unwrap()["conforms"], true);
+    assert_eq!(
+        run(257).unwrap_err().to_string(),
+        "invalid or oversized SHACL list"
     );
 }
 
@@ -1664,6 +2060,132 @@ fn count_only_projection_matches_the_full_native_graph_at_every_focus() {
             );
         }
     }
+}
+
+#[test]
+fn embedded_projection_matches_the_full_union_across_foci() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        r#"
+        @prefix : <urn:> .
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        :alias <http://www.w3.org/2000/01/rdf-schema#subPropertyOf> :p .
+        :a :alias 7 ; :link :child .
+        :b :p "x"@fr, "x"@en ; :link :untyped .
+        :g { :a :p 7 . :b :p "x"@fr . :child a :Expected . }
+        :Count a sh:PropertyShape ; sh:targetNode :a, :b ;
+            sh:path :p ; sh:minCount 1 ; sh:maxCount 1 .
+        :Class a sh:PropertyShape ; sh:targetNode :a, :b ;
+            sh:path :link ; sh:nodeKind sh:IRI ; sh:class :Expected .
+        :Warm sh:targetNode :a ; sh:closed true .
+        "#,
+        "trig",
+        "rdfs-supported-v1",
+    );
+    let validate = |shape: &str, component: &str| {
+        let selected = std::collections::BTreeSet::from([shape.to_owned()]);
+        let (reply, stages) = ontokiln::shacl::measure(|| {
+            controlled::validate(
+                &engine,
+                None,
+                Some(&selected),
+                None,
+                64,
+                &Options::default(),
+            )
+        });
+        assert_eq!(reply.report.status, Status::Complete);
+        let report: Value = serde_json::from_slice(&reply.answer.unwrap()).unwrap();
+        assert_eq!(report["report"]["target_count"], 2);
+        assert_eq!(report["violations"], 1, "{report}");
+        let row = &report["report"]["violations"][0];
+        assert_eq!(row["focus_term"], "<urn:b>");
+        assert_eq!(
+            row["source_constraint_component"],
+            format!("http://www.w3.org/ns/shacl#{component}ConstraintComponent")
+        );
+        (report, stages["native_graph_builds"].as_u64().unwrap())
+    };
+    let (projected, builds) = validate("<urn:Count>", "MaxCount");
+    assert_eq!(builds, 0);
+    let (projected_class, builds) = validate("<urn:Class>", "Class");
+    assert_eq!(builds, 0);
+    let warm = std::collections::BTreeSet::from(["<urn:Warm>".to_owned()]);
+    let (report, stages) =
+        ontokiln::shacl::measure(|| engine.validate(None, Some(&warm), None, 64).unwrap());
+    assert_eq!(report["conforms"], false);
+    assert_eq!(stages["native_graph_builds"], 1);
+    assert_eq!(validate("<urn:Count>", "MaxCount"), (projected, 0));
+    assert_eq!(validate("<urn:Class>", "Class"), (projected_class, 0));
+}
+
+#[test]
+fn direct_projection_preserves_empty_and_invalid_foci_and_overlapping_class_paths() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        r#"
+        @prefix : <urn:> .
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+        :a a :typed ; rdfs:subClassOf :typed .
+        :typed a :Expected .
+        :Root sh:targetNode :absent, "literal"; sh:property :Property .
+        :Property sh:path :p; sh:minCount 1 .
+        :Node sh:targetNode "literal"; sh:maxCount 0 .
+        :TypePath sh:targetNode :a; sh:path rdf:type; sh:class :Expected; sh:minCount 1 .
+        :SubclassPath sh:targetNode :a; sh:path rdfs:subClassOf; sh:class :Expected; sh:minCount 1 .
+        :Warm sh:targetNode :a; sh:closed true .
+        "#,
+        "turtle",
+        "no-rules-v1",
+    );
+    let roots = [
+        "<urn:Root>",
+        "<urn:Node>",
+        "<urn:TypePath>",
+        "<urn:SubclassPath>",
+    ]
+    .map(str::to_owned)
+    .into_iter()
+    .collect();
+    let check = || engine.validate(None, Some(&roots), None, 64).unwrap();
+    let projected = check();
+    let rows = projected["report"]["violations"].as_array().unwrap();
+    assert_eq!(projected["report"]["target_count"], 5);
+    let violations: std::collections::BTreeSet<_> = rows
+        .iter()
+        .map(|row| {
+            (
+                row["focus_term"].as_str().unwrap(),
+                row["source_shape"].as_str().unwrap(),
+                row["source_constraint_component"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        violations,
+        std::collections::BTreeSet::from([
+            (
+                "<urn:absent>",
+                "urn:Property",
+                "http://www.w3.org/ns/shacl#MinCountConstraintComponent",
+            ),
+            (
+                r#""literal""#,
+                "urn:Node",
+                "http://www.w3.org/ns/shacl#MaxCountConstraintComponent",
+            ),
+        ])
+    );
+    assert_eq!(rows.len(), 2);
+    let warm = std::collections::BTreeSet::from(["<urn:Warm>".to_owned()]);
+    let (_, stages) =
+        ontokiln::shacl::measure(|| engine.validate(None, Some(&warm), None, 64).unwrap());
+    assert_eq!(stages["native_graph_builds"], 1);
+    assert_eq!(check(), projected);
 }
 
 #[test]

@@ -74,15 +74,15 @@ theorem allPivots_exact (all delta : List Quad) (included : delta ⊆ all)
 /-- The compiled pivot loop covers exactly the legal joins with at least one
 row in delta. Equality of output facts is extensional, even if several pivots
 produce the same head. The outer frontier update is outside this theorem. -/
-theorem all_pivots_correct {S P O : Type}
+theorem all_pivots_readable {S P O : Type}
     {m : relation.BucketStore S U32} {n : relation.BucketStore P RuleRelation.Pair}
     {writer : join.Output O} {contains : O → Quad → Prop}
     {single : S → U32 → List Nat} {pair : P → RuleRelation.Pair → List Nat}
     (singleLaws : RuleRelation.StoreContract m single) (pairLaws : RuleRelation.StoreContract n pair)
     (store : OutputContract writer contains) (h : Atom) (body : Slice Atom) (fs : Slice Entry)
     (env : Slots) (all delta : relation.IndexedRelation S P) (kinds : Slice U8) (before : O)
-    (allValid : RuleRelation.WellIndexed single pair all)
-    (deltaValid : RuleRelation.WellIndexed single pair delta)
+    (allValid : RuleRelation.Readable single pair all)
+    (deltaValid : RuleRelation.Readable single pair delta)
     (program : ProgramValid h body.val fs.val env) (included : delta.rows.val ⊆ all.rows.val) :
     join.all_pivots m n writer h body fs env all delta kinds before ⦃ ret =>
       Post contains before h fs.val kinds (DeltaTouched all.rows.val delta.rows.val body.val env) env ret ⦄ := by
@@ -115,6 +115,21 @@ theorem all_pivots_correct {S P O : Type}
         (if i = 0 + p then delta.rows.val else all.rows.val)
       rw [value, Nat.zero_add]
     rwa [same]
+
+theorem all_pivots_correct {S P O : Type}
+    {m : relation.BucketStore S U32} {n : relation.BucketStore P RuleRelation.Pair}
+    {writer : join.Output O} {contains : O → Quad → Prop}
+    {single : S → U32 → List Nat} {pair : P → RuleRelation.Pair → List Nat}
+    (singleLaws : RuleRelation.StoreContract m single) (pairLaws : RuleRelation.StoreContract n pair)
+    (store : OutputContract writer contains) (h : Atom) (body : Slice Atom) (fs : Slice Entry)
+    (env : Slots) (all delta : relation.IndexedRelation S P) (kinds : Slice U8) (before : O)
+    (allValid : RuleRelation.WellIndexed single pair all)
+    (deltaValid : RuleRelation.WellIndexed single pair delta)
+    (program : ProgramValid h body.val fs.val env) (included : delta.rows.val ⊆ all.rows.val) :
+    join.all_pivots m n writer h body fs env all delta kinds before ⦃ ret =>
+      Post contains before h fs.val kinds (DeltaTouched all.rows.val delta.rows.val body.val env) env ret ⦄ := by
+  exact all_pivots_readable singleLaws pairLaws store h body fs env all delta kinds before
+    (allValid.for_plan _) (deltaValid.for_plan _) program included
 
 /-- info: 'RulePivots.all_pivots_correct' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in

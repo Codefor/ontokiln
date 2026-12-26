@@ -34,6 +34,10 @@ def allowDerived (reserved : Option Nat) (predicate : Nat) :=
 def followSibling (isDisjoint enabled : Bool) :=
   decide (isDisjoint = true ∧ enabled = true)
 
+/-- The compact JSON UTF-8 bytes determine the stable violation order. -/
+def violationOrder (left right : List UInt8) : Ordering :=
+  compare left right
+
 def sameEdge (s p o subject predicate object : Nat) :=
   decide (s = subject ∧ p = predicate ∧ o = object)
 

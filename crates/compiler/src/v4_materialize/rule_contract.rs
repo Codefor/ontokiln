@@ -64,7 +64,7 @@ fn same_slot(cell: Cell, slot: usize) -> bool {
     }
 }
 
-fn binds_atom(atom: &[Cell; 4], slot: usize) -> bool {
+pub(super) fn binds_atom(atom: &[Cell; 4], slot: usize) -> bool {
     let mut col = 0;
     while col < 4 {
         if same_slot(atom[col], slot) {

@@ -368,7 +368,14 @@ pub(super) fn extract() {
         b, expected,
         "inspect member resolution, inverse filters and head generation"
     );
-    let b = body(file, "materialize_with_base");
+    fixed(file, "SortedVocabulary::id", r#"{
+        let index = self
+            .0
+            .binary_search_by(|word| word.as_str().cmp(key))
+            .ok()?;
+        u32::try_from(index).ok()
+    }"#);
+    let b = body(file, "materialize_inner");
     let s = Sites::new(&b);
     s.sequence(parse_quote!({
         if profile == "no-rules-v1" {
@@ -384,7 +391,12 @@ pub(super) fn extract() {
                 );
             }
             start(BuildPhase::Pack);
-            let pack = input.into_pack()?;
+            if CHECKED { check()?; }
+            let pack = if CHECKED {
+                input.into_pack_checked(check)?
+            } else {
+                input.into_pack()?
+            };
             let stats = Materialization {
                 explicit_facts: pack.quad_count(),
                 ..Materialization::default()
@@ -405,23 +417,36 @@ pub(super) fn extract() {
     );
     s.sequence(
         syn::parse_str::<Block>(
-            r##"{    let program = compile_rules(&rules, &dictionary)?;
+            r##"{    let program = compile_rules(&rules, &SortedVocabulary(&vocabulary))?;
+    if CHECKED { check()?; }
     let seed = rule_seed(&program, kind.len(), &quads);
     let recipe = serde_json::to_vec(&(profile, &rules))?;
+    if CHECKED { check()?; }
     let resumed = match base {
-        Some(previous) => incremental::attempt(
-            previous,
-            &recipe,
-            &dictionary,
-            &quads,
-            &seed,
-            &program,
-            &kind,
-        )?,
+        Some(previous) => {
+            let dictionary: HashMap<_, _> = vocabulary
+                .iter()
+                .enumerate()
+                .map(|(id, term)| (term.as_str(), id as u32))
+                .collect();
+            incremental::attempt(
+                previous,
+                &recipe,
+                &dictionary,
+                &quads,
+                &seed,
+                &program,
+                &kind,
+            )?
+        }
         None => None,
     };
     let result = if let Some(result) = resumed {
         result
+    } else if CHECKED {
+        saturation_control::run::<_, HashSet<Quad>, HashMap<_, _>, HashMap<_, _>>(
+            &program, &kind, &seed, check,
+        )?
     } else {
         let (result, _) = saturation::checked::<_, HashSet<Quad>, HashMap<_, _>, HashMap<_, _>>(
             &program, &kind, &seed,
@@ -432,19 +457,9 @@ pub(super) fn extract() {
     rule_status(result.status)?;
     let inferred = result.inferred;
     let inferred_facts = inferred.len();
-    drop((seed, program, kind, dictionary));
+    drop((seed, program, kind));
     start(BuildPhase::Pack);
-    let mut rows = source_statements(
-        quads,
-        input.source_offsets,
-        input.source_ids,
-        inferred_facts,
-    )?;
-    rows.extend(inferred.into_iter().map(|quad| Statement {
-        quad,
-        asserted: false,
-        sources: vec![],
-    }));
+    if CHECKED { check()?; }
     let mut metadata = input.metadata;
     metadata.profile_id = profile.into();
     metadata.fixpoint_reached = true;
@@ -452,7 +467,29 @@ pub(super) fn extract() {
         "{:x}",
         Sha256::digest([metadata.source_tree_digest.as_bytes(), &recipe].concat())
     );
-    let pack = PackV4::from_sorted_statements(vocabulary, rows.sorted(), metadata)?;
+    let pack = if CHECKED {
+        let rows = source_statements_checked(
+            quads,
+            input.source_offsets,
+            input.source_ids,
+            inferred,
+            check,
+        )?;
+        PackV4::from_sorted_statements_checked(vocabulary, rows, metadata, check)?
+    } else {
+        let mut rows = source_statements(
+            quads,
+            input.source_offsets,
+            input.source_ids,
+            inferred_facts,
+        )?;
+        rows.extend(inferred.into_iter().map(|quad| Statement {
+            quad,
+            asserted: false,
+            sources: vec![],
+        }));
+        PackV4::from_sorted_statements(vocabulary, rows.sorted(), metadata)?
+    };
     let explicit_facts = pack
         .quad_count()
         .checked_sub(inferred_facts)
@@ -472,4 +509,7 @@ pub(super) fn extract() {
         "def emitBuild {{α : Type}} (status : Nat) (explicit derived : List α) :=
   if status = 0 then some (explicit ++ derived) else none"
     );
+    println!("def ruleTermId (located : Option Nat) : Option Nat :=");
+    println!("  located.bind fun index => if index < 4294967296 then some index else none");
+    println!("def translationRows (previous : Bool) (terms : Nat) : Nat := if previous then terms else 0");
 }

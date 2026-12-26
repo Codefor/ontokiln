@@ -30,6 +30,19 @@ noncomputable def decode {B P E : Type} (grammar : Syntax) (requested : Option B
     | result => close result
   else close (run requested)
 
+namespace Preparation
+
+/- Each observed snapshot byte is read and hashed before either decoder runs.
+A preparation may only return all documents after its last stop check succeeds.
+Input checks precede the first read and parser pull as well as later windows. -/
+def readBytes : Nat := 65536
+
+def pullDue (accepted : Nat) : Bool := decide (accepted % 256 = 0)
+
+def publish (ready running : Bool) : Bool := ready && running
+
+end Preparation
+
 theorem explicit_base {B P E : Type} (grammar : Syntax) (base : B)
     (run : Option B → Attempt P E) (fileBase : Except E B) :
     decode grammar (some base) run fileBase = close (run (some base)) := by

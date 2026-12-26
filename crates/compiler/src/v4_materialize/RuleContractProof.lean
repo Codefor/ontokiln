@@ -70,10 +70,6 @@ theorem body_size_correct (n : Usize) :
   unfold rule_contract.body_size
   split <;> (simp only [Aeneas.Std.WP.spec_ok, decide_eq_true_eq, Bool.false_eq_true]; scalar_tac)
 
-private theorem same_slot_correct (c : binding.Cell) (slot : Usize) :
-    rule_contract.same_slot c slot ⦃ r => r = true ↔ c = .Var slot ⦄ := by
-  cases c <;> simp [rule_contract.same_slot]
-
 private theorem zero : (0#usize).val = 0 := by decide
 private theorem one : (1#usize).val = 1 := by decide
 
@@ -227,49 +223,6 @@ private theorem body_in_range_loop_correct (body : Slice Atom) (slots : Usize) (
 termination_by body.val.length - i.val
 decreasing_by scalar_decr_tac
 
-private theorem binds_atom_loop_correct (atom : Atom) (slot : Usize) (i : Usize) :
-    rule_contract.binds_atom_loop atom slot i ⦃ r =>
-      r = true ↔ ∃ x ∈ atom.val.drop i.val, x = .Var slot ⦄ := by
-  rw [rule_contract.binds_atom_loop.eq_def]
-  try dsimp only
-  split
-  · rename_i more
-    have fits : i.val < atom.val.length := by scalar_tac
-    rw [List.drop_eq_getElem_cons fits]
-    apply Aeneas.Std.WP.spec_bind (Aeneas.Std.Array.index_usize_spec atom i (by simpa using fits))
-    intro x atIndex
-    rw [← atIndex]
-    apply Aeneas.Std.WP.spec_bind (same_slot_correct x slot)
-    intro valid hx
-    cases valid with
-    | true =>
-      change (Result.ok true) ⦃ _ ⦄
-      rw [Aeneas.Std.WP.spec_ok]
-      exact ⟨fun _ => ⟨x, List.mem_cons_self, hx.mp rfl⟩, fun _ => rfl⟩
-    | false =>
-      have no : ¬ (x = .Var slot) := fun yes => Bool.false_ne_true (hx.mpr yes)
-      change (do
-        let next ← i + 1#usize
-        rule_contract.binds_atom_loop atom slot next) ⦃ _ ⦄
-      step as ⟨next, eq⟩
-      apply Aeneas.Std.WP.spec_mono (binds_atom_loop_correct atom slot next)
-      intro r result
-      rw [eq] at result
-      simp only [List.mem_cons, and_or_left, exists_or, exists_eq_left'] at *
-      by_cases same : x = .Var slot
-      · exact (no same).elim
-      · cases r <;> simp_all [eq_comm]
-  · rename_i done
-    have past : atom.val.length ≤ i.val := by scalar_tac
-    rw [List.drop_of_length_le past]
-    simp
-termination_by atom.val.length - i.val
-decreasing_by scalar_decr_tac
-
-private theorem binds_atom_correct (atom : Atom) (slot : Usize) :
-    rule_contract.binds_atom atom slot ⦃ r => r = true ↔ binding.Cell.Var slot ∈ atom.val ⦄ := by
-  simpa [rule_contract.binds_atom, zero, eq_comm] using binds_atom_loop_correct atom slot 0#usize
-
 private theorem binds_loop_correct (body : Slice Atom) (slot : Usize) (i : Usize) :
     rule_contract.binds_loop body slot i ⦃ r =>
       r = true ↔ ∃ x ∈ body.val.drop i.val, binding.Cell.Var slot ∈ x.val ⦄ := by
@@ -282,7 +235,7 @@ private theorem binds_loop_correct (body : Slice Atom) (slot : Usize) (i : Usize
     apply Aeneas.Std.WP.spec_bind (Slice.index_usize_spec body i fits)
     intro x atIndex
     rw [← atIndex]
-    apply Aeneas.Std.WP.spec_bind (binds_atom_correct x slot)
+    apply Aeneas.Std.WP.spec_bind (RuleIndex.binds_atom_correct x slot)
     intro valid hx
     cases valid with
     | true =>

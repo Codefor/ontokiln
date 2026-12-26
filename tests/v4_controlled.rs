@@ -1,7 +1,7 @@
 //! Independent answers and stop conditions at the SDK boundary.
 use ontokiln::engine::{
     OntologyEngine,
-    controlled::{Options, Status, query, query_bound},
+    controlled::{Options, Status, query, query_bound, save_pack},
 };
 use ontokiln_compiler::v4::Source;
 use ontokiln_pack::v4::View;
@@ -40,6 +40,86 @@ fn engine() -> OntologyEngine {
 }
 
 const SELECT: &str = "SELECT ?s ?o WHERE { ?s <urn:p> ?o } ORDER BY ?s ?o";
+
+#[test]
+fn pack_save_reports_stop_and_refuses_to_replace_previous_bytes() {
+    let engine = engine();
+    let dir = tempdir().unwrap();
+    let original = dir.path().join("original.pack");
+    let output = dir.path().join("output.pack");
+    engine.save_pack(&original).unwrap();
+    let bytes = fs::read(&original).unwrap();
+    let cancelled = Options::default();
+    cancelled.cancellation.cancel();
+    let short = Options {
+        max_output_bytes: Some(bytes.len() - 1),
+        allow_truncation: true,
+        ..Options::default()
+    };
+    for (options, expected) in [
+        (cancelled, Status::Cancelled),
+        (
+            Options {
+                timeout: Some(Duration::ZERO),
+                ..Options::default()
+            },
+            Status::TimedOut,
+        ),
+        (short, Status::OutputBudgetExceeded),
+    ] {
+        let report = save_pack(&engine, &original, &options);
+        assert_eq!(report.status, expected);
+        assert!(!report.installed && report.error.is_none());
+        assert_eq!(fs::read(&original).unwrap(), bytes);
+        let report = save_pack(&engine, &output, &options);
+        assert_eq!(report.status, expected);
+        assert!(!report.installed && !output.exists());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+    let exact = Options {
+        max_output_bytes: Some(bytes.len()),
+        ..Options::default()
+    };
+    let report = save_pack(&engine, &output, &exact);
+    assert_eq!(report.status, Status::Complete);
+    assert!(report.installed);
+    assert_eq!(fs::read(&output).unwrap(), bytes);
+    let refused = save_pack(&engine, &original, &exact);
+    assert_eq!(refused.status, Status::Failed);
+    assert!(!refused.installed && refused.error.is_some());
+    assert_eq!(fs::read(&original).unwrap(), bytes);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn output_byte_limit_includes_query_envelope_and_closing_delimiters() {
+    let engine = engine();
+    for text in [
+        SELECT,
+        "ASK { <urn:a> <urn:p> <urn:b> }",
+        "SELECT ?x WHERE { FILTER(false) }",
+    ] {
+        let expected = engine.query(text, View::Closure).unwrap();
+        let run = |bytes| {
+            query(
+                &engine,
+                text,
+                View::Closure,
+                &Options {
+                    max_output_bytes: Some(bytes),
+                    allow_truncation: true,
+                    ..Options::default()
+                },
+            )
+        };
+        let full = run(expected.len());
+        assert_eq!(full.report.status, Status::Complete, "{text}");
+        assert_eq!(full.answer.unwrap(), expected);
+        let short = run(expected.len() - 1);
+        assert_eq!(short.report.status, Status::OutputBudgetExceeded, "{text}");
+        assert!(short.answer.is_none());
+    }
+}
 
 #[test]
 fn bound_lateral_path_preserves_optional_terms_and_bag_after_delivery() {
@@ -566,18 +646,18 @@ fn buffered_rows_are_live_across_nested_operators_and_released_on_early_drop() {
             "SELECT (SUM(DISTINCT ?x) AS ?n) WHERE { VALUES ?x { 3 1 2 1 3 } }",
             4,
         ),
-        // Three right rows plus the two matching rows in one hash bucket.
+        // Both joins retain the build, with no materialized hash matches.
         (
             "SELECT ?a ?b WHERE { VALUES ?a { 1 2 3 } OPTIONAL {
             VALUES (?a ?b) { (1 8) (1 9) (3 4) } } }",
-            5,
+            3,
         ),
         (
             "SELECT ?a ?b WHERE {
             { SELECT ?a WHERE { VALUES ?a { 1 1 3 5 } } LIMIT 100 }
             { SELECT ?a ?b WHERE { VALUES (?a ?b) { (1 8) (1 9) (3 4) } } LIMIT 100 }
         }",
-            5,
+            3,
         ),
         (
             "SELECT ?a WHERE { VALUES ?a { 1 2 3 } MINUS { VALUES ?a { 1 3 } } }",
@@ -646,6 +726,139 @@ fn buffered_rows_are_live_across_nested_operators_and_released_on_early_drop() {
             }
         }
         assert_eq!(actual, expected, "{text}");
+    }
+}
+
+// Pin the prior stack pop order without using the other evaluation mode as
+// the oracle. A resumed left join must never synthesize an extra probe row.
+#[test]
+fn streaming_hash_bucket_keeps_multiplicity_order_and_optional_fallback() {
+    let engine = engine();
+    let inner = "SELECT ?k ?a ?v WHERE {
+        { SELECT ?k ?a WHERE { VALUES (?k ?a) { (1 11) (2 21) (3 31) (1 11) (4 41) } } LIMIT 500 }
+        { SELECT ?k ?v WHERE { VALUES (?k ?v) { (1 7) (1 8) (1 8) (2 5) } } LIMIT 500 }
+    }";
+    let optional = inner.replace("{ SELECT ?k ?v", "OPTIONAL { SELECT ?k ?v");
+    let filtered = optional
+        .replace("OPTIONAL { SELECT", "OPTIONAL { { SELECT")
+        .replace(
+            "(2 5) } } LIMIT 500 }",
+            "(2 5) } } LIMIT 500 } FILTER(?v + ?a >= 19) }",
+        );
+    let conflict = "SELECT ?k ?a ?v WHERE {
+        { SELECT ?k ?a WHERE { VALUES (?k ?a) { (1 11) (1 12) (2 13) (3 14) (3 14) } } LIMIT 500 }
+        OPTIONAL { SELECT ?k ?a ?v WHERE {
+            VALUES (?k ?a ?v) { (1 11 7) (1 12 8) (1 UNDEF 9) (2 99 5) }
+        } LIMIT 500 }
+    }";
+    let check = |text: &str, expected: &[(u32, u32, Option<u32>)], peak| {
+        let integer = |n: u32| json!({"type":"literal","datatype":"http://www.w3.org/2001/XMLSchema#integer","value":n.to_string()});
+        let rows: Vec<_> = expected
+            .iter()
+            .map(|&(k, a, v)| {
+                let mut row = json!({"k":integer(k),"a":integer(a)});
+                if let Some(v) = v {
+                    row["v"] = integer(v);
+                }
+                row
+            })
+            .collect();
+        let wanted = json!({"head":{"vars":["k","a","v"]},"results":{"bindings":rows}});
+        let plain = engine.query(text, View::Closure).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&plain).unwrap(),
+            wanted,
+            "{text}"
+        );
+        let execute = |limit| {
+            query(
+                &engine,
+                text,
+                View::Closure,
+                &Options {
+                    max_join_candidates: Some(limit),
+                    max_buffered_rows: Some(peak),
+                    allow_truncation: true,
+                    ..Default::default()
+                },
+            )
+        };
+        let full = execute(7);
+        assert_eq!(full.report.status, Status::Complete, "{text}");
+        assert_eq!(full.report.join_candidates, 7);
+        assert_eq!(full.report.peak_buffered_rows, peak);
+        assert_eq!(full.answer.as_deref(), Some(plain.as_slice()));
+        let stop = execute(6);
+        assert_eq!(stop.report.status, Status::JoinBudgetExceeded);
+        assert_eq!(stop.report.join_candidates, 6);
+        assert!(stop.answer.is_none());
+    };
+    let a = (1, 11, Some(8));
+    let b = (1, 11, Some(7));
+    let c = (2, 21, Some(5));
+    let d = (3, 31, None);
+    let e = (4, 41, None);
+    check(inner, &[a, a, b, c, a, a, b], 4);
+    check(&optional, &[a, a, b, c, d, a, a, b, e], 4);
+    check(&filtered, &[a, a, c, d, a, a, e], 6);
+    check(
+        conflict,
+        &[
+            (1, 11, Some(9)),
+            b,
+            (1, 12, Some(9)),
+            (1, 12, Some(8)),
+            (2, 13, None),
+            (3, 14, None),
+            (3, 14, None),
+        ],
+        4,
+    );
+}
+
+#[test]
+fn hash_limit_pulls_only_the_required_candidates_and_releases_the_build() {
+    let engine = engine();
+    // Keep the probe side larger so the planner builds the 1025-row bucket.
+    let probes = "(1 11)".repeat(1026);
+    let entries = (0..1025).map(|n| format!("(1 {n})")).collect::<String>();
+    for op in ["", "OPTIONAL"] {
+        let text = format!(
+            "SELECT ?a ?v WHERE {{
+            {{ SELECT ?k ?a WHERE {{ VALUES (?k ?a) {{ {probes} }} }} LIMIT 4096 }}
+            {op} {{ SELECT ?k ?v WHERE {{ VALUES (?k ?v) {{ {entries} }} }} LIMIT 1025 }}
+        }} LIMIT 1"
+        );
+        let execute = |cap, buffer| {
+            query(
+                &engine,
+                &text,
+                View::Closure,
+                &Options {
+                    max_join_candidates: Some(cap),
+                    max_buffered_rows: Some(buffer),
+                    analyze: true,
+                    ..Default::default()
+                },
+            )
+        };
+        let stopped = execute(0, 1025);
+        assert_eq!(stopped.report.status, Status::JoinBudgetExceeded);
+        assert!(stopped.answer.is_none());
+        let short = execute(1, 1024);
+        assert_eq!(short.report.status, Status::BufferBudgetExceeded);
+        assert!(short.answer.is_none());
+        let exact = execute(1, 1025);
+        assert_eq!(exact.report.status, Status::Complete);
+        assert_eq!(exact.report.join_candidates, 1);
+        assert_eq!(exact.report.peak_buffered_rows, 1025);
+        let answer = exact.answer.unwrap();
+        assert_eq!(answer, engine.query(&text, View::Closure).unwrap());
+        let result: Value = serde_json::from_slice(&answer).unwrap();
+        let rows = result["results"]["bindings"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["a"]["value"], "11");
+        assert_eq!(rows[0]["v"]["value"], "1024");
     }
 }
 

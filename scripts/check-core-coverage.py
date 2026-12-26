@@ -13,7 +13,7 @@ import spec_matrix
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = "scripts/core-contracts.txt"
-MINIMUM = {f"{k}{i}" for k, n in dict(C=4, M=7, P=9, Q=4, E=2, S=4).items()
+MINIMUM = {f"{k}{i}" for k, n in dict(C=4, M=7, P=9, Q=4, E=2, S=4, K=25).items()
            for i in range(1, n + 1)}
 # These are not extra proofs. Changes here still trigger the production jobs.
 BOUNDARIES = {
@@ -21,6 +21,7 @@ BOUNDARIES = {
     # Cross-version adapters also have scoped decision proofs.
     "crates/compiler/src/v4/reuse.rs", "crates/compiler/src/v4_materialize/incremental.rs",
     "crates/compiler/src/v4_materialize/witness.rs",  # offline reconstruction and replay
+    "src/engine/governed.rs",  # SPARQL and result serialization adapters
     "src/engine/provenance.rs",  # opt-in post-validation SHACL document diagnostics
     "src/shacl/profile.rs",  # optional validation wall-clock measurements only
     "src/engine/controlled.rs", "crates/reasoner/src/v4/controlled.rs",  # SPARQL diagnostics adapters
@@ -33,6 +34,7 @@ BOUNDARIES = {
     "crates/pack/src/v4.rs", "crates/reasoner/src/v4.rs", "src/artifact.rs",
     "src/rdf_graph.rs", "src/query.rs", "src/shacl.rs",
     "src/shacl/pairs.rs",  # S3 adapter over RDF term sets and external SPARQL comparisons
+    "src/shacl/shapes.rs",  # SHACL term reads through the checked Pack union
 }
 ANNEAL = {"crates/pack/src/v4/index_selection/Proof", "crates/pack/src/v4/matching_bounds/Proof"}
 
@@ -145,6 +147,7 @@ def fresh(output, module, owners, root=ROOT):
         seen.add(name)
         if name == "src/engine/RoutesProof":
             inputs = ["src/engine.rs", "src/engine/isolation.rs", "src/query.rs", "src/artifact.rs", "src/shacl.rs",
+                      "src/shacl/shapes.rs", "src/rdf_graph.rs",
                       "crates/compiler/src/v4.rs", "crates/compiler/src/v4_materialize.rs",
                       "crates/pack/src/v4.rs", "crates/reasoner/src/v4.rs",
                       "scripts/ast-edges/Cargo.toml", "scripts/ast-edges/Cargo.lock",
@@ -197,6 +200,8 @@ def main():
     previous = inventory(from_base(args.base, REGISTRY))
     roots = [Path("src"), *Path("crates").glob("*/src")]
     rust = {str(p) for root in roots for p in root.rglob("*.rs")}
+    # K14 covers the patched evaluator cursor in the vendored crate.
+    rust.add("vendor/spareval/src/eval.rs")
     proofs = {str(p.with_suffix("")) for root in roots for p in root.rglob("*Proof.lean")}
     document = Path("docs/core-coverage.md").read_text()
     ids = validate(entries, document, rust, proofs, previous)
@@ -246,13 +251,31 @@ def main():
         boundaries = set()
         observed, dependencies, premises = obligations.compiled_evidence(entries, boundaries)
         required = {
+            *(("cost", "rust", "DecisionRust", "Captured." + name) for name in (
+                "cut stride unionWindow rejectOutput outputOffset outputWindow "
+                "bodySize pageSize newPage overBudget peak release fixedPivot variablePivot "
+                "bucketRoute bucketTick bucketEnd ospColumn posColumn indexWidth indexWindowEnd continueIndex iriEligible iriHit "
+                "radixByte radixVariation radixInOutput radixCompactSpan spoGraphRuns spoTakeHead spoObject spoPredicate spoSubject spoCountFits "
+                "firstWidth growth mergeMore span increment requestsDelta scansDelta planDelta "
+                "joinsDelta pathsDelta sortsDelta badRelease outstanding deliver hashSlot hashResume hashFallback "
+                "frontierLimit ruleSeedRows wordOutputAdvance localTermCount localTermLookup sourceLiteralByte sourceLiteralUse sourceLiteral accessCost probePackHead probeHeadBucket sameFixed emptyBodyInterval repeatCost repeatPrefix usePivotKey headMinimum headProbeUpper ruleHeadLookup hashWords room useKey preferHash "
+                "leftFallback needsFloor bitmapWords entryWords preferBits keepKey "
+                "shaclWireCharge shaclWireStringBytes shaclWireOrder shaclWireSame shaclWireMixedOrder "
+                "headBlockRanks headBlockBuildWork headBlockProbePrice headBlockProbeUpper "
+                "headBitmapPrefix headBitmapWords headBitmapSlot headBitmapMask headBitmapFresh headBitmapClear "
+                "headBitmapCharge headBitmapCutoff headBitmapUpper "
+                "headBucketFactor headBucketKey headBucketPackKey headBucketHalf headBucketSegment headBucketTight "
+                "trueAnd falseAnd evalCharge stratum ceilSample useSample scaleSample singletonWitness "
+                "correlatedPrefix exactPrefix partialPrefix overlapBudget overlapLeft overlapRight countBucketEntry hashProbeWork batchRead extraWork dropTable reclaimable raisePeak tryBlocks tryRuleBind wholeWordBytes"
+            ).split()),
             ("rebuild", "rust", "RebuildRust", "Rebuild.extracted"),
             *(("decisions", "rust", "DecisionRust", "Captured." + name) for name in (
                 "profiles directGuard preparedGuard seed document slot selected "
                 "projectLimit0 projectLimit1 projectLimit2 projectLimit3 projectLimit4 projectLimit5 "
                 "inspect termRange endOfPack inventory metadata compiler version doc publish "
                 "rejectToken localRead add subtract multiply columns badHeader badRow allowDerived assetLimit "
-                "followSibling sameEdge subject object compared shapeTag packTag annotate "
+                "followSibling shaclViolationRows cachedShaclConforms "
+                "sameEdge subject object compared shapeTag packTag annotate "
                 "overBudget overRows deliver exhausted source allUsed "
                 "worldBudget everyWorld charge reuse fresh recipeChanged recompute active keep "
                 "balance removed sample complete "

@@ -1,5 +1,6 @@
 //! RDF graph navigation for standard constraints; no domain vocabulary or pack metadata.
 use anyhow::{Result, ensure};
+use ontokiln_reasoner::v4::controlled::Execution;
 use oxrdf::Term;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -71,7 +72,6 @@ impl Graph {
             graph: self,
             spo: None,
             pos: OnceCell::new(),
-            pack: None,
         }
     }
     pub fn subjects(&self, p: &str, o: &str) -> BTreeSet<String> {
@@ -123,7 +123,7 @@ impl Graph {
         self.prepare_queries()?.query_bindings(text, bindings)
     }
     pub fn prepare_queries(&self) -> Result<PreparedQueries<'_>> {
-        Ok(PreparedQueries::new(GraphSource::Ready(self)))
+        Ok(PreparedQueries::new(GraphSource::Ready(self), None))
     }
     fn query_dataset(&self) -> Result<oxrdf::Dataset> {
         struct TripleReader<I>(I);
@@ -158,7 +158,6 @@ pub struct IndexedGraph<'a> {
     graph: &'a Graph,
     spo: Option<Vec<&'a [String; 3]>>,
     pos: OnceCell<Vec<&'a [String; 3]>>,
-    pack: Option<&'a ontokiln_pack::v4::PackV4>,
 }
 impl std::ops::Deref for IndexedGraph<'_> {
     type Target = Graph;
@@ -168,10 +167,6 @@ impl std::ops::Deref for IndexedGraph<'_> {
     }
 }
 impl<'a> IndexedGraph<'a> {
-    pub(crate) fn with_pack(mut self, pack: &'a ontokiln_pack::v4::PackV4) -> Self {
-        self.pack = Some(pack);
-        self
-    }
     /// External shape definitions are looked up repeatedly at every focus.
     /// Borrow the canonical SPO order once so misses need no owned range keys.
     /// Do not allocate a row index over the data Pack or embedded shapes.
@@ -214,19 +209,6 @@ impl<'a> IndexedGraph<'a> {
         })
     }
     pub fn subjects(&self, p: &str, o: &str) -> BTreeSet<String> {
-        if let Some(pack) = self.pack {
-            let (Some(p), Some(o)) = (pack.term_id(p), pack.term_id(o)) else {
-                return BTreeSet::new();
-            };
-            return pack
-                .union_triples(None, Some(p), Some(o), crate::shacl::targets::data_view())
-                .map(|triple| {
-                    pack.term(triple[0])
-                        .expect("validated Pack term")
-                        .to_owned()
-                })
-                .collect();
-        }
         let pos = self.pos();
         let start = pos.partition_point(|t| (t[1].as_str(), t[2].as_str()) < (p, o));
         pos[start..]
@@ -258,44 +240,25 @@ impl<'a> IndexedGraph<'a> {
     }
 }
 
-impl crate::shacl::targets::Inventory<BTreeSet<String>> for IndexedGraph<'_> {
-    fn typed(&self, class: &str) -> BTreeSet<String> {
-        self.instances_of(&iri(&format!("{SH}{class}")))
-    }
-
-    fn subjects_of(&self, predicate: &str) -> BTreeSet<String> {
-        let predicate = iri(&format!("{SH}{predicate}"));
-        // Embedded shapes reuse the Pack's POS index, including on hot requests.
-        match self.pack {
-            Some(pack) => ValidationData::Pack {
-                pack,
-                graph: GraphSource::Ready(self.graph),
-            }
-            .predicate_terms(&predicate, None, 0),
-            None => self
-                .with_predicate(&predicate)
-                .map(|t| t[0].clone())
-                .collect(),
-        }
-    }
-
-    fn merge(selected: &mut BTreeSet<String>, more: BTreeSet<String>) {
-        selected.extend(more);
-    }
-}
-
 /// Keep the immutable closure behind the Engine's OnceLock until a consumer
 /// actually requests triples. Planning a SELECT does not require a dataset.
 #[derive(Clone, Copy)]
 pub(crate) enum GraphSource<'a> {
     Ready(&'a Graph),
     Resident(&'a crate::engine::OntologyEngine),
+    Embedded(&'a crate::engine::OntologyEngine),
 }
 impl<'a> GraphSource<'a> {
     fn get(self) -> &'a Graph {
+        self.in_scope(None).expect("validated Pack data graph")
+    }
+
+    pub(crate) fn in_scope(self, scope: Option<&Execution<'_>>) -> Result<&'a Graph> {
         match self {
-            Self::Ready(g) => g,
-            Self::Resident(engine) => engine.data_graph(),
+            Self::Ready(g) => Ok(g),
+            Self::Resident(engine) | Self::Embedded(engine) => {
+                engine.validation_shape_graph(None, scope)
+            }
         }
     }
 }
@@ -310,23 +273,24 @@ pub(crate) enum ValidationData<'a> {
 }
 
 impl ValidationData<'_> {
-    pub(crate) fn graph(&self) -> &Graph {
+    pub(crate) fn graph(&self, scope: Option<&Execution<'_>>) -> Result<&Graph> {
         match self {
-            Self::Memory(graph) => graph.graph,
-            Self::Pack { graph, .. } => graph.get(),
+            Self::Memory(graph) => Ok(graph.graph),
+            Self::Pack { graph, .. } => graph.in_scope(scope),
         }
     }
 
     pub(crate) fn prepare_queries(&self) -> Result<PreparedQueries<'_>> {
         match self {
             Self::Memory(g) => g.graph.prepare_queries(),
-            Self::Pack { graph, .. } => Ok(PreparedQueries::new(*graph)),
+            Self::Pack { pack, graph } => Ok(PreparedQueries::new(*graph, Some(pack))),
         }
     }
 
     pub(crate) fn visit_outgoing(
         &self,
         subject: &str,
+        scope: Option<&Execution<'_>>,
         mut visit: impl FnMut(&str, &str) -> Result<()>,
     ) -> Result<()> {
         match self {
@@ -337,14 +301,12 @@ impl ValidationData<'_> {
             }
             Self::Pack { pack, .. } => {
                 if let Some(s) = pack.term_id(subject) {
-                    for [_, p, o] in
-                        pack.union_triples(Some(s), None, None, crate::shacl::targets::data_view())
-                    {
+                    Self::visit_union(pack, s, None, scope, |[_, p, o]| {
                         visit(
                             pack.term(p).expect("validated Pack term"),
                             pack.term(o).expect("validated Pack term"),
-                        )?;
-                    }
+                        )
+                    })?;
                 }
             }
         }
@@ -355,6 +317,7 @@ impl ValidationData<'_> {
         &self,
         subject: &str,
         predicate: &str,
+        scope: Option<&Execution<'_>>,
         mut visit: impl FnMut(&str) -> Result<()>,
     ) -> Result<()> {
         match self {
@@ -365,15 +328,32 @@ impl ValidationData<'_> {
             }
             Self::Pack { pack, .. } => {
                 if let (Some(s), Some(p)) = (pack.term_id(subject), pack.term_id(predicate)) {
-                    for triple in pack.union_triples(
-                        Some(s),
-                        Some(p),
-                        None,
-                        crate::shacl::targets::data_view(),
-                    ) {
-                        visit(pack.term(triple[2]).expect("validated Pack term"))?;
-                    }
+                    Self::visit_union(pack, s, Some(p), scope, |[_, _, o]| {
+                        visit(pack.term(o).expect("validated Pack term"))
+                    })?;
                 }
+            }
+        }
+        Ok(())
+    }
+
+    fn visit_union(
+        pack: &ontokiln_pack::v4::PackV4,
+        subject: u32,
+        predicate: Option<u32>,
+        scope: Option<&Execution<'_>>,
+        mut visit: impl FnMut([u32; 3]) -> Result<()>,
+    ) -> Result<()> {
+        let view = crate::shacl::targets::data_view();
+        if let Some(scope) = scope {
+            for triple in
+                pack.checked_union_triples(Some(subject), predicate, None, view, || scope.check())
+            {
+                visit(triple?)?;
+            }
+        } else {
+            for triple in pack.union_triples(Some(subject), predicate, None, view) {
+                visit(triple)?;
             }
         }
         Ok(())
@@ -445,22 +425,47 @@ struct QueryPlan {
     variables: BTreeSet<String>,
 }
 
-/// One immutable in-memory SHACL data graph and per-validation query plans.
+/// Query plans for one validation, using a Pack or a standalone RDF graph.
 pub struct PreparedQueries<'a> {
     source: GraphSource<'a>,
+    pack: Option<&'a ontokiln_pack::v4::PackV4>,
+    scope: Option<&'a Execution<'a>>,
     dataset: RefCell<Option<oxrdf::Dataset>>,
     queries: RefCell<BTreeMap<String, QueryPlan>>,
 }
 impl<'a> PreparedQueries<'a> {
-    fn new(source: GraphSource<'a>) -> Self {
+    fn new(source: GraphSource<'a>, pack: Option<&'a ontokiln_pack::v4::PackV4>) -> Self {
         Self {
             source,
+            pack,
+            scope: None,
             dataset: RefCell::new(None),
             queries: RefCell::new(BTreeMap::new()),
         }
     }
+
+    pub(crate) fn with_scope(mut self, scope: Option<&'a Execution<'a>>) -> Self {
+        self.scope = scope;
+        self
+    }
 }
+
+pub(crate) fn check_scope(scope: Option<&Execution<'_>>) -> Result<()> {
+    if let Some(scope) = scope {
+        scope.check()?;
+    }
+    Ok(())
+}
+
 impl PreparedQueries<'_> {
+    pub(crate) fn check(&self) -> Result<()> {
+        check_scope(self.scope)
+    }
+
+    pub(crate) fn scope(&self) -> Option<&Execution<'_>> {
+        self.scope
+    }
+
     pub fn select_focus(&self, text: &str, focus: &str) -> Result<Vec<BTreeMap<String, Term>>> {
         crate::query::local_select(text)?;
         Ok(self
@@ -513,6 +518,7 @@ impl PreparedQueries<'_> {
         bindings: &BTreeMap<String, String>,
     ) -> Result<BoundQueryResult> {
         use oxigraph::{model::Variable, sparql::SparqlEvaluator};
+        self.check()?;
         let plan = self.plan(text)?;
         // Only variable names are cached. Every focus supplies its own values.
         let bindings = bindings
@@ -582,13 +588,33 @@ impl PreparedQueries<'_> {
         // Optimizing before applying them would fold such variables as unbound.
         // Binding-safe quad joins remain available as a physical execution
         // choice without enabling those logical expression rewrites.
-        let mut query = SparqlEvaluator::new()
-            .without_optimizations()
-            .for_query(parsed);
+        let mut evaluator = SparqlEvaluator::new().without_optimizations();
+        if let Some(scope) = self.scope {
+            evaluator = evaluator.with_cancellation_token(scope.cancellation());
+        }
+        let mut query = evaluator.for_query(parsed);
         for (name, term) in &bindings {
             query = query.substitute_variable(Variable::new(name)?, term.parse::<Term>()?);
         }
 
+        if let Some(pack) = self.pack {
+            query.dataset_mut().set_available_named_graphs(Vec::new());
+            if let Some(scope) = self.scope {
+                let dataset = ontokiln_reasoner::v4::controlled_closure_dataset(pack, scope);
+                let result = Self::collect_query_results(
+                    query.on_queryable_dataset(dataset).execute()?,
+                    was_ask,
+                );
+                self.check()?;
+                return result;
+            }
+            return Self::collect_query_results(
+                query
+                    .on_queryable_dataset(ontokiln_reasoner::v4::closure_dataset(pack))
+                    .execute()?,
+                was_ask,
+            );
+        }
         let mut dataset = self.dataset.borrow_mut();
         if dataset.is_none() {
             *dataset = Some(self.source.get().query_dataset()?);
@@ -640,6 +666,61 @@ impl PreparedQueries<'_> {
 #[cfg(test)]
 mod ordered_shape_tests {
     use super::*;
+
+    #[test]
+    fn core_pack_reads_poll_while_skipping_duplicate_quads() {
+        use ontokiln_pack::v4::{Metadata, PackV4, Statement};
+        use ontokiln_reasoner::v4::controlled::{Options, Status};
+
+        let mut terms: Vec<_> = (0..600).map(|id| format!("<urn:g{id:03}>")).collect();
+        terms.extend(["<urn:o>", "<urn:p>", "<urn:s>"].map(str::to_owned));
+        let rows = (0..600)
+            .map(|graph| Statement {
+                quad: [graph, 602, 601, 600],
+                asserted: true,
+                sources: vec![],
+            })
+            .collect();
+        let pack =
+            PackV4::from_statements(terms, rows, Metadata::new("no-rules-v1", true)).unwrap();
+        let graph = Graph::default();
+        let data = ValidationData::Pack {
+            pack: &pack,
+            graph: GraphSource::Ready(&graph),
+        };
+        for outgoing in [false, true] {
+            let options = Options {
+                max_scan_rows: Some(0),
+                ..Options::default()
+            };
+            let mut seen = 0;
+            let response = Execution::run(&options, |scope| {
+                let receive = |object: &str| {
+                    assert_eq!(object, "<urn:o>");
+                    seen += 1;
+                    options.cancellation.cancel();
+                    Ok(())
+                };
+                let result = if outgoing {
+                    let mut receive = receive;
+                    data.visit_outgoing("<urn:s>", Some(scope), |predicate, object| {
+                        assert_eq!(predicate, "<urn:p>");
+                        receive(object)
+                    })
+                } else {
+                    data.visit_objects("<urn:s>", "<urn:p>", Some(scope), receive)
+                };
+                // The visitor must see an error before the request's final check.
+                assert!(result.is_err());
+                result?;
+                Ok(vec![])
+            });
+            assert_eq!(seen, 1);
+            assert_eq!(response.report.status, Status::Cancelled);
+            assert_eq!(response.report.scan_rows, 0);
+            assert!(response.answer.is_none());
+        }
+    }
 
     #[test]
     fn borrowed_shape_index_agrees_with_canonical_ranges() {
