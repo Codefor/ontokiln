@@ -2560,33 +2560,73 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             return Ok(None);
         }
         let mut graph = InMemoryGraph::new();
-        if let Some(path) = path {
+        let projected = if let Some(path) = path {
             let predicate = native_term(path)?;
+            let overlap = has_class
+                && matches!(
+                    path,
+                    "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>"
+                        | "<http://www.w3.org/2000/01/rdf-schema#subClassOf>"
+                );
+            let subject = matches!(focus, oxrdf::Term::NamedNode(_) | oxrdf::Term::BlankNode(_));
+            let mut objects = HashSet::new();
             for (index, object) in values.iter().enumerate() {
                 if index % 256 == 0 {
                     check()?;
                 }
-                add_native(&mut graph, focus, &predicate, &native_term(object)?)?;
+                if overlap {
+                    add_native(&mut graph, focus, &predicate, &native_term(object)?)?;
+                } else {
+                    let object = native_term(object)?;
+                    ensure!(
+                        subject,
+                        "SHACL input failed: subject must be an IRI or blank node"
+                    );
+                    ensure!(
+                        matches!(predicate, oxrdf::Term::NamedNode(_)),
+                        "SHACL input failed: predicate must be an IRI"
+                    );
+                    objects.insert(object);
+                }
             }
-        }
+            if overlap {
+                None
+            } else {
+                let entry = subject.then(|| (focus.clone(), FocusNodes::new(objects)));
+                Some(ValueNodes::new(entry.into_iter()))
+            }
+        } else {
+            Some(ValueNodes::new(std::iter::once((
+                focus.clone(),
+                FocusNodes::single(focus.clone()),
+            ))))
+        };
         if has_class
             && let Some(pack) = embedded
             && !add_class_context(pack, &mut graph, values, &mut check)?
         {
             return Ok(None);
         }
+        let graph = ValueProjection {
+            graph,
+            values: projected,
+        };
         check()?;
         Ok(Some(graph))
     }) && route!(s, "validate_projected", {
         if shape.deactivated() {
             return Ok(Vec::new());
         }
+        let ValueProjection { graph, values } = projection;
         let mut runner = NativeEngine::new();
-        let values = shape.value_nodes(graph, focus, &runner)?;
+        let values = match values {
+            Some(values) => values,
+            None => shape.value_nodes(&graph, &FocusNodes::single(focus), &runner)?,
+        };
         let mut rows = Vec::new();
         for component in shape.components() {
             rows.extend(runner.evaluate(
-                graph,
+                &graph,
                 shape,
                 component,
                 &values,
@@ -3013,23 +3053,18 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                 } else {
                     None
                 };
-                let native = if let Some(graph) = &local {
-                    graph
-                } else if let Some(cache) = self.native_cache {
-                    cache.get_or_build(scope, || native_graph(self.data, scope))?
+                let report = if let Some(projection) = local {
+                    validate_projected(compiled, projection, term, schema)
                 } else {
-                    if self.native.is_none() {
-                        self.native = Some(native_graph(self.data, scope)?);
-                    }
-                    self.native.as_ref().expect("prepared native graph")
-                };
-                // A projected graph lives for one visit. The outer session
-                // already caches (shape, focus), so retaining Rudof's second
-                // copy of all those foci would only increase peak memory.
-                let targets = FocusNodes::single(term);
-                let report = if local.is_some() {
-                    validate_projected(compiled, native, &targets, schema)
-                } else {
+                    let native = if let Some(cache) = self.native_cache {
+                        cache.get_or_build(scope, || native_graph(self.data, scope))?
+                    } else {
+                        if self.native.is_none() {
+                            self.native = Some(native_graph(self.data, scope)?);
+                        }
+                        self.native.as_ref().expect("prepared native graph")
+                    };
+                    let targets = FocusNodes::single(term);
                     let runner = runner.get_or_insert_with(NativeEngine::new);
                     compiled.validate(native, runner, Some(&targets), Some(compiled), schema)
                 }

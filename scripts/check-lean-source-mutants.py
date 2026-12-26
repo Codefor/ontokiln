@@ -149,6 +149,16 @@ cases = {
         "for component in shape.components() {",
         "for component in shape.components().iter().skip(1) {",
     ),
+    "api-validate-projected-value-object": (
+        "src/shacl.rs",
+        "                objects.insert(object);",
+        "                let _ = object;",
+    ),
+    "api-validate-projected-value-subject": (
+        "src/shacl.rs",
+        "let entry = subject.then(|| (focus.clone(), FocusNodes::new(objects)));",
+        "let entry = Some((focus.clone(), FocusNodes::new(objects)));",
+    ),
     "constraint-visit-save": (
         "src/shacl/budget.rs",
         "ctx.save(key, rows);",

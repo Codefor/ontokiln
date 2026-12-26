@@ -143,6 +143,12 @@ EXPECTED = {
     "api-validate-projected-native-component": (
         "v4_shacl", "count_only_projection_matches_the_full_native_graph_at_every_focus"
     ),
+    "api-validate-projected-value-object": (
+        "v4_shacl", "count_only_projection_matches_the_full_native_graph_at_every_focus"
+    ),
+    "api-validate-projected-value-subject": (
+        "v4_shacl", "direct_projection_preserves_empty_and_invalid_foci_and_overlapping_class_paths"
+    ),
     **{name: ("v4_shacl", "logical_lists_propagate_late_errors_and_keep_repeated_members")
        for name in ("api-validate-logic-xone", "constraint-logic-early", "constraint-logic-invert")},
     **{name: ("v4_shacl", "visits_reuse_completed_pairs_only_within_one_validation")
@@ -211,7 +217,7 @@ EXPECTED = {
     "api-validate-projection-window": PROJECTION_STOP,
     "api-validate-projection-finish": PROJECTION_STOP,
     "api-validate-count-projection": (
-        "v4_shacl", "count_only_projection_matches_the_full_native_graph_at_every_focus"),
+        "v4_shacl", "direct_projection_preserves_empty_and_invalid_foci_and_overlapping_class_paths"),
     **{f"api-validate-native-{name}": ("v4_shacl", "native_shapes_read_distinct_pack_closure_before_and_after_reload")
        for name in ("view", "columns")},
     "api-validate-eager": DEFERRED,

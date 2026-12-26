@@ -159,4 +159,29 @@ theorem projected_native_rows {Component Row Error : Type}
           Except.ok (before ++ (found :: tail).flatten)
         simp [List.append_assoc]
 
+/-- A valid subject has a value-set entry even when the decoded set is
+empty. A failed subject conversion has no entry. Class context cannot add
+objects to a reused direct path when its predicates are disjoint. -/
+theorem projected_direct_values {Term Predicate : Type}
+    (subject hasClass : Bool) (focus : Term) (path rdfType subclass : Predicate)
+    (decoded : List Term) (context : Term → Predicate → Term → Prop)
+    (allowed : ∀ s p o, context s p o → hasClass = true ∧ (p = rdfType ∨ p = subclass))
+    (reuse : hasClass = false ∨ (path ≠ rdfType ∧ path ≠ subclass)) :
+    extracted.validate = true ∧
+    (if subject then some (fun v => v ∈ decoded ∨ context focus path v) else none) =
+      (if subject then some (fun v => v ∈ decoded) else none) := by
+  refine ⟨validation_path, ?_⟩
+  have same : (fun v => v ∈ decoded ∨ context focus path v) = (fun v => v ∈ decoded) := by
+    funext value
+    apply propext
+    constructor
+    · rintro (member | extra)
+      · exact member
+      obtain ⟨active, kind⟩ := allowed focus path value extra
+      rcases reuse with inactive | separate
+      · simp [inactive] at active
+      · exact (kind.elim separate.1 separate.2).elim
+    · exact Or.inl
+  rw [same]
+
 end Api

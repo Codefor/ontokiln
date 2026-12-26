@@ -2091,6 +2091,74 @@ fn embedded_projection_matches_the_full_union_across_foci() {
 }
 
 #[test]
+fn direct_projection_preserves_empty_and_invalid_foci_and_overlapping_class_paths() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        r#"
+        @prefix : <urn:> .
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+        :a a :typed ; rdfs:subClassOf :typed .
+        :typed a :Expected .
+        :Root sh:targetNode :absent, "literal"; sh:property :Property .
+        :Property sh:path :p; sh:minCount 1 .
+        :Node sh:targetNode "literal"; sh:maxCount 0 .
+        :TypePath sh:targetNode :a; sh:path rdf:type; sh:class :Expected; sh:minCount 1 .
+        :SubclassPath sh:targetNode :a; sh:path rdfs:subClassOf; sh:class :Expected; sh:minCount 1 .
+        :Warm sh:targetNode :a; sh:closed true .
+        "#,
+        "turtle",
+        "no-rules-v1",
+    );
+    let roots = [
+        "<urn:Root>",
+        "<urn:Node>",
+        "<urn:TypePath>",
+        "<urn:SubclassPath>",
+    ]
+    .map(str::to_owned)
+    .into_iter()
+    .collect();
+    let check = || engine.validate(None, Some(&roots), None, 64).unwrap();
+    let projected = check();
+    let rows = projected["report"]["violations"].as_array().unwrap();
+    assert_eq!(projected["report"]["target_count"], 5);
+    let violations: std::collections::BTreeSet<_> = rows
+        .iter()
+        .map(|row| {
+            (
+                row["focus_term"].as_str().unwrap(),
+                row["source_shape"].as_str().unwrap(),
+                row["source_constraint_component"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        violations,
+        std::collections::BTreeSet::from([
+            (
+                "<urn:absent>",
+                "urn:Property",
+                "http://www.w3.org/ns/shacl#MinCountConstraintComponent",
+            ),
+            (
+                r#""literal""#,
+                "urn:Node",
+                "http://www.w3.org/ns/shacl#MaxCountConstraintComponent",
+            ),
+        ])
+    );
+    assert_eq!(rows.len(), 2);
+    let warm = std::collections::BTreeSet::from(["<urn:Warm>".to_owned()]);
+    let (_, stages) =
+        ontokiln::shacl::measure(|| engine.validate(None, Some(&warm), None, 64).unwrap());
+    assert_eq!(stages["native_graph_builds"], 1);
+    assert_eq!(check(), projected);
+}
+
+#[test]
 fn mixed_value_projection_matches_native_union_and_keeps_graph_dependencies() {
     let dir = tempdir().unwrap();
     let data = r#"

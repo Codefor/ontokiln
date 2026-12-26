@@ -35,8 +35,9 @@ use shacl_validation::shacl_engine::native::NativeEngine;
 use shacl_validation::shape_validation::{Validate, ValueNodesOps};
 use shacl_validation::validate_error::ValidateError;
 use shacl_validation::validation_report::result::ValidationResult;
+use shacl_validation::value_nodes::ValueNodes;
 use shapes::ShapeGraph;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 use std::time::Duration;
 
@@ -1429,20 +1430,18 @@ impl Composed<'_, '_, '_> {
                 } else {
                     None
                 };
-                let native = if let Some(graph) = &local {
-                    graph
-                } else if let Some(cache) = self.native_cache {
-                    cache.get_or_build(scope, || native_graph(self.data, scope))?
+                let report = if let Some(projection) = local {
+                    validate_projected(compiled, projection, term, schema)
                 } else {
-                    if self.native.is_none() {
-                        self.native = Some(native_graph(self.data, scope)?);
-                    }
-                    self.native.as_ref().expect("prepared native graph")
-                };
-                let targets = FocusNodes::single(term);
-                let report = if local.is_some() {
-                    validate_projected(compiled, native, &targets, schema)
-                } else {
+                    let native = if let Some(cache) = self.native_cache {
+                        cache.get_or_build(scope, || native_graph(self.data, scope))?
+                    } else {
+                        if self.native.is_none() {
+                            self.native = Some(native_graph(self.data, scope)?);
+                        }
+                        self.native.as_ref().expect("prepared native graph")
+                    };
+                    let targets = FocusNodes::single(term);
                     let runner = runner.get_or_insert_with(NativeEngine::new);
                     compiled.validate(native, runner, Some(&targets), Some(compiled), schema)
                 }
@@ -1935,22 +1934,32 @@ fn add_native(
     Ok(())
 }
 
+struct ValueProjection {
+    graph: InMemoryGraph,
+    // An overlapping Class path still reads its graph.
+    values: Option<ValueNodes<InMemoryGraph>>,
+}
+
 // value_graph admitted a leaf and this runner lives for one focus.
 fn validate_projected(
     shape: &ShapeIR,
-    graph: &InMemoryGraph,
-    focus: &FocusNodes<InMemoryGraph>,
+    projection: ValueProjection,
+    focus: oxrdf::Term,
     schema: &SchemaIR,
 ) -> std::result::Result<Vec<ValidationResult>, Box<ValidateError>> {
     if shape.deactivated() {
         return Ok(Vec::new());
     }
+    let ValueProjection { graph, values } = projection;
     let mut runner = NativeEngine::new();
-    let values = shape.value_nodes(graph, focus, &runner)?;
+    let values = match values {
+        Some(values) => values,
+        None => shape.value_nodes(&graph, &FocusNodes::single(focus), &runner)?,
+    };
     let mut rows = Vec::new();
     for component in shape.components() {
         rows.extend(runner.evaluate(
-            graph,
+            &graph,
             shape,
             component,
             &values,
@@ -1975,7 +1984,7 @@ fn value_graph(
     values: &BTreeSet<String>,
     embedded: Option<&PackV4>,
     mut check: impl FnMut() -> Result<()>,
-) -> Result<Option<InMemoryGraph>> {
+) -> Result<Option<ValueProjection>> {
     use shacl_ir::compiled::component_ir::ComponentIR;
     let wrong_path = match (shape.path(), path) {
         (None, None) => false,
@@ -2017,21 +2026,58 @@ fn value_graph(
         return Ok(None);
     }
     let mut graph = InMemoryGraph::new();
-    if let Some(path) = path {
+    let projected = if let Some(path) = path {
         let predicate = native_term(path)?;
+        let overlap = has_class
+            && matches!(
+                path,
+                "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>"
+                    | "<http://www.w3.org/2000/01/rdf-schema#subClassOf>"
+            );
+        let subject = matches!(focus, oxrdf::Term::NamedNode(_) | oxrdf::Term::BlankNode(_));
+        let mut objects = HashSet::new();
         for (index, object) in values.iter().enumerate() {
             if index % 256 == 0 {
                 check()?;
             }
-            add_native(&mut graph, focus, &predicate, &native_term(object)?)?;
+            if overlap {
+                add_native(&mut graph, focus, &predicate, &native_term(object)?)?;
+            } else {
+                let object = native_term(object)?;
+                ensure!(
+                    subject,
+                    "SHACL input failed: subject must be an IRI or blank node"
+                );
+                ensure!(
+                    matches!(predicate, oxrdf::Term::NamedNode(_)),
+                    "SHACL input failed: predicate must be an IRI"
+                );
+                objects.insert(object);
+            }
         }
-    }
+        if overlap {
+            None
+        } else {
+            // Rudof skips invalid path subjects and keeps valid empty sets.
+            let entry = subject.then(|| (focus.clone(), FocusNodes::new(objects)));
+            Some(ValueNodes::new(entry.into_iter()))
+        }
+    } else {
+        Some(ValueNodes::new(std::iter::once((
+            focus.clone(),
+            FocusNodes::single(focus.clone()),
+        ))))
+    };
     if has_class
         && let Some(pack) = embedded
         && !add_class_context(pack, &mut graph, values, &mut check)?
     {
         return Ok(None);
     }
+    let graph = ValueProjection {
+        graph,
+        values: projected,
+    };
     check()?;
     Ok(Some(graph))
 }
