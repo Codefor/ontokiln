@@ -259,6 +259,7 @@ def main():
                 "frontierLimit ruleSeedRows wordOutputAdvance localTermCount localTermLookup sourceLiteralByte sourceLiteralUse sourceLiteral accessCost probePackHead probeHeadBucket sameFixed emptyBodyInterval repeatCost repeatPrefix usePivotKey headMinimum headProbeUpper ruleHeadLookup hashWords room useKey preferHash "
                 "leftFallback needsFloor bitmapWords entryWords preferBits keepKey "
                 "shaclWireCharge shaclWireStringBytes shaclWireOrder shaclWireSame shaclWireMixedOrder "
+                "headBlockRanks headBlockBuildWork headBlockProbePrice headBlockProbeUpper "
                 "trueAnd falseAnd evalCharge stratum ceilSample useSample scaleSample singletonWitness batchRead extraWork dropTable reclaimable raisePeak tryBlocks tryRuleBind wholeWordBytes"
             ).split()),
             ("rebuild", "rust", "RebuildRust", "Rebuild.extracted"),

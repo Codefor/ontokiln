@@ -498,7 +498,12 @@ pub(super) fn extract() {
                 total = total.checked_add(attempts.checked_mul(price)?)?;
             }
         }
-        let existing = u64::try_from(head_probe_upper(head_attempts, inferred)).ok()?;
+        let work = if plan.heads == 1 {
+            single_bucket_probe_upper(head_attempts, inferred)
+        } else {
+            head_probe_upper(head_attempts, inferred)
+        };
+        let existing = u64::try_from(work).ok()?;
         total.checked_add(existing)
     }), "review {core} Task::work_upper");
     let pass = body(core, "Task::pass_upper");
@@ -671,7 +676,13 @@ pub(super) fn extract() {
         let first=self.memory.data()[index];
         let probe=self.max_head.is_some_and(|i| #probe);
         let mut runs=self.head_runs;
-        if probe {
+        if probe && self.plan.heads == 1 && self.count as usize >= HEAD_INDEX_AT {
+            let (found, new) = self.probe_single_bucket(q)?;
+            if found {
+                return Ok(());
+            }
+            runs = new;
+        } else if probe {
             let mut next=first;
             if self.plan.heads==1 && !matches!(runs, HeadRuns::Unordered) && next!=NIL {
                 self.memory.charge(1)?;
@@ -685,7 +696,7 @@ pub(super) fn extract() {
                         _=>HeadRuns::Unordered,
                     };
                 } else if let HeadRuns::Two(prefix)=runs && #savings {
-                    if self.contains_head_prefix(prefix,q)? {return Ok(());}
+                    if self.contains_head_range(0,prefix,q,false)? {return Ok(());}
                     next=NIL;
                 }
             }
@@ -705,7 +716,7 @@ pub(super) fn extract() {
         Ok(())
     }),"review {core} Execution::derive");
     fixed(core,"Execution::quad","{ self.memory.data()[i+1..i+5].try_into().unwrap() }");
-    let prefix = body(core,"Execution::contains_head_prefix");
+    let prefix = body(core,"Execution::contains_head_range");
     let sites = Sites::new(&prefix);
     let hit = sites.condition(parse_quote!({ return Ok(true); }));
     let right = unique(sites.exprs.iter().filter_map(|e| match e {
@@ -717,16 +728,21 @@ pub(super) fn extract() {
     emit("headPrefixRight (key target : Nat) : Bool", right, &keys);
     assert_eq!(prefix,parse_quote!({
         let base=(self.plan.scratch_bytes/4) as usize;
-        let mut low=0;
         while low<high {
             let mid=low+(high-low)/2;
             self.memory.charge(1)?;
-            let key=self.quad(base+5*mid);
+            let row = base + 5 * mid;
+            let pos = if indexed {
+                self.memory.data()[row] as usize
+            } else {
+                row
+            };
+            let key = self.quad(pos);
             if #hit {return Ok(true);}
             if #right {low=mid+1;} else {high=mid;}
         }
         Ok(false)
-    }),"review {core} Execution::contains_head_prefix");
+    }),"review {core} Execution::contains_head_range");
     println!("def headPrefixSearch (keys : Nat → Nat) (target : Nat) : Nat → Nat → Nat → Bool × Nat
   | 0, _, _ => (false, 0)
   | fuel+1, low, high =>
@@ -762,6 +778,7 @@ pub(super) fn extract() {
             last_key: None,
             max_head: None,
             head_runs: HeadRuns::One,
+            sorted_head_blocks: 0,
             skip: task.skip,
             front: 0,
             end: 0,

@@ -18,6 +18,7 @@ mod comparison;
 mod cost;
 mod governed;
 mod hash_join;
+mod head_blocks;
 mod index_build;
 mod manifest;
 mod meter;
@@ -236,6 +237,7 @@ pub fn extract() {
     comparison::extract();
     cost::extract();
     governed::extract();
+    head_blocks::extract();
     index_build::extract();
     recent::extract();
     stream::extract();

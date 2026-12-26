@@ -168,6 +168,9 @@ impl<'g> Memory<'g> {
             usage,
         })
     }
+    pub(super) fn can_charge(&self, amount: u64) -> bool {
+        room(self.usage.work, amount, self.limit)
+    }
     #[inline]
     pub(super) fn charge(&mut self, amount: u64) -> Result<(), Stop> {
         if !room(self.usage.work, amount, self.limit) {

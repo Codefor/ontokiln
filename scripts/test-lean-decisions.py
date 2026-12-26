@@ -45,6 +45,8 @@ CASES = [
      "if probe_pack_head(self.task.pack.quad_count(), q) {"),
     (GOVERNED, f"{GOVERNED} Execution::derive",
      "self.max_head = Some(pos);", "self.max_head = Some(index);"),
+    (GOVERNED, f"{GOVERNED} Execution::probe_single_bucket",
+     "return Ok((self.scan_head_tail(0, tail, q)?, runs));", "return Err(Stop::Work);"),
     (GOVERNED, f"{GOVERNED} could_feed",
      ".all(|(head, body)|", ".any(|(head, body)|"),
     (SAMPLE, f"{SAMPLE} Task::sample",

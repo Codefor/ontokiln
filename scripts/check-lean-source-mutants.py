@@ -2017,6 +2017,16 @@ cases = {
         "self.max_head.is_some_and(|i| self.quad(i) >= q)",
         "self.max_head.is_some_and(|i| self.quad(i) > q)",
     ),
+    "cost-headblock-rank": (
+        "crates/compiler/src/v4_materialize/governed.rs",
+        "self.quad(slots[position - 1] as usize) > key",
+        "self.quad(slots[position - 1] as usize) < key",
+    ),
+    "cost-headblock-work": (
+        "crates/compiler/src/v4_materialize/governed.rs",
+        "(HEAD_BLOCK * (HEAD_BLOCK + 3)) as u64",
+        "(HEAD_BLOCK * (HEAD_BLOCK + 2)) as u64",
+    ),
     "cost-headprefix": (
         "crates/compiler/src/v4_materialize/governed.rs",
         "            if key < q {\n                low = mid + 1;",
@@ -2209,6 +2219,8 @@ decision_modules = {
     "cost-head-graph": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-limit": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-headprefix": "crates/compiler/src/v4_materialize/governed/HeadRunsProof",
+    "cost-headblock-rank": "crates/compiler/src/v4_materialize/governed/HeadBlocksProof",
+    "cost-headblock-work": "crates/compiler/src/v4_materialize/governed/HeadBlocksProof",
     "cost-repeat": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-words": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-room": "crates/compiler/src/v4_materialize/governed/GovernorProof",
@@ -2303,6 +2315,8 @@ decision_modules = {
 }
 
 decision_witnesses = {
+    "cost-headblock-rank": "counterblockrank",
+    "cost-headblock-work": "counterblockwork",
     "cost-shacl-wire-size": "counter09wire",
     "cost-shacl-wire-order": "counter09wire_focus",
     "cost-spo-count-fits": "counterspocount",

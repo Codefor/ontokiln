@@ -111,6 +111,26 @@ pub struct Prepared<'a> {
 }
 
 type Run<T> = Result<T, Stop>;
+const HEAD_BLOCK: usize = 32;
+const HEAD_BLOCK_SEARCH_WORK: u64 = HEAD_BLOCK.ilog2() as u64 + 1;
+const HEAD_INDEX_AT: usize = 256;
+// Charge the initial and final rank writes and, for each insertion, its
+// key read, comparisons, shifts and final rank write.
+const HEAD_BLOCK_BUILD_WORK: u64 = (HEAD_BLOCK * (HEAD_BLOCK + 3)) as u64;
+
+fn single_bucket_probe_upper(attempts: u64, capacity: u64) -> u128 {
+    let beginning = attempts.min(HEAD_INDEX_AT as u64);
+    let later = u128::from(attempts - beginning);
+    let base = head_probe_upper(beginning, capacity);
+    if later == 0 || capacity < HEAD_INDEX_AT as u64 {
+        return head_probe_upper(attempts, capacity);
+    }
+    let blocks = u128::from(capacity / HEAD_BLOCK as u64);
+    let scan = blocks * u128::from(HEAD_BLOCK_SEARCH_WORK) + HEAD_BLOCK as u128;
+    let probe = scan.max(HEAD_INDEX_AT as u128 - 1);
+    base + later * probe + blocks * u128::from(HEAD_BLOCK_BUILD_WORK)
+}
+
 const NIL: u32 = u32::MAX;
 type Env = [Option<u32>; 64];
 
@@ -631,7 +651,12 @@ impl Task<'_> {
                 total = total.checked_add(attempts.checked_mul(price)?)?;
             }
         }
-        let existing = u64::try_from(head_probe_upper(head_attempts, inferred)).ok()?;
+        let work = if plan.heads == 1 {
+            single_bucket_probe_upper(head_attempts, inferred)
+        } else {
+            head_probe_upper(head_attempts, inferred)
+        };
+        let existing = u64::try_from(work).ok()?;
         total.checked_add(existing)
     }
 
@@ -789,6 +814,7 @@ struct Execution<'t, 'g> {
     last_key: Option<u32>,
     max_head: Option<usize>,
     head_runs: HeadRuns,
+    sorted_head_blocks: usize,
     skip: u64,
     front: usize,
     end: usize,
@@ -837,6 +863,7 @@ impl<'t, 'g> Execution<'t, 'g> {
             last_key: None,
             max_head: None,
             head_runs: HeadRuns::One,
+            sorted_head_blocks: 0,
             skip: task.skip,
             front: 0,
             end: 0,
@@ -1034,13 +1061,24 @@ impl<'t, 'g> Execution<'t, 'g> {
         self.memory.data()[i + 1..i + 5].try_into().unwrap()
     }
 
-    fn contains_head_prefix(&mut self, mut high: usize, q: Quad) -> Run<bool> {
+    fn contains_head_range(
+        &mut self,
+        mut low: usize,
+        mut high: usize,
+        q: Quad,
+        indexed: bool,
+    ) -> Run<bool> {
         let base = (self.plan.scratch_bytes / 4) as usize;
-        let mut low = 0;
         while low < high {
             let mid = low + (high - low) / 2;
             self.memory.charge(1)?;
-            let key = self.quad(base + 5 * mid);
+            let row = base + 5 * mid;
+            let pos = if indexed {
+                self.memory.data()[row] as usize
+            } else {
+                row
+            };
+            let key = self.quad(pos);
             if key == q {
                 return Ok(true);
             }
@@ -1051,6 +1089,94 @@ impl<'t, 'g> Execution<'t, 'g> {
             }
         }
         Ok(false)
+    }
+
+    // In the unordered one-bucket route the links are no longer read.
+    // Use those words as a sorted permutation of each full block.
+    fn install_head_blocks(&mut self, filled: usize) {
+        let base = (self.plan.scratch_bytes / 4) as usize;
+        while self.sorted_head_blocks < filled {
+            let start = base + 5 * self.sorted_head_blocks * HEAD_BLOCK;
+            let mut slots = std::array::from_fn::<_, HEAD_BLOCK, _>(|i| (start + 5 * i) as u32);
+            for i in 1..HEAD_BLOCK {
+                let row = slots[i];
+                let key = self.quad(row as usize);
+                let mut position = i;
+                while position > 0 && self.quad(slots[position - 1] as usize) > key {
+                    slots[position] = slots[position - 1];
+                    position -= 1;
+                }
+                slots[position] = row;
+            }
+            for (i, pos) in slots.into_iter().enumerate() {
+                self.memory.slots()[start + 5 * i] = pos;
+            }
+            self.sorted_head_blocks += 1;
+        }
+    }
+
+    fn scan_head_tail(&mut self, first: usize, end: usize, key: Quad) -> Run<bool> {
+        let base = (self.plan.scratch_bytes / 4) as usize;
+        for i in (first..end).rev() {
+            self.memory.charge(1)?;
+            if self.quad(base + 5 * i) == key {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn probe_single_bucket(&mut self, q: Quad) -> Run<(bool, HeadRuns)> {
+        let n = self.count as usize;
+        let base = (self.plan.scratch_bytes / 4) as usize;
+        let runs = self.head_runs;
+        self.memory.charge(1)?;
+        let last = self.quad(base + 5 * (n - 1));
+        if last == q {
+            return Ok((true, runs));
+        }
+        let split = match runs {
+            HeadRuns::One => 0,
+            HeadRuns::Two(split) => split,
+            HeadRuns::Unordered => {
+                let filled = n / HEAD_BLOCK;
+                let tail = (filled * HEAD_BLOCK).min(n - 1);
+                if self.scan_head_tail(tail, n - 1, q)? {
+                    return Ok((true, runs));
+                }
+                let install = (filled - self.sorted_head_blocks) as u64 * HEAD_BLOCK_BUILD_WORK;
+                if install != 0 {
+                    let indexed = filled as u64 * HEAD_BLOCK_SEARCH_WORK;
+                    // A scan may finish with less work than installing the
+                    // index and completing this probe.
+                    if !self.memory.can_charge(install + indexed) {
+                        return Ok((self.scan_head_tail(0, tail, q)?, runs));
+                    }
+                    self.memory.charge(install)?;
+                    self.install_head_blocks(filled);
+                }
+                for block in (0..filled).rev() {
+                    let start = block * HEAD_BLOCK;
+                    if self.contains_head_range(start, start + HEAD_BLOCK, q, true)? {
+                        return Ok((true, runs));
+                    }
+                }
+                return Ok((false, runs));
+            }
+        };
+        if self.contains_head_range(0, split, q, false)?
+            || (last > q && self.contains_head_range(split, n - 1, q, false)?)
+        {
+            return Ok((true, runs));
+        }
+        let next = if last <= q {
+            runs
+        } else if split == 0 {
+            HeadRuns::Two(n)
+        } else {
+            HeadRuns::Unordered
+        };
+        Ok((false, next))
     }
 
     fn emit(&mut self, r: usize, env: &Env) -> Run<bool> {
@@ -1127,7 +1253,13 @@ impl<'t, 'g> Execution<'t, 'g> {
         // The normal probe still handles every key at or below that maximum.
         let probe = self.max_head.is_some_and(|i| self.quad(i) >= q);
         let mut runs = self.head_runs;
-        if probe {
+        if probe && self.plan.heads == 1 && self.count as usize >= HEAD_INDEX_AT {
+            let (found, new) = self.probe_single_bucket(q)?;
+            if found {
+                return Ok(());
+            }
+            runs = new;
+        } else if probe {
             let mut next = first;
             if self.plan.heads == 1 && !matches!(runs, HeadRuns::Unordered) && next != NIL {
                 self.memory.charge(1)?;
@@ -1147,7 +1279,7 @@ impl<'t, 'g> Execution<'t, 'g> {
                 {
                     // The newer run is below q. Skip it only when it saves
                     // enough visits to pay for a binary search of the prefix.
-                    if self.contains_head_prefix(prefix, q)? {
+                    if self.contains_head_range(0, prefix, q, false)? {
                         return Ok(());
                     }
                     next = NIL;
@@ -1176,7 +1308,14 @@ impl<'t, 'g> Execution<'t, 'g> {
 
 #[cfg(test)]
 mod tests {
-    use super::head_probe_upper;
+    use super::{HEAD_BLOCK, HEAD_BLOCK_BUILD_WORK, head_probe_upper};
+
+    #[test]
+    fn block_build_charge_covers_reverse_order() {
+        let init_and_install = 2 * HEAD_BLOCK;
+        let insertions = (1..HEAD_BLOCK).map(|prior| 2 * prior + 2).sum::<usize>();
+        assert!(HEAD_BLOCK_BUILD_WORK as usize >= init_and_install + insertions);
+    }
 
     #[test]
     fn head_probe_upper_prices_growth_and_full_capacity() {

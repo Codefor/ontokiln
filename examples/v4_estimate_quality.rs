@@ -29,13 +29,22 @@ struct Args {
 enum NodeOrder {
     Padded,
     MixedWidth,
+    Zigzag,
 }
 
 impl NodeOrder {
     fn width(self) -> usize {
         match self {
-            Self::Padded => 5,
+            Self::Padded | Self::Zigzag => 5,
             Self::MixedWidth => 3,
+        }
+    }
+
+    fn label(self, i: usize) -> usize {
+        match self {
+            Self::Zigzag if i % 2 == 1 => DEEP - i / 2,
+            Self::Zigzag => i / 2,
+            _ => i,
         }
     }
 }
@@ -85,7 +94,11 @@ fn dataset(deep: Option<NodeOrder>) -> String {
     let chains = [(12, "short"), (48, "medium"), (128, "long")];
     for (length, pred) in chains.into_iter().chain(deep.map(|_| (DEEP, "deep"))) {
         for i in 0..length {
-            writeln!(graph, ":n{i:0width$} :{pred} :n{:0width$} .", i + 1).unwrap();
+            let (from, to) = match deep {
+                Some(order) if pred == "deep" => (order.label(i), order.label(i + 1)),
+                _ => (i, i + 1),
+            };
+            writeln!(graph, ":n{from:0width$} :{pred} :n{to:0width$} .").unwrap();
         }
     }
     graph
@@ -324,19 +337,19 @@ fn check_chain(
     length: usize,
     graph: Option<&str>,
     pred: &str,
-    width: usize,
+    node_at: impl Fn(usize) -> String,
 ) -> Result<()> {
     let result: Vec<_> = answer.facts().collect();
     ensure!(answer.count() == length as u64 && result.len() == length);
     let term = |id| answer.prepared().term(id);
-    let root = node(0, width);
+    let root = node_at(0);
     for (i, &[g, s, p, o]) in result.iter().enumerate() {
         ensure!(
             (g == DEFAULT_GRAPH || term(g).is_some())
                 && term(g) == graph
                 && term(s) == Some(root.as_str())
                 && term(p) == Some(pred)
-                && term(o) == Some(node(i + 1, width).as_str())
+                && term(o) == Some(node_at(i + 1).as_str())
         );
     }
     Ok(())
@@ -452,7 +465,8 @@ fn observe(
 
 fn deep_chain(out: &mut impl Write, engine: &OntologyEngine, order: NodeOrder) -> Result<()> {
     let width = order.width();
-    let root = node(0, width);
+    let node_at = |i| node(order.label(i), width);
+    let root = node_at(0);
     let reach = "<urn:estimate:reach>";
     let edge = "<urn:estimate:deep>";
     let rules: Vec<Rule> = serde_json::from_value(json!([
@@ -478,7 +492,7 @@ fn deep_chain(out: &mut impl Write, engine: &OntologyEngine, order: NodeOrder) -
     let start = Instant::now();
     let result = task.execute(&pool, wide)?;
     let execute_ms = start.elapsed().as_secs_f64() * 1_000.0;
-    check_chain(&result, DEEP, None, reach, width)?;
+    check_chain(&result, DEEP, None, reach, node_at)?;
     let usage = result.usage();
     ensure!(usage.peak_bytes == bytes && usage.rounds == DEEP as u64 + 1);
     ensure!(envelope.work_upper.is_none_or(|upper| usage.work <= upper));
@@ -489,7 +503,7 @@ fn deep_chain(out: &mut impl Write, engine: &OntologyEngine, order: NodeOrder) -
         bytes,
         work: usage.work,
     };
-    check_chain(&task.execute(&pool, exact)?, DEEP, None, reach, width)?;
+    check_chain(&task.execute(&pool, exact)?, DEEP, None, reach, node_at)?;
     for (limits, reason) in [
         (
             Limits {
@@ -698,7 +712,7 @@ fn main() -> Result<()> {
             &format!("recursive_{relation}"),
             &task,
             WIDE,
-            |a| check_chain(a, length, None, "<urn:estimate:reach>", 3),
+            |a| check_chain(a, length, None, "<urn:estimate:reach>", |i| node(i, 3)),
         )?;
     }
     // The asserted chain and the output reuse one predicate. Only the
@@ -720,14 +734,16 @@ fn main() -> Result<()> {
             work: u64::MAX,
         },
     )?;
-    check_chain(&result, 128, Some(graph), pred, 3)?;
+    check_chain(&result, 128, Some(graph), pred, |i| node(i, 3))?;
     let usage = result.usage();
     drop(result);
     let exact = Limits {
         bytes: usage.peak_bytes,
         work: usage.work,
     };
-    check_chain(&task.execute(&pool, exact)?, 128, Some(graph), pred, 3)?;
+    check_chain(&task.execute(&pool, exact)?, 128, Some(graph), pred, |i| {
+        node(i, 3)
+    })?;
     let short = task
         .execute(
             &pool,

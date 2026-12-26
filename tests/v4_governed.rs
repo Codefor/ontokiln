@@ -410,6 +410,93 @@ fn local_head_ids_skip_only_pack_deduplication() {
 }
 
 #[test]
+fn unordered_rule_heads_dedup_indexed_blocks_and_keep_the_tight_scan() {
+    const HEADS: usize = 256;
+    let label = |i: usize| {
+        let id = if i % 2 == 1 { HEADS - i / 2 } else { i / 2 };
+        format!("<urn:head:n{id:03}>")
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("unordered-cycle.ttl");
+    let mut data = String::new();
+    for i in 0..HEADS {
+        writeln!(data, "{} <urn:step> {} .", label(i), label(i + 1)).unwrap();
+    }
+    // The last row reaches the first derived key again after a full block.
+    writeln!(data, "{} <urn:step> {} .", label(HEADS), label(1)).unwrap();
+    fs::write(&path, &data).unwrap();
+    let e = OntologyEngine::build(
+        &[Source {
+            path,
+            document_id: "unordered-cycle".into(),
+            format: "turtle".into(),
+            base_iri: None,
+            expected_sha256: format!("{:x}", Sha256::digest(&data)),
+        }],
+        "no-rules-v1",
+        &[],
+    )
+    .unwrap()
+    .0;
+    let root = label(0);
+    let program: Vec<Rule> = serde_json::from_value(json!([
+        {"rule_id":"seed","head":[root,"<urn:reach>","?v"],"body":[[root,"<urn:step>","?v"]]},
+        {"rule_id":"walk","head":[root,"<urn:reach>","?v"],"body":[[root,"<urn:reach>","?u"],["?u","<urn:step>","?v"]]}
+    ])).unwrap();
+    let task = rules(&e, Closure, &program).unwrap();
+    assert_eq!(task.estimate().bind.scratch_bytes, 4);
+    let bytes = 4 + 20 * HEADS as u64;
+    let ample = Limits {
+        bytes,
+        work: u64::MAX,
+    };
+    let scan_limit = Limits {
+        bytes,
+        work: 40_000,
+    };
+    let pool = Governor::new(bytes);
+    let verify = |limits| {
+        let result = task.execute(&pool, limits).unwrap();
+        assert_eq!(result.count(), HEADS as u64);
+        assert_eq!(result.usage().peak_bytes, bytes);
+        for (i, [_, s, p, o]) in result.facts().enumerate() {
+            assert_eq!(result.prepared().term(s), Some(root.as_str()));
+            assert_eq!(result.prepared().term(p), Some("<urn:reach>"));
+            assert_eq!(result.prepared().term(o), Some(label(i + 1).as_str()));
+        }
+        result.usage().work
+    };
+    let indexed = verify(ample);
+    let scan = verify(scan_limit);
+    assert!(scan < 40_000 && 40_000 < indexed);
+    assert!(indexed <= task.envelope(ample).unwrap().work_upper.unwrap());
+    for work in indexed - 4..=indexed + 8 {
+        verify(Limits { work, ..ample });
+    }
+    assert_eq!(
+        verify(Limits {
+            work: scan,
+            ..scan_limit
+        }),
+        scan
+    );
+    assert_eq!(
+        task.execute(
+            &pool,
+            Limits {
+                work: scan - 1,
+                ..scan_limit
+            }
+        )
+        .err()
+        .unwrap()
+        .reason,
+        Stop::Work
+    );
+    assert_eq!(pool.live_bytes(), 0);
+}
+
+#[test]
 fn rule_head_maximum_keeps_out_of_order_facts_and_checks_equal_keys() {
     let e = engine(false);
     let program: Vec<Rule> = serde_json::from_value(json!([
