@@ -1551,6 +1551,7 @@ struct FocusCache {
 }
 
 impl FocusCache {
+    #[expect(clippy::ptr_arg, reason = "preserve the verified cached-report copy")]
     fn save(&mut self, key: String, result: &Vec<Value>) {
         self.cache.insert(key, result.clone());
     }
