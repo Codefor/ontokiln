@@ -37,6 +37,9 @@ jobs:
           cargo run --locked --example v4_estimate_quality -- --deep padded > target/budget-acceptance/estimate-padded.jsonl
           cargo run --locked --example v4_estimate_quality -- --deep mixed-width > target/budget-acceptance/estimate-mixed-width.jsonl
           cargo run --locked --example v4_estimate_quality -- --wide-head > target/budget-acceptance/estimate-wide-head.jsonl
+          cargo run --locked --example v4_rule_bitmap -- --sweep > target/budget-acceptance/bitmap-dense.json
+          cargo run --locked --example v4_rule_bitmap -- --sweep --extra-ids 16384 > target/budget-acceptance/bitmap-wide.json
+          cargo run --locked --example v4_rule_bitmap -- --sweep --depth 256 --collide > target/budget-acceptance/bitmap-collision.json
       - name: Whole-process budget and delivery
         if: runner.os == 'Linux'
         env:
@@ -49,7 +52,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: estimate-quality-${{ runner.os }}
-          path: target/budget-acceptance/estimate.jsonl
+          path: target/budget-acceptance/
           if-no-files-found: ignore
       - name: Check kernel identity against Cargo's local packages
         run: python3 -B tests/check_build_identity.py
