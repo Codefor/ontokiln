@@ -1012,6 +1012,26 @@ cases = {
         "        check()?;\n    } else {\n        for ids in pack.union_triples",
         "    } else {\n        for ids in pack.union_triples",
     ),
+    "api-validate-class-view": (
+        "src/shacl.rs",
+        "let view = targets::data_view();\n    let width",
+        "let view = ontokiln_pack::v4::View::Asserted;\n    let width",
+    ),
+    "api-validate-class-subclass": (
+        "src/shacl.rs",
+        'pack.term_id("<http://www.w3.org/2000/01/rdf-schema#subClassOf>")',
+        'pack.term_id("<http://www.w3.org/2000/01/rdf-schema#subPropertyOf>")',
+    ),
+    "api-validate-class-window": (
+        "src/shacl.rs",
+        "pack.checked_union_triples(Some(subject), Some(predicate), None, view, check)",
+        "pack.checked_union_triples(Some(subject), Some(predicate), None, view, || Ok::<(), anyhow::Error>(()))",
+    ),
+    "api-validate-class-budget": (
+        "src/shacl.rs",
+        "remaining.checked_sub(width)",
+        "remaining.checked_sub(width.saturating_sub(1))",
+    ),
     "api-validate-eager": (
         "src/engine.rs",
         "shapes.unwrap_or_else(|| self.data_graph())",

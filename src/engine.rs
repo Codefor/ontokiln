@@ -991,10 +991,10 @@ mod tests {
             @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
             <urn:kind> rdfs:subPropertyOf <{RDF}type> .
             <urn:good> <urn:kind> <urn:Required> .
-            <urn:g1> {{ <urn:focus> <urn:p> <urn:good>, <urn:bad> . }}
-            <urn:g2> {{ <urn:focus> <urn:p> <urn:good> . }}
+            <urn:g1> {{ <urn:good> <urn:p> <urn:focus> . <urn:bad> <urn:p> <urn:focus> . }}
+            <urn:g2> {{ <urn:good> <urn:p> <urn:focus> . }}
             <urn:Shape> sh:targetNode <urn:focus> ;
-              sh:property [ sh:path <urn:p> ; sh:class <urn:Required> ] ."#
+              sh:property [ sh:path [ sh:inversePath <urn:p> ] ; sh:class <urn:Required> ] ."#
         );
         let mut input = source(dir.path(), "data.trig", &text);
         input.format = "trig".to_owned();
@@ -1015,6 +1015,84 @@ mod tests {
             assert!(instance.native_graph.get().is_some());
             assert_eq!(instance.validate(None, None, None, 64).unwrap(), report);
         }
+    }
+
+    #[test]
+    fn embedded_class_projection_matches_full_graph_with_and_without_inference() {
+        let dir = tempdir().unwrap();
+        let text = format!(
+            r#"@prefix sh: <{SH}> .
+            @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+            <urn:Root> sh:targetNode <urn:focus> ;
+              sh:property <urn:ClassPath> .
+            <urn:ClassPath> sh:path <urn:p> ; sh:class <urn:Required> ; sh:minCount 5 .
+            <urn:ClassNode> sh:targetNode <urn:child>, <urn:chain>, "text" ; sh:class <urn:Required> .
+            <urn:Warm> sh:targetNode <urn:focus> ; sh:closed true .
+            <urn:g1> {{
+              <urn:focus> <urn:p> <urn:child>, <urn:chain>, <urn:inferred>, _:b, "text" .
+              <urn:child> a <urn:Middle> .
+              _:b a <urn:Required> .
+              <urn:Middle> rdfs:subClassOf <urn:Required> .
+            }}
+            <urn:g2> {{
+              <urn:focus> <urn:p> <urn:child> .
+              <urn:child> a <urn:Middle> .
+            }}
+            <urn:chain> a <urn:Bottom> .
+            <urn:Bottom> rdfs:subClassOf <urn:Between> .
+            <urn:Between> rdfs:subClassOf <urn:Required> .
+            <urn:kind> rdfs:subPropertyOf <{RDF}type> .
+            <urn:inferred> <urn:kind> <urn:Required> ."#
+        );
+        let mut input = source(dir.path(), "data.trig", &text);
+        input.format = "trig".to_owned();
+        let selected = |name: &str| BTreeSet::from([format!("<urn:{name}>")]);
+        for (profile, expected) in [("no-rules-v1", [3, 2]), ("rdfs-supported-v1", [1, 1])] {
+            let (engine, _) =
+                OntologyEngine::build(std::slice::from_ref(&input), profile, &[]).unwrap();
+            let validate = |root| {
+                engine
+                    .validate(None, Some(&selected(root)), None, 64)
+                    .unwrap()
+            };
+            let reports = [validate("Root"), validate("ClassNode")];
+            for (report, count) in reports.iter().zip(expected) {
+                assert_eq!(report["violations"], count, "{report}");
+            }
+            assert!(engine.validation_graph.get().is_none());
+            assert!(engine.native_graph.get().is_none());
+            validate("Warm");
+            assert!(engine.native_graph.get().is_some());
+            assert_eq!([validate("Root"), validate("ClassNode")], reports);
+        }
+    }
+
+    #[test]
+    fn embedded_class_projection_falls_back_after_the_combined_physical_limit() {
+        use std::fmt::Write as _;
+
+        let dir = tempdir().unwrap();
+        let mut text = format!(
+            r#"@prefix sh: <{SH}> .
+            @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+            <urn:Root> sh:targetNode <urn:node> ; sh:class <urn:Required> .
+            <urn:extra> {{ <urn:Actual> rdfs:subClassOf <urn:Required> . }}
+            "#
+        );
+        for i in 0..2048 {
+            writeln!(
+                text,
+                "<urn:g{i}> {{ <urn:node> a <urn:Actual> . <urn:Actual> rdfs:subClassOf <urn:Required> . }}"
+            )
+            .unwrap();
+        }
+        let mut input = source(dir.path(), "wide.trig", &text);
+        input.format = "trig".to_owned();
+        let (engine, _) = OntologyEngine::build(&[input], "no-rules-v1", &[]).unwrap();
+        let report = engine.validate(None, None, None, 64).unwrap();
+        assert_eq!(report["violations"], 0, "{report}");
+        assert!(engine.native_graph.get().is_some());
+        assert!(engine.validation_graph.get().is_none());
     }
 
     #[test]

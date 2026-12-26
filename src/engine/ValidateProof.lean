@@ -62,4 +62,26 @@ theorem validate {G T N R C S E : Type} [BEq R] [LawfulBEq R]
         rw [call, Aeneas.Std.WP.spec_ok] at targetOk
         exact ⟨unique, nodes found, targetOk.symm, exactSet⟩
 
+/-- The checked adapter supplies all type edges for the selected value
+nodes and one subclass range for each distinct type. The direct path can
+add triples, all from the same Pack closure. On these value nodes the
+pinned native Class membership test has the same witnesses. -/
+theorem class_projection {Node : Type} (values : Node → Prop)
+    (types parents pathTypes pathParents : Node → Node → Prop)
+    (type_path : ∀ v t, pathTypes v t → types v t)
+    (parent_path : ∀ t c, pathParents t c → parents t c)
+    (node target : Node) (in_values : values node) :
+    extracted.validate = true ∧
+    ((∃ t, ((values node ∧ types node t) ∨ pathTypes node t) ∧
+      (t = target ∨ (((∃ v, values v ∧ types v t) ∧ parents t target) ∨ pathParents t target))) ↔
+      ∃ t, types node t ∧ (t = target ∨ parents t target)) := by
+  refine ⟨validation_path, ?_⟩
+  constructor
+  · rintro ⟨t, hasType, membership⟩
+    refine ⟨t, hasType.elim And.right (type_path node t), ?_⟩
+    exact membership.elim Or.inl (fun edges => Or.inr (edges.elim And.right (parent_path t target)))
+  · rintro ⟨t, hasType, membership⟩
+    refine ⟨t, Or.inl ⟨in_values, hasType⟩, ?_⟩
+    exact membership.elim Or.inl (fun edge => Or.inr (Or.inl ⟨⟨node, in_values, hasType⟩, edge⟩))
+
 end Api

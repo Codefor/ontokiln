@@ -291,7 +291,7 @@ mod native_cache_tests {
             let options = Options::default();
             let reply = Execution::run(&options, |scope| {
                 let mut checks = 0;
-                let projected = value_graph(shape, &focus, Some("<urn:p>"), &values, || {
+                let projected = value_graph(shape, &focus, Some("<urn:p>"), &values, None, || {
                     checks += 1;
                     if checks == stop_at {
                         options.cancellation.cancel();
@@ -310,10 +310,87 @@ mod native_cache_tests {
             assert!(reply.answer.is_none());
         }
         assert!(
-            value_graph(shape, &focus, Some("<urn:p>"), &values, || Ok(()))
+            value_graph(shape, &focus, Some("<urn:p>"), &values, None, || Ok(()))
                 .unwrap()
                 .is_some()
         );
+    }
+
+    #[test]
+    fn class_projection_counts_physical_rows_and_checks_duplicate_windows() {
+        use ontokiln_pack::v4::{Metadata, Statement};
+
+        let graphs = 300;
+        let mut terms = ["<urn:p>", "<urn:s>", "<urn:type>"]
+            .map(str::to_owned)
+            .to_vec();
+        terms.extend((0..graphs).map(|i| format!("<urn:unit:g{i:03}>")));
+        let rows = (0..graphs)
+            .map(|i| Statement {
+                quad: [i + 3, 1, 0, 2],
+                asserted: i % 2 == 0,
+                sources: Vec::new(),
+            })
+            .collect();
+        let pack =
+            PackV4::from_statements(terms, rows, Metadata::new("no-rules-v1", true)).unwrap();
+        let mut left = graphs as usize - 1;
+        assert!(
+            !visit_class_rows(
+                &pack,
+                1,
+                0,
+                &mut left,
+                || Ok(()),
+                |_| { panic!("over-budget range read") }
+            )
+            .unwrap()
+        );
+        assert_eq!(left, graphs as usize - 1);
+        let options = Options::default();
+        let reply = Execution::run(&options, |scope| {
+            let mut checks = 0;
+            let mut left = graphs as usize;
+            visit_class_rows(
+                &pack,
+                1,
+                0,
+                &mut left,
+                || {
+                    checks += 1;
+                    if checks == 3 {
+                        options.cancellation.cancel();
+                    }
+                    scope.check()?;
+                    Ok(())
+                },
+                |row| {
+                    assert_eq!(row, [1, 0, 2]);
+                    Ok(())
+                },
+            )?;
+            Ok(Vec::new())
+        });
+        assert_eq!(reply.report.status, Status::Cancelled);
+        assert!(reply.answer.is_none());
+        left = graphs as usize;
+        let mut found = Vec::new();
+        assert!(
+            visit_class_rows(
+                &pack,
+                1,
+                0,
+                &mut left,
+                || Ok(()),
+                |row| {
+                    found.push(row);
+                    Ok(())
+                }
+            )
+            .unwrap()
+        );
+        assert_eq!(found, vec![[1, 0, 2]]);
+        assert_eq!(left, 0);
     }
 }
 
@@ -1327,7 +1404,14 @@ impl Composed<'_, '_, '_> {
                 let local = if self.native_cache.is_some_and(|cache| cache.get().is_none())
                     && matches!(self.data, ValidationData::Pack { .. })
                 {
-                    value_graph(compiled, &term, path.as_deref(), &values, || {
+                    let embedded = match self.data {
+                        ValidationData::Pack {
+                            pack,
+                            graph: GraphSource::Embedded(_),
+                        } => Some(*pack),
+                        _ => None,
+                    };
+                    value_graph(compiled, &term, path.as_deref(), &values, embedded, || {
                         crate::rdf_graph::check_scope(scope)
                     })?
                 } else {
@@ -1847,15 +1931,16 @@ fn add_native(
 
 // A node shape sees the explicit singleton focus, even a literal. Its
 // value-local components require no triples. For a direct predicate,
-// the indexed path already read all distinct
-// closure values with the usual budgets. Class membership, closed shapes,
-// reification and unknown components require the original graph.
+// the indexed path already read all distinct closure values with the usual
+// budgets. Embedded classes can add a bounded type neighborhood.
+// Closed shapes, reification and unknown components use the original graph.
 // Delegated constraints continue to receive the original ValidationData.
 fn value_graph(
     shape: &shacl_ir::compiled::shape::ShapeIR,
     focus: &oxrdf::Term,
     path: Option<&str>,
     values: &BTreeSet<String>,
+    embedded: Option<&PackV4>,
     mut check: impl FnMut() -> Result<()>,
 ) -> Result<Option<InMemoryGraph>> {
     use shacl_ir::compiled::component_ir::ComponentIR;
@@ -1872,7 +1957,8 @@ fn value_graph(
         || !shape.components().iter().all(|c| {
             matches!(
                 c,
-                ComponentIR::MinCount(_)
+                ComponentIR::Class(_)
+                    | ComponentIR::MinCount(_)
                     | ComponentIR::MaxCount(_)
                     | ComponentIR::NodeKind(_)
                     | ComponentIR::Datatype(_)
@@ -1890,6 +1976,13 @@ fn value_graph(
     {
         return Ok(None);
     }
+    let has_class = shape
+        .components()
+        .iter()
+        .any(|c| matches!(c, ComponentIR::Class(_)));
+    if has_class && embedded.is_none() {
+        return Ok(None);
+    }
     let mut graph = InMemoryGraph::new();
     if let Some(path) = path {
         let predicate = native_term(path)?;
@@ -1900,8 +1993,83 @@ fn value_graph(
             add_native(&mut graph, focus, &predicate, &native_term(object)?)?;
         }
     }
+    if has_class
+        && let Some(pack) = embedded
+        && !add_class_context(pack, &mut graph, values, &mut check)?
+    {
+        return Ok(None);
+    }
     check()?;
     Ok(Some(graph))
+}
+
+fn add_class_context(
+    pack: &PackV4,
+    graph: &mut InMemoryGraph,
+    values: &BTreeSet<String>,
+    mut check: impl FnMut() -> Result<()>,
+) -> Result<bool> {
+    let Some(rdf_type) = pack.term_id("<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>") else {
+        return Ok(true);
+    };
+    // A wider visit can reuse the complete native graph across focus nodes.
+    let mut remaining = 4096;
+    let mut types = BTreeSet::new();
+    let decode = |id| native_term(pack.term(id).expect("validated Pack term"));
+    let mut insert = |[s, p, o]: [u32; 3]| add_native(graph, &decode(s)?, &decode(p)?, &decode(o)?);
+    for value in values {
+        check()?;
+        let Some(subject) = pack.term_id(value) else {
+            continue;
+        };
+        if !visit_class_rows(pack, subject, rdf_type, &mut remaining, &mut check, |row| {
+            types.insert(row[2]);
+            insert(row)
+        })? {
+            return Ok(false);
+        }
+    }
+    // The pinned native Class validator reads one subclass step from each type.
+    if let Some(subclass) = pack.term_id("<http://www.w3.org/2000/01/rdf-schema#subClassOf>") {
+        for subject in types {
+            if !visit_class_rows(
+                pack,
+                subject,
+                subclass,
+                &mut remaining,
+                &mut check,
+                &mut insert,
+            )? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn visit_class_rows(
+    pack: &PackV4,
+    subject: u32,
+    predicate: u32,
+    remaining: &mut usize,
+    mut check: impl FnMut() -> Result<()>,
+    mut visit: impl FnMut([u32; 3]) -> Result<()>,
+) -> Result<bool> {
+    check()?;
+    let view = targets::data_view();
+    let width = pack
+        .matching(Some(subject), Some(predicate), None, None, view)
+        .size_hint()
+        .1
+        .expect("bounded physical Pack range");
+    let Some(left) = remaining.checked_sub(width) else {
+        return Ok(false);
+    };
+    *remaining = left;
+    for row in pack.checked_union_triples(Some(subject), Some(predicate), None, view, check) {
+        visit(row?)?;
+    }
+    Ok(true)
 }
 
 enum PackNativeTerms {

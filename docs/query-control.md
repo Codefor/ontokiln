@@ -363,6 +363,12 @@ d=$(mktemp -d)
 "$external" "$d/external-class.pack"
 ```
 
+### 按焦点值读取类约束邻域
+
+嵌入式节点形状和直接谓词属性形状可从 Pack 闭包读取值节点的 `rdf:type`，并为每种不同的类型读取一跳 `rdfs:subClassOf`。把这些实际存在的三元组加入本次焦点的原生图，继续由 Rudof 生成报告。无规则 Pack 上只验证已有的一跳子类关系。物化 Pack 可提供新增的类型和子类事实。具名图的重复物理行仍按闭包合并。
+
+类型和子类的物理区间合计最多 4,096 行，具名图的重复行也占用这个额度。超额时丢弃局部图，按原路径构造或复用完整原生图。构建前、每 256 个物理候选前和交付前观察取消与期限。复杂路径、闭合形状和外部 Shapes 的类约束沿用完整原生图。第三方求值仍按原边界执行。[生产入口与类成员证明](../src/engine/ValidateProof.lean)
+
 ## Rust 输出字节上限
 
 `Options.max_output_bytes` 可限制受控 SELECT、ASK、派生链的最终答案以及 SHACL 报告。额度按实际 JSON 字节计算，含头、标点、转义和闭合符。恰好 N 字节可交付，少一字节返回 `output_budget_exceeded` 和 `answer=None`。即使允许 SELECT 行数截断，最终前缀编码也必须放得下。

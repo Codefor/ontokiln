@@ -2531,7 +2531,8 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             || !shape.components().iter().all(|c| {
                 matches!(
                     c,
-                    ComponentIR::MinCount(_)
+                    ComponentIR::Class(_)
+                        | ComponentIR::MinCount(_)
                         | ComponentIR::MaxCount(_)
                         | ComponentIR::NodeKind(_)
                         | ComponentIR::Datatype(_)
@@ -2549,6 +2550,13 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
         {
             return Ok(None);
         }
+        let has_class = shape
+            .components()
+            .iter()
+            .any(|c| matches!(c, ComponentIR::Class(_)));
+        if has_class && embedded.is_none() {
+            return Ok(None);
+        }
         let mut graph = InMemoryGraph::new();
         if let Some(path) = path {
             let predicate = native_term(path)?;
@@ -2559,8 +2567,67 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                 add_native(&mut graph, focus, &predicate, &native_term(object)?)?;
             }
         }
+        if has_class
+            && let Some(pack) = embedded
+            && !add_class_context(pack, &mut graph, values, &mut check)?
+        {
+            return Ok(None);
+        }
         check()?;
         Ok(Some(graph))
+    }) && route!(s, "add_class_context", {
+        let Some(rdf_type) = pack.term_id("<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>") else {
+            return Ok(true);
+        };
+        // A wider visit can reuse the complete native graph across focus nodes.
+        let mut remaining = 4096;
+        let mut types = BTreeSet::new();
+        let decode = |id| native_term(pack.term(id).expect("validated Pack term"));
+        let mut insert = |[s, p, o]: [u32; 3]| add_native(graph, &decode(s)?, &decode(p)?, &decode(o)?);
+        for value in values {
+            check()?;
+            let Some(subject) = pack.term_id(value) else {
+                continue;
+            };
+            if !visit_class_rows(pack, subject, rdf_type, &mut remaining, &mut check, |row| {
+                types.insert(row[2]);
+                insert(row)
+            })? {
+                return Ok(false);
+            }
+        }
+        // The pinned native Class validator reads one subclass step from each type.
+        if let Some(subclass) = pack.term_id("<http://www.w3.org/2000/01/rdf-schema#subClassOf>") {
+            for subject in types {
+                if !visit_class_rows(
+                    pack,
+                    subject,
+                    subclass,
+                    &mut remaining,
+                    &mut check,
+                    &mut insert,
+                )? {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }) && route!(s, "visit_class_rows", {
+        check()?;
+        let view = targets::data_view();
+        let width = pack
+            .matching(Some(subject), Some(predicate), None, None, view)
+            .size_hint()
+            .1
+            .expect("bounded physical Pack range");
+        let Some(left) = remaining.checked_sub(width) else {
+            return Ok(false);
+        };
+        *remaining = left;
+        for row in pack.checked_union_triples(Some(subject), Some(predicate), None, view, check) {
+            visit(row?)?;
+        }
+        Ok(true)
     }) && route!(s, "NativeCache::default", {
         Self {
             ready: OnceLock::new(),
@@ -2908,7 +2975,14 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                 let local = if self.native_cache.is_some_and(|cache| cache.get().is_none())
                     && matches!(self.data, ValidationData::Pack { .. })
                 {
-                    value_graph(compiled, &term, path.as_deref(), &values, || {
+                    let embedded = match self.data {
+                        ValidationData::Pack {
+                            pack,
+                            graph: GraphSource::Embedded(_),
+                        } => Some(*pack),
+                        _ => None,
+                    };
+                    value_graph(compiled, &term, path.as_deref(), &values, embedded, || {
                         crate::rdf_graph::check_scope(scope)
                     })?
                 } else {

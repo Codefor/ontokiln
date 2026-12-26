@@ -2048,6 +2048,7 @@ fn embedded_projection_matches_the_full_union_across_foci() {
             sh:path :p ; sh:minCount 1 ; sh:maxCount 1 .
         :Class a sh:PropertyShape ; sh:targetNode :a, :b ;
             sh:path :link ; sh:nodeKind sh:IRI ; sh:class :Expected .
+        :Warm sh:targetNode :a ; sh:closed true .
         "#,
         "trig",
         "rdfs-supported-v1",
@@ -2078,8 +2079,15 @@ fn embedded_projection_matches_the_full_union_across_foci() {
     };
     let (projected, builds) = validate("<urn:Count>", "MaxCount");
     assert_eq!(builds, 0);
-    assert_eq!(validate("<urn:Class>", "Class").1, 1);
+    let (projected_class, builds) = validate("<urn:Class>", "Class");
+    assert_eq!(builds, 0);
+    let warm = std::collections::BTreeSet::from(["<urn:Warm>".to_owned()]);
+    let (report, stages) =
+        ontokiln::shacl::measure(|| engine.validate(None, Some(&warm), None, 64).unwrap());
+    assert_eq!(report["conforms"], false);
+    assert_eq!(stages["native_graph_builds"], 1);
     assert_eq!(validate("<urn:Count>", "MaxCount"), (projected, 0));
+    assert_eq!(validate("<urn:Class>", "Class"), (projected_class, 0));
 }
 
 #[test]

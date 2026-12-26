@@ -204,11 +204,26 @@ pub(super) fn extract() {
             _ => true,
         })
     );
+    // The first guard decides the common path and component eligibility.
+    // Later guards handle the class-specific source and range limit.
+    let guard = b
+        .stmts
+        .iter()
+        .find_map(|stmt| match stmt {
+            Stmt::Expr(Expr::If(guard), _) => Some(guard),
+            _ => None,
+        })
+        .expect("missing native projection eligibility guard");
+    assert_eq!(
+        guard.then_branch,
+        parse_quote!({
+            return Ok(None);
+        })
+    );
+    assert!(guard.else_branch.is_none());
     emit(
         "wholeGraph (wrong closed reified nested empty allLocal : Bool)",
-        Sites::new(&b).condition(parse_quote!({
-            return Ok(None);
-        })),
+        &guard.cond,
         &[
             (parse_quote!(wrong_path), "wrong"),
             (parse_quote!(shape.closed()), "closed"),
@@ -220,7 +235,8 @@ pub(super) fn extract() {
                     r##"shape.components().iter().all(|c| {
             matches!(
                 c,
-                ComponentIR::MinCount(_)
+                ComponentIR::Class(_)
+                    | ComponentIR::MinCount(_)
                     | ComponentIR::MaxCount(_)
                     | ComponentIR::NodeKind(_)
                     | ComponentIR::Datatype(_)

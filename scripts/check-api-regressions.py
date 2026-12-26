@@ -39,6 +39,8 @@ COMPACT_WINDOW = "ontokiln-pack", "v4::tests::checked_compaction_discards_the_pr
 EMBEDDED_SHAPE_WINDOW = "ontokiln", "shacl::shapes::tests::embedded_shape_reads_poll_while_skipping_physical_duplicates"
 EMBEDDED_NATIVE = "ontokiln", "engine::tests::embedded_class_builds_the_native_union_without_a_string_graph"
 PACK_NATIVE_STOP = "ontokiln", "shacl::native_cache_tests::packed_native_build_stops_inside_duplicates_and_before_handoff"
+CLASS_PROJECTION = "ontokiln", "engine::tests::embedded_class_projection_matches_full_graph_with_and_without_inference"
+CLASS_WINDOW = "ontokiln", "shacl::native_cache_tests::class_projection_counts_physical_rows_and_checks_duplicate_windows"
 EXPECTED = {
     "cost-prepare": PREPARE_WINDOW,
     "cost-normalizebudget": NORMALIZE_WINDOW,
@@ -191,6 +193,10 @@ EXPECTED = {
     "api-validate-native-embedded": EMBEDDED_NATIVE,
     "api-validate-native-pack-window": PACK_NATIVE_STOP,
     "api-validate-native-pack-finish": PACK_NATIVE_STOP,
+    "api-validate-class-view": CLASS_PROJECTION,
+    "api-validate-class-subclass": CLASS_PROJECTION,
+    "api-validate-class-window": CLASS_WINDOW,
+    "api-validate-class-budget": CLASS_WINDOW,
     "api-validate-projection-class": (
         "v4_shacl", "mixed_value_projection_matches_native_union_and_keeps_graph_dependencies"),
     "api-validate-projection-kind": NATIVE_CACHE,
@@ -244,7 +250,7 @@ def run(root, env, case, expected):
         ADAPTER, PULL, DEFERRED, NATIVE_CACHE, NATIVE_PUBLICATION, NATIVE_WAIT, EMBEDDED_STOP, PROJECTION, PROJECTION_STOP,
         UNION_WINDOW, NAMED_STOP, CORE_STOP, REPORT_SORT, REPORT_FOCUS_ORDER, REPORT_WIRE_BOUND, REPORT_WIRE_ORDER, REPORT_CHECKPOINTS,
         PREPARE_WINDOW, NORMALIZE_WINDOW, COMPACT_WINDOW, HEAD_BLOCK_CHARGE, HEAD_BUCKET_CEIL,
-        EMBEDDED_SHAPE_WINDOW, EMBEDDED_NATIVE, PACK_NATIVE_STOP,
+        EMBEDDED_SHAPE_WINDOW, EMBEDDED_NATIVE, PACK_NATIVE_STOP, CLASS_PROJECTION, CLASS_WINDOW,
     ) else ["--test", suite]
     result = subprocess.run(
         ["cargo", "test", "--locked", *target, "--", "--exact", name],
