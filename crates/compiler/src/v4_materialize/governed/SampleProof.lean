@@ -270,4 +270,34 @@ theorem hash_probe_machine (left right visits : Nat)
     Nat.le_trans visits_le (Nat.mul_le_mul (by omega) (by omega))
   simp only [Captured.hashProbeWork]
   omega
+
+/-- Each left advance prices its row. When merging ends, the same cursor
+supplies exactly the unread suffix. -/
+def splitProbePrefix (left right : List Nat) : List Nat × List Nat :=
+  match left, right with
+  | a :: as, b :: bs =>
+    if Captured.overlapLeft a b then
+      let rest := if Captured.overlapRight a b then splitProbePrefix as bs
+        else splitProbePrefix as (b :: bs)
+      (a :: rest.1, rest.2)
+    else splitProbePrefix (a :: as) bs
+  | _, _ => ([], left)
+termination_by left.length + right.length
+
+theorem split_probe_prefix (left right : List Nat) :
+    (splitProbePrefix left right).1 ++ (splitProbePrefix left right).2 = left := by
+  cases left with
+  | nil => simp [splitProbePrefix]
+  | cons a as =>
+    cases right with
+    | nil => simp [splitProbePrefix]
+    | cons b bs =>
+      by_cases ab : Captured.overlapLeft a b
+      · by_cases ba : Captured.overlapRight a b
+        · simpa [splitProbePrefix, ab, ba] using
+            congrArg (List.cons a) (split_probe_prefix as bs)
+        · simpa [splitProbePrefix, ab, ba] using
+            congrArg (List.cons a) (split_probe_prefix as (b :: bs))
+      · simpa [splitProbePrefix, ab] using split_probe_prefix (a :: as) bs
+termination_by left.length + right.length
 end Cost.Sample

@@ -84,34 +84,42 @@ pub(super) fn extract() {
             (graph==DEFAULT_GRAPH && self.visible(id)).then_some(subject)
         };
         let mut left=(0..size).map(|i| rows.physical_at(i as usize).and_then(subject)).peekable();
-        let mut right=(0..other_size).map(|i| other.physical_at(i as usize).and_then(subject)).peekable();
+        let right=(0..other_size).map(|i| other.physical_at(i as usize).and_then(subject));
+        if other_size==width && width>0 {
+            overlap_with_hash(width as usize,left,right)
+        } else {
+            Some((merge_subjects(&mut left,right.peekable(),|_| {})?,None))
+        }
+    }");
+    fixed(sample,"merge_subjects",r"{
         let mut hits=0;
         while let (Some(&a),Some(&b))=(left.peek(),right.peek()) {
-            let (advance_left,advance_right)=overlap_advance(a?,b?);
-            if advance_left { let _=left.next(); }
+            let a=a?;
+            let (advance_left,advance_right)=overlap_advance(a,b?);
+            if advance_left { probe(a); let _=left.next(); }
             if advance_right { let _=right.next(); }
             hits+=u64::from(advance_left && advance_right);
         }
-        let hash_visits=if other_size==width && width>0 {
-            subject_hash_visits(
-                width as usize,
-                (0..size).map(|i| rows.physical_at(i as usize).and_then(subject)),
-                (0..other_size).map(|i| other.physical_at(i as usize).and_then(subject)),
-            )
-        } else {None};
-        Some((hits,hash_visits))
+        Some(hits)
     }");
-    fixed(sample,"subject_hash_visits",r"{
+    fixed(sample,"overlap_with_hash",r"{
         let mut counts=[0u16;4096];
-        for subject in right {
+        let complete=right.clone().try_for_each(|subject| {
             let count=&mut counts[bucket(subject?,width)];
             *count=count_bucket_entry(*count);
+            Some(())
+        });
+        if complete.is_none() {
+            return Some((merge_subjects(&mut left,right.peekable(),|_| {})?,None));
         }
         let mut visits=0u64;
-        for subject in left {
-            visits+=u64::from(counts[bucket(subject?,width)]);
-        }
-        Some(visits)
+        let mut probe=|subject| { visits+=u64::from(counts[bucket(subject,width)]); };
+        let hits=merge_subjects(&mut left,right.peekable(),&mut probe)?;
+        let complete=left.try_for_each(|subject| {
+            probe(subject?);
+            Some(())
+        });
+        Some((hits,complete.map(|()| visits)))
     }");
     Sites::new(&body(core,"Execution::build")).sequence(parse_quote!({
         let index=step.offset+bucket(env[slot].unwrap(),step.physical_width as usize);

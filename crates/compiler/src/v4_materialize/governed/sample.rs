@@ -3,6 +3,7 @@
 use super::{Cell, DEFAULT_GRAPH, Program, Task, View, atom_pattern, bind_atom, bucket};
 use ontokiln_pack::v4::{Matches, Quad};
 use serde::Serialize;
+use std::iter::Peekable;
 
 const STRATA: u64 = 32;
 
@@ -201,30 +202,12 @@ impl Task<'_> {
         let mut left = (0..size)
             .map(|i| rows.physical_at(i as usize).and_then(subject))
             .peekable();
-        let mut right = (0..other_size)
-            .map(|i| other.physical_at(i as usize).and_then(subject))
-            .peekable();
-        let mut hits = 0;
-        while let (Some(&a), Some(&b)) = (left.peek(), right.peek()) {
-            let (advance_left, advance_right) = overlap_advance(a?, b?);
-            if advance_left {
-                let _ = left.next();
-            }
-            if advance_right {
-                let _ = right.next();
-            }
-            hits += u64::from(advance_left && advance_right);
-        }
-        let hash_visits = if other_size == width && width > 0 {
-            subject_hash_visits(
-                width as usize,
-                (0..size).map(|i| rows.physical_at(i as usize).and_then(subject)),
-                (0..other_size).map(|i| other.physical_at(i as usize).and_then(subject)),
-            )
+        let right = (0..other_size).map(|i| other.physical_at(i as usize).and_then(subject));
+        if other_size == width && width > 0 {
+            overlap_with_hash(width as usize, left, right)
         } else {
-            None
-        };
-        Some((hits, hash_visits))
+            Some((merge_subjects(&mut left, right.peekable(), |_| {})?, None))
+        }
     }
 
     pub(super) fn sample(
@@ -319,21 +302,95 @@ impl Task<'_> {
     }
 }
 
-// The checked caller bounds both inputs together to 4,096 physical rows.
-// Use the same bucket function and width as the execution arena.
-fn subject_hash_visits(
-    width: usize,
-    left: impl Iterator<Item = Option<u32>>,
-    right: impl Iterator<Item = Option<u32>>,
+fn merge_subjects(
+    left: &mut Peekable<impl Iterator<Item = Option<u32>>>,
+    mut right: Peekable<impl Iterator<Item = Option<u32>>>,
+    mut probe: impl FnMut(u32),
 ) -> Option<u64> {
+    let mut hits = 0;
+    while let (Some(&a), Some(&b)) = (left.peek(), right.peek()) {
+        let a = a?;
+        let (advance_left, advance_right) = overlap_advance(a, b?);
+        if advance_left {
+            probe(a);
+            let _ = left.next();
+        }
+        if advance_right {
+            let _ = right.next();
+        }
+        hits += u64::from(advance_left && advance_right);
+    }
+    Some(hits)
+}
+
+// Count build buckets before merging, then price each left row as it
+// advances. Finish the left cursor so the quote still checks its full range.
+fn overlap_with_hash(
+    width: usize,
+    mut left: Peekable<impl Iterator<Item = Option<u32>>>,
+    right: impl Iterator<Item = Option<u32>> + Clone,
+) -> Option<(u64, Option<u64>)> {
     let mut counts = [0u16; 4096];
-    for subject in right {
+    let complete = right.clone().try_for_each(|subject| {
         let count = &mut counts[bucket(subject?, width)];
         *count = count_bucket_entry(*count);
+        Some(())
+    });
+    if complete.is_none() {
+        return Some((merge_subjects(&mut left, right.peekable(), |_| {})?, None));
     }
+
     let mut visits = 0u64;
-    for subject in left {
-        visits += u64::from(counts[bucket(subject?, width)]);
+    let mut probe = |subject| {
+        visits += u64::from(counts[bucket(subject, width)]);
+    };
+    let hits = merge_subjects(&mut left, right.peekable(), &mut probe)?;
+    let complete = left.try_for_each(|subject| {
+        probe(subject?);
+        Some(())
+    });
+    Some((hits, complete.map(|()| visits)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::overlap_with_hash;
+
+    #[test]
+    fn hash_overlap_counts_probe_tail_and_checks_visibility() {
+        let left = [Some(1), Some(2), Some(3)];
+        let build = [Some(2)];
+        assert_eq!(
+            overlap_with_hash(1, left.into_iter().peekable(), build.into_iter()),
+            Some((1, Some(3)))
+        );
+        assert_eq!(
+            overlap_with_hash(
+                2,
+                [Some(7)].into_iter().peekable(),
+                [Some(1), Some(7)].into_iter()
+            ),
+            Some((1, Some(2)))
+        );
+        assert_eq!(
+            overlap_with_hash(
+                1,
+                [Some(1), Some(2), None].into_iter().peekable(),
+                build.into_iter()
+            ),
+            Some((1, None))
+        );
+        assert_eq!(
+            overlap_with_hash(
+                2,
+                [Some(1)].into_iter().peekable(),
+                [Some(1), None].into_iter()
+            ),
+            Some((1, None))
+        );
+        assert_eq!(
+            overlap_with_hash(2, left.into_iter().peekable(), [Some(1), None].into_iter()),
+            None
+        );
     }
-    Some(visits)
 }
