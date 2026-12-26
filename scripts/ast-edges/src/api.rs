@@ -1809,7 +1809,7 @@ fn native_report_rows(s: &Bodies) -> bool {
     let Some([(_, body)]) = s.get(name).map(Vec::as_slice) else {
         return false;
     };
-    let [.., Stmt::Expr(Expr::ForLoop(batch), None), _] = body.stmts.as_slice() else {
+    let [.., Stmt::Expr(Expr::ForLoop(batch), None), _, _] = body.stmts.as_slice() else {
         return false;
     };
     let emit: Stmt = parse_quote! {
@@ -1823,7 +1823,7 @@ fn native_report_rows(s: &Bodies) -> bool {
                 .get(&(lit.datatype(), lit.clone()))
                 .ok_or_else(|| anyhow::anyhow!("cannot recover original SHACL literal"))?;
             for spelling in spellings {
-                rows.push(with_value(row(&entry.key().0, message), spelling));
+                emit(&entry.key().0, message, Some(spelling))?;
             }
             entry.insert(());
         } else if let Some(object) = result.value() {
@@ -1832,13 +1832,49 @@ fn native_report_rows(s: &Bodies) -> bool {
                 "unsupported SHACL triple value"
             );
             let term = oxrdf::Term::from(object.clone());
-            rows.push(with_value(row(&component, message), &term.to_string()));
+            emit(&component, message, Some(&term.to_string()))?;
         } else {
-            rows.push(row(&component, message));
+            emit(&component, message, None)?;
         }
     };
     let wrapper = route!(s, "native_rows", {
-        ..;
+        use rudof_rdf::rdf_core::term::Object;
+        let window = 256;
+        let mut literal_results = false;
+        let mut language_results = false;
+        for candidates in report.chunks(window) {
+            check()?;
+            literal_results = literal_results
+                || candidates
+                    .iter()
+                    .any(|r| matches!(r.value(), Some(Object::Literal(_))));
+            language_results = language_results
+                || candidates.iter().any(|r| {
+                    r.message()
+                        .is_some_and(|m| m.starts_with("Unique lang failed for lang "))
+                });
+            if literal_results && language_results {
+                break;
+            }
+        }
+        let mut originals = HashMap::new();
+        if literal_results {
+            for (lexical_index, spelling) in values.iter().enumerate() {
+                if lexical_index.is_multiple_of(window) {
+                    check()?;
+                }
+                if !spelling.starts_with('"') {
+                    continue;
+                }
+                let Object::Literal(lit) = Object::try_from(native_term(spelling)?)? else {
+                    anyhow::bail!("expected native literal")
+                };
+                originals
+                    .entry((lit.datatype(), lit))
+                    .or_insert_with(Vec::new)
+                    .push(spelling);
+            }
+        }
         let mut rows = Vec::new();
         let mut recovered = HashMap::new();
         let mut labels = None;
@@ -1851,12 +1887,46 @@ fn native_report_rows(s: &Bodies) -> bool {
                 "source_constraint_component": component
             })
         };
+        let mut emit = |component: &str, message: &str, spelling: Option<&str>| -> Result<()> {
+            if rows.len().is_multiple_of(window) {
+                check()?;
+            }
+            let row = row(component, message);
+            rows.push(match spelling {
+                Some(spelling) => with_value(row, spelling),
+                None => row,
+            });
+            Ok(())
+        };
+        let mut languages: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+        if language_results {
+            for (language_index, text) in values.iter().enumerate() {
+                if language_index.is_multiple_of(window) {
+                    check()?;
+                }
+                if text.starts_with('"')
+                    && let oxrdf::Term::Literal(lit) = native_term(text)?
+                    && let Some(lang) = lit.language()
+                {
+                    languages
+                        .entry(lang.to_ascii_lowercase())
+                        .or_default()
+                        .push(text);
+                }
+            }
+        }
         ..;
+        check()?;
         Ok(rows)
     });
     wrapper
-        && *batch.pat == parse_quote!(result)
-        && *batch.expr == parse_quote!(report)
+        && *batch.pat == parse_quote!((result_index, result))
+        && *batch.expr == parse_quote!(report.iter().enumerate())
+        && batch.body.stmts.first() == Some(&parse_quote! {
+            if result_index.is_multiple_of(window) {
+                check()?;
+            }
+        })
         && batch.body.stmts.last() == Some(&emit)
 }
 
@@ -3126,7 +3196,9 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                     compiled.validate(native, runner, Some(&targets), Some(compiled), schema)
                 }
                 .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?;
-                native_rows(shape, focus, path.as_deref(), &values, &report)
+                native_rows(shape, focus, path.as_deref(), &values, &report, || {
+                    crate::rdf_graph::check_scope(scope)
+                })
             },
         )?;
         ..;

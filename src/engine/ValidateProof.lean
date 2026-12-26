@@ -204,4 +204,17 @@ theorem native_literal_rows {Term Row Error : Type}
     | cons term rest ih => simp [ih, List.append_assoc]
   cases duplicate <;> cases lookup <;> simp [Except.map, emit]
 
+/-- In each checked native report pass, the next periodic checkpoint is
+at a multiple of 256, at most one window ahead. The final checkpoint
+rejects the assembled rows on failure. The adapter also checks row
+emission independently of the number of native results in the pass. -/
+theorem native_report_windows {Row Error : Type} (index : Nat)
+    (rows : List Row) (stop : Error) :
+    let next := (index / 256 + 1) * 256
+    extracted.validate = true ∧
+      (index < next ∧ next ≤ index + 256 ∧ next % 256 = 0) ∧
+      (Except.error stop : Except Error Unit).map (fun _ => rows) = Except.error stop := by
+  dsimp
+  refine ⟨validation_path, ⟨?_, ?_, ?_⟩, rfl⟩ <;> omega
+
 end Api

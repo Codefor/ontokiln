@@ -321,6 +321,79 @@ mod native_cache_tests {
     }
 
     #[test]
+    fn native_report_stops_inside_lexical_scan_and_alias_expansion() {
+        use rudof_rdf::rdf_core::term::Object;
+        use shacl_ir::severity::CompiledSeverity;
+        use std::cell::Cell;
+
+        let typed_zero = |width| {
+            format!(
+                r#""{}"^^<http://www.w3.org/2001/XMLSchema#integer>"#,
+                "0".repeat(width)
+            )
+        };
+        let native = |text: &str| Object::try_from(native_term(text).unwrap()).unwrap();
+        let result = ValidationResult::new(
+            native("<urn:s>"),
+            native(sh_iri!("class")),
+            CompiledSeverity::Violation,
+        )
+        .with_value(Some(native(&typed_zero(1))));
+        for (stop_at, invalid_tail) in [(3, true), (6, false)] {
+            let mut values: BTreeSet<_> = (1..=256).map(typed_zero).collect();
+            if invalid_tail {
+                // This spelling follows the first 256 legal ones. A late
+                // check would see the decoding failure instead of cancellation.
+                values.insert("\"z".to_owned());
+            } else {
+                values.insert(typed_zero(257));
+            }
+            let options = Options::default();
+            let reply = Execution::run(&options, |scope| {
+                let checks = Cell::new(0);
+                native_rows(
+                    "<urn:S>",
+                    "<urn:s>",
+                    Some("<urn:p>"),
+                    &values,
+                    std::slice::from_ref(&result),
+                    || {
+                        checks.set(checks.get() + 1);
+                        if checks.get() == stop_at {
+                            options.cancellation.cancel();
+                        }
+                        scope.check()?;
+                        Ok(())
+                    },
+                )?;
+                Ok(vec![])
+            });
+            assert_eq!(
+                reply.report.status,
+                Status::Cancelled,
+                "checkpoint {stop_at}"
+            );
+            assert!(reply.answer.is_none());
+            if !invalid_tail {
+                let rows = native_rows(
+                    "<urn:S>",
+                    "<urn:s>",
+                    Some("<urn:p>"),
+                    &values,
+                    std::slice::from_ref(&result),
+                    || Ok(()),
+                )
+                .unwrap();
+                assert!(
+                    rows.iter()
+                        .map(|row| row["value_term"].as_str().unwrap())
+                        .eq(values.iter().map(String::as_str))
+                );
+            }
+        }
+    }
+
+    #[test]
     fn class_projection_counts_physical_rows_and_checks_duplicate_windows() {
         use ontokiln_pack::v4::{Metadata, Statement};
 
@@ -1446,7 +1519,9 @@ impl Composed<'_, '_, '_> {
                     compiled.validate(native, runner, Some(&targets), Some(compiled), schema)
                 }
                 .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?;
-                native_rows(shape, focus, path.as_deref(), &values, &report)
+                native_rows(shape, focus, path.as_deref(), &values, &report, || {
+                    crate::rdf_graph::check_scope(scope)
+                })
             },
         )?;
         let message = self
@@ -1672,17 +1747,39 @@ fn native_rows(
     path: Option<&str>,
     values: &BTreeSet<String>,
     report: &[shacl_validation::validation_report::result::ValidationResult],
+    check: impl Fn() -> Result<()>,
 ) -> Result<Vec<Value>> {
     use rudof_rdf::rdf_core::term::Object;
+    let window = 256;
+    let mut literal_results = false;
+    let mut language_results = false;
+    for candidates in report.chunks(window) {
+        check()?;
+        literal_results = literal_results
+            || candidates
+                .iter()
+                .any(|r| matches!(r.value(), Some(Object::Literal(_))));
+        language_results = language_results
+            || candidates.iter().any(|r| {
+                r.message()
+                    .is_some_and(|m| m.starts_with("Unique lang failed for lang "))
+            });
+        if literal_results && language_results {
+            break;
+        }
+    }
     // Reversing a Rudof literal conversion can change its datatype (decimal
     // becomes double) or normalize lexical spelling. Join native values back
     // to their original terms using both datatype and native representation.
     let mut originals = HashMap::new();
-    if report
-        .iter()
-        .any(|r| matches!(r.value(), Some(Object::Literal(_))))
-    {
-        for spelling in values.iter().filter(|s| s.starts_with('"')) {
+    if literal_results {
+        for (lexical_index, spelling) in values.iter().enumerate() {
+            if lexical_index.is_multiple_of(window) {
+                check()?;
+            }
+            if !spelling.starts_with('"') {
+                continue;
+            }
             let Object::Literal(lit) = Object::try_from(native_term(spelling)?)? else {
                 anyhow::bail!("expected native literal")
             };
@@ -1704,16 +1801,28 @@ fn native_rows(
             "source_constraint_component": component
         })
     };
+    let mut emit = |component: &str, message: &str, spelling: Option<&str>| -> Result<()> {
+        if rows.len().is_multiple_of(window) {
+            check()?;
+        }
+        let row = row(component, message);
+        rows.push(match spelling {
+            Some(spelling) => with_value(row, spelling),
+            None => row,
+        });
+        Ok(())
+    };
     // Rudof 0.2.12 formats duplicate languages from an unordered set.
     // Use the original sorted terms solely to render an existing failure.
     // Do not split a human message on commas inside RDF literals.
     let mut languages: BTreeMap<String, Vec<&str>> = BTreeMap::new();
-    if report.iter().any(|r| {
-        r.message()
-            .is_some_and(|m| m.starts_with("Unique lang failed for lang "))
-    }) {
-        for text in values.iter().filter(|s| s.starts_with('"')) {
-            if let oxrdf::Term::Literal(lit) = native_term(text)?
+    if language_results {
+        for (language_index, text) in values.iter().enumerate() {
+            if language_index.is_multiple_of(window) {
+                check()?;
+            }
+            if text.starts_with('"')
+                && let oxrdf::Term::Literal(lit) = native_term(text)?
                 && let Some(lang) = lit.language()
             {
                 languages
@@ -1723,7 +1832,10 @@ fn native_rows(
             }
         }
     }
-    for result in report {
+    for (result_index, result) in report.iter().enumerate() {
+        if result_index.is_multiple_of(window) {
+            check()?;
+        }
         let Object::Iri(component) = result.component() else {
             anyhow::bail!("SHACL component must be an IRI")
         };
@@ -1775,7 +1887,7 @@ fn native_rows(
                 .get(&(lit.datatype(), lit.clone()))
                 .ok_or_else(|| anyhow::anyhow!("cannot recover original SHACL literal"))?;
             for spelling in spellings {
-                rows.push(with_value(row(&entry.key().0, message), spelling));
+                emit(&entry.key().0, message, Some(spelling))?;
             }
             entry.insert(());
         } else if let Some(object) = result.value() {
@@ -1784,11 +1896,12 @@ fn native_rows(
                 "unsupported SHACL triple value"
             );
             let term = oxrdf::Term::from(object.clone());
-            rows.push(with_value(row(&component, message), &term.to_string()));
+            emit(&component, message, Some(&term.to_string()))?;
         } else {
-            rows.push(row(&component, message));
+            emit(&component, message, None)?;
         }
     }
+    check()?;
     Ok(rows)
 }
 

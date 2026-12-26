@@ -164,6 +164,16 @@ cases = {
         "for spelling in spellings {",
         "for spelling in spellings.iter().take(1) {",
     ),
+    "api-validate-native-report-lexical-window": (
+        "src/shacl.rs",
+        "if lexical_index.is_multiple_of(window) {",
+        "if false && lexical_index.is_multiple_of(window) {",
+    ),
+    "api-validate-native-report-emit-window": (
+        "src/shacl.rs",
+        "if rows.len().is_multiple_of(window) {",
+        "if false && rows.len().is_multiple_of(window) {",
+    ),
     "constraint-visit-save": (
         "src/shacl/budget.rs",
         "ctx.save(key, rows);",

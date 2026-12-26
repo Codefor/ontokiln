@@ -52,12 +52,28 @@ struct Args {
     with_class: bool,
     #[arg(long, requires = "with_class", conflicts_with = "named_duplicates")]
     mixed_values: bool,
+    #[arg(long, requires = "with_class", conflicts_with_all = ["mixed_values", "named_duplicates"])]
+    wide_values: bool,
     #[arg(long, requires = "build")]
     named_duplicates: bool,
 }
 
+fn extra_values(args: &Args) -> Vec<String> {
+    if args.wide_values {
+        (0..4095)
+            .map(|i| format!(r#""{i:04}"^^<http://www.w3.org/2001/XMLSchema#integer>"#))
+            .collect()
+    } else if args.mixed_values {
+        EXTRA_VALUES.iter().map(|term| (*term).to_owned()).collect()
+    } else {
+        Vec::new()
+    }
+}
+
 fn build(args: &Args) -> Result<()> {
     ensure!(!args.named_duplicates || args.targets == 1);
+    ensure!(!args.wide_values || args.targets == 1);
+    let extra_values = extra_values(args);
     let mut shapes = vec![
         [SHAPE.into(), format!("<{SH}targetNode>"), STEM.into()],
         [SHAPE.into(), format!("<{SH}property>"), PROPERTY.into()],
@@ -89,9 +105,7 @@ fn build(args: &Args) -> Result<()> {
     let mut terms = subjects.clone();
     terms.extend([GRAPH.into(), OBJECT.into(), PREDICATE.into()]);
     terms.extend(shapes.iter().flatten().cloned());
-    if args.mixed_values {
-        terms.extend(EXTRA_VALUES.iter().map(|term| (*term).to_owned()));
-    }
+    terms.extend(extra_values.iter().cloned());
     terms.sort_unstable();
     terms.dedup();
     let index = |word: &str| {
@@ -113,15 +127,13 @@ fn build(args: &Args) -> Result<()> {
             sources: vec![],
         })
         .collect();
-    if args.mixed_values {
-        for subject in &subjects[..args.targets as usize] {
-            for term in EXTRA_VALUES {
-                rows.push(Statement {
-                    quad: [DEFAULT_GRAPH, index(subject), id_p, index(term)],
-                    asserted: true,
-                    sources: vec![],
-                });
-            }
+    for subject in &subjects[..args.targets as usize] {
+        for term in &extra_values {
+            rows.push(Statement {
+                quad: [DEFAULT_GRAPH, index(subject), id_p, index(term)],
+                asserted: true,
+                sources: vec![],
+            });
         }
     }
     rows.push(Statement {
@@ -144,11 +156,8 @@ fn run(engine: &OntologyEngine, options: &Options) -> Response {
 fn verify(reply: &Response, args: &Args) -> Result<String> {
     ensure!(reply.report.status == Status::Complete, "{reply:?}");
     let mut value: Value = serde_json::from_slice(reply.answer.as_ref().unwrap())?;
-    let value_count = if args.mixed_values {
-        1 + EXTRA_VALUES.len()
-    } else {
-        1
-    };
+    let extra_values = extra_values(args);
+    let value_count = 1 + extra_values.len();
     ensure!(
         value["conforms"] == false && value["violations"] == args.targets as usize * value_count
     );
@@ -170,13 +179,11 @@ fn verify(reply: &Response, args: &Args) -> Result<String> {
     for i in 0..args.targets {
         let focus = format!("<urn:embedded:s{i:06}>");
         ensure!(observed.contains(&(focus.as_str(), args.with_class.then_some(OBJECT))));
-        if args.mixed_values {
-            for term in EXTRA_VALUES {
-                ensure!(
-                    observed.contains(&(focus.as_str(), Some(term))),
-                    "missing {focus} {term}"
-                );
-            }
+        for term in &extra_values {
+            ensure!(
+                observed.contains(&(focus.as_str(), Some(term.as_str()))),
+                "missing {focus} {term}"
+            );
         }
     }
     let kernel = value["report"]["kernel"].as_object_mut().unwrap();
@@ -196,11 +203,7 @@ fn main() -> Result<()> {
         engine.pack().quad_count()
             == (FACTS + args.targets + 4) as usize
                 + usize::from(args.with_class)
-                + if args.mixed_values {
-                    args.targets as usize * EXTRA_VALUES.len()
-                } else {
-                    0
-                }
+                + args.targets as usize * extra_values(&args).len()
     );
     let before = LIVE.load(Relaxed);
     PEAK.store(before, Relaxed);
