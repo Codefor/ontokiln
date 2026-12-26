@@ -139,6 +139,11 @@ cases = {
         "|| !simple(child)",
         "|| false",
     ),
+    "api-validate-compiled-shape-label": (
+        "src/shacl.rs",
+        "text == shape || text == value(shape)",
+        "text != shape && text != value(shape)",
+    ),
     "constraint-visit-save": (
         "src/shacl/budget.rs",
         "ctx.save(key, rows);",

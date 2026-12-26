@@ -105,7 +105,7 @@ E1 lifecycle src/engine/GraphDeliveryProof crates/pack/src/v4.rs graph_queries h
 E1 lifecycle src/engine/IndexedDeliveryProof crates/pack/src/v4.rs paired_answers indexed_delivery dynamic_answers dynamic_delivery cursor_answers cursor_delivery routed_answers routed_delivery
 E1 lifecycle src/engine/BudgetDeliveryProof src/engine.rs supply budgeted_answers
 E1 lifecycle src/engine/ApiProof src/engine.rs build save_pack load_pack query query_with_derived save_load_answers query_bound bound_operations_witness rdf_save_load saved_columns
-S4 shacl src/engine/ValidateProof src/engine.rs validate class_projection unique_property_visits
+S4 shacl src/engine/ValidateProof src/engine.rs validate class_projection unique_property_visits compiled_shape_index
 E1 rebuild src/delivery/RebuildProof src/delivery.rs comparison required_iff accepts publication product_iff checked_read
 # Core v4 decisions, grouped by existing source contract.
 M1 decisions crates/compiler/src/v4_materialize/ProfileSeedProof crates/compiler/src/v4_materialize.rs profiles user_rules seed templates extensions list_edges step list_guard variable_and_fixed no_invalid_head list_spec published

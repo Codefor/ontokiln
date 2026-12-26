@@ -138,7 +138,8 @@ EXPECTED = {
     **{f"api-validate-nested-{name}": ("v4_shacl", "nested_property_reports_keep_each_failing_value")
        for name in ("term", "node", "not", "group")},
     **{name: ("v4_shacl", "named_logical_members_keep_native_constraints_after_reload")
-       for name in ("api-validate-logic-names", "api-validate-logic-values")},
+       for name in ("api-validate-logic-names", "api-validate-logic-values",
+                    "api-validate-compiled-shape-label")},
     **{name: ("v4_shacl", "logical_lists_propagate_late_errors_and_keep_repeated_members")
        for name in ("api-validate-logic-xone", "constraint-logic-early", "constraint-logic-invert")},
     **{name: ("v4_shacl", "visits_reuse_completed_pairs_only_within_one_validation")

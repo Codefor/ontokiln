@@ -2875,8 +2875,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             );
             values.insert(focus.to_owned());
         }
-        let schema_key = shape.to_owned();
-        if !self.schemas.contains_key(&schema_key) {
+        if !self.schemas.contains_key(shape) {
             let delegated = [
                 "property",
                 "hasValue",
@@ -2954,18 +2953,23 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                 Ok(schema)
             };
             let schema = if let Some(cache) = self.schema_cache {
-                cache.get_or_compile(&self.schema_configuration, &schema_key, compile)?
+                cache.get_or_compile(&self.schema_configuration, shape, compile)?
             } else {
                 Arc::new(compile()?)
             };
-            self.schemas.insert(schema_key.clone(), (schema, None));
+            let label = schema
+                .iter()
+                .find(|(id, _)| {
+                    let text = id.to_string();
+                    text == shape || text == value(shape)
+                })
+                .map(|(id, _)| id)
+                .ok_or_else(|| anyhow::anyhow!("compiled SHACL shape unavailable"))?;
+            let index = schema.get_shape_idx(label).expect("enumerated shape label");
+            self.schemas.insert(shape.to_owned(), (schema, index, None));
         }
-        let (schema, runner) = self.schemas.get_mut(&schema_key).expect("prepared shape");
-        let compiled = schema
-            .iter()
-            .find(|(id, _)| id.to_string() == shape || id.to_string() == value(shape))
-            .map(|(_, shape)| shape)
-            .ok_or_else(|| anyhow::anyhow!("compiled SHACL shape unavailable"))?;
+        let (schema, index, runner) = self.schemas.get_mut(shape).expect("prepared shape");
+        let compiled = schema.get_shape_from_idx(index).expect("prepared shape index");
         let mut violations = evaluation::native(
             compiled.closed(),
             !compiled.components().is_empty(),

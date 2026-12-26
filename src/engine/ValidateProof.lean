@@ -114,4 +114,19 @@ theorem unique_property_visits {Shape Focus : Type}
   obtain ⟨_, _, distinct⟩ := List.nodup_append.mp unique
   exact distinct key earlier key (by simp) rfl
 
+/-- The lookup table of an immutable native schema returns the payload for
+each enumerated entry's index. Reusing the selected index yields the same
+compiled shape as searching the original enumeration again. -/
+theorem compiled_shape_index {Payload : Type}
+    (entries : List (Nat × Payload)) (matchesLabel : Nat × Payload → Bool)
+    (lookup : Nat → Option Payload)
+    (indexed : ∀ entry ∈ entries, lookup entry.1 = some entry.2) :
+    extracted.validate = true ∧
+    (entries.find? matchesLabel).bind (fun entry => lookup entry.1) =
+      (entries.find? matchesLabel).map Prod.snd := by
+  refine ⟨validation_path, ?_⟩
+  cases selected : entries.find? matchesLabel with
+  | none => rfl
+  | some entry => exact indexed entry (List.mem_of_find?_eq_some selected)
+
 end Api

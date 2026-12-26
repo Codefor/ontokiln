@@ -28,7 +28,7 @@ use rudof_rdf::rdf_impl::InMemoryGraph;
 use rudof_rdf::{rdf_core::RDFFormat, rdf_impl::ReaderMode};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use shacl_ir::compiled::schema_ir::SchemaIR;
+use shacl_ir::compiled::{schema_ir::SchemaIR, shape_label_idx::ShapeLabelIdx};
 use shacl_validation::focus_nodes::FocusNodes;
 use shacl_validation::shacl_engine::native::NativeEngine;
 use shacl_validation::shape_validation::Validate;
@@ -1168,7 +1168,7 @@ struct Composed<'a, 'data, 'shapes> {
     reachable: &'a BTreeSet<String>,
     native: Option<InMemoryGraph>,
     native_cache: Option<&'a NativeCache>,
-    schemas: BTreeMap<String, (Arc<SchemaIR>, Option<NativeEngine>)>,
+    schemas: BTreeMap<String, (Arc<SchemaIR>, ShapeLabelIdx, Option<NativeEngine>)>,
     schema_cache: Option<&'a SchemaCache>,
     schema_configuration: String,
     cache: BTreeMap<VisitKey, Vec<Value>>,
@@ -1302,8 +1302,7 @@ impl Composed<'_, '_, '_> {
             );
             values.insert(focus.to_owned());
         }
-        let schema_key = shape.to_owned();
-        if !self.schemas.contains_key(&schema_key) {
+        if !self.schemas.contains_key(shape) {
             let delegated = [
                 "property",
                 "hasValue",
@@ -1382,19 +1381,26 @@ impl Composed<'_, '_, '_> {
                 Ok(schema)
             };
             let schema = if let Some(cache) = self.schema_cache {
-                cache.get_or_compile(&self.schema_configuration, &schema_key, compile)?
+                cache.get_or_compile(&self.schema_configuration, shape, compile)?
             } else {
                 Arc::new(compile()?)
             };
-            // Cache entries use schema-local indices, so each schema owns its runner.
-            self.schemas.insert(schema_key.clone(), (schema, None));
+            let label = schema
+                .iter()
+                .find(|(id, _)| {
+                    let text = id.to_string();
+                    text == shape || text == value(shape)
+                })
+                .map(|(id, _)| id)
+                .ok_or_else(|| anyhow::anyhow!("compiled SHACL shape unavailable"))?;
+            let index = schema.get_shape_idx(label).expect("enumerated shape label");
+            // Both the index and the runner belong to this immutable schema.
+            self.schemas.insert(shape.to_owned(), (schema, index, None));
         }
-        let (schema, runner) = self.schemas.get_mut(&schema_key).expect("prepared shape");
+        let (schema, index, runner) = self.schemas.get_mut(shape).expect("prepared shape");
         let compiled = schema
-            .iter()
-            .find(|(id, _)| id.to_string() == shape || id.to_string() == value(shape))
-            .map(|(_, shape)| shape)
-            .ok_or_else(|| anyhow::anyhow!("compiled SHACL shape unavailable"))?;
+            .get_shape_from_idx(index)
+            .expect("prepared shape index");
         // Delegated-only shapes avoid building a second representation of the graph.
         let mut violations = evaluation::native(
             compiled.closed(),
