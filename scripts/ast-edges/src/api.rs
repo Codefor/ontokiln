@@ -1794,8 +1794,8 @@ fn request_visits(s: &Bodies) -> bool {
         s,
         "Composed",
         parse_quote! {
-            fn visit(&mut self, shape: &String, node: &String) -> Result<Vec<Value>> {
-                self.evaluate(shape, node)
+            fn visit(&mut self, shape: &String, node: &String) -> Result<Vec<R>> {
+                R::prepare(self.evaluate(shape, node)?, self.queries.scope())
             }
         },
     )
@@ -1951,7 +1951,15 @@ fn validation_graph(g: &Bodies, r: &Bodies) -> bool {
 
 fn validate(e: &Bodies, s: &Bodies) -> bool {
     route!(e, "OntologyEngine::validate", {
-        self.validate_in_scope(shapes, selected_shapes, focus_node, max_depth, None)
+        let report =
+            self.validate_in_scope::<Value>(shapes, selected_shapes, focus_node, max_depth, None)?;
+        let mut output = json!({
+            "conforms":report.conforms,
+            "checked_shapes":report.checked,
+            "violations":report.count,
+        });
+        output["report"] = crate::shacl::ValidationReport::into_value(report.report);
+        Ok(output)
     }) && route!(e, "OntologyEngine::validate_in_scope", {
         crate::rdf_graph::check_scope(scope)?;
         let embedded = shapes.is_none();
@@ -1983,13 +1991,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             scope,
         )?;
         crate::rdf_graph::check_scope(scope)?;
-        let mut output = json!({
-            "conforms":report.conforms,
-            "checked_shapes":report.checked,
-            "violations":report.count,
-        });
-        output["report"] = report.report;
-        Ok(output)
+        Ok(report)
     }) && route!(e, "OntologyEngine::validate_shape_sources", {
         let shapes = read_shape_sources(sources, |_, _| {})?;
         self.validate(Some(&shapes), selected_shapes, focus_node, max_depth)
@@ -2645,7 +2647,7 @@ pub fn extract() {
         && request_visits(&s)
         && route!(controlled, "validate", {
             Scope::run(options, |scope| {
-                let report = engine.validate_in_scope(
+                let report = engine.validate_in_scope::<crate::shacl::WireViolation>(
                     shapes,
                     selected_shapes,
                     focus_node,

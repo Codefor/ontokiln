@@ -39,7 +39,7 @@
 | S1 | 组合 SHACL 的深度、工作量与请求内缓存 | [源码](../src/shacl/BudgetProof.lean) · [访问控制](../src/shacl/VisitProof.lean)，检查命中、递归、预算、失败清理与成功发布。[批量调用](../src/shacl/VisitReportProof.lean)把同一份状态传给后续形状和焦点 |
 | S2 | SHACL target/focus 和数据视图的选择 | [源码](../src/shacl/TargetsProof.lean)，自动候选集合为两类显式 Shape 及五种目标声明的主语的并集。逐个已选 Shape 检查可用性，显式 focus 覆盖自动目标，否则取指定节点、指定和隐式类的实例、谓词两端及自定义目标的并集。Pack 数据统一选择 Closure，任何目标错误都中止。依赖图查询、子类遍历、集合操作及 S3 单个自定义目标的求值 |
 | S3 | SHACL 属性路径、Core 约束和 SPARQL 扩展求值 | [源码](../src/shacl/PathProof.lean) · [约束判断](../src/shacl/ConstraintsProof.lean) · [求值与报告](../src/shacl/EvaluationProof.lean)。从 RDF 谓词决定路径并递归渲染，核对逻辑计数、兄弟排除与限定边界。[逻辑列表](../src/shacl/LogicalProof.lean)与[嵌套调用](../src/shacl/NestedProof.lean)检查逐项求值、重复引用、错误传播和请求状态。验证调用原生 Core 的条件和焦点，直接 SELECT 的固定报告及按解映射（任一解失败则整体失败）、参数笛卡尔积、预绑定以及 ASK/SELECT 每值判定、错误与违规装配 |
-| S4 | SHACL 结果与报告聚合 | [源码](../src/shacl/ReportProof.lean)，按所选 Shape 和各自的焦点列表顺序调用求值器，保留空组，累计目标对，违规排序去重，输出一致的数量和 conforms。任一次求值或最终数据检查失败均不发布报告。前提是目标总数和各成功前缀累计的违规行数可表示，单次求值符合 S3 约定，Vec 追加、按 JSON 字符串稳定排序及相邻去重符合标准语义。[报告组合](../src/shacl/BatchProof.lean)从逐焦点结果推导出整份 RDF 报告的一致性。[带缓存的直接约束](../src/shacl/CachedDirectProof.lean)从已求值的绑定连接 Rust 的 solutions、budget::evaluate 和 aggregate。[逐值报告](../src/shacl/ValueReportProof.lean)组合子形状访问、逻辑列表和报告聚合，按输入值数证明每个前缀的容量上界。[父子共享报告](../src/shacl/ComposedProof.lean)把根形状计费、属性行转发、混合约束与跨目标缓存接入整批聚合，假定有序检查已展开且各成功前缀的行数可表示。中间循环由类型化适配器描述，实际 JSON 和调用位置由语法检查与原生回归核对 |
+| S4 | SHACL 结果与报告聚合 | [源码](../src/shacl/ReportProof.lean)，按所选 Shape 和各自的焦点列表顺序调用求值器，保留空组，累计目标对，违规排序去重，输出一致的数量和 conforms。任一次求值或最终数据检查失败均不发布报告。前提是目标总数和各成功前缀累计的违规行数可表示，单次求值符合 S3 约定，Vec 追加、按 JSON 字符串稳定排序及相邻去重符合标准语义。[报告组合](../src/shacl/BatchProof.lean)从逐焦点结果推导出整份 RDF 报告的一致性。[带缓存的直接约束](../src/shacl/CachedDirectProof.lean)从已求值的绑定连接 Rust 的 solutions、budget::evaluate 和 aggregate。[逐值报告](../src/shacl/ValueReportProof.lean)组合子形状访问、逻辑列表和报告聚合，按输入值数证明每个前缀的容量上界。[父子共享报告](../src/shacl/ComposedProof.lean)把根形状计费、属性行转发、混合约束与跨目标缓存接入整批聚合，假定有序检查已展开且各成功前缀的行数可表示。中间循环由类型化适配器描述，实际 JSON 和调用位置由语法检查与原生回归核对。[受控报告](../src/shacl/WireReportProof.lean)从生产 Rust 核对紧凑行的转义与累计额度、混合行的排序和结构去重。前提是 JSON 序列化及读回保持已选的无数值子集，且保留后的首字段字节与整行前缀一致 |
 | K1 | 索引定位与候选访问成本 | [源码](../crates/pack/src/v4/matching_kernel/SearchCostProof.lean) 从二分区间的缩小量与游标推进量证明空表、全扫、单次与多次绑定探测的工作量。受控默认并集和具名图在每批至多 256 个物理候选后回到取消检查，并集保留前一去重键。依赖 P2/P3 的游标语义，端到端停止行为由原生回归验证 |
 | K2 | Pack 正文与受控排序的逻辑空间 | [源码](../crates/pack/src/v4/SpaceCostProof.lean) 以 P4 的正文长度合同核对线性字节公式。按分段追加证明逻辑槽位及两个排序索引的上界，不含分配器、指向的数据与目录 |
 | K3 | 有限请求预算及清理 | [源码](../crates/reasoner/src/v4/MeterCostProof.lean) 从 AP11 的计量决策推导合法事件流的峰值、停止与批量释放。前提包括正确发出事件、释放量合法，字节推论另需每项宽度上界 |
@@ -110,13 +110,13 @@ E2 的并发结论以标准 Mutex 的互斥性和 OnceLock 的一次初始化语
 | 指标 | 数量 | 登记范围与限制 |
 |---|---:|---|
 | 行为合同 | 70 | 每项的必需定理全部通过才计入。未登记需求和完整调用路径仍须单独评审 |
-| 证明模块 | 164 | 同一合同可能涉及多个模块 |
+| 证明模块 | 165 | 同一合同可能涉及多个模块 |
 | Engine 公开方法 | 13 | 默认构建的固有公开方法，每项绑定合同和入口检查组 |
-| 必需定理 | 775 | 逐条检查编译后的命题和公理依赖 |
+| 必需定理 | 780 | 逐条检查编译后的命题和公理依赖 |
 | 其中入口语法检查 | 6 | 属于必需定理，检查调用位置 |
 | 规格依赖声明 | 3086 | 从命题追溯的本地声明去重计数，含辅助定义、构造器等。只检查已审阅的表达式有没有变 |
 | 错误规格 | 343 | 每项合同都有独立断言。未构造的语义错误仍可能遗漏 |
-| Rust 变体 | 429 | 在隔离的检出目录中更改生产代码，要求对应检查拒绝 |
+| Rust 变体 | 431 | 在隔离的检出目录中更改生产代码，要求对应检查拒绝 |
 | 其中 API 接线变体 | 108 | 同一组变体还在原生测试中复验，计数一次 |
 
 其中 15 个 `decisions` 模块对应 AP15 以外的 15 项产品合同。它们共含 154 条必需定理、22 组独立错误规格和 28 个有原生复验的 Rust 变体。每组的提取范围和组合依据见[逐项证据](core-v4-decisions.md)。CI 单独编译生成的 `DecisionRust.lean`，核对每个变体命中的反例定理。提取器出错、Rust 编译错误、测试被过滤或其他证明失败均不能冒充反例通过。

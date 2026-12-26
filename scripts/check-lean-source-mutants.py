@@ -1562,6 +1562,16 @@ cases = {
         "if !have_focus_order {",
         "if have_focus_order {",
     ),
+    "cost-shacl-wire-size": (
+        "src/shacl/wire.rs",
+        "text.len().saturating_mul(6).saturating_add(2)",
+        "text.len().saturating_mul(5).saturating_add(2)",
+    ),
+    "cost-shacl-wire-order": (
+        "src/shacl/wire.rs",
+        "if !encoded.starts_with(scratch) && !scratch.starts_with(encoded) {",
+        "if !encoded.starts_with(scratch) || !scratch.starts_with(encoded) {",
+    ),
     "decision-10focus": (
         "src/engine/provenance.rs",
         "row[\"subject_term\"]\n            .as_str()\n            .or_else(|| row[\"focus_term\"].as_str())",
@@ -2280,6 +2290,8 @@ decision_modules = {
     "decision-09cache": "src/shacl/SiblingsProof",
     "decision-09sort": "src/shacl/SiblingsProof",
     "decision-09focus": "src/shacl/SiblingsProof",
+    "cost-shacl-wire-size": "src/shacl/WireReportProof",
+    "cost-shacl-wire-order": "src/shacl/WireReportProof",
     "decision-10focus": "src/engine/EdgeProof",
     "decision-10tag": "src/engine/EdgeProof",
     "decision-10": "src/engine/EdgeProof",
@@ -2291,6 +2303,8 @@ decision_modules = {
 }
 
 decision_witnesses = {
+    "cost-shacl-wire-size": "counter09wire",
+    "cost-shacl-wire-order": "counter09wire_focus",
     "cost-spo-count-fits": "counterspocount",
     "cost-spo-graph-limit": "countergraphlimit",
     "cost-radix-span": "counterspan",

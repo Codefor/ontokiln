@@ -22,6 +22,8 @@ NATIVE_WAIT = "ontokiln", "shacl::native_cache_tests::waiting_for_native_graph_o
 CORE_STOP = "ontokiln", "rdf_graph::ordered_shape_tests::core_pack_reads_poll_while_skipping_duplicate_quads"
 REPORT_SORT = "ontokiln", "shacl::tests::report_rows_keep_compact_json_order_with_reused_keys"
 REPORT_FOCUS_ORDER = "ontokiln", "shacl::tests::report_focus_preview_matches_the_full_json_order"
+REPORT_WIRE_BOUND = "ontokiln", "shacl::wire::tests::compact_rows_bound_worst_case_escaping"
+REPORT_WIRE_ORDER = "ontokiln", "shacl::wire::tests::compact_and_retained_rows_share_value_order_and_deduplication"
 REPORT_CHECKPOINTS = "ontokiln", "shacl::report::tests::report_stops_before_sort_and_after_sort"
 DEFERRED = "ontokiln", "engine::tests::external_pack_validation_defers_graph_until_sparql"
 OVERLAY = {"overlay-skip", "overlay-match", "overlay-overlap", "overlay-external-identity",
@@ -41,6 +43,8 @@ EXPECTED = {
     "decision-09report": ("v4_shacl", "direct_select_preserves_each_solution_before_deduplication"),
     "decision-09sort": REPORT_SORT,
     "decision-09focus": REPORT_FOCUS_ORDER,
+    "cost-shacl-wire-size": REPORT_WIRE_BOUND,
+    "cost-shacl-wire-order": REPORT_WIRE_ORDER,
     "report-before-sort": REPORT_CHECKPOINTS,
     "report-after-sort": REPORT_CHECKPOINTS,
     "cost-outputedge": ("v4_shacl", "controlled_report_bytes_are_exact_and_never_publish_a_prefix"),
@@ -203,7 +207,7 @@ def run(root, env, case, expected):
     suite, name = case
     target = ["-p", suite, "--lib"] if case in (
         ADAPTER, PULL, DEFERRED, NATIVE_CACHE, NATIVE_PUBLICATION, NATIVE_WAIT, PROJECTION,
-        UNION_WINDOW, NAMED_STOP, CORE_STOP, REPORT_SORT, REPORT_FOCUS_ORDER, REPORT_CHECKPOINTS,
+        UNION_WINDOW, NAMED_STOP, CORE_STOP, REPORT_SORT, REPORT_FOCUS_ORDER, REPORT_WIRE_BOUND, REPORT_WIRE_ORDER, REPORT_CHECKPOINTS,
         PREPARE_WINDOW, NORMALIZE_WINDOW, COMPACT_WINDOW,
     ) else ["--test", suite]
     result = subprocess.run(
@@ -226,6 +230,7 @@ def main():
     )
     entries = {k for k in controls if k.startswith(prefixes) or k in OVERLAY or k in
                ("cost-prepare", "cost-normalizebudget", "cost-compactbudget", "cost-meter", "cost-bucket", "cost-resume", "cost-fallback", "cost-unionwindow", "cost-outputedge",
+                "cost-shacl-wire-order", "cost-shacl-wire-size",
                 "cost-both", "cost-either", "cost-ops", "cost-position", "cost-mean", "cost-raise", "cost-scale",
                 "cost-batch", "cost-penalty", "cost-freed", "cost-reclaim", "cost-water",
                 "cost-blocksize", "cost-stable", "cost-copies", "cost-decode", "cost-attempt",

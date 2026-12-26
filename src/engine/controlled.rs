@@ -190,7 +190,7 @@ pub fn validate(
     options: &Options,
 ) -> Response {
     Scope::run(options, |scope| {
-        let report = engine.validate_in_scope(
+        let report = engine.validate_in_scope::<crate::shacl::WireViolation>(
             shapes,
             selected_shapes,
             focus_node,

@@ -10,6 +10,8 @@ mod profile;
 mod report;
 pub use profile::measure;
 pub(crate) mod targets;
+mod wire;
+pub(crate) use wire::WireViolation;
 
 use crate::engine::isolation;
 use crate::rdf_graph::{
@@ -218,7 +220,7 @@ pub fn validate_with_depth(
     focus: Option<&str>,
     max_depth: usize,
 ) -> Result<Value> {
-    Ok(validate_data(
+    let validation = validate_data::<Value>(
         ValidationData::Memory(data.indexed()),
         shapes,
         selected,
@@ -226,12 +228,12 @@ pub fn validate_with_depth(
         max_depth,
         None,
         None,
-    )?
-    .report)
+    )?;
+    Ok(ValidationReport::into_value(validation.report))
 }
 
 /// Reuse the immutable native SHACL graph across validations on one Engine.
-pub(crate) fn validate_with_native_cache(
+pub(crate) fn validate_with_native_cache<R: ValidationRow>(
     data: crate::rdf_graph::GraphSource<'_>,
     shapes: &Graph,
     selected: &BTreeSet<String>,
@@ -239,7 +241,7 @@ pub(crate) fn validate_with_native_cache(
     max_depth: usize,
     caches: ValidationCaches<'_>,
     scope: Option<&ontokiln_reasoner::v4::controlled::Execution<'_>>,
-) -> Result<Validation> {
+) -> Result<Validation<R>> {
     validate_data(
         ValidationData::Pack {
             pack: caches.pack,
@@ -357,7 +359,7 @@ impl targets::Graph<String, BTreeSet<String>, anyhow::Error> for TargetGraph<'_,
     }
 }
 
-fn validate_data(
+fn validate_data<R: ValidationRow>(
     data: ValidationData<'_>,
     shapes: &Graph,
     selected: &BTreeSet<String>,
@@ -365,7 +367,7 @@ fn validate_data(
     max_depth: usize,
     caches: Option<ValidationCaches<'_>>,
     scope: Option<&ontokiln_reasoner::v4::controlled::Execution<'_>>,
-) -> Result<Validation> {
+) -> Result<Validation<R>> {
     let work_budget = usize::MAX;
     ensure!(max_depth > 0, "invalid SHACL validation depth");
     if let Some(cache) = caches.filter(|cache| cache.embedded) {
@@ -1764,11 +1766,54 @@ struct ValidationLimits {
     work_budget: usize,
 }
 
-pub(crate) struct Validation {
-    pub report: Value,
-    pub checked: usize,
-    pub count: usize,
-    pub conforms: bool,
+// Field order matches the ordinary JSON object on the wire.
+#[derive(serde::Serialize)]
+pub(crate) struct Validation<R> {
+    #[serde(rename = "checked_shapes")]
+    pub(crate) checked: usize,
+    pub(crate) conforms: bool,
+    pub(crate) report: ValidationReport<R>,
+    #[serde(rename = "violations")]
+    pub(crate) count: usize,
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct ValidationReport<R> {
+    conforms: bool,
+    coverage: Vec<Value>,
+    engine: Value,
+    kernel: Value,
+    target_count: usize,
+    violations: Vec<R>,
+}
+
+impl ValidationReport<Value> {
+    pub(crate) fn into_value(result: Self) -> Value {
+        let coverage = result.coverage;
+        let violations = Value::Array(result.violations);
+        Value::Object(
+            [
+                ("conforms".into(), Value::Bool(result.conforms)),
+                ("violations".into(), violations),
+                ("coverage".into(), Value::Array(coverage)),
+                ("target_count".into(), Value::from(result.target_count)),
+                ("kernel".into(), result.kernel),
+                ("engine".into(), result.engine),
+            ]
+            .into_iter()
+            .collect(),
+        )
+    }
+}
+
+pub(crate) trait ValidationRow: report::Row {
+    fn prepare(rows: Vec<Value>, scope: Option<&Execution<'_>>) -> Result<Vec<Self>>;
+}
+
+impl ValidationRow for Value {
+    fn prepare(rows: Vec<Value>, _scope: Option<&Execution<'_>>) -> Result<Vec<Self>> {
+        Ok(rows)
+    }
 }
 
 fn first_report_focus(row: &Value) -> Option<&Value> {
@@ -1788,39 +1833,43 @@ fn encode_report_keys(
     serde_json::to_writer(right_key, right).expect("JSON value written to a vector");
 }
 
+fn compare_report_rows() -> impl FnMut(&Value, &Value) -> std::cmp::Ordering {
+    let mut left_key = Vec::new();
+    let mut right_key = Vec::new();
+    move |left, right| {
+        let have_focus_order = if let (Some(a), Some(b)) =
+            (first_report_focus(left), first_report_focus(right))
+            && a != b
+        {
+            encode_report_keys(a, b, &mut left_key, &mut right_key);
+            // A differing byte before either focus ends decides the row order.
+            !left_key.starts_with(&right_key) && !right_key.starts_with(&left_key)
+        } else {
+            false
+        };
+        if !have_focus_order {
+            encode_report_keys(left, right, &mut left_key, &mut right_key);
+        }
+        left_key.cmp(&right_key)
+    }
+}
+
 impl report::Row for Value {
     fn extend(rows: &mut Vec<Self>, more: Vec<Self>) {
         rows.extend(more);
     }
     fn sort(rows: &mut Vec<Self>) {
         profile::begin_report();
-        let mut left_key = Vec::new();
-        let mut right_key = Vec::new();
-        rows.sort_by(|left, right| {
-            let have_focus_order = if let (Some(a), Some(b)) =
-                (first_report_focus(left), first_report_focus(right))
-                && a != b
-            {
-                encode_report_keys(a, b, &mut left_key, &mut right_key);
-                // A differing byte before either focus ends decides the row order.
-                !left_key.starts_with(&right_key) && !right_key.starts_with(&left_key)
-            } else {
-                false
-            };
-            if !have_focus_order {
-                encode_report_keys(left, right, &mut left_key, &mut right_key);
-            }
-            left_key.cmp(&right_key)
-        });
+        rows.sort_by(compare_report_rows());
     }
     fn dedup(rows: &mut Vec<Self>) {
         rows.dedup();
     }
 }
 
-impl report::Evaluation<String, Value, anyhow::Error> for Composed<'_, '_, '_> {
-    fn visit(&mut self, shape: &String, node: &String) -> Result<Vec<Value>> {
-        self.evaluate(shape, node)
+impl<R: ValidationRow> report::Evaluation<String, R, anyhow::Error> for Composed<'_, '_, '_> {
+    fn visit(&mut self, shape: &String, node: &String) -> Result<Vec<R>> {
+        R::prepare(self.evaluate(shape, node)?, self.queries.scope())
     }
     fn check(&self) -> Result<()> {
         self.queries.check()?;
@@ -1834,7 +1883,7 @@ impl report::Checkpoint<anyhow::Error> for Option<&Execution<'_>> {
     }
 }
 
-fn validate_composed(
+fn validate_composed<R: ValidationRow>(
     data: &ValidationData<'_>,
     queries: &PreparedQueries<'_>,
     shapes: &IndexedGraph<'_>,
@@ -1842,7 +1891,7 @@ fn validate_composed(
     foci: &[report::Group<String>],
     limits: ValidationLimits,
     caches: Option<ValidationCaches<'_>>,
-) -> Result<Validation> {
+) -> Result<Validation<R>> {
     let schema_configuration = if caches.is_some() {
         let mut hash = Sha256::new();
         if caches.is_some_and(|cache| cache.embedded) {
@@ -1895,26 +1944,18 @@ fn validate_composed(
             })
         })
         .collect::<Vec<_>>();
-    let violations = Value::Array(result.violations);
     Ok(Validation {
         checked: result.checked,
         count: result.count,
         conforms: result.conforms,
-        report: Value::Object(
-            [
-                ("conforms".into(), Value::Bool(result.conforms)),
-                ("violations".into(), violations),
-                ("coverage".into(), Value::Array(coverage)),
-                ("target_count".into(), Value::from(result.targets)),
-                ("kernel".into(), crate::identity::kernel()),
-                (
-                    "engine".into(),
-                    json!({"name": "ontokiln-rust-shacl", "version": env!("CARGO_PKG_VERSION")}),
-                ),
-            ]
-            .into_iter()
-            .collect(),
-        ),
+        report: ValidationReport {
+            conforms: result.conforms,
+            coverage,
+            engine: json!({"name": "ontokiln-rust-shacl", "version": env!("CARGO_PKG_VERSION")}),
+            kernel: crate::identity::kernel(),
+            target_count: result.targets,
+            violations: result.violations,
+        },
     })
 }
 

@@ -23,7 +23,7 @@ pub(super) trait Checkpoint<E> {
     fn poll(&mut self) -> Result<(), E>;
 }
 
-pub(super) trait Row: Sized {
+pub(crate) trait Row: Sized {
     fn extend(rows: &mut Vec<Self>, more: Vec<Self>);
     fn sort(rows: &mut Vec<Self>);
     fn dedup(rows: &mut Vec<Self>);

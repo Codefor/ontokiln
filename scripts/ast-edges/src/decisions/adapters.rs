@@ -2,7 +2,11 @@ use super::*;
 
 pub(super) fn extract() {
     let file = "src/shacl.rs";
-    fixed(file, "Option::poll", "{ crate::rdf_graph::check_scope(*self) }");
+    fixed(
+        file,
+        "Option::poll",
+        "{ crate::rdf_graph::check_scope(*self) }",
+    );
     fixed(
         file,
         "first_report_focus",
@@ -21,12 +25,23 @@ pub(super) fn extract() {
             serde_json::to_writer(right_key, right).expect("JSON value written to a vector");
         }"#,
     );
-    let sort = body(file, "Value::sort");
-    let sites = Sites::new(&sort);
-    let Expr::Block(comparison) = sites.lambda(parse_quote!(rows), "sort_by") else {
-        panic!("expected SHACL violation comparison block");
+    fixed(
+        file,
+        "Value::sort",
+        r#"{
+            profile::begin_report();
+            rows.sort_by(compare_report_rows());
+        }"#,
+    );
+    let maker = body(file, "compare_report_rows");
+    let Expr::Closure(closure) = tail(&maker) else {
+        panic!("expected SHACL row comparison closure");
     };
-    let cmp = tail(&comparison.block);
+    let Expr::Block(comparison) = &*closure.body else {
+        panic!("expected SHACL row comparison block");
+    };
+    let comparison = &comparison.block;
+    let cmp = tail(comparison);
     let Expr::MethodCall(order) = cmp else {
         panic!("expected SHACL violation key comparison");
     };
@@ -34,16 +49,22 @@ pub(super) fn extract() {
     assert_eq!(order.args.len(), 1);
     let left = term(
         &order.receiver,
-        &[(parse_quote!(left_key), "left"), (parse_quote!(right_key), "right")],
+        &[
+            (parse_quote!(left_key), "left"),
+            (parse_quote!(right_key), "right"),
+        ],
     );
     let right = term(
         &order.args[0],
-        &[(parse_quote!(&left_key), "left"), (parse_quote!(&right_key), "right")],
+        &[
+            (parse_quote!(&left_key), "left"),
+            (parse_quote!(&right_key), "right"),
+        ],
     );
     println!(
         "def shaclViolationOrder (left right : List UInt8) : Ordering := compare {left} {right}"
     );
-    let comparison_sites = Sites::new(&comparison.block);
+    let comparison_sites = Sites::new(comparison);
     let Expr::If(preview) = comparison_sites.local("have_focus_order") else {
         panic!("expected SHACL sort focus preview");
     };
@@ -53,7 +74,10 @@ pub(super) fn extract() {
         safe,
         &[
             (parse_quote!(left_key.starts_with(&right_key)), "leftStarts"),
-            (parse_quote!(right_key.starts_with(&left_key)), "rightStarts"),
+            (
+                parse_quote!(right_key.starts_with(&left_key)),
+                "rightStarts",
+            ),
         ],
     );
     let full = comparison_sites.condition(parse_quote!({
@@ -75,12 +99,11 @@ pub(super) fn extract() {
           else shaclViolationOrder previewLeft previewRight"
     );
     assert_eq!(
-        sort,
+        maker,
         parse_quote!({
-            profile::begin_report();
             let mut left_key = Vec::new();
             let mut right_key = Vec::new();
-            rows.sort_by(|left, right| {
+            move |left, right| {
                 let have_focus_order = if let (Some(a), Some(b)) =
                     (first_report_focus(left), first_report_focus(right))
                     && a != b
@@ -94,7 +117,7 @@ pub(super) fn extract() {
                     encode_report_keys(left, right, &mut left_key, &mut right_key);
                 }
                 #cmp
-            });
+            }
         }),
         "review SHACL violation sort and serializer inputs"
     );
@@ -218,8 +241,8 @@ pub(super) fn extract() {
             ),
         ],
     );
-    let mut composed = body(file, "validate_composed");
-    let fields = Sites::new(&composed);
+    let mut adapter = body(file, "ValidationReport::into_value");
+    let fields = Sites::new(&adapter);
     let rows = fields.local("violations");
     let Expr::Call(array) = rows else {
         panic!("expected SHACL violation array");
@@ -235,7 +258,7 @@ pub(super) fn extract() {
         ],
     );
     let slot = unique(
-        composed.stmts.iter_mut().filter(|stmt| {
+        adapter.stmts.iter_mut().filter(|stmt| {
             matches!(stmt, Stmt::Local(local)
                 if local.pat == parse_quote!(violations))
         }),
@@ -243,8 +266,29 @@ pub(super) fn extract() {
     );
     *slot = parse_quote!(let violations = Value::Array(result.violations););
     assert_eq!(
-        composed,
-        syn::parse_str::<Block>(r##"{
+        adapter,
+        parse_quote!({
+            let coverage = result.coverage;
+            let violations = Value::Array(result.violations);
+            Value::Object(
+                [
+                    ("conforms".into(), Value::Bool(result.conforms)),
+                    ("violations".into(), violations),
+                    ("coverage".into(), Value::Array(coverage)),
+                    ("target_count".into(), Value::from(result.target_count)),
+                    ("kernel".into(), result.kernel),
+                    ("engine".into(), result.engine),
+                ]
+                .into_iter()
+                .collect(),
+            )
+        }),
+        "review ordinary SHACL report projection"
+    );
+    fixed(
+        file,
+        "validate_composed",
+        r##"{
     let schema_configuration = if caches.is_some() {
         let mut hash = Sha256::new();
         if caches.is_some_and(|cache| cache.embedded) {
@@ -297,29 +341,20 @@ pub(super) fn extract() {
             })
         })
         .collect::<Vec<_>>();
-    let violations = Value::Array(result.violations);
     Ok(Validation {
         checked: result.checked,
         count: result.count,
         conforms: result.conforms,
-        report: Value::Object(
-            [
-                ("conforms".into(), Value::Bool(result.conforms)),
-                ("violations".into(), violations),
-                ("coverage".into(), Value::Array(coverage)),
-                ("target_count".into(), Value::from(result.targets)),
-                ("kernel".into(), crate::identity::kernel()),
-                (
-                    "engine".into(),
-                    json!({"name": "ontokiln-rust-shacl", "version": env!("CARGO_PKG_VERSION")}),
-                ),
-            ]
-            .into_iter()
-            .collect(),
-        ),
+        report: ValidationReport {
+            conforms: result.conforms,
+            coverage,
+            engine: json!({"name": "ontokiln-rust-shacl", "version": env!("CARGO_PKG_VERSION")}),
+            kernel: crate::identity::kernel(),
+            target_count: result.targets,
+            violations: result.violations,
+        },
     })
-}"##).unwrap(),
-        "review {file} validate_composed"
+}"##,
     );
     fixed(
         file,

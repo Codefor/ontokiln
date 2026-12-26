@@ -27,6 +27,7 @@ mod projection;
 mod reads;
 mod recent;
 mod saturation_control;
+mod shacl_wire;
 mod stream;
 mod trace;
 mod validation;
@@ -225,6 +226,7 @@ pub fn extract() {
     trace::extract();
     analysis::extract();
     adapters::extract();
+    shacl_wire::extract();
     witness::extract();
     answers::extract();
     meter::extract();

@@ -442,17 +442,25 @@ impl OntologyEngine {
         focus_node: Option<&str>,
         max_depth: usize,
     ) -> Result<Value> {
-        self.validate_in_scope(shapes, selected_shapes, focus_node, max_depth, None)
+        let report =
+            self.validate_in_scope::<Value>(shapes, selected_shapes, focus_node, max_depth, None)?;
+        let mut output = json!({
+            "conforms":report.conforms,
+            "checked_shapes":report.checked,
+            "violations":report.count,
+        });
+        output["report"] = crate::shacl::ValidationReport::into_value(report.report);
+        Ok(output)
     }
 
-    pub(crate) fn validate_in_scope(
+    pub(crate) fn validate_in_scope<R: crate::shacl::ValidationRow>(
         &self,
         shapes: Option<&Graph>,
         selected_shapes: Option<&BTreeSet<String>>,
         focus_node: Option<&str>,
         max_depth: usize,
         scope: Option<&ontokiln_reasoner::v4::controlled::Execution<'_>>,
-    ) -> Result<Value> {
+    ) -> Result<crate::shacl::Validation<R>> {
         crate::rdf_graph::check_scope(scope)?;
         let embedded = shapes.is_none();
         let shapes = shapes.unwrap_or_else(|| self.data_graph());
@@ -483,13 +491,7 @@ impl OntologyEngine {
             scope,
         )?;
         crate::rdf_graph::check_scope(scope)?;
-        let mut output = json!({
-            "conforms":report.conforms,
-            "checked_shapes":report.checked,
-            "violations":report.count,
-        });
-        output["report"] = report.report;
-        Ok(output)
+        Ok(report)
     }
 }
 

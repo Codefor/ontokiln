@@ -222,8 +222,26 @@ fn controlled_report_bytes_are_exact_and_never_publish_a_prefix() {
             oxrdf::Literal::new_simple_literal("字\"\n".repeat(2_000)).to_string(),
         ],
     ]);
+    shapes.triples.extend([
+        [
+            subject.into(),
+            "<http://www.w3.org/ns/shacl#sparql>".into(),
+            "<urn:Small>".into(),
+        ],
+        [
+            "<urn:Small>".into(),
+            "<http://www.w3.org/ns/shacl#select>".into(),
+            oxrdf::Literal::new_simple_literal("SELECT $this WHERE { VALUES ?row { 1 1 } }")
+                .to_string(),
+        ],
+        [
+            "<urn:Small>".into(),
+            "<http://www.w3.org/ns/shacl#message>".into(),
+            oxrdf::Literal::new_simple_literal("small 字\"").to_string(),
+        ],
+    ]);
     let expected = engine.validate(Some(&shapes), None, None, 64).unwrap();
-    assert_eq!(expected["violations"], 1);
+    assert_eq!(expected["violations"], 2);
     let expected = serde_json::to_vec(&expected).unwrap();
     assert!(expected.len() > 4096);
     for (cap, status) in [

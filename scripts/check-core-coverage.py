@@ -258,6 +258,7 @@ def main():
                 "joinsDelta pathsDelta sortsDelta badRelease outstanding deliver hashSlot hashResume hashFallback "
                 "frontierLimit ruleSeedRows wordOutputAdvance localTermCount localTermLookup sourceLiteralByte sourceLiteralUse sourceLiteral accessCost probePackHead probeHeadBucket sameFixed emptyBodyInterval repeatCost repeatPrefix usePivotKey headMinimum headProbeUpper ruleHeadLookup hashWords room useKey preferHash "
                 "leftFallback needsFloor bitmapWords entryWords preferBits keepKey "
+                "shaclWireCharge shaclWireStringBytes shaclWireOrder shaclWireSame shaclWireMixedOrder "
                 "trueAnd falseAnd evalCharge stratum ceilSample useSample scaleSample singletonWitness batchRead extraWork dropTable reclaimable raisePeak tryBlocks tryRuleBind wholeWordBytes"
             ).split()),
             ("rebuild", "rust", "RebuildRust", "Rebuild.extracted"),
@@ -266,7 +267,8 @@ def main():
                 "projectLimit0 projectLimit1 projectLimit2 projectLimit3 projectLimit4 projectLimit5 "
                 "inspect termRange endOfPack inventory metadata compiler version doc publish "
                 "rejectToken localRead add subtract multiply columns badHeader badRow allowDerived assetLimit "
-                "followSibling shaclViolationRows cachedShaclConforms sameEdge subject object compared shapeTag packTag annotate "
+                "followSibling shaclViolationRows cachedShaclConforms "
+                "sameEdge subject object compared shapeTag packTag annotate "
                 "overBudget overRows deliver exhausted source allUsed "
                 "worldBudget everyWorld charge reuse fresh recipeChanged recompute active keep "
                 "balance removed sample complete "
