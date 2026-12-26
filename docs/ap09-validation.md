@@ -13,6 +13,7 @@
 | `src/shacl/SiblingsProof#violation_order` | 生产比较器按紧凑 JSON 的 UTF-8 字节比较违规。源码检查固定两侧缓冲清空、序列化输入和稳定排序调用，编码和排序依赖锁定的库。 |
 | `src/shacl/SiblingsProof#focus_order`、`src/shacl/SiblingsProof#focus_fallback` | 若两行首字段均为字符串焦点，且编码在任一结束前已有不同字节，后续字段不改变已有顺序。相同焦点、前缀遇到结束和缺少可用首字段时比较整行。生产 AST 固定首字段、保守判定和回退。JSON 字段迭代与编码由锁定的 serde_json 提供。 |
 | `src/shacl/SiblingsProof#cached_conforms` | 请求检查通过后，对同一 Shape/焦点的缓存以借用方式判空，与原有预算化访问的判定及状态一致。 |
+| `src/shacl/SiblingsProof#cached_visit_key` | 借用查找的两级索引按形状、焦点的顺序选择原来的缓存项。 |
 
 ## 前提如何成立
 
@@ -33,7 +34,7 @@
 ## 验收标识
 
 - [错误规格](../scripts/core-cases.tsv)对应 `sibling`、`byte_order`。
-- [单边 Rust 变体](../scripts/check-lean-source-mutants.py)包含 `decision-09`、`decision-09report`、`decision-09cache`、`decision-09sort` 和 `decision-09focus`。
+- [单边 Rust 变体](../scripts/check-lean-source-mutants.py)包含 `decision-09`、`decision-09report`、`decision-09cache`、`decision-09sort` 和 `decision-09focus`。 `decision-09cache-key` 调换了两级查键，原生回归 `shacl::tests::repeated_property_child_preserves_the_exact_visit_budget` 检出预算被多扣。
 - [原生复验](../scripts/check-api-regressions.py)使用 `selected_property_keeps_native_sibling_constraints`、`direct_select_preserves_each_solution_before_deduplication`、`logical_lists_propagate_late_errors_and_keep_repeated_members`、`shacl::tests::report_rows_keep_compact_json_order_with_reused_keys` 和 `shacl::tests::report_focus_preview_matches_the_full_json_order`。
 - 报告检查使用独立反例 `report_check_order`、Rust 变体 `report-before-sort`、`report-after-sort` 及原生测试 `shacl::report::tests::report_stops_before_sort_and_after_sort`。
 
