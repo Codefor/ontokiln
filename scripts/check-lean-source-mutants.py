@@ -1717,6 +1717,11 @@ cases = {
         "let violations = Value::Array(result.violations);",
         "let violations = Value::Array(coverage.clone());",
     ),
+    "decision-09cache-key": (
+        "src/shacl.rs",
+        "self.cache.get(shape)?.cache.get(focus)",
+        "self.cache.get(focus)?.cache.get(shape)",
+    ),
     "decision-09cache": (
         "src/shacl.rs",
         "return Ok(rows.is_empty());",
@@ -2534,6 +2539,7 @@ decision_modules = {
     "decision-08": "src/engine/ReservationProof",
     "decision-09": "src/shacl/SiblingsProof",
     "decision-09report": "src/shacl/SiblingsProof",
+    "decision-09cache-key": "src/shacl/SiblingsProof",
     "decision-09cache": "src/shacl/SiblingsProof",
     "decision-09sort": "src/shacl/SiblingsProof",
     "decision-09focus": "src/shacl/SiblingsProof",
@@ -2551,6 +2557,7 @@ decision_modules = {
 }
 
 decision_witnesses = {
+    "decision-09cache-key": "counter09cache_key",
     "cost-prefix-limit": "counterprefixlimit",
     "cost-prefix-strata": "counterprefixstrata",
     "cost-prefix-hash": "counterprefixhash",

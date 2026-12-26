@@ -159,13 +159,40 @@ pub(super) fn extract() {
     assert_eq!(
         b,
         parse_quote!({
-            let key = self.visit_key(shape, focus)?;
-            if let Some(rows) = self.cache.get(&key) {
+            self.queries.check()?;
+            if let Some(rows) = self.cached_rows(shape, focus) {
                 return Ok(#hit);
             }
-            self.evaluate_key(key).map(|rows| rows.is_empty())
+            self.evaluate_key(Self::visit_key(shape, focus))
+                .map(|rows| rows.is_empty())
         }),
         "review Composed::conforms",
+    );
+    let lookup = body(file, "Composed::cached_rows");
+    let Expr::MethodCall(inner) = tail(&lookup) else {
+        panic!("review SHACL cache focus lookup");
+    };
+    let Expr::Field(foci) = inner.receiver.as_ref() else {
+        panic!("review SHACL cache focus lookup");
+    };
+    let Expr::Try(shape_lookup) = foci.base.as_ref() else {
+        panic!("review SHACL cache shape lookup");
+    };
+    let Expr::MethodCall(outer) = shape_lookup.expr.as_ref() else {
+        panic!("review SHACL cache shape lookup");
+    };
+    let shape_key = unique(outer.args.iter(), "SHACL cache shape key");
+    let focus_key = unique(inner.args.iter(), "SHACL cache focus key");
+    assert_eq!(
+        lookup,
+        parse_quote!({ self.cache.get(#shape_key)?.cache.get(#focus_key) }),
+        "review Composed::cached_rows",
+    );
+    let keys = [(parse_quote!(shape), "shape"), (parse_quote!(focus), "focus")];
+    println!(
+        "def shaclCacheKey (shape focus : Nat) : Nat × Nat := ({}, {})",
+        term(shape_key, &keys),
+        term(focus_key, &keys),
     );
     let b = body(file, "validate_data");
     let s = Sites::new(&b);

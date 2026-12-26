@@ -106,6 +106,12 @@ theorem cached_conforms {K R E : Type} [DecidableEq K]
 theorem counter09cache :
     Captured.cachedShaclConforms true = true ∧ Captured.cachedShaclConforms false = false := by decide
 
+/-- The two borrowed lookups select the same ordered pair as the owned key. -/
+theorem cached_visit_key {R : Type} (shape focus : Nat) (entries : Nat × Nat → Option R) :
+    entries (Captured.shaclCacheKey shape focus) = entries (shape, focus) := by rfl
+
+theorem counter09cache_key : Captured.shaclCacheKey 3 7 = (3, 7) := by decide
+
 open RDF RDF.Paths
 
 theorem direct_only (wrong closed reified nested empty allLocal : Bool) :

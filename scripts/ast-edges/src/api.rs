@@ -1693,7 +1693,15 @@ fn request_visits(s: &Bodies) -> bool {
         "Composed",
         parse_quote! {
             fn cached(&self, key: &VisitKey) -> Option<Vec<Value>> {
-                self.cache.get(key).cloned()
+                self.cached_rows(&key.0, &key.1).cloned()
+            }
+        },
+    ) && method(
+        s,
+        "Composed",
+        parse_quote! {
+            fn cached_rows(&self, shape: &str, focus: &str) -> Option<&Vec<Value>> {
+                self.cache.get(shape)?.cache.get(focus)
             }
         },
     ) && method(
@@ -1734,8 +1742,17 @@ fn request_visits(s: &Bodies) -> bool {
         parse_quote! {
             fn save(&mut self, key: VisitKey, result: &Vec<Value>) {
                 if !self.unique_visits {
-                    self.cache.insert(key, result.clone());
+                    let (shape, key) = key;
+                    self.cache.entry(shape).or_default().save(key, result);
                 }
+            }
+        },
+    ) && method(
+        s,
+        "FocusCache",
+        parse_quote! {
+            fn save(&mut self, key: String, result: &Vec<Value>) {
+                self.cache.insert(key, result.clone());
             }
         },
     ) && method(
@@ -1759,8 +1776,8 @@ fn request_visits(s: &Bodies) -> bool {
         "Composed",
         parse_quote! {
             fn evaluate(&mut self, shape: &str, focus: &str) -> Result<Vec<Value>> {
-                let key = self.visit_key(shape, focus)?;
-                self.evaluate_key(key)
+                self.queries.check()?;
+                self.evaluate_key(Self::visit_key(shape, focus))
             }
         },
     ) && method(
@@ -1768,20 +1785,20 @@ fn request_visits(s: &Bodies) -> bool {
         "Composed",
         parse_quote! {
             fn conforms(&mut self, shape: &str, focus: &str) -> Result<bool> {
-                let key = self.visit_key(shape, focus)?;
-                if let Some(rows) = self.cache.get(&key) {
+                self.queries.check()?;
+                if let Some(rows) = self.cached_rows(shape, focus) {
                     return Ok(rows.is_empty());
                 }
-                self.evaluate_key(key).map(|rows| rows.is_empty())
+                self.evaluate_key(Self::visit_key(shape, focus))
+                    .map(|rows| rows.is_empty())
             }
         },
     ) && method(
         s,
         "Composed",
         parse_quote! {
-            fn visit_key(&self, shape: &str, focus: &str) -> Result<VisitKey> {
-                self.queries.check()?;
-                Ok((shape.to_owned(), focus.to_owned()))
+            fn visit_key(shape: &str, focus: &str) -> VisitKey {
+                (shape.to_owned(), focus.to_owned())
             }
         },
     ) && method(

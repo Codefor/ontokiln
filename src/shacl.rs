@@ -1495,7 +1495,7 @@ struct Composed<'a, 'data, 'shapes> {
     schemas: BTreeMap<String, (Arc<SchemaIR>, ShapeLabelIdx, Option<NativeEngine>)>,
     schema_cache: Option<&'a SchemaCache>,
     schema_configuration: String,
-    cache: BTreeMap<VisitKey, Vec<Value>>,
+    cache: BTreeMap<String, FocusCache>,
     unique_visits: bool,
     active: BTreeSet<VisitKey>,
     visits: usize,
@@ -1506,7 +1506,7 @@ type VisitKey = (String, String);
 
 impl budget::Session<VisitKey, Vec<Value>, anyhow::Error> for Composed<'_, '_, '_> {
     fn cached(&self, key: &VisitKey) -> Option<Vec<Value>> {
-        self.cache.get(key).cloned()
+        self.cached_rows(&key.0, &key.1).cloned()
     }
 
     fn enter(&mut self, key: &VisitKey) -> Option<usize> {
@@ -1527,7 +1527,8 @@ impl budget::Session<VisitKey, Vec<Value>, anyhow::Error> for Composed<'_, '_, '
 
     fn save(&mut self, key: VisitKey, result: &Vec<Value>) {
         if !self.unique_visits {
-            self.cache.insert(key, result.clone());
+            let (shape, key) = key;
+            self.cache.entry(shape).or_default().save(key, result);
         }
     }
 
@@ -1544,23 +1545,38 @@ impl budget::Session<VisitKey, Vec<Value>, anyhow::Error> for Composed<'_, '_, '
     }
 }
 
+#[derive(Default)]
+struct FocusCache {
+    cache: BTreeMap<String, Vec<Value>>,
+}
+
+impl FocusCache {
+    fn save(&mut self, key: String, result: &Vec<Value>) {
+        self.cache.insert(key, result.clone());
+    }
+}
+
 impl Composed<'_, '_, '_> {
+    fn cached_rows(&self, shape: &str, focus: &str) -> Option<&Vec<Value>> {
+        self.cache.get(shape)?.cache.get(focus)
+    }
+
     fn evaluate(&mut self, shape: &str, focus: &str) -> Result<Vec<Value>> {
-        let key = self.visit_key(shape, focus)?;
-        self.evaluate_key(key)
+        self.queries.check()?;
+        self.evaluate_key(Self::visit_key(shape, focus))
     }
 
     fn conforms(&mut self, shape: &str, focus: &str) -> Result<bool> {
-        let key = self.visit_key(shape, focus)?;
-        if let Some(rows) = self.cache.get(&key) {
+        self.queries.check()?;
+        if let Some(rows) = self.cached_rows(shape, focus) {
             return Ok(rows.is_empty());
         }
-        self.evaluate_key(key).map(|rows| rows.is_empty())
+        self.evaluate_key(Self::visit_key(shape, focus))
+            .map(|rows| rows.is_empty())
     }
 
-    fn visit_key(&self, shape: &str, focus: &str) -> Result<VisitKey> {
-        self.queries.check()?;
-        Ok((shape.to_owned(), focus.to_owned()))
+    fn visit_key(shape: &str, focus: &str) -> VisitKey {
+        (shape.to_owned(), focus.to_owned())
     }
 
     fn evaluate_key(&mut self, key: VisitKey) -> Result<Vec<Value>> {

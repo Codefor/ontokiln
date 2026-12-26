@@ -12,7 +12,7 @@
 | AP06 | [LocalProof](../src/query/LocalProof.lean) | 本地准入、整数分类与运算、供行、结果和失败 | [本地 SELECT 与 ASK](ap06-local.md) |
 | AP07 | [TablesProof](../crates/reasoner/src/parameters/TablesProof.lean) | VALUES 形状、注入、LATERAL、OPTIONAL 和公开列 | [参数、VALUES 与相关子查询](ap07-bindings.md) |
 | AP08 | [ReservationProof](../src/engine/ReservationProof.lean) | 保留谓词、阶段计数、空白节点与临时图隔离 | [请求内派生与隔离](ap08-overlay.md) |
-| AP09 | [SiblingsProof](../src/shacl/SiblingsProof.lean) | 目标与依赖、反向路径、局部图、缓存分帧、逐值与失败 | [内置与外部 Shapes 的校验](ap09-validation.md) |
+| AP09 | [SiblingsProof](../src/shacl/SiblingsProof.lean) | 目标与依赖、反向路径、局部图、缓存分帧及按形状和焦点借用查键、逐值与失败 | [内置与外部 Shapes 的校验](ap09-validation.md) |
 | AP10 | [EdgeProof](../src/engine/EdgeProof.lean) | 直接边与比较边、来源命名空间和原报告保持 | [直接边与比较边、来源命名空间和原报告保持](ap10-provenance.md) |
 | AP11 | [StopProof](../crates/reasoner/src/v4/StopProof.lean) | 有界计费、排序归并、缓冲释放、首次停止和截断 | [受控执行、诊断和取消](ap11-controlled.md) |
 | AP12 | [ReplayProof](../crates/compiler/src/v4_materialize/ReplayProof.lean) | 回执、后向引用、连通、目标可推导与交付前复核 | [单个目标的证据生成与复核](ap12-replay.md) |

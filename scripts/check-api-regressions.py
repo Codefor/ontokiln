@@ -71,6 +71,7 @@ EXPECTED = {
     "api-validate-embedded-shape-cache-bound": EMBEDDED_SHAPE_WINDOW,
     "api-validate-core-stop": CORE_STOP,
     "decision-09cache": ("v4_shacl", "logical_lists_propagate_late_errors_and_keep_repeated_members"),
+    "decision-09cache-key": VISIT_BUDGET,
     "decision-09report": ("v4_shacl", "direct_select_preserves_each_solution_before_deduplication"),
     "decision-09sort": REPORT_SORT,
     "decision-09focus": REPORT_FOCUS_ORDER,
