@@ -3064,6 +3064,60 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             crate::rdf_graph::check_scope(scope)?;
         }
         Ok(rows)
+    }) && route!(s, "rdf_list", {
+        let mut node = head.to_owned();
+        let mut result = vec![];
+        let mut seen = BTreeSet::new();
+        while node != iri(&format!("{RDF}nil")) {
+            ensure!(
+                seen.insert(node.clone()) && result.len() < 256,
+                "invalid or oversized SHACL list"
+            );
+            result.push(shapes.one(&node, &iri(&format!("{RDF}first")))?);
+            node = shapes.one(&node, &iri(&format!("{RDF}rest")))?;
+        }
+        Ok(result)
+    }) && route!(s, "language_values", {
+        let mut rows = Vec::new();
+        for head in shapes.object_terms(shape, sh_iri!("languageIn")) {
+            crate::rdf_graph::check_scope(scope)?;
+            let ranges = rdf_list(shapes, head)?
+                .into_iter()
+                .map(|term| {
+                    let oxrdf::Term::Literal(range) = native_term(&term)? else {
+                        anyhow::bail!("sh:languageIn requires string ranges")
+                    };
+                    ensure!(
+                        range.datatype() == oxrdf::vocab::xsd::STRING,
+                        "sh:languageIn requires string ranges"
+                    );
+                    Ok(range.value().to_ascii_lowercase())
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let values_per_window = 256 / ranges.len().max(1);
+            for (index, node) in values.iter().enumerate() {
+                if index.is_multiple_of(values_per_window) {
+                    crate::rdf_graph::check_scope(scope)?;
+                }
+                let matches = match native_term(node)? {
+                    oxrdf::Term::Literal(literal) => literal.language().is_some_and(|tag| {
+                        ranges.iter().any(|r| {
+                            r == "*"
+                                || tag == r
+                                || tag
+                                    .strip_prefix(r)
+                                    .is_some_and(|suffix| suffix.starts_with('-'))
+                        })
+                    }),
+                    _ => false,
+                };
+                if !matches {
+                    rows.push(with_value(violation("LanguageInConstraintComponent"), node));
+                }
+            }
+            crate::rdf_graph::check_scope(scope)?;
+        }
+        Ok(rows)
     }) && route!(s, "Composed::evaluate_inner", {
         ..;
         let mut values = if let Some(path) = &path {
@@ -3264,7 +3318,13 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             violation,
         )?);
         violations.extend(self.pairs(shape, focus, &values, violation)?);
-        violations.extend(self.languages(shape, &values, violation)?);
+        violations.extend(language_values(
+            self.shapes,
+            shape,
+            &values,
+            self.queries.scope(),
+            violation,
+        )?);
         ..;
         for child in self.shapes.objects(shape, sh_iri!("property")) {
             for node in &values {

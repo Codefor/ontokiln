@@ -247,4 +247,18 @@ theorem original_value_windows {Row Error : Type} (processed offset : Nat)
   · rw [current]
     exact Nat.mod_lt _ (by decide)
 
+/-- A successfully decoded RDF list has at most 256 entries. The checked
+adapter bounds a value window using the worst-case number of range visits
+per value. Its last check suppresses all assembled rows on failure. -/
+theorem language_range_windows {Row Error : Type} (ranges : Nat) (cap : ranges ≤ 256)
+    (rows : List Row) (stop : Error) :
+    let width := max ranges 1
+    let values := 256 / width
+    extracted.validate = true ∧ 0 < values ∧ values * width ≤ 256 ∧
+      (Except.error stop : Except Error Unit).map (fun _ => rows) = Except.error stop := by
+  dsimp
+  refine ⟨validation_path, Nat.div_pos ?_ ?_, Nat.div_mul_le_self _ _, rfl⟩
+  · exact Nat.max_le.mpr ⟨cap, by decide⟩
+  · exact Nat.lt_of_lt_of_le (by decide : 0 < 1) (Nat.le_max_right _ _)
+
 end Api

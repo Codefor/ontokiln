@@ -199,6 +199,21 @@ cases = {
         "result[\"value\"] = Value::String(text);",
         "result[\"value\"] = Value::String(node.to_owned());",
     ),
+    "api-validate-language-window": (
+        "src/shacl.rs",
+        "let values_per_window = 256 / ranges.len().max(1);",
+        "let values_per_window = 256;",
+    ),
+    "api-validate-language-finish": (
+        "src/shacl.rs",
+        "        // No partially assembled language report escapes on stop.\n        crate::rdf_graph::check_scope(scope)?;",
+        "        let _ = scope;",
+    ),
+    "api-validate-language-prefix": (
+        "src/shacl.rs",
+        "suffix.starts_with('-')",
+        "!suffix.is_empty()",
+    ),
     "constraint-visit-save": (
         "src/shacl/budget.rs",
         "ctx.save(key, rows);",

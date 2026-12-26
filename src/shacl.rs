@@ -511,6 +511,124 @@ mod native_cache_tests {
         }
     }
 
+    fn language_shape(ranges: &[String]) -> Graph {
+        let nil = iri(&format!("{RDF}nil"));
+        let head = if ranges.is_empty() {
+            nil.clone()
+        } else {
+            "_:r0".into()
+        };
+        let mut triples =
+            BTreeSet::from([["<urn:language>".into(), sh_iri!("languageIn").into(), head]]);
+        for (i, range) in ranges.iter().enumerate() {
+            let node = format!("_:r{i}");
+            let next = if i + 1 == ranges.len() {
+                nil.clone()
+            } else {
+                format!("_:r{}", i + 1)
+            };
+            triples.insert([
+                node.clone(),
+                iri(&format!("{RDF}first")),
+                json!(range).to_string(),
+            ]);
+            triples.insert([node, iri(&format!("{RDF}rest")), next]);
+        }
+        Graph { triples }
+    }
+
+    #[test]
+    fn language_ranges_poll_by_width_and_before_return() {
+        use std::cell::Cell;
+
+        for (width, count, signal, expected) in [
+            (0, 257, 1, 256),
+            (1, 257, 1, 256),
+            (100, 5, 1, 2),
+            (256, 3, 1, 1),
+            (128, 2, 2, 2),
+        ] {
+            let ranges: Vec<_> = (0..width).map(|i| format!("qaa-x-{i}")).collect();
+            let graph = language_shape(&ranges);
+            let shapes = ShapeGraph::Memory(graph.indexed().with_spo());
+            let values = (0..count).map(|i| format!(r#""{i:04}"@en-us"#)).collect();
+            let options = Options::default();
+            let visited = Cell::new(0);
+            let response = Execution::run(&options, |scope| {
+                let stopped = language_values(
+                    &shapes,
+                    "<urn:language>",
+                    &values,
+                    Some(scope),
+                    |component| {
+                        visited.set(visited.get() + 1);
+                        if visited.get() == signal {
+                            options.cancellation.cancel();
+                        }
+                        json!({"component": component})
+                    },
+                );
+                assert!(
+                    stopped.is_err(),
+                    "partially evaluated language rows returned"
+                );
+                stopped?;
+                Ok(vec![])
+            });
+            assert_eq!(response.report.status, Status::Cancelled);
+            assert!(response.answer.is_none());
+            assert_eq!(visited.get(), expected);
+        }
+    }
+
+    #[test]
+    fn language_ranges_keep_wildcard_prefix_and_rdf_value_semantics() {
+        let tagged = [
+            r#""exact"@en-US"#,
+            r#""subtag"@en-US-x-foo"#,
+            r#""sibling"@en-usa"#,
+            r#""other"@fr"#,
+        ];
+        let untagged = [r#""plain""#, "<urn:value>", "_:node"];
+        let values = tagged
+            .into_iter()
+            .chain(untagged)
+            .map(str::to_owned)
+            .collect();
+        for (ranges, rejected) in [
+            (vec!["EN-us".into(), "fr".into()], vec![tagged[2]]),
+            (vec!["bad".into(), "*".into()], vec![]),
+        ] {
+            let graph = language_shape(&ranges);
+            let shapes = ShapeGraph::Memory(graph.indexed().with_spo());
+            let rows = language_values(
+                &shapes,
+                "<urn:language>",
+                &values,
+                None,
+                |component| json!({"component": component}),
+            )
+            .unwrap();
+            for row in &rows {
+                let raw = row["value_term"].as_str().unwrap();
+                let display = match raw {
+                    r#""sibling"@en-usa"# => "sibling",
+                    r#""plain""# => "plain",
+                    "<urn:value>" => "urn:value",
+                    "_:node" => "_:node",
+                    _ => panic!("unexpected language violation {raw}"),
+                };
+                assert_eq!(row["value"], display);
+            }
+            assert_eq!(
+                rows.iter()
+                    .map(|row| row["value_term"].as_str().unwrap())
+                    .collect::<BTreeSet<_>>(),
+                rejected.into_iter().chain(untagged).collect(),
+            );
+        }
+    }
+
     #[test]
     fn class_projection_counts_physical_rows_and_checks_duplicate_windows() {
         use ontokiln_pack::v4::{Metadata, Statement};
@@ -1670,7 +1788,13 @@ impl Composed<'_, '_, '_> {
             violation,
         )?);
         violations.extend(self.pairs(shape, focus, &values, violation)?);
-        violations.extend(self.languages(shape, &values, violation)?);
+        violations.extend(language_values(
+            self.shapes,
+            shape,
+            &values,
+            self.queries.scope(),
+            violation,
+        )?);
         for required in self.shapes.objects(shape, sh_iri!("hasValue")) {
             if !values.contains(&required) {
                 violations.push(violation("HasValueConstraintComponent"));
@@ -2110,50 +2234,58 @@ fn with_value(mut result: Value, node: &str) -> Value {
     result
 }
 
-impl Composed<'_, '_, '_> {
-    // W3C SHACL §4.4.4 uses basic language ranges, not exact tag membership.
-    fn languages(
-        &self,
-        shape: &str,
-        values: &BTreeSet<String>,
-        violation: impl Fn(&str) -> Value,
-    ) -> Result<Vec<Value>> {
-        let mut rows = Vec::new();
-        for head in self.shapes.object_terms(shape, sh_iri!("languageIn")) {
-            let ranges = rdf_list(self.shapes, head)?
-                .into_iter()
-                .map(|term| {
-                    let oxrdf::Term::Literal(range) = native_term(&term)? else {
-                        anyhow::bail!("sh:languageIn requires string ranges")
-                    };
-                    ensure!(
-                        range.datatype() == oxrdf::vocab::xsd::STRING,
-                        "sh:languageIn requires string ranges"
-                    );
-                    Ok(range.value().to_ascii_lowercase())
-                })
-                .collect::<Result<Vec<_>>>()?;
-            for node in values {
-                let matches = match native_term(node)? {
-                    oxrdf::Term::Literal(literal) => literal.language().is_some_and(|language| {
-                        let tag = language.to_ascii_lowercase();
-                        ranges.iter().any(|r| {
-                            r == "*"
-                                || &tag == r
-                                || tag
-                                    .strip_prefix(r)
-                                    .is_some_and(|suffix| suffix.starts_with('-'))
-                        })
-                    }),
-                    _ => false,
+// W3C SHACL §4.4.4 uses basic language ranges, not exact tag membership.
+fn language_values(
+    shapes: &ShapeGraph<'_>,
+    shape: &str,
+    values: &BTreeSet<String>,
+    scope: Option<&Execution<'_>>,
+    violation: impl Fn(&str) -> Value,
+) -> Result<Vec<Value>> {
+    let mut rows = Vec::new();
+    for head in shapes.object_terms(shape, sh_iri!("languageIn")) {
+        crate::rdf_graph::check_scope(scope)?;
+        let ranges = rdf_list(shapes, head)?
+            .into_iter()
+            .map(|term| {
+                let oxrdf::Term::Literal(range) = native_term(&term)? else {
+                    anyhow::bail!("sh:languageIn requires string ranges")
                 };
-                if !matches {
-                    rows.push(with_value(violation("LanguageInConstraintComponent"), node));
-                }
+                ensure!(
+                    range.datatype() == oxrdf::vocab::xsd::STRING,
+                    "sh:languageIn requires string ranges"
+                );
+                Ok(range.value().to_ascii_lowercase())
+            })
+            .collect::<Result<Vec<_>>>()?;
+        // The RDF list cap is 256. A window covers at most 256 range
+        // comparisons and uses the same cap on values for an empty list.
+        let values_per_window = 256 / ranges.len().max(1);
+        for (index, node) in values.iter().enumerate() {
+            if index.is_multiple_of(values_per_window) {
+                crate::rdf_graph::check_scope(scope)?;
+            }
+            let matches = match native_term(node)? {
+                // OxRDF normalizes language tags to ASCII lowercase when parsing.
+                oxrdf::Term::Literal(literal) => literal.language().is_some_and(|tag| {
+                    ranges.iter().any(|r| {
+                        r == "*"
+                            || tag == r
+                            || tag
+                                .strip_prefix(r)
+                                .is_some_and(|suffix| suffix.starts_with('-'))
+                    })
+                }),
+                _ => false,
+            };
+            if !matches {
+                rows.push(with_value(violation("LanguageInConstraintComponent"), node));
             }
         }
-        Ok(rows)
+        // No partially assembled language report escapes on stop.
+        crate::rdf_graph::check_scope(scope)?;
     }
+    Ok(rows)
 }
 
 fn native_term(term: &str) -> Result<oxrdf::Term> {

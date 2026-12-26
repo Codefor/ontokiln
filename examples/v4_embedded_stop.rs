@@ -22,6 +22,7 @@ use std::{
 
 const FACTS: u32 = 262_144;
 const SH: &str = "http://www.w3.org/ns/shacl#";
+const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const STEM: &str = "<urn:embedded:s000000>";
 const PREDICATE: &str = "<urn:embedded:p>";
 const OBJECT: &str = "<urn:embedded:o>";
@@ -37,10 +38,11 @@ const PROPERTY: &str = "<urn:embedded:property>";
 const GRAPH: &str = "<urn:embedded:named>";
 const WINDOW: Duration = Duration::from_millis(5);
 
-#[derive(Clone, Copy, ValueEnum)]
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Lexical {
     Pattern,
     MinLength,
+    LanguageIn,
 }
 
 #[derive(Parser)]
@@ -67,12 +69,16 @@ struct Args {
         conflicts_with = "with_class"
     )]
     lexical: Option<Lexical>,
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=256))]
+    language_ranges: Option<u32>,
     #[arg(long, requires = "build")]
     named_duplicates: bool,
 }
 
 fn extra_values(args: &Args) -> Vec<String> {
-    if args.wide_values {
+    if args.lexical == Some(Lexical::LanguageIn) {
+        (0..4095).map(|i| format!(r#""{i:04}"@en-us"#)).collect()
+    } else if args.wide_values {
         (0..4095)
             .map(|i| format!(r#""{i:04}"^^<http://www.w3.org/2001/XMLSchema#integer>"#))
             .collect()
@@ -125,6 +131,23 @@ fn build(args: &Args) -> Result<()> {
                 "minLength",
                 r#""99"^^<http://www.w3.org/2001/XMLSchema#integer>"#,
             ),
+            Lexical::LanguageIn => {
+                let count = args.language_ranges.unwrap_or(256);
+                for i in 0..count {
+                    let node = format!("_:language{i:03}");
+                    let (term, rest) = if i + 1 == count {
+                        (r#""enx""#.into(), format!("<{RDF}nil>"))
+                    } else {
+                        (
+                            format!(r#""qaa-x-{i:03}""#),
+                            format!("_:language{:03}", i + 1),
+                        )
+                    };
+                    shapes.push([node.clone(), format!("<{RDF}first>"), term]);
+                    shapes.push([node, format!("<{RDF}rest>"), rest]);
+                }
+                ("languageIn", "_:language000")
+            }
         };
         shapes.push([PROPERTY.into(), format!("<{SH}{name}>"), term.into()]);
     }
@@ -191,6 +214,7 @@ fn verify(reply: &Response, args: &Args) -> Result<String> {
     let component = match args.lexical {
         Some(Lexical::Pattern) => "Pattern",
         Some(Lexical::MinLength) => "MinLength",
+        Some(Lexical::LanguageIn) => "LanguageIn",
         None if args.with_class => "Class",
         None => "MinCount",
     };
@@ -235,6 +259,11 @@ fn verify(reply: &Response, args: &Args) -> Result<String> {
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    let uses_language = args.lexical == Some(Lexical::LanguageIn);
+    ensure!(
+        args.language_ranges.is_none() || uses_language,
+        "--language-ranges requires --lexical language-in"
+    );
     ensure!(
         !args.wide_values || (args.targets == 1 && (args.with_class || args.lexical.is_some())),
         "wide values require one target and a Class or lexical constraint"
@@ -244,10 +273,16 @@ fn main() -> Result<()> {
     }
     ensure!(!cfg!(debug_assertions), "use Release for timing");
     let engine = OntologyEngine::load_pack(&args.pack)?;
+    let language_list_rows = if uses_language {
+        2 * args.language_ranges.unwrap_or(256) as usize
+    } else {
+        0
+    };
     ensure!(
         engine.pack().quad_count()
             == (FACTS + args.targets + 4) as usize
                 + usize::from(args.with_class || args.lexical.is_some())
+                + language_list_rows
                 + args.targets as usize * extra_values(&args).len()
     );
     let before = LIVE.load(Relaxed);
