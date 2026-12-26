@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use std::{path::PathBuf, sync::atomic::Ordering::Relaxed, time::Instant};
 
 const NODES: u32 = 8_192;
+const SAME_FOCUS_ROWS: u32 = 4_096;
 const CAP: usize = 65_536;
 const SH: &str = "http://www.w3.org/ns/shacl#";
 const MESSAGE: &str =
@@ -30,6 +31,8 @@ struct Args {
     report: bool,
     #[arg(long, requires = "report")]
     repeated: bool,
+    #[arg(long, requires = "report", conflicts_with = "repeated")]
+    same_focus: bool,
 }
 
 fn main() -> Result<()> {
@@ -101,6 +104,33 @@ fn main() -> Result<()> {
         format!("<{SH}message>"),
         oxrdf::Literal::new_simple_literal(&message).to_string(),
     ]);
+    if args.same_focus {
+        shapes.triples = [
+            [shape.into(), format!("<{SH}targetNode>"), "<urn:o>".into()],
+            [shape.into(), format!("<{SH}sparql>"), "_:constraint".into()],
+            [
+                "_:constraint".into(),
+                format!("<{SH}select>"),
+                oxrdf::Literal::new_simple_literal(format!(
+                    "SELECT $this ?value WHERE {{ ?value <urn:p> $this }} ORDER BY ?value LIMIT {SAME_FOCUS_ROWS}",
+                ))
+                .to_string(),
+            ],
+            [
+                "_:constraint".into(),
+                format!("<{SH}message>"),
+                oxrdf::Literal::new_simple_literal(&message).to_string(),
+            ],
+        ]
+        .into_iter()
+        .collect();
+    }
+    let expected_targets = if args.same_focus { 1 } else { NODES };
+    let expected_violations = if args.same_focus {
+        SAME_FOCUS_ROWS
+    } else {
+        NODES
+    };
     if args.report {
         for case in ["cold", "hot"] {
             let before = LIVE.load(Relaxed);
@@ -109,12 +139,26 @@ fn main() -> Result<()> {
                 ontokiln::shacl::measure(|| engine.validate(Some(&shapes), None, None, 64));
             let peak = PEAK.load(Relaxed) - before;
             let mut report = result?;
-            ensure!(report["report"]["target_count"] == NODES && report["violations"] == NODES);
+            ensure!(
+                report["report"]["target_count"] == expected_targets
+                    && report["violations"] == expected_violations
+            );
             let kernel = report["report"]["kernel"].as_object_mut().expect("kernel");
             kernel.remove("source_revision");
             kernel.remove("kernel_sha256");
             let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&report)?));
-            if args.repeated {
+            if args.same_focus {
+                let rows = report["report"]["violations"]
+                    .as_array()
+                    .expect("violations");
+                for (id, row) in rows.iter().enumerate() {
+                    ensure!(
+                        row["focus_node"] == "urn:o"
+                            && row["value_term"] == term(id as u32)
+                            && row["message"] == message
+                    );
+                }
+            } else if args.repeated {
                 let rows = report["report"]["violations"].as_array().unwrap();
                 for (id, row) in rows.iter().enumerate() {
                     ensure!(

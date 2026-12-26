@@ -38,6 +38,61 @@ theorem violation_order {R : Type} (encode : R → List UInt8) (rows : List R) :
 theorem counter09sort :
     Captured.shaclViolationOrder [92, 34] [92, 92] = .lt := by decide
 
+private theorem compare_after_header (head left right : List UInt8) :
+    compare (head ++ left) (head ++ right) = compare left right := by
+  induction head with
+  | nil => rfl
+  | cons b head ih => simp [Ordering.then, ih]
+
+private theorem compare_with_suffix (left right leftTail rightTail : List UInt8)
+    (notLeft : ¬ left <+: right) (notRight : ¬ right <+: left) :
+    compare (left ++ leftTail) (right ++ rightTail) = compare left right := by
+  induction left generalizing right with
+  | nil => exact False.elim (notLeft List.nil_prefix)
+  | cons a left ih =>
+    cases right with
+    | nil => exact False.elim (notRight List.nil_prefix)
+    | cons b right =>
+      have h : (compare a b == .eq) = true → a = b := by simp
+      simp only [List.cons_append, List.compare_eq_compareLex, List.compareLex_cons_cons]
+      cases eq : compare a b with
+      | lt => rfl
+      | gt => rfl
+      | eq =>
+        have same : a = b := h (by simp [eq])
+        subst b
+        exact congrArg (Ordering.eq.then) (ih right
+          (fun p => notLeft (List.cons_prefix_cons.mpr ⟨rfl, p⟩))
+          (fun p => notRight (List.cons_prefix_cons.mpr ⟨rfl, p⟩)))
+
+/-- The first string field contributes a shared header and the encoded
+focus bytes. A differing byte before either value ends fixes the entire
+comparison, irrespective of the fields that follow. -/
+theorem focus_order (head left right leftTail rightTail scratchLeft scratchRight : List UInt8) :
+    Captured.shaclReportOrder (some (left, right))
+      (head ++ (left ++ leftTail)) (head ++ (right ++ rightTail)) scratchLeft scratchRight =
+    ContractDecisions.violationOrder (head ++ (left ++ leftTail)) (head ++ (right ++ rightTail)) := by
+  simp only [Captured.shaclReportOrder, Captured.shaclFocusPrefixSafe, Captured.shaclUseWholeRow,
+    Captured.shaclViolationOrder, ContractDecisions.violationOrder]
+  by_cases a : left.isPrefixOf right = true
+  · simp [a]
+  by_cases b : right.isPrefixOf left = true
+  · simp [b]
+  have af : left.isPrefixOf right = false := by cases h : left.isPrefixOf right <;> simp_all
+  have bf : right.isPrefixOf left = false := by cases h : right.isPrefixOf left <;> simp_all
+  simp [af, bf]
+  rw [compare_after_header, compare_with_suffix left right leftTail rightTail
+    (fun p => a (List.isPrefixOf_iff_prefix.mpr p))
+    (fun p => b (List.isPrefixOf_iff_prefix.mpr p))]
+
+theorem focus_fallback (left right scratchLeft scratchRight : List UInt8) :
+    Captured.shaclReportOrder none left right scratchLeft scratchRight =
+      ContractDecisions.violationOrder left right := by rfl
+
+theorem counter09focus :
+    Captured.shaclReportOrder (some ([1], [1])) [1, 3] [1, 2] [] [] = .gt ∧
+    Captured.shaclReportOrder none [2] [1] [0] [0] = .gt := by decide
+
 open ShaclBudget.Memo in
 /-- Once the request check passes, reading a cached sequence without
 cloning it gives the result and state of the original budgeted visit. -/

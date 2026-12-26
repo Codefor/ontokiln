@@ -3,6 +3,24 @@ use super::*;
 pub(super) fn extract() {
     let file = "src/shacl.rs";
     fixed(file, "Option::poll", "{ crate::rdf_graph::check_scope(*self) }");
+    fixed(
+        file,
+        "first_report_focus",
+        r#"{
+            let (key, focus) = row.as_object()?.iter().next()?;
+            (key == "focus_node" && focus.is_string()).then_some(focus)
+        }"#,
+    );
+    fixed(
+        file,
+        "encode_report_keys",
+        r#"{
+            left_key.clear();
+            right_key.clear();
+            serde_json::to_writer(left_key, left).expect("JSON value written to a vector");
+            serde_json::to_writer(right_key, right).expect("JSON value written to a vector");
+        }"#,
+    );
     let sort = body(file, "Value::sort");
     let sites = Sites::new(&sort);
     let Expr::Block(comparison) = sites.lambda(parse_quote!(rows), "sort_by") else {
@@ -25,6 +43,37 @@ pub(super) fn extract() {
     println!(
         "def shaclViolationOrder (left right : List UInt8) : Ordering := compare {left} {right}"
     );
+    let comparison_sites = Sites::new(&comparison.block);
+    let Expr::If(preview) = comparison_sites.local("have_focus_order") else {
+        panic!("expected SHACL sort focus preview");
+    };
+    let safe = tail(&preview.then_branch);
+    emit(
+        "shaclFocusPrefixSafe (leftStarts rightStarts : Bool) : Bool",
+        safe,
+        &[
+            (parse_quote!(left_key.starts_with(&right_key)), "leftStarts"),
+            (parse_quote!(right_key.starts_with(&left_key)), "rightStarts"),
+        ],
+    );
+    let full = comparison_sites.condition(parse_quote!({
+        encode_report_keys(left, right, &mut left_key, &mut right_key);
+    }));
+    emit(
+        "shaclUseWholeRow (haveFocusOrder : Bool) : Bool",
+        full,
+        &[(parse_quote!(have_focus_order), "haveFocusOrder")],
+    );
+    println!(
+        "def shaclReportOrder (focus : Option (List UInt8 × List UInt8))
+          (wholeLeft wholeRight scratchLeft scratchRight : List UInt8) : Ordering :=
+          let (previewLeft, previewRight, safe) := match focus with
+            | none => (scratchLeft, scratchRight, false)
+            | some (left, right) =>
+              (left, right, shaclFocusPrefixSafe (right.isPrefixOf left) (left.isPrefixOf right))
+          if shaclUseWholeRow safe then shaclViolationOrder wholeLeft wholeRight
+          else shaclViolationOrder previewLeft previewRight"
+    );
     assert_eq!(
         sort,
         parse_quote!({
@@ -32,10 +81,18 @@ pub(super) fn extract() {
             let mut left_key = Vec::new();
             let mut right_key = Vec::new();
             rows.sort_by(|left, right| {
-                left_key.clear();
-                right_key.clear();
-                serde_json::to_writer(&mut left_key, left).expect("JSON value written to a vector");
-                serde_json::to_writer(&mut right_key, right).expect("JSON value written to a vector");
+                let have_focus_order = if let (Some(a), Some(b)) =
+                    (first_report_focus(left), first_report_focus(right))
+                    && a != b
+                {
+                    encode_report_keys(a, b, &mut left_key, &mut right_key);
+                    #safe
+                } else {
+                    false
+                };
+                if #full {
+                    encode_report_keys(left, right, &mut left_key, &mut right_key);
+                }
                 #cmp
             });
         }),

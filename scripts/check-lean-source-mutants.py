@@ -1557,6 +1557,11 @@ cases = {
         "left_key.cmp(&right_key)",
         "right_key.cmp(&left_key)",
     ),
+    "decision-09focus": (
+        "src/shacl.rs",
+        "if !have_focus_order {",
+        "if have_focus_order {",
+    ),
     "decision-10focus": (
         "src/engine/provenance.rs",
         "row[\"subject_term\"]\n            .as_str()\n            .or_else(|| row[\"focus_term\"].as_str())",
@@ -2274,6 +2279,7 @@ decision_modules = {
     "decision-09report": "src/shacl/SiblingsProof",
     "decision-09cache": "src/shacl/SiblingsProof",
     "decision-09sort": "src/shacl/SiblingsProof",
+    "decision-09focus": "src/shacl/SiblingsProof",
     "decision-10focus": "src/engine/EdgeProof",
     "decision-10tag": "src/engine/EdgeProof",
     "decision-10": "src/engine/EdgeProof",

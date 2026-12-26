@@ -14,7 +14,8 @@ theorem sibling : followSibling true true = true ∧ followSibling true false = 
 theorem byte_order :
     violationOrder [92, 34] [92, 92] = .lt ∧
     violationOrder [65] [65, 92] = .lt ∧
-    violationOrder [65] [65] = .eq := by decide
+    violationOrder [65] [65] = .eq ∧
+    violationOrder [1, 3] [1, 2] = .gt := by decide
 theorem wrong_value : sameEdge 1 2 3 1 2 4 = false ∧ sameEdge 1 2 3 1 2 3 = true := by decide
 theorem exact_cap : overBudget 2 3 = false ∧ overBudget 3 3 = true := by decide
 theorem disconnected : allUsed 3 [0] = false ∧ allUsed 3 [0, 1] = true := by decide

@@ -21,6 +21,7 @@ NATIVE_PUBLICATION = "ontokiln", "shacl::native_cache_tests::cancelled_build_can
 NATIVE_WAIT = "ontokiln", "shacl::native_cache_tests::waiting_for_native_graph_obeys_the_readers_deadline"
 CORE_STOP = "ontokiln", "rdf_graph::ordered_shape_tests::core_pack_reads_poll_while_skipping_duplicate_quads"
 REPORT_SORT = "ontokiln", "shacl::tests::report_rows_keep_compact_json_order_with_reused_keys"
+REPORT_FOCUS_ORDER = "ontokiln", "shacl::tests::report_focus_preview_matches_the_full_json_order"
 REPORT_CHECKPOINTS = "ontokiln", "shacl::report::tests::report_stops_before_sort_and_after_sort"
 DEFERRED = "ontokiln", "engine::tests::external_pack_validation_defers_graph_until_sparql"
 OVERLAY = {"overlay-skip", "overlay-match", "overlay-overlap", "overlay-external-identity",
@@ -39,6 +40,7 @@ EXPECTED = {
     "decision-09cache": ("v4_shacl", "logical_lists_propagate_late_errors_and_keep_repeated_members"),
     "decision-09report": ("v4_shacl", "direct_select_preserves_each_solution_before_deduplication"),
     "decision-09sort": REPORT_SORT,
+    "decision-09focus": REPORT_FOCUS_ORDER,
     "report-before-sort": REPORT_CHECKPOINTS,
     "report-after-sort": REPORT_CHECKPOINTS,
     "cost-outputedge": ("v4_shacl", "controlled_report_bytes_are_exact_and_never_publish_a_prefix"),
@@ -201,7 +203,7 @@ def run(root, env, case, expected):
     suite, name = case
     target = ["-p", suite, "--lib"] if case in (
         ADAPTER, PULL, DEFERRED, NATIVE_CACHE, NATIVE_PUBLICATION, NATIVE_WAIT, PROJECTION,
-        UNION_WINDOW, NAMED_STOP, CORE_STOP, REPORT_SORT, REPORT_CHECKPOINTS,
+        UNION_WINDOW, NAMED_STOP, CORE_STOP, REPORT_SORT, REPORT_FOCUS_ORDER, REPORT_CHECKPOINTS,
         PREPARE_WINDOW, NORMALIZE_WINDOW, COMPACT_WINDOW,
     ) else ["--test", suite]
     result = subprocess.run(

@@ -1771,6 +1771,23 @@ pub(crate) struct Validation {
     pub conforms: bool,
 }
 
+fn first_report_focus(row: &Value) -> Option<&Value> {
+    let (key, focus) = row.as_object()?.iter().next()?;
+    (key == "focus_node" && focus.is_string()).then_some(focus)
+}
+
+fn encode_report_keys(
+    left: &Value,
+    right: &Value,
+    left_key: &mut Vec<u8>,
+    right_key: &mut Vec<u8>,
+) {
+    left_key.clear();
+    right_key.clear();
+    serde_json::to_writer(left_key, left).expect("JSON value written to a vector");
+    serde_json::to_writer(right_key, right).expect("JSON value written to a vector");
+}
+
 impl report::Row for Value {
     fn extend(rows: &mut Vec<Self>, more: Vec<Self>) {
         rows.extend(more);
@@ -1780,10 +1797,19 @@ impl report::Row for Value {
         let mut left_key = Vec::new();
         let mut right_key = Vec::new();
         rows.sort_by(|left, right| {
-            left_key.clear();
-            right_key.clear();
-            serde_json::to_writer(&mut left_key, left).expect("JSON value written to a vector");
-            serde_json::to_writer(&mut right_key, right).expect("JSON value written to a vector");
+            let have_focus_order = if let (Some(a), Some(b)) =
+                (first_report_focus(left), first_report_focus(right))
+                && a != b
+            {
+                encode_report_keys(a, b, &mut left_key, &mut right_key);
+                // A differing byte before either focus ends decides the row order.
+                !left_key.starts_with(&right_key) && !right_key.starts_with(&left_key)
+            } else {
+                false
+            };
+            if !have_focus_order {
+                encode_report_keys(left, right, &mut left_key, &mut right_key);
+            }
             left_key.cmp(&right_key)
         });
     }
@@ -1913,5 +1939,30 @@ mod tests {
             .collect();
         <Value as report::Row>::sort(&mut rows);
         assert_eq!(rows, ordered);
+    }
+
+    #[test]
+    fn report_focus_preview_matches_the_full_json_order() {
+        let mut rows = vec![
+            json!({"focus_node": "ex:focus", "message": "z"}),
+            json!({"focus_node": "ex:focus", "message": "a"}),
+            json!({"focus_node": "ex:focus space", "message": "other"}),
+            json!({"focus_node": "ex:focus\"", "value": "quoted"}),
+            json!({"focus_node": "字", "message": "unicode"}),
+            json!({"focus_node": "", "message": "empty"}),
+            json!({"before_focus": "key", "focus_node": "ex:focus"}),
+            json!({"focus_node": 32, "message": "non-string"}),
+            json!({"message": "no focus"}),
+        ];
+        // Every input ordering gives the same reference order. Focus ties
+        // compare suffixes, including when the input arrives in reverse.
+        let mut expected = rows.clone();
+        expected.sort_by_key(Value::to_string);
+        for _ in 0..rows.len() {
+            let mut actual = rows.clone();
+            <Value as report::Row>::sort(&mut actual);
+            assert_eq!(actual, expected);
+            rows.rotate_left(1);
+        }
     }
 }
