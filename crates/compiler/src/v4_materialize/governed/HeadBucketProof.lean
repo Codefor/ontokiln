@@ -32,11 +32,14 @@ private theorem rank_count (xs : List Nat) (rank : Nat → Nat) (cap : Nat)
     exact List.mem_range.mpr (inside x hx)
   simpa using mapped.length_le_of_subset subset
 
+/-- The captured multiplier is invertible modulo the Rust word width. -/
+theorem factor_inverse : (Captured.headBucketFactor * 244002641) % 2^32 = 1 := by decide
+
 theorem low_bits (salt x y bits : Nat) (fits : bits ≤ 32)
     (collision : Captured.headBucketKey salt x (2^bits) =
       Captured.headBucketKey salt y (2^bits)) : x % 2^bits = y % 2^bits := by
   let inverse := 244002641
-  have reversible : (Captured.headBucketFactor * inverse) % 2^32 = 1 := by decide
+  have reversible : (Captured.headBucketFactor * inverse) % 2^32 = 1 := factor_inverse
   have dvd : 2^bits ∣ 2^32 := Nat.pow_dvd_pow 2 fits
   have scale : (Captured.headBucketFactor * inverse) % 2^bits = 1 % 2^bits := by
     rw [← Nat.mod_mod_of_dvd _ dvd, reversible]

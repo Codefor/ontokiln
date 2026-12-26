@@ -2413,37 +2413,41 @@ fn value_graph(
         (Some(SHACLPath::Predicate { pred }), Some(path)) => path != iri(pred.as_str()),
         _ => true,
     };
+    let value_local = |component: &ComponentIR| {
+        matches!(
+            component,
+            ComponentIR::MinCount(_)
+                | ComponentIR::MaxCount(_)
+                | ComponentIR::NodeKind(_)
+                | ComponentIR::Datatype(_)
+                | ComponentIR::MinInclusive(_)
+                | ComponentIR::MaxInclusive(_)
+                | ComponentIR::MinExclusive(_)
+                | ComponentIR::MaxExclusive(_)
+                | ComponentIR::MinLength(_)
+                | ComponentIR::MaxLength(_)
+                | ComponentIR::Pattern(_)
+                | ComponentIR::UniqueLang(_)
+                | ComponentIR::In(_)
+        )
+    };
     if wrong_path
         || shape.closed()
         || shape.reifier_info().is_some()
         || !shape.property_shapes().is_empty()
         || shape.components().is_empty()
-        || !shape.components().iter().all(|c| {
-            matches!(
-                c,
-                ComponentIR::Class(_)
-                    | ComponentIR::MinCount(_)
-                    | ComponentIR::MaxCount(_)
-                    | ComponentIR::NodeKind(_)
-                    | ComponentIR::Datatype(_)
-                    | ComponentIR::MinInclusive(_)
-                    | ComponentIR::MaxInclusive(_)
-                    | ComponentIR::MinExclusive(_)
-                    | ComponentIR::MaxExclusive(_)
-                    | ComponentIR::MinLength(_)
-                    | ComponentIR::MaxLength(_)
-                    | ComponentIR::Pattern(_)
-                    | ComponentIR::UniqueLang(_)
-                    | ComponentIR::In(_)
-            )
-        })
+        || !shape
+            .components()
+            .iter()
+            .all(|component| value_local(component) || matches!(component, ComponentIR::Class(_)))
     {
         return Ok(None);
     }
+    // Class is the only eligible component that needs graph context.
     let has_class = shape
         .components()
         .iter()
-        .any(|c| matches!(c, ComponentIR::Class(_)));
+        .any(|component| !value_local(component));
     if has_class && embedded.is_none() {
         return Ok(None);
     }

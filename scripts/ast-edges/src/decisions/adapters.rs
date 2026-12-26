@@ -256,6 +256,32 @@ pub(super) fn extract() {
             _ => true,
         })
     );
+    let sites = Sites::new(&b);
+    assert_eq!(
+        *sites.local("value_local"),
+        parse_quote!(|component: &ComponentIR| {
+            matches!(
+                component,
+                ComponentIR::MinCount(_)
+                    | ComponentIR::MaxCount(_)
+                    | ComponentIR::NodeKind(_)
+                    | ComponentIR::Datatype(_)
+                    | ComponentIR::MinInclusive(_)
+                    | ComponentIR::MaxInclusive(_)
+                    | ComponentIR::MinExclusive(_)
+                    | ComponentIR::MaxExclusive(_)
+                    | ComponentIR::MinLength(_)
+                    | ComponentIR::MaxLength(_)
+                    | ComponentIR::Pattern(_)
+                    | ComponentIR::UniqueLang(_)
+                    | ComponentIR::In(_)
+            )
+        })
+    );
+    assert_eq!(
+        *sites.local("has_class"),
+        parse_quote!(shape.components().iter().any(|component| !value_local(component)))
+    );
     // The first guard decides the common path and component eligibility.
     // Later guards handle the class-specific source and range limit.
     let guard = b
@@ -283,28 +309,7 @@ pub(super) fn extract() {
             (parse_quote!(!shape.property_shapes().is_empty()), "nested"),
             (parse_quote!(shape.components().is_empty()), "empty"),
             (
-                syn::parse_str::<Expr>(
-                    r##"shape.components().iter().all(|c| {
-            matches!(
-                c,
-                ComponentIR::Class(_)
-                    | ComponentIR::MinCount(_)
-                    | ComponentIR::MaxCount(_)
-                    | ComponentIR::NodeKind(_)
-                    | ComponentIR::Datatype(_)
-                    | ComponentIR::MinInclusive(_)
-                    | ComponentIR::MaxInclusive(_)
-                    | ComponentIR::MinExclusive(_)
-                    | ComponentIR::MaxExclusive(_)
-                    | ComponentIR::MinLength(_)
-                    | ComponentIR::MaxLength(_)
-                    | ComponentIR::Pattern(_)
-                    | ComponentIR::UniqueLang(_)
-                    | ComponentIR::In(_)
-            )
-        })"##,
-                )
-                .unwrap(),
+                parse_quote!(shape.components().iter().all(|component| value_local(component) || matches!(component, ComponentIR::Class(_)))),
                 "allLocal",
             ),
         ],

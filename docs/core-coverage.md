@@ -54,7 +54,7 @@
 | K12 | 工作额度和阶段增量 | [源码](../crates/reasoner/src/v4/StageCostProof.lean) 核对有限额度、饱和计数、六类阶段差值、无下溢与总量守恒 |
 | K13 | 请求成本组合和计量异常处置 | [源码](../crates/reasoner/src/v4/RequestCostProof.lean) 任意聚合事件轨迹、交付、索引和排序工作量、并发分页与共享列 |
 | K14 | 哈希连接按需访问 | [源码](../crates/reasoner/src/v4/HashJoinCostProof.lean) 逆序游标、任意输出前缀、重复行、无条件左连接回退与最少候选数 |
-| K15 | 区间工作量、哈希表和闭包轮次 | [源码](../crates/compiler/src/v4_materialize/governed/ForecastProof.lean) 给定宽度时的批次成本、布局与定长工作区的轮数上界。给定 Pack 词项域和请求内最大四元组，规则头剪枝保留成员关系。[单桶两段查找](../crates/compiler/src/v4_materialize/governed/HeadRunsProof.lean)证明有序段成员关系、可跳过条件和替代查找的计费上界。固定坐标冲突排除不可能的增量来源。给定运行区间包含于准备区间，空基础区间的剪枝保留增量结果。对相邻的只追加前沿区间证明总行数受工作区约束，可分别按轮和按前沿行核算 pivot 前后开销，依赖每次绑定的候选宽度上界。单变量前沿键的物理查找范围互不重叠。固定规则头的词项域剪枝保持查找上界。给定规则头尝试数和工作区容量，累计既有行访问上界涵盖停止前缀并保证中间值位宽。规则头固定坐标的索引区间包含每个可能触发的完整 SPO 物理区间，图和视图过滤的行仍计入价格。[单桶索引](../crates/compiler/src/v4_materialize/governed/HeadBlocksProof.lean)核对块内行号排序、任意起点的二分、安装费用、探测报价与紧预算回退界。[多桶位图](../crates/compiler/src/v4_materialize/governed/HeadBitmapProof.lean)核对固定头前缀、词项域与槽位边界、清位和迁移成员关系、预扣及未付费回退的上界。[分段桶容量](../crates/compiler/src/v4_materialize/governed/HeadBucketProof.lean)核对固定谓词区间的宾语次序、二次幂碰撞、闭区间与分段覆盖、探测和未付迁移的上界 |
+| K15 | 区间工作量、哈希表和闭包轮次 | [源码](../crates/compiler/src/v4_materialize/governed/ForecastProof.lean) 给定宽度时的批次成本、布局与定长工作区的轮数上界。给定 Pack 词项域和请求内最大四元组，规则头剪枝保留成员关系。[单桶两段查找](../crates/compiler/src/v4_materialize/governed/HeadRunsProof.lean)证明有序段成员关系、可跳过条件和替代查找的计费上界。固定坐标冲突排除不可能的增量来源。给定运行区间包含于准备区间，空基础区间的剪枝保留增量结果。对相邻的只追加前沿区间证明总行数受工作区约束，可分别按轮和按前沿行核算 pivot 前后开销，依赖每次绑定的候选宽度上界。单变量前沿键的物理查找范围互不重叠。固定规则头的词项域剪枝保持查找上界。给定规则头尝试数和工作区容量，累计既有行访问上界涵盖停止前缀并保证中间值位宽。规则头固定坐标的索引区间包含每个可能触发的完整 SPO 物理区间，图和视图过滤的行仍计入价格。[单桶索引](../crates/compiler/src/v4_materialize/governed/HeadBlocksProof.lean)核对块内行号排序、任意起点的二分、安装费用、探测报价与紧预算回退界。[多桶位图](../crates/compiler/src/v4_materialize/governed/HeadBitmapProof.lean)核对固定头前缀、词项域与槽位边界、清位和迁移成员关系、预扣及未付费回退的上界。[分段桶容量](../crates/compiler/src/v4_materialize/governed/HeadBucketProof.lean)核对固定谓词区间的宾语次序、生产桶乘数的模逆、二次幂碰撞、闭区间与分段覆盖、探测和未付迁移的上界 |
 | K16 | 字节及工作量额度 | [源码](../crates/compiler/src/v4_materialize/governed/GovernorProof.lean) 任意收费序列、边界拒绝、加法安全和归还 |
 | K17 | 成本驱动的执行策略 | [源码](../crates/compiler/src/v4_materialize/governed/StrategyProof.lean) 比较索引与扫描、按可行性及工作量选择两个候选之一 |
 | K18 | OPTIONAL 的回退和解数量 | [源码](../crates/compiler/src/v4_materialize/governed/OptionalProof.lean) 按完整匹配决定是否保留左行，限定右侧宽度时保留重数并约束总行数 |
@@ -112,7 +112,7 @@ E2 的并发结论以标准 Mutex 的互斥性和 OnceLock 的一次初始化语
 | 行为合同 | 70 | 每项的必需定理全部通过才计入。未登记需求和完整调用路径仍须单独评审 |
 | 证明模块 | 168 | 同一合同可能涉及多个模块 |
 | Engine 公开方法 | 13 | 默认构建的固有公开方法，每项绑定合同和入口检查组 |
-| 必需定理 | 833 | 逐条检查编译后的命题和公理依赖 |
+| 必需定理 | 834 | 逐条检查编译后的命题和公理依赖 |
 | 其中入口语法检查 | 6 | 属于必需定理，检查调用位置 |
 | 规格依赖声明 | 3102 | 从命题追溯的本地声明去重计数，含辅助定义、构造器等。只检查已审阅的表达式有没有变 |
 | 错误规格 | 344 | 每项合同都有独立断言。未构造的语义错误仍可能遗漏 |

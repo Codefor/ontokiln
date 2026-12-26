@@ -143,7 +143,7 @@ K15 cost crates/compiler/src/v4_materialize/governed/ForecastProof crates/compil
 K15 cost crates/compiler/src/v4_materialize/governed/HeadRunsProof crates/compiler/src/v4_materialize/governed.rs search run_extend suffix_absent prefix_price prefix_budget_route
 K15 cost crates/compiler/src/v4_materialize/governed/HeadBlocksProof crates/compiler/src/v4_materialize/governed.rs rank_order rank_perm range_search build_charge blocked_probe_price ordered_probe_price attempted_upper widened_price unpaid_install_capped
 K15 cost crates/compiler/src/v4_materialize/governed/HeadBitmapProof crates/compiler/src/v4_materialize/governed.rs fixed_prefix word_bound disjoint_from_facts distinct_slots mask_bit fresh_bit clear_preserves record_exactly installation_membership build_price attempted_upper unpaid_migration_capped machine
-K15 cost crates/compiler/src/v4_materialize/governed/HeadBucketProof crates/compiler/src/v4_materialize/governed.rs low_bits segment ordered_object endpoints covers_split combine tightened unpaid_capped
+K15 cost crates/compiler/src/v4_materialize/governed/HeadBucketProof crates/compiler/src/v4_materialize/governed.rs factor_inverse low_bits segment ordered_object endpoints covers_split combine tightened unpaid_capped
 K16 cost crates/compiler/src/v4_materialize/governed/GovernorProof crates/compiler/src/v4_materialize/governed/budget.rs boundary exact representable sequence_eq trace pool
 K17 cost crates/compiler/src/v4_materialize/governed/StrategyProof crates/compiler/src/v4_materialize/governed/plan.rs access cheapest_access equivalent optimal
 K18 cost crates/compiler/src/v4_materialize/governed/OptionalProof crates/compiler/src/v4_materialize/governed.rs complete fallback nonempty envelope bagBound
