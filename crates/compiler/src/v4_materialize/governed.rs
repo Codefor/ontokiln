@@ -22,7 +22,7 @@ use super::{
 };
 use anyhow::{Result, ensure};
 use budget::Memory;
-use ontokiln_pack::v4::{DEFAULT_GRAPH, PackV4, Quad, View};
+use ontokiln_pack::v4::{DEFAULT_GRAPH, Matches, PackV4, Quad, View};
 use std::collections::HashMap;
 
 // K15. A validated Pack has at most u32::MAX rows and at most 33
@@ -154,6 +154,35 @@ fn bitmap_probe_upper(attempts: u64, capacity: u64, words: usize, heads: usize) 
     } else {
         head_probe_upper(attempts, cutoff) + u128::from(head_bitmap_charge(words as u64, capacity))
     }
+}
+
+fn bucket_segment_cap(span: u64, length: u64, heads: u64) -> u64 {
+    span.div_ceil(heads).min(length)
+}
+
+// The predicate is fixed. A fixed subject selects SPO and a free subject
+// selects POS. In either interval the object IDs are nondecreasing.
+fn head_interval_cap(
+    rows: &Matches<'_>,
+    start: usize,
+    length: usize,
+    heads: u64,
+    splits: &mut u8,
+) -> Option<u64> {
+    if length == 0 {
+        return Some(0);
+    }
+    let (_, [_, _, _, first]) = rows.physical_at(start)?;
+    let (_, [_, _, _, last]) = rows.physical_at(start + length - 1)?;
+    let span = u64::from(last).checked_sub(u64::from(first))? + 1;
+    if span > 2 * length as u64 && length > 1 && *splits != 0 {
+        *splits -= 1;
+        let midpoint = length / 2;
+        return head_interval_cap(rows, start, midpoint, heads, splits)?.checked_add(
+            head_interval_cap(rows, start + midpoint, length - midpoint, heads, splits)?,
+        );
+    }
+    Some(bucket_segment_cap(span, length as u64, heads))
 }
 
 fn head_bitmap_slot(heads: usize, scratch: usize, word: usize) -> usize {
@@ -712,10 +741,58 @@ impl Task<'_> {
         let work = if plan.heads == 1 {
             single_bucket_probe_upper(head_attempts, inferred)
         } else {
-            bitmap_probe_upper(head_attempts, inferred, self.head_bitmap_words, plan.heads)
+            self.bitmap_work_upper(head_attempts, inferred, plan.heads)
         };
         let existing = u64::try_from(work).ok()?;
         total.checked_add(existing)
+    }
+
+    #[inline(never)]
+    fn bitmap_work_upper(&self, attempts: u64, capacity: u64, heads: usize) -> u128 {
+        let words = self.head_bitmap_words;
+        let original = bitmap_probe_upper(attempts, capacity, words, heads);
+        let cutoff = head_bitmap_cutoff(words, heads) as u64;
+        if words > heads
+            && heads > 1
+            && capacity >= cutoff
+            && attempts > cutoff
+            && heads.is_power_of_two()
+            && let Some(cap) = self.head_bucket_cap(heads)
+        {
+            let install = u128::from(head_bitmap_charge(words as u64, capacity));
+            return original.min(head_probe_upper(attempts, cutoff.min(cap)) + install);
+        }
+        original
+    }
+
+    fn head_bucket_cap(&self, heads: usize) -> Option<u64> {
+        let mut splits = 16;
+        let mut cap = 0u64;
+        for (r, rule) in self.program.iter().enumerate() {
+            let increment = match rule.head[3] {
+                Cell::Fixed(_) => 1,
+                Cell::Var(v) => {
+                    let (_, atom) = rule
+                        .body
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, atom)| {
+                            !self.dynamic[r][*i]
+                                && matches!(atom[3], Cell::Var(slot) if slot == v)
+                                && matches!(atom[2], Cell::Fixed(_))
+                        })
+                        .min_by_key(|(i, _)| self.widths[r][*i])?;
+                    let [_, s, p, _] = atom.map(|cell| match cell {
+                        Cell::Fixed(id) => Some(id),
+                        Cell::Var(_) => None,
+                    });
+                    let rows = self.pack.matching(s, p, None, None, View::Closure);
+                    head_interval_cap(&rows, 0, rows.size_hint().1?, heads as u64, &mut splits)?
+                }
+            };
+            cap = cap.checked_add(increment)?;
+        }
+        Some(cap)
     }
 
     fn head_pack_cost(&self, head: [Cell; 4]) -> u64 {
@@ -1415,7 +1492,8 @@ impl<'t, 'g> Execution<'t, 'g> {
 
 #[cfg(test)]
 mod tests {
-    use super::{HEAD_BLOCK, HEAD_BLOCK_BUILD_WORK, head_probe_upper};
+    use super::*;
+    use ontokiln_pack::v4::{Metadata, Statement};
 
     #[test]
     fn block_build_charge_covers_reverse_order() {
@@ -1433,5 +1511,62 @@ mod tests {
         let max = u128::from(u64::MAX);
         assert_eq!(head_probe_upper(u64::MAX, u64::MAX), max / 2 * max);
         assert_eq!(head_probe_upper(u64::MAX, 1), max - 1);
+    }
+
+    #[test]
+    fn bucket_segments_include_both_endpoints() {
+        assert_eq!(bucket_segment_cap(33, 2, 32), 2);
+        assert_eq!(bucket_segment_cap(33, 1, 32), 1);
+        assert_eq!(bucket_segment_cap(32, 32, 32), 1);
+    }
+
+    #[test]
+    fn head_bound_uses_indexed_closure_and_keeps_fallbacks() {
+        let terms = (0..2049).map(|i| format!("<urn:bucket:{i:04}>")).collect();
+        let rows = [
+            ([DEFAULT_GRAPH, 36, 35, 0], true),
+            ([38, 36, 35, 32], false),
+            ([38, 37, 35, 32], true),
+        ]
+        .map(|(quad, asserted)| Statement {
+            quad,
+            asserted,
+            sources: vec![],
+        });
+        let pack =
+            PackV4::from_statements(terms, rows.to_vec(), Metadata::new("no-rules-v1", true))
+                .unwrap();
+        let term = |id| pack.term(id).unwrap();
+        let prepare = |body: [&str; 3]| {
+            let rule: Rule = serde_json::from_value(serde_json::json!({
+                "rule_id": "head",
+                "head": [term(36), term(34), "?v"],
+                "body": [body],
+            }))
+            .unwrap();
+            Prepared::rules(&pack, View::Asserted, &[rule]).unwrap()
+        };
+        for subject in [term(36), "?s"] {
+            let prepared = prepare([subject, term(35), "?v"]);
+            assert_eq!(prepared.task.head_bucket_cap(32), Some(2));
+            let words = prepared.task.head_bitmap_words;
+            assert!(
+                prepared.task.bitmap_work_upper(200, 100, 32)
+                    < bitmap_probe_upper(200, 100, words, 32)
+            );
+            assert_eq!(
+                prepared.task.bitmap_work_upper(200, 100, 31),
+                bitmap_probe_upper(200, 100, words, 31)
+            );
+        }
+        for body in [[term(36), term(34), "?v"], [term(37), "?p", "?v"]] {
+            let prepared = prepare(body);
+            assert_eq!(prepared.task.head_bucket_cap(32), None);
+            let words = prepared.task.head_bitmap_words;
+            assert_eq!(
+                prepared.task.bitmap_work_upper(200, 100, 32),
+                bitmap_probe_upper(200, 100, words, 32)
+            );
+        }
     }
 }

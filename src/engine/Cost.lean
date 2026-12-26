@@ -515,4 +515,7 @@ Each retained fact will still need separate authorization. -/
 def mayTryRuleBind (rules : Bool) (scratch available quote cap : Nat) :=
   decide (rules = true ∧ 0 < cap ∧ quote ≤ cap ∧ (scratch + 3) / 4 ≤ available / 4)
 
+def headBucketMembers (first last heads residue : Nat) : List Nat :=
+  (List.range (last + 1)).filter fun key => decide (first ≤ key ∧ key % heads = residue)
+
 end Cost

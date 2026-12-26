@@ -2062,6 +2062,11 @@ cases = {
         "words + 3 * rows",
         "words + 2 * rows",
     ),
+    "cost-headbucket-ceil": (
+        "crates/compiler/src/v4_materialize/governed.rs",
+        "span.div_ceil(heads).min(length)",
+        "(span / heads).min(length)",
+    ),
     "cost-headprefix": (
         "crates/compiler/src/v4_materialize/governed.rs",
         "            if key < q {\n                low = mid + 1;",
@@ -2258,6 +2263,7 @@ decision_modules = {
     "cost-headblock-work": "crates/compiler/src/v4_materialize/governed/HeadBlocksProof",
     "cost-headbitmap-address": "crates/compiler/src/v4_materialize/governed/HeadBitmapProof",
     "cost-headbitmap-charge": "crates/compiler/src/v4_materialize/governed/HeadBitmapProof",
+    "cost-headbucket-ceil": "crates/compiler/src/v4_materialize/governed/HeadBucketProof",
     "cost-repeat": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-words": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-room": "crates/compiler/src/v4_materialize/governed/GovernorProof",
@@ -2356,6 +2362,7 @@ decision_witnesses = {
     "cost-headblock-work": "counterblockwork",
     "cost-headbitmap-address": "counterbitmapaddress",
     "cost-headbitmap-charge": "counterbitmapcharge",
+    "cost-headbucket-ceil": "counterheadbucket",
     "cost-shacl-wire-size": "counter09wire",
     "cost-shacl-wire-order": "counter09wire_focus",
     "cost-spo-count-fits": "counterspocount",

@@ -288,4 +288,9 @@ theorem rule_byte_attempt :
     ¬mayTryRuleBind true 24 24 318 317 ∧
     ¬mayTryRuleBind true 24 24 0 0 := by decide
 
+theorem closed_bucket_examples :
+    headBucketMembers 0 32 32 0 = [0, 32] ∧
+    headBucketMembers 1 31 32 0 = [] ∧
+    headBucketMembers 31 63 32 31 = [31, 63] := by decide
+
 end Cost.Cases

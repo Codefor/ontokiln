@@ -501,7 +501,7 @@ pub(super) fn extract() {
         let work = if plan.heads == 1 {
             single_bucket_probe_upper(head_attempts, inferred)
         } else {
-            bitmap_probe_upper(head_attempts, inferred, self.head_bitmap_words, plan.heads)
+            self.bitmap_work_upper(head_attempts, inferred, plan.heads)
         };
         let existing = u64::try_from(work).ok()?;
         total.checked_add(existing)

@@ -262,6 +262,7 @@ def main():
                 "headBlockRanks headBlockBuildWork headBlockProbePrice headBlockProbeUpper "
                 "headBitmapPrefix headBitmapWords headBitmapSlot headBitmapMask headBitmapFresh headBitmapClear "
                 "headBitmapCharge headBitmapCutoff headBitmapUpper "
+                "headBucketFactor headBucketKey headBucketPackKey headBucketHalf headBucketSegment headBucketTight "
                 "trueAnd falseAnd evalCharge stratum ceilSample useSample scaleSample singletonWitness batchRead extraWork dropTable reclaimable raisePeak tryBlocks tryRuleBind wholeWordBytes"
             ).split()),
             ("rebuild", "rust", "RebuildRust", "Rebuild.extracted"),
