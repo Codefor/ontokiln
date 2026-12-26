@@ -1172,6 +1172,7 @@ struct Composed<'a, 'data, 'shapes> {
     schema_cache: Option<&'a SchemaCache>,
     schema_configuration: String,
     cache: BTreeMap<VisitKey, Vec<Value>>,
+    unique_visits: bool,
     active: BTreeSet<VisitKey>,
     visits: usize,
     max_depth: usize,
@@ -1201,7 +1202,9 @@ impl budget::Session<VisitKey, Vec<Value>, anyhow::Error> for Composed<'_, '_, '
     }
 
     fn save(&mut self, key: VisitKey, result: &Vec<Value>) {
-        self.cache.insert(key, result.clone());
+        if !self.unique_visits {
+            self.cache.insert(key, result.clone());
+        }
     }
 
     fn reject(reason: budget::Stop) -> anyhow::Error {
@@ -1428,8 +1431,8 @@ impl Composed<'_, '_, '_> {
                     self.native.as_ref().expect("prepared native graph")
                 };
                 // A projected graph lives for one visit. The outer session
-                // already caches (shape, focus), so retaining Rudof's second
-                // copy of all those foci would only increase peak memory.
+                // handles any reuse of (shape, focus), so retaining a second
+                // copy in Rudof would increase peak memory.
                 let mut transient;
                 let runner = if local.is_some() {
                     transient = NativeEngine::new();
@@ -2288,6 +2291,53 @@ impl report::Checkpoint<anyhow::Error> for Option<&Execution<'_>> {
     }
 }
 
+// A single group schedules distinct foci. Its pathless root passes that
+// same focus to each distinct property shape, and those children never
+// call back into Composed. In this case no later visit can use a saved row.
+fn distinct_report_visits(
+    groups: &[report::Group<String>],
+    shapes: &ShapeGraph<'_>,
+    mut check: impl FnMut() -> Result<()>,
+) -> Result<bool> {
+    let [group] = groups else {
+        return Ok(false);
+    };
+    let simple = |shape: &str| {
+        [
+            sh_iri!("node"),
+            sh_iri!("not"),
+            sh_iri!("and"),
+            sh_iri!("or"),
+            sh_iri!("xone"),
+            sh_iri!("qualifiedValueShape"),
+        ]
+        .into_iter()
+        .all(|predicate| shapes.object_terms(shape, predicate).next().is_none())
+    };
+    if group.nodes.len() < 2
+        || shapes
+            .object_terms(&group.shape, sh_iri!("path"))
+            .next()
+            .is_some()
+        || !simple(&group.shape)
+    {
+        return Ok(false);
+    }
+    for child in shapes.object_terms(&group.shape, sh_iri!("property")) {
+        check()?;
+        if shapes
+            .object_terms(child, sh_iri!("property"))
+            .next()
+            .is_some()
+            || !simple(child)
+        {
+            return Ok(false);
+        }
+    }
+    check()?;
+    Ok(true)
+}
+
 fn validate_composed<R: ValidationRow>(
     data: &ValidationData<'_>,
     queries: &PreparedQueries<'_>,
@@ -2318,6 +2368,7 @@ fn validate_composed<R: ValidationRow>(
         String::new()
     };
     let (schemas, cache, active, visits) = isolation::validation();
+    let unique_visits = distinct_report_visits(foci, shapes, || queries.check())?;
     let context = Composed {
         data,
         queries,
@@ -2329,6 +2380,7 @@ fn validate_composed<R: ValidationRow>(
         schema_configuration,
         schemas,
         cache,
+        unique_visits,
         active,
         visits,
         max_depth: limits.max_depth,
@@ -2367,6 +2419,85 @@ fn validate_composed<R: ValidationRow>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_property_child_preserves_the_exact_visit_budget() {
+        let data = Graph {
+            triples: BTreeSet::from([
+                ["<urn:a>", "<urn:edge>", "<urn:shared>"].map(str::to_owned),
+                ["<urn:b>", "<urn:edge>", "<urn:shared>"].map(str::to_owned),
+            ]),
+        };
+        let data = ValidationData::Memory(data.indexed().with_spo());
+        let queries = data.prepare_queries().unwrap();
+        let groups = [report::Group {
+            shape: "<urn:S>".into(),
+            nodes: vec!["<urn:a>".into(), "<urn:b>".into()],
+        }];
+        let simple = Graph {
+            triples: BTreeSet::from([
+                ["<urn:S>", sh_iri!("property"), "<urn:P>"].map(str::to_owned),
+                ["<urn:P>", sh_iri!("path"), "<urn:edge>"].map(str::to_owned),
+            ]),
+        };
+        let shape = ShapeGraph::Memory(simple.indexed().with_spo());
+        assert!(distinct_report_visits(&groups, &shape, || Ok(())).unwrap());
+        let error =
+            distinct_report_visits(&groups, &shape, || anyhow::bail!("cancelled")).unwrap_err();
+        assert_eq!(error.to_string(), "cancelled");
+
+        let mut nested = simple;
+        nested.triples.extend(
+            [
+                ["<urn:P>", sh_iri!("and"), "_:first"],
+                [
+                    "_:first",
+                    "<http://www.w3.org/1999/02/22-rdf-syntax-ns#first>",
+                    "<urn:child>",
+                ],
+                [
+                    "_:first",
+                    "<http://www.w3.org/1999/02/22-rdf-syntax-ns#rest>",
+                    "_:second",
+                ],
+                [
+                    "_:second",
+                    "<http://www.w3.org/1999/02/22-rdf-syntax-ns#first>",
+                    "<urn:child>",
+                ],
+                [
+                    "_:second",
+                    "<http://www.w3.org/1999/02/22-rdf-syntax-ns#rest>",
+                    "<http://www.w3.org/1999/02/22-rdf-syntax-ns#nil>",
+                ],
+                ["<urn:child>", sh_iri!("hasValue"), "<urn:shared>"],
+            ]
+            .map(|row| row.map(str::to_owned)),
+        );
+        let shape = ShapeGraph::Memory(nested.indexed().with_spo());
+        let reachable = ["<urn:S>", "<urn:P>", "<urn:child>", "_:first", "_:second"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let run = |work_budget| {
+            validate_composed::<Value>(
+                &data,
+                &queries,
+                &shape,
+                &reachable,
+                &groups,
+                ValidationLimits {
+                    max_depth: 3,
+                    work_budget,
+                },
+                None,
+            )
+        };
+        let complete = run(5).expect("four root and property visits, one shared child visit");
+        assert!(complete.conforms);
+        let too_small = run(4).err().expect("one visit below the actual work");
+        assert_eq!(too_small.to_string(), "SHACL evaluation budget exceeded");
+    }
 
     #[test]
     fn report_rows_keep_compact_json_order_with_reused_keys() {

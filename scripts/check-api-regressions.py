@@ -41,6 +41,7 @@ EMBEDDED_NATIVE = "ontokiln", "engine::tests::embedded_class_builds_the_native_u
 PACK_NATIVE_STOP = "ontokiln", "shacl::native_cache_tests::packed_native_build_stops_inside_duplicates_and_before_handoff"
 CLASS_PROJECTION = "ontokiln", "engine::tests::embedded_class_projection_matches_full_graph_with_and_without_inference"
 CLASS_WINDOW = "ontokiln", "shacl::native_cache_tests::class_projection_counts_physical_rows_and_checks_duplicate_windows"
+VISIT_BUDGET = "ontokiln", "shacl::tests::repeated_property_child_preserves_the_exact_visit_budget"
 EXPECTED = {
     "cost-prepare": PREPARE_WINDOW,
     "cost-normalizebudget": NORMALIZE_WINDOW,
@@ -143,6 +144,7 @@ EXPECTED = {
     **{name: ("v4_shacl", "visits_reuse_completed_pairs_only_within_one_validation")
        for name in ("api-validate-visit-key", "api-validate-visit-depth",
                     "constraint-visit-save", "constraint-visit-cycle")},
+    "api-validate-distinct-visit-child": VISIT_BUDGET,
     **{name: ("v4_shacl", "composed_reports_keep_focus_and_custom_value_identity")
        for name in ("api-validate-focus-term", "api-validate-value-term")},
     "api-dataset-select-blank": ("v4_api_composition", "mixed_select_keeps_blank_links_and_rejects_bad_rows_atomically"),
@@ -250,7 +252,7 @@ def run(root, env, case, expected):
         ADAPTER, PULL, DEFERRED, NATIVE_CACHE, NATIVE_PUBLICATION, NATIVE_WAIT, EMBEDDED_STOP, PROJECTION, PROJECTION_STOP,
         UNION_WINDOW, NAMED_STOP, CORE_STOP, REPORT_SORT, REPORT_FOCUS_ORDER, REPORT_WIRE_BOUND, REPORT_WIRE_ORDER, REPORT_CHECKPOINTS,
         PREPARE_WINDOW, NORMALIZE_WINDOW, COMPACT_WINDOW, HEAD_BLOCK_CHARGE, HEAD_BUCKET_CEIL,
-        EMBEDDED_SHAPE_WINDOW, EMBEDDED_NATIVE, PACK_NATIVE_STOP, CLASS_PROJECTION, CLASS_WINDOW,
+        EMBEDDED_SHAPE_WINDOW, EMBEDDED_NATIVE, PACK_NATIVE_STOP, CLASS_PROJECTION, CLASS_WINDOW, VISIT_BUDGET,
     ) else ["--test", suite]
     result = subprocess.run(
         ["cargo", "test", "--locked", *target, "--", "--exact", name],

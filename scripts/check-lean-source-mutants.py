@@ -134,6 +134,11 @@ cases = {
         "key, self.max_depth, self.visits, self.work_budget",
         "key, self.work_budget, self.visits, self.max_depth",
     ),
+    "api-validate-distinct-visit-child": (
+        "src/shacl.rs",
+        "|| !simple(child)",
+        "|| false",
+    ),
     "constraint-visit-save": (
         "src/shacl/budget.rs",
         "ctx.save(key, rows);",

@@ -1733,7 +1733,9 @@ fn request_visits(s: &Bodies) -> bool {
         "Composed",
         parse_quote! {
             fn save(&mut self, key: VisitKey, result: &Vec<Value>) {
-                self.cache.insert(key, result.clone());
+                if !self.unique_visits {
+                    self.cache.insert(key, result.clone());
+                }
             }
         },
     ) && method(
@@ -3139,9 +3141,48 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             ShaclBudgetExceeded("SHACL report budget exceeded")
         );
         Ok(violations)
+    }) && route!(s, "distinct_report_visits", {
+        let [group] = groups else {
+            return Ok(false);
+        };
+        let simple = |shape: &str| {
+            [
+                sh_iri!("node"),
+                sh_iri!("not"),
+                sh_iri!("and"),
+                sh_iri!("or"),
+                sh_iri!("xone"),
+                sh_iri!("qualifiedValueShape"),
+            ]
+            .into_iter()
+            .all(|predicate| shapes.object_terms(shape, predicate).next().is_none())
+        };
+        if group.nodes.len() < 2
+            || shapes
+                .object_terms(&group.shape, sh_iri!("path"))
+                .next()
+                .is_some()
+            || !simple(&group.shape)
+        {
+            return Ok(false);
+        }
+        for child in shapes.object_terms(&group.shape, sh_iri!("property")) {
+            check()?;
+            if shapes
+                .object_terms(child, sh_iri!("property"))
+                .next()
+                .is_some()
+                || !simple(child)
+            {
+                return Ok(false);
+            }
+        }
+        check()?;
+        Ok(true)
     }) && route!(s, "validate_composed", {
         ..;
         let (schemas, cache, active, visits) = isolation::validation();
+        let unique_visits = distinct_report_visits(foci, shapes, || queries.check())?;
         let context = Composed {
             data,
             queries,
@@ -3153,6 +3194,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             schema_configuration,
             schemas,
             cache,
+            unique_visits,
             active,
             visits,
             max_depth: limits.max_depth,

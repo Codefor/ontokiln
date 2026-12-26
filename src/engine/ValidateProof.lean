@@ -84,4 +84,34 @@ theorem class_projection {Node : Type} (values : Node → Prop)
     refine ⟨t, Or.inl ⟨in_values, hasType⟩, ?_⟩
     exact membership.elim Or.inl (fun edge => Or.inr (Or.inl ⟨⟨node, in_values, hasType⟩, edge⟩))
 
+/-- A pathless root with distinct terminal properties visits each shape at
+the original focus. For any prefix of this schedule, the next completed
+visit has no earlier result to retrieve. -/
+theorem unique_property_visits {Shape Focus : Type}
+    (root : Shape) (children : List Shape) (foci : List Focus)
+    (shapes : (root :: children).Nodup) (nodes : foci.Nodup) :
+    extracted.validate = true ∧
+    ∀ earlier (key : Shape × Focus) later,
+      foci.flatMap (fun focus => (root :: children).map (fun shape => (shape, focus))) =
+        earlier ++ key :: later → key ∉ earlier := by
+  have unique :
+      (foci.flatMap (fun focus => (root :: children).map (fun shape => (shape, focus)))).Nodup := by
+    simp only [List.Nodup, List.pairwise_flatMap]
+    constructor
+    · intro focus _
+      rw [List.pairwise_map]
+      exact shapes.imp (by
+        intro a b unequal equal
+        exact unequal (congrArg Prod.fst equal))
+    · apply nodes.imp
+      intro a b unequal x hx y hy equal
+      obtain ⟨_, _, rfl⟩ := List.mem_map.mp hx
+      obtain ⟨_, _, rfl⟩ := List.mem_map.mp hy
+      exact unequal (congrArg Prod.snd equal)
+  refine ⟨validation_path, ?_⟩
+  intro before key after trace earlier
+  rw [trace] at unique
+  obtain ⟨_, _, distinct⟩ := List.nodup_append.mp unique
+  exact distinct key earlier key (by simp) rfl
+
 end Api
