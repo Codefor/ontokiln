@@ -1777,6 +1777,9 @@ fn request_visits(s: &Bodies) -> bool {
         parse_quote! {
             fn evaluate(&mut self, shape: &str, focus: &str) -> Result<Vec<Value>> {
                 self.queries.check()?;
+                if let Some(rows) = self.cached_rows(shape, focus) {
+                    return Ok(rows.clone());
+                }
                 self.evaluate_key(Self::visit_key(shape, focus))
             }
         },

@@ -112,6 +112,19 @@ theorem cached_visit_key {R : Type} (shape focus : Nat) (entries : Nat Ã— Nat â†
 
 theorem counter09cache_key : Captured.shaclCacheKey 3 7 = (3, 7) := by decide
 
+open ShaclBudget.Memo in
+/-- Forwarding an owned report on a cache hit preserves every row, the
+original work counter and all other visit state. The native Vec and Value
+clone operations are the copy boundary. -/
+theorem cached_report {K R E : Type} [DecidableEq K]
+    (errors : Errors E) (depth work : Nat) (body : Body K (List R) E)
+    (s : State K (List R)) (k : K) (rows : List R) (hit : s.cache k = some rows) :
+    (Except.ok (Captured.cachedShaclReport rows), s) = run errors depth work body s k := by
+  simp [run, hit, Captured.cachedShaclReport]
+
+theorem counter09cache_report :
+    Captured.cachedShaclReport [3, 1, 3] = ([3, 1, 3] : List Nat) := by decide
+
 open RDF RDF.Paths
 
 theorem direct_only (wrong closed reified nested empty allLocal : Bool) :

@@ -1,5 +1,21 @@
 use super::*;
 
+fn cached_result<'a>(block: &'a Block, label: &str) -> &'a Expr {
+    unique(
+        block.stmts.iter().filter_map(|stmt| match stmt {
+            Stmt::Expr(Expr::If(site), None) => match site.then_branch.stmts.as_slice() {
+                [Stmt::Expr(Expr::Return(ret), Some(_))] => match ret.expr.as_deref() {
+                    Some(Expr::Call(call)) if *call.func == parse_quote!(Ok) => call.args.first(),
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        }),
+        label,
+    )
+}
+
 pub(super) fn extract() {
     let file = "src/shacl.rs";
     fixed(
@@ -137,20 +153,29 @@ pub(super) fn extract() {
                 Ok(())
             })?;
     }));
-    let b = body(file, "Composed::conforms");
-    let hit = unique(
-        b.stmts.iter().filter_map(|stmt| match stmt {
-            Stmt::Expr(Expr::If(site), None) => match site.then_branch.stmts.as_slice() {
-                [Stmt::Expr(Expr::Return(ret), Some(_))] => match ret.expr.as_deref() {
-                    Some(Expr::Call(call)) if *call.func == parse_quote!(Ok) => call.args.first(),
-                    _ => None,
-                },
-                _ => None,
-            },
-            _ => None,
-        }),
-        "cached SHACL conformance",
+    let b = body(file, "Composed::evaluate");
+    let hit = cached_result(&b, "cached SHACL report");
+    emit(
+        "cachedShaclReport {R : Type} (rows : List R) : List R",
+        hit,
+        &[
+            (parse_quote!(rows.clone()), "rows"),
+            (parse_quote!(Vec::new()), "[]"),
+        ],
     );
+    assert_eq!(
+        b,
+        parse_quote!({
+            self.queries.check()?;
+            if let Some(rows) = self.cached_rows(shape, focus) {
+                return Ok(#hit);
+            }
+            self.evaluate_key(Self::visit_key(shape, focus))
+        }),
+        "review Composed::evaluate",
+    );
+    let b = body(file, "Composed::conforms");
+    let hit = cached_result(&b, "cached SHACL conformance");
     emit(
         "cachedShaclConforms (empty : Bool) : Bool",
         hit,

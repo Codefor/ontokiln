@@ -72,6 +72,7 @@ EXPECTED = {
     "api-validate-core-stop": CORE_STOP,
     "decision-09cache": ("v4_shacl", "logical_lists_propagate_late_errors_and_keep_repeated_members"),
     "decision-09cache-key": VISIT_BUDGET,
+    "decision-09cache-report": ("v4_shacl", "native_values_preserve_lexical_identity_and_parent_visits"),
     "decision-09report": ("v4_shacl", "direct_select_preserves_each_solution_before_deduplication"),
     "decision-09sort": REPORT_SORT,
     "decision-09focus": REPORT_FOCUS_ORDER,

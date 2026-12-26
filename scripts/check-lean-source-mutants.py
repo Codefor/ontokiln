@@ -1722,6 +1722,11 @@ cases = {
         "self.cache.get(shape)?.cache.get(focus)",
         "self.cache.get(focus)?.cache.get(shape)",
     ),
+    "decision-09cache-report": (
+        "src/shacl.rs",
+        "return Ok(rows.clone());",
+        "return Ok(Vec::new());",
+    ),
     "decision-09cache": (
         "src/shacl.rs",
         "return Ok(rows.is_empty());",
@@ -2540,6 +2545,7 @@ decision_modules = {
     "decision-09": "src/shacl/SiblingsProof",
     "decision-09report": "src/shacl/SiblingsProof",
     "decision-09cache-key": "src/shacl/SiblingsProof",
+    "decision-09cache-report": "src/shacl/SiblingsProof",
     "decision-09cache": "src/shacl/SiblingsProof",
     "decision-09sort": "src/shacl/SiblingsProof",
     "decision-09focus": "src/shacl/SiblingsProof",
@@ -2558,6 +2564,7 @@ decision_modules = {
 
 decision_witnesses = {
     "decision-09cache-key": "counter09cache_key",
+    "decision-09cache-report": "counter09cache_report",
     "cost-prefix-limit": "counterprefixlimit",
     "cost-prefix-strata": "counterprefixstrata",
     "cost-prefix-hash": "counterprefixhash",
