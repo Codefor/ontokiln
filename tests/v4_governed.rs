@@ -497,6 +497,167 @@ fn unordered_rule_heads_dedup_indexed_blocks_and_keep_the_tight_scan() {
 }
 
 #[test]
+fn multi_bucket_rule_heads_preserve_rows_at_bitmap_migration() {
+    let root = "<urn:bitmap:root>";
+    let reach = "<urn:bitmap:reach>";
+    let seed = "<urn:bitmap:seed>";
+    let edge = "<urn:bitmap:edge>";
+    let node = |i| format!("<urn:bitmap:n{i:03}>");
+    let spare = |i| format!("<urn:bitmap:z{i:03}>");
+    let program: Vec<Rule> = serde_json::from_value(json!([
+        {"rule_id":"seed","head":[root,reach,"?v"],"body":[[root,seed,"?v"]]},
+        {"rule_id":"walk","head":[root,reach,"?v"],"body":[[root,reach,"?u"],["?u",edge,"?v"]]}
+    ]))
+    .unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    for (links, padding) in [(5, 0), (59, 256), (60, 256), (61, 256)] {
+        let mut data = format!("{root} {seed} {} .\n", node(0));
+        for i in 0..3 {
+            writeln!(data, "{root} {seed} {} .", spare(i)).unwrap();
+        }
+        for i in 0..links {
+            writeln!(data, "{} {edge} {} .", node(i), node(i + 1)).unwrap();
+        }
+        writeln!(data, "{} {edge} {} .", node(links), node(0)).unwrap();
+        for i in 0..padding {
+            writeln!(data, "{root} <urn:bitmap:padding> <urn:bitmap:pad{i:03}> .").unwrap();
+        }
+        let path = temp.path().join("multi-bucket.ttl");
+        fs::write(&path, &data).unwrap();
+        let e = OntologyEngine::build(
+            &[Source {
+                path,
+                document_id: "multi-bucket".into(),
+                format: "turtle".into(),
+                base_iri: None,
+                expected_sha256: format!("{:x}", Sha256::digest(&data)),
+            }],
+            "no-rules-v1",
+            &[],
+        )
+        .unwrap()
+        .0;
+        let task = rules(&e, Closure, &program).unwrap();
+        assert_eq!(task.estimate().bind.scratch_bytes, 16);
+        let rows = 4 + links as u64;
+        let bytes = 16 + 20 * rows;
+        let ample = Limits {
+            bytes,
+            work: u64::MAX,
+        };
+        let pool = Governor::new(bytes);
+        let expected: Vec<_> = [node(0)]
+            .into_iter()
+            .chain((0..3).map(spare))
+            .chain((1..=links).map(node))
+            .collect();
+        let verify = |limits| {
+            let answer = task.execute(&pool, limits).unwrap();
+            assert_eq!(answer.count(), rows);
+            assert_eq!(answer.usage().peak_bytes, bytes);
+            let mut facts = answer.facts();
+            for object in &expected {
+                let [g, s, p, o] = facts.next().unwrap();
+                assert_eq!(g, ontokiln_pack::v4::DEFAULT_GRAPH);
+                assert_eq!(answer.prepared().term(s), Some(root));
+                assert_eq!(answer.prepared().term(p), Some(reach));
+                assert_eq!(answer.prepared().term(o), Some(object.as_str()));
+            }
+            assert!(facts.next().is_none());
+            answer.usage().work
+        };
+        let work = verify(ample);
+        assert!(work <= task.envelope(ample).unwrap().work_upper.unwrap());
+        assert_eq!(verify(Limits { work, ..ample }), work);
+        assert_eq!(
+            task.execute(
+                &pool,
+                Limits {
+                    bytes: bytes - 1,
+                    ..ample
+                }
+            )
+            .err()
+            .unwrap()
+            .reason,
+            Stop::Bytes
+        );
+        if links == 60 {
+            // The last attempt repeats the first object. The 325 IDs
+            // use 11 words, with an installation charge of 11 + 3*64.
+            // Give enough for the old scan but too little for migration.
+            let before = work - 203;
+            let scan = verify(Limits {
+                work: before + rows,
+                ..ample
+            });
+            assert!(before < scan && scan < work);
+            assert_eq!(
+                verify(Limits {
+                    work: scan,
+                    ..ample
+                }),
+                scan
+            );
+            assert_eq!(
+                task.execute(
+                    &pool,
+                    Limits {
+                        work: scan - 1,
+                        ..ample
+                    }
+                )
+                .err()
+                .unwrap()
+                .reason,
+                Stop::Work
+            );
+        }
+        assert_eq!(pool.live_bytes(), 0);
+    }
+}
+
+#[test]
+fn different_rule_head_prefixes_do_not_merge_objects() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("different-prefixes.ttl");
+    let data = "<urn:a> <urn:e> <urn:b> .";
+    fs::write(&path, data).unwrap();
+    let e = OntologyEngine::build(
+        &[Source {
+            path,
+            document_id: "different-prefixes".into(),
+            format: "turtle".into(),
+            base_iri: None,
+            expected_sha256: format!("{:x}", Sha256::digest(data)),
+        }],
+        "no-rules-v1",
+        &[],
+    )
+    .unwrap()
+    .0;
+    let program: Vec<Rule> = serde_json::from_value(json!([
+        {"rule_id":"default","head":["<urn:a>","<urn:mark>","?v"],"body":[["<urn:a>","<urn:e>","?v"]]},
+        {"rule_id":"named","head":["<urn:g>","<urn:a>","<urn:mark>","?v"],"body":[["<urn:a>","<urn:e>","?v"]]}
+    ]))
+    .unwrap();
+    let task = rules(&e, Closure, &program).unwrap();
+    let pool = Governor::new(BIG.bytes);
+    let result = task.execute(&pool, BIG).unwrap();
+    assert_eq!(result.count(), 2);
+    let graphs: Vec<_> = result
+        .facts()
+        .map(|[g, s, p, o]| {
+            assert_eq!(result.prepared().term(s), Some("<urn:a>"));
+            assert_eq!(result.prepared().term(p), Some("<urn:mark>"));
+            assert_eq!(result.prepared().term(o), Some("<urn:b>"));
+            result.prepared().term(g)
+        })
+        .collect();
+    assert_eq!(graphs, [None, Some("<urn:g>")]);
+}
+
+#[test]
 fn rule_head_maximum_keeps_out_of_order_facts_and_checks_equal_keys() {
     let e = engine(false);
     let program: Vec<Rule> = serde_json::from_value(json!([

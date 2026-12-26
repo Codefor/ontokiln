@@ -501,7 +501,7 @@ pub(super) fn extract() {
         let work = if plan.heads == 1 {
             single_bucket_probe_upper(head_attempts, inferred)
         } else {
-            head_probe_upper(head_attempts, inferred)
+            bitmap_probe_upper(head_attempts, inferred, self.head_bitmap_words, plan.heads)
         };
         let existing = u64::try_from(work).ok()?;
         total.checked_add(existing)
@@ -672,9 +672,31 @@ pub(super) fn extract() {
             }
         }
         self.memory.charge(1)?;
+        let probe = !self.head_bitmap && self.max_head.is_some_and(|i| #probe);
+        let words = self.task.head_bitmap_words;
+        let heads = self.plan.heads;
+        if probe && heads > 1 && words > heads
+            && self.count as usize >= head_bitmap_cutoff(words, heads)
+        {
+            let charge = head_bitmap_charge(words as u64, self.count);
+            if self.memory.can_charge(charge) {
+                self.install_head_bitmap(charge)?;
+            }
+        }
+        if self.head_bitmap {
+            let object = o as usize;
+            let base = (self.plan.scratch_bytes / 4) as usize;
+            let slot = head_bitmap_slot(heads, base, object / 32);
+            let bit = head_bitmap_mask(object);
+            if self.memory.data()[slot] & bit != 0 {
+                self.memory.push(&[NIL, g, s, pred, o])?;
+                self.memory.slots()[slot] &= !bit;
+                self.count += 1;
+            }
+            return Ok(());
+        }
         let index=bucket(hash(q),self.plan.heads);
         let first=self.memory.data()[index];
-        let probe=self.max_head.is_some_and(|i| #probe);
         let mut runs=self.head_runs;
         if probe && self.plan.heads == 1 && self.count as usize >= HEAD_INDEX_AT {
             let (found, new) = self.probe_single_bucket(q)?;
@@ -779,6 +801,7 @@ pub(super) fn extract() {
             max_head: None,
             head_runs: HeadRuns::One,
             sorted_head_blocks: 0,
+            head_bitmap: plan.heads > 1 && task.head_bitmap_words != 0 && task.head_bitmap_words <= plan.heads,
             skip: task.skip,
             front: 0,
             end: 0,

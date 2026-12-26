@@ -260,6 +260,8 @@ def main():
                 "leftFallback needsFloor bitmapWords entryWords preferBits keepKey "
                 "shaclWireCharge shaclWireStringBytes shaclWireOrder shaclWireSame shaclWireMixedOrder "
                 "headBlockRanks headBlockBuildWork headBlockProbePrice headBlockProbeUpper "
+                "headBitmapPrefix headBitmapWords headBitmapSlot headBitmapMask headBitmapFresh headBitmapClear "
+                "headBitmapCharge headBitmapCutoff headBitmapUpper "
                 "trueAnd falseAnd evalCharge stratum ceilSample useSample scaleSample singletonWitness batchRead extraWork dropTable reclaimable raisePeak tryBlocks tryRuleBind wholeWordBytes"
             ).split()),
             ("rebuild", "rust", "RebuildRust", "Rebuild.extracted"),

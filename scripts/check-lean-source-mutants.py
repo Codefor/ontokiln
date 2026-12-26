@@ -2027,6 +2027,16 @@ cases = {
         "(HEAD_BLOCK * (HEAD_BLOCK + 3)) as u64",
         "(HEAD_BLOCK * (HEAD_BLOCK + 2)) as u64",
     ),
+    "cost-headbitmap-address": (
+        "crates/compiler/src/v4_materialize/governed.rs",
+        "scratch + 5 * (word - heads)",
+        "scratch + 4 * (word - heads)",
+    ),
+    "cost-headbitmap-charge": (
+        "crates/compiler/src/v4_materialize/governed.rs",
+        "words + 3 * rows",
+        "words + 2 * rows",
+    ),
     "cost-headprefix": (
         "crates/compiler/src/v4_materialize/governed.rs",
         "            if key < q {\n                low = mid + 1;",
@@ -2221,6 +2231,8 @@ decision_modules = {
     "cost-headprefix": "crates/compiler/src/v4_materialize/governed/HeadRunsProof",
     "cost-headblock-rank": "crates/compiler/src/v4_materialize/governed/HeadBlocksProof",
     "cost-headblock-work": "crates/compiler/src/v4_materialize/governed/HeadBlocksProof",
+    "cost-headbitmap-address": "crates/compiler/src/v4_materialize/governed/HeadBitmapProof",
+    "cost-headbitmap-charge": "crates/compiler/src/v4_materialize/governed/HeadBitmapProof",
     "cost-repeat": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-words": "crates/compiler/src/v4_materialize/governed/ForecastProof",
     "cost-room": "crates/compiler/src/v4_materialize/governed/GovernorProof",
@@ -2317,6 +2329,8 @@ decision_modules = {
 decision_witnesses = {
     "cost-headblock-rank": "counterblockrank",
     "cost-headblock-work": "counterblockwork",
+    "cost-headbitmap-address": "counterbitmapaddress",
+    "cost-headbitmap-charge": "counterbitmapcharge",
     "cost-shacl-wire-size": "counter09wire",
     "cost-shacl-wire-order": "counter09wire_focus",
     "cost-spo-count-fits": "counterspocount",

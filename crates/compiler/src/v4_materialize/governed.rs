@@ -103,6 +103,7 @@ pub struct Task<'a> {
     skip: u64,
     limit: u64,
     probes: u64,
+    head_bitmap_words: usize,
 }
 
 pub struct Prepared<'a> {
@@ -114,6 +115,7 @@ type Run<T> = Result<T, Stop>;
 const HEAD_BLOCK: usize = 32;
 const HEAD_BLOCK_SEARCH_WORK: u64 = HEAD_BLOCK.ilog2() as u64 + 1;
 const HEAD_INDEX_AT: usize = 256;
+const HEAD_BITMAP_AT: usize = 64;
 // Charge the initial and final rank writes and, for each insertion, its
 // key read, comparisons, shifts and final rank write.
 const HEAD_BLOCK_BUILD_WORK: u64 = (HEAD_BLOCK * (HEAD_BLOCK + 3)) as u64;
@@ -129,6 +131,41 @@ fn single_bucket_probe_upper(attempts: u64, capacity: u64) -> u128 {
     let scan = blocks * u128::from(HEAD_BLOCK_SEARCH_WORK) + HEAD_BLOCK as u128;
     let probe = scan.max(HEAD_INDEX_AT as u128 - 1);
     base + later * probe + blocks * u128::from(HEAD_BLOCK_BUILD_WORK)
+}
+
+fn head_bitmap_cutoff(words: usize, heads: usize) -> usize {
+    words.saturating_sub(heads).max(HEAD_BITMAP_AT)
+}
+
+// One initialization per word. Each retained row contributes an object
+// read and a read and write of its bitmap word.
+fn head_bitmap_charge(words: u64, rows: u64) -> u64 {
+    words + 3 * rows
+}
+
+fn bitmap_probe_upper(attempts: u64, capacity: u64, words: usize, heads: usize) -> u128 {
+    let cutoff = head_bitmap_cutoff(words, heads) as u64;
+    if words == 0 || heads < 2 {
+        head_probe_upper(attempts, capacity)
+    } else if words <= heads {
+        0
+    } else if capacity < cutoff || attempts <= cutoff {
+        head_probe_upper(attempts, capacity)
+    } else {
+        head_probe_upper(attempts, cutoff) + u128::from(head_bitmap_charge(words as u64, capacity))
+    }
+}
+
+fn head_bitmap_slot(heads: usize, scratch: usize, word: usize) -> usize {
+    if word < heads {
+        word
+    } else {
+        scratch + 5 * (word - heads)
+    }
+}
+
+fn head_bitmap_mask(object: usize) -> u32 {
+    1 << (object % 32)
 }
 
 const NIL: u32 = u32::MAX;
@@ -154,6 +191,20 @@ fn shares_single_pivot_key(first: &[Cell; 4], next: &[Cell; 4]) -> bool {
         && next[1..]
             .iter()
             .any(|cell| matches!(cell, Cell::Var(other) if pivot_slot_matches(slot, *other)))
+}
+
+fn common_head_prefix(program: &[Program]) -> bool {
+    let [g, s, p, _] = program[0].head;
+    let [Cell::Fixed(g), Cell::Fixed(s), Cell::Fixed(p)] = [g, s, p] else {
+        return false;
+    };
+    program.iter().skip(1).all(|rule| {
+        matches!(
+            rule.head,
+            [Cell::Fixed(graph), Cell::Fixed(subject), Cell::Fixed(predicate), _]
+                if graph == g && subject == s && predicate == p
+        )
+    })
 }
 
 fn head_minimum(cell: Cell) -> u32 {
@@ -352,6 +403,12 @@ impl<'a> Prepared<'a> {
             options.optional_starts.len(),
             predicates,
         )?;
+        let head_bitmap_words =
+            if matches!(output, Output::Inferred) && common_head_prefix(&program) {
+                (pack.term_count() + extra.len()).div_ceil(32)
+            } else {
+                0
+            };
         let mut task = Task {
             conditions,
             pack,
@@ -367,6 +424,7 @@ impl<'a> Prepared<'a> {
             skip,
             limit,
             probes,
+            head_bitmap_words,
         };
         for p in &task.program {
             task.dynamic.push(
@@ -654,7 +712,7 @@ impl Task<'_> {
         let work = if plan.heads == 1 {
             single_bucket_probe_upper(head_attempts, inferred)
         } else {
-            head_probe_upper(head_attempts, inferred)
+            bitmap_probe_upper(head_attempts, inferred, self.head_bitmap_words, plan.heads)
         };
         let existing = u64::try_from(work).ok()?;
         total.checked_add(existing)
@@ -815,6 +873,7 @@ struct Execution<'t, 'g> {
     max_head: Option<usize>,
     head_runs: HeadRuns,
     sorted_head_blocks: usize,
+    head_bitmap: bool,
     skip: u64,
     front: usize,
     end: usize,
@@ -864,6 +923,9 @@ impl<'t, 'g> Execution<'t, 'g> {
             max_head: None,
             head_runs: HeadRuns::One,
             sorted_head_blocks: 0,
+            head_bitmap: plan.heads > 1
+                && task.head_bitmap_words != 0
+                && task.head_bitmap_words <= plan.heads,
             skip: task.skip,
             front: 0,
             end: 0,
@@ -1207,6 +1269,27 @@ impl<'t, 'g> Execution<'t, 'g> {
         Ok(self.count >= self.task.limit)
     }
 
+    // Installation runs once. It may replace old links and bucket slots
+    // only after their common-prefix membership is recoverable from the
+    // object column alone.
+    fn install_head_bitmap(&mut self, charge: u64) -> Run<()> {
+        let words = self.task.head_bitmap_words;
+        let heads = self.plan.heads;
+        let base = (self.plan.scratch_bytes / 4) as usize;
+        self.memory.charge(charge)?;
+        for word in 0..words {
+            let slot = head_bitmap_slot(heads, base, word);
+            self.memory.slots()[slot] = u32::MAX;
+        }
+        for row in 0..self.count as usize {
+            let object = self.memory.data()[base + 5 * row + 4] as usize;
+            let slot = head_bitmap_slot(heads, base, object / 32);
+            self.memory.slots()[slot] &= !head_bitmap_mask(object);
+        }
+        self.head_bitmap = true;
+        Ok(())
+    }
+
     fn derive(&mut self, r: usize, env: &Env) -> Run<()> {
         let p = &self.task.program[r];
         for &(filter, slot) in &p.filters {
@@ -1247,11 +1330,35 @@ impl<'t, 'g> Execution<'t, 'g> {
             }
         }
         self.memory.charge(1)?;
-        let index = bucket(hash(q), self.plan.heads);
-        let first = self.memory.data()[index];
         // A new GSPO maximum cannot match any previously derived fact.
         // The normal probe still handles every key at or below that maximum.
-        let probe = self.max_head.is_some_and(|i| self.quad(i) >= q);
+        let probe = !self.head_bitmap && self.max_head.is_some_and(|i| self.quad(i) >= q);
+        let words = self.task.head_bitmap_words;
+        let heads = self.plan.heads;
+        if probe
+            && heads > 1
+            && words > heads
+            && self.count as usize >= head_bitmap_cutoff(words, heads)
+        {
+            let charge = head_bitmap_charge(words as u64, self.count);
+            if self.memory.can_charge(charge) {
+                self.install_head_bitmap(charge)?;
+            }
+        }
+        if self.head_bitmap {
+            let object = o as usize;
+            let base = (self.plan.scratch_bytes / 4) as usize;
+            let slot = head_bitmap_slot(heads, base, object / 32);
+            let bit = head_bitmap_mask(object);
+            if self.memory.data()[slot] & bit != 0 {
+                self.memory.push(&[NIL, g, s, pred, o])?;
+                self.memory.slots()[slot] &= !bit;
+                self.count += 1;
+            }
+            return Ok(());
+        }
+        let index = bucket(hash(q), self.plan.heads);
+        let first = self.memory.data()[index];
         let mut runs = self.head_runs;
         if probe && self.plan.heads == 1 && self.count as usize >= HEAD_INDEX_AT {
             let (found, new) = self.probe_single_bucket(q)?;
