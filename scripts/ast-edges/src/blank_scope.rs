@@ -29,11 +29,16 @@ fn sink<'a>(stmt: &'a Stmt, receiver: Expr, method: &str, arity: usize) -> &'a E
 }
 
 fn compiler_call(body: &Block) -> bool {
-    let [.., Stmt::Expr(Expr::ForLoop(rows), _), _] = body.stmts.as_slice() else {
+    let [.., parser, Stmt::Expr(Expr::Loop(rows), _), _] = body.stmts.as_slice() else {
         panic!("expected the compiler's quad loop")
     };
-    assert_eq!(*rows.expr, parse_quote!(parser.for_slice(bytes)));
+    assert_eq!(
+        *parser,
+        parse_quote!(let mut parser = parser.for_slice(bytes);)
+    );
     let [
+        stop,
+        pull,
         Stmt::Local(_),
         Stmt::Local(_),
         Stmt::Local(_),
@@ -44,6 +49,18 @@ fn compiler_call(body: &Block) -> bool {
     else {
         panic!("unexpected compiler row assembly")
     };
+    assert_eq!(
+        *stop,
+        parse_quote! {
+            if CHECKED && quads.len().is_multiple_of(PARSE_CHECK_ROWS) {
+                check()?;
+            }
+        }
+    );
+    assert_eq!(
+        *pull,
+        parse_quote!(let Some(quad) = parser.next() else { break; };)
+    );
     let last = sink(push, parse_quote!(quads), "push", 4);
     assert_eq!(*last, parse_quote!(intern(&mut terms, object)?));
     if *object == parse_quote!(let object = quad.object;) {

@@ -16,6 +16,8 @@ roots = [
   "src.delivery.Rebuild",
   "src.delivery.RebuildCases",
   "src.engine.Control",
+  "src.engine.Cost",
+  "src.engine.CostCases",
   "src.engine.Analysis",
   "src.engine.ReadContract",
   "src.engine.ProductCases",
@@ -47,6 +49,7 @@ roots = [
   "crates.compiler.src.v4_materialize.relation",
   "crates.compiler.src.v4_materialize.filters",
   "crates.compiler.src.v4_materialize.RuleCases",
+  "crates.compiler.src.v4_materialize.RuleVocabularyCases",
   "crates.compiler.src.v4_materialize.rule_ir",
   "crates.pack.src.v4.dictionary.Spec",
   "crates.compiler.src.v4.term_remap",
@@ -54,7 +57,15 @@ roots = [
   "crates.compiler.src.v4.blank_scope.Spec",
   "crates.compiler.src.v4.blank_scope.Walk",
   "crates.compiler.src.v4.frozen_input.Spec",
+  "crates.compiler.src.v4.BuildBudget",
+  "crates.compiler.src.v4.BuildBudgetCases",
+  "crates.compiler.src.v4.WordOrder",
+  "crates.compiler.src.v4.WordOrderCases",
+  "crates.compiler.src.v4.SourceSpelling",
+  "crates.compiler.src.v4.SourceSpellingCases",
   "crates.pack.src.v4.wire_layout.Spec",
+  "crates.pack.src.v4.ValidationBudget",
+  "crates.pack.src.v4.ValidationBudgetCases",
   "crates.reasoner.src.v4.dataset_route",
   "crates.reasoner.src.parameters.policy",
   "crates.reasoner.src.parameters.traversal",
@@ -155,3 +166,7 @@ root = "examples.CheckScenario"
 [[lean_exe]]
 name = "ontokiln-check-product"
 root = "examples.CheckProduct"
+
+[[lean_exe]]
+name = "ontokiln-check-cost"
+root = "examples.CheckCost"

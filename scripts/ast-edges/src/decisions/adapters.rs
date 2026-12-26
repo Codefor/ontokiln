@@ -1,7 +1,224 @@
 use super::*;
 
+fn cached_result<'a>(block: &'a Block, label: &str) -> &'a Expr {
+    unique(
+        block.stmts.iter().filter_map(|stmt| match stmt {
+            Stmt::Expr(Expr::If(site), None) => match site.then_branch.stmts.as_slice() {
+                [Stmt::Expr(Expr::Return(ret), Some(_))] => match ret.expr.as_deref() {
+                    Some(Expr::Call(call)) if *call.func == parse_quote!(Ok) => call.args.first(),
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        }),
+        label,
+    )
+}
+
 pub(super) fn extract() {
     let file = "src/shacl.rs";
+    fixed(
+        file,
+        "Option::poll",
+        "{ crate::rdf_graph::check_scope(*self) }",
+    );
+    fixed(
+        file,
+        "first_report_focus",
+        r#"{
+            let (key, focus) = row.as_object()?.iter().next()?;
+            (key == "focus_node" && focus.is_string()).then_some(focus)
+        }"#,
+    );
+    fixed(
+        file,
+        "encode_report_keys",
+        r#"{
+            left_key.clear();
+            right_key.clear();
+            serde_json::to_writer(left_key, left).expect("JSON value written to a vector");
+            serde_json::to_writer(right_key, right).expect("JSON value written to a vector");
+        }"#,
+    );
+    fixed(
+        file,
+        "Value::sort",
+        r#"{
+            profile::begin_report();
+            rows.sort_by(compare_report_rows());
+        }"#,
+    );
+    let maker = body(file, "compare_report_rows");
+    let Expr::Closure(closure) = tail(&maker) else {
+        panic!("expected SHACL row comparison closure");
+    };
+    let Expr::Block(comparison) = &*closure.body else {
+        panic!("expected SHACL row comparison block");
+    };
+    let comparison = &comparison.block;
+    let cmp = tail(comparison);
+    let Expr::MethodCall(order) = cmp else {
+        panic!("expected SHACL violation key comparison");
+    };
+    assert_eq!(order.method, "cmp");
+    assert_eq!(order.args.len(), 1);
+    let left = term(
+        &order.receiver,
+        &[
+            (parse_quote!(left_key), "left"),
+            (parse_quote!(right_key), "right"),
+        ],
+    );
+    let right = term(
+        &order.args[0],
+        &[
+            (parse_quote!(&left_key), "left"),
+            (parse_quote!(&right_key), "right"),
+        ],
+    );
+    println!(
+        "def shaclViolationOrder (left right : List UInt8) : Ordering := compare {left} {right}"
+    );
+    let comparison_sites = Sites::new(comparison);
+    let Expr::If(preview) = comparison_sites.local("have_focus_order") else {
+        panic!("expected SHACL sort focus preview");
+    };
+    let safe = tail(&preview.then_branch);
+    emit(
+        "shaclFocusPrefixSafe (leftStarts rightStarts : Bool) : Bool",
+        safe,
+        &[
+            (parse_quote!(left_key.starts_with(&right_key)), "leftStarts"),
+            (
+                parse_quote!(right_key.starts_with(&left_key)),
+                "rightStarts",
+            ),
+        ],
+    );
+    let full = comparison_sites.condition(parse_quote!({
+        encode_report_keys(left, right, &mut left_key, &mut right_key);
+    }));
+    emit(
+        "shaclUseWholeRow (haveFocusOrder : Bool) : Bool",
+        full,
+        &[(parse_quote!(have_focus_order), "haveFocusOrder")],
+    );
+    println!(
+        "def shaclReportOrder (focus : Option (List UInt8 × List UInt8))
+          (wholeLeft wholeRight scratchLeft scratchRight : List UInt8) : Ordering :=
+          let (previewLeft, previewRight, safe) := match focus with
+            | none => (scratchLeft, scratchRight, false)
+            | some (left, right) =>
+              (left, right, shaclFocusPrefixSafe (right.isPrefixOf left) (left.isPrefixOf right))
+          if shaclUseWholeRow safe then shaclViolationOrder wholeLeft wholeRight
+          else shaclViolationOrder previewLeft previewRight"
+    );
+    assert_eq!(
+        maker,
+        parse_quote!({
+            let mut left_key = Vec::new();
+            let mut right_key = Vec::new();
+            move |left, right| {
+                let have_focus_order = if let (Some(a), Some(b)) =
+                    (first_report_focus(left), first_report_focus(right))
+                    && a != b
+                {
+                    encode_report_keys(a, b, &mut left_key, &mut right_key);
+                    #safe
+                } else {
+                    false
+                };
+                if #full {
+                    encode_report_keys(left, right, &mut left_key, &mut right_key);
+                }
+                #cmp
+            }
+        }),
+        "review SHACL violation sort and serializer inputs"
+    );
+    let pair = body("src/shacl/pairs.rs", "Composed::pairs");
+    Sites::new(&pair).sequence(parse_quote!({
+        let mut others = BTreeSet::new();
+        self.data
+            .visit_objects(focus, predicate, self.queries.scope(), |right| {
+                if query.is_some() {
+                    for left in values {
+                        charge(left, right)?;
+                    }
+                } else {
+                    charge("", right)?;
+                }
+                others.insert(right.to_owned());
+                Ok(())
+            })?;
+    }));
+    let b = body(file, "Composed::evaluate");
+    let hit = cached_result(&b, "cached SHACL report");
+    emit(
+        "cachedShaclReport {R : Type} (rows : List R) : List R",
+        hit,
+        &[
+            (parse_quote!(rows.clone()), "rows"),
+            (parse_quote!(Vec::new()), "[]"),
+        ],
+    );
+    assert_eq!(
+        b,
+        parse_quote!({
+            self.queries.check()?;
+            if let Some(rows) = self.cached_rows(shape, focus) {
+                return Ok(#hit);
+            }
+            self.evaluate_key(Self::visit_key(shape, focus))
+        }),
+        "review Composed::evaluate",
+    );
+    let b = body(file, "Composed::conforms");
+    let hit = cached_result(&b, "cached SHACL conformance");
+    emit(
+        "cachedShaclConforms (empty : Bool) : Bool",
+        hit,
+        &[(parse_quote!(rows.is_empty()), "empty")],
+    );
+    assert_eq!(
+        b,
+        parse_quote!({
+            self.queries.check()?;
+            if let Some(rows) = self.cached_rows(shape, focus) {
+                return Ok(#hit);
+            }
+            self.evaluate_key(Self::visit_key(shape, focus))
+                .map(|rows| rows.is_empty())
+        }),
+        "review Composed::conforms",
+    );
+    let lookup = body(file, "Composed::cached_rows");
+    let Expr::MethodCall(inner) = tail(&lookup) else {
+        panic!("review SHACL cache focus lookup");
+    };
+    let Expr::Field(foci) = inner.receiver.as_ref() else {
+        panic!("review SHACL cache focus lookup");
+    };
+    let Expr::Try(shape_lookup) = foci.base.as_ref() else {
+        panic!("review SHACL cache shape lookup");
+    };
+    let Expr::MethodCall(outer) = shape_lookup.expr.as_ref() else {
+        panic!("review SHACL cache shape lookup");
+    };
+    let shape_key = unique(outer.args.iter(), "SHACL cache shape key");
+    let focus_key = unique(inner.args.iter(), "SHACL cache focus key");
+    assert_eq!(
+        lookup,
+        parse_quote!({ self.cache.get(#shape_key)?.cache.get(#focus_key) }),
+        "review Composed::cached_rows",
+    );
+    let keys = [(parse_quote!(shape), "shape"), (parse_quote!(focus), "focus")];
+    println!(
+        "def shaclCacheKey (shape focus : Nat) : Nat × Nat := ({}, {})",
+        term(shape_key, &keys),
+        term(focus_key, &keys),
+    );
     let b = body(file, "validate_data");
     let s = Sites::new(&b);
     let Expr::Array(links) = s.local("links") else {
@@ -39,22 +256,12 @@ pub(super) fn extract() {
             _ => true,
         })
     );
-    emit(
-        "wholeGraph (wrong closed reified nested empty allLocal : Bool)",
-        Sites::new(&b).condition(parse_quote!({
-            return Ok(None);
-        })),
-        &[
-            (parse_quote!(wrong_path), "wrong"),
-            (parse_quote!(shape.closed()), "closed"),
-            (parse_quote!(shape.reifier_info().is_some()), "reified"),
-            (parse_quote!(!shape.property_shapes().is_empty()), "nested"),
-            (parse_quote!(shape.components().is_empty()), "empty"),
-            (
-                syn::parse_str::<Expr>(
-                    r##"shape.components().iter().all(|c| {
+    let sites = Sites::new(&b);
+    assert_eq!(
+        *sites.local("value_local"),
+        parse_quote!(|component: &ComponentIR| {
             matches!(
-                c,
+                component,
                 ComponentIR::MinCount(_)
                     | ComponentIR::MaxCount(_)
                     | ComponentIR::NodeKind(_)
@@ -69,12 +276,87 @@ pub(super) fn extract() {
                     | ComponentIR::UniqueLang(_)
                     | ComponentIR::In(_)
             )
-        })"##,
-                )
-                .unwrap(),
+        })
+    );
+    assert_eq!(
+        *sites.local("has_class"),
+        parse_quote!(shape.components().iter().any(|component| !value_local(component)))
+    );
+    // The first guard decides the common path and component eligibility.
+    // Later guards handle the class-specific source and range limit.
+    let guard = b
+        .stmts
+        .iter()
+        .find_map(|stmt| match stmt {
+            Stmt::Expr(Expr::If(guard), _) => Some(guard),
+            _ => None,
+        })
+        .expect("missing native projection eligibility guard");
+    assert_eq!(
+        guard.then_branch,
+        parse_quote!({
+            return Ok(None);
+        })
+    );
+    assert!(guard.else_branch.is_none());
+    emit(
+        "wholeGraph (wrong closed reified nested empty allLocal : Bool)",
+        &guard.cond,
+        &[
+            (parse_quote!(wrong_path), "wrong"),
+            (parse_quote!(shape.closed()), "closed"),
+            (parse_quote!(shape.reifier_info().is_some()), "reified"),
+            (parse_quote!(!shape.property_shapes().is_empty()), "nested"),
+            (parse_quote!(shape.components().is_empty()), "empty"),
+            (
+                parse_quote!(shape.components().iter().all(|component| value_local(component) || matches!(component, ComponentIR::Class(_)))),
                 "allLocal",
             ),
         ],
+    );
+    let mut adapter = body(file, "ValidationReport::into_value");
+    let fields = Sites::new(&adapter);
+    let rows = fields.local("violations");
+    let Expr::Call(array) = rows else {
+        panic!("expected SHACL violation array");
+    };
+    assert_eq!(*array.func, parse_quote!(Value::Array));
+    assert_eq!(array.args.len(), 1);
+    emit(
+        "shaclViolationRows {R : Type} (rows coverage : List R) : List R",
+        &array.args[0],
+        &[
+            (parse_quote!(result.violations), "rows"),
+            (parse_quote!(coverage.clone()), "coverage"),
+        ],
+    );
+    let slot = unique(
+        adapter.stmts.iter_mut().filter(|stmt| {
+            matches!(stmt, Stmt::Local(local)
+                if local.pat == parse_quote!(violations))
+        }),
+        "SHACL violation array binding",
+    );
+    *slot = parse_quote!(let violations = Value::Array(result.violations););
+    assert_eq!(
+        adapter,
+        parse_quote!({
+            let coverage = result.coverage;
+            let violations = Value::Array(result.violations);
+            Value::Object(
+                [
+                    ("conforms".into(), Value::Bool(result.conforms)),
+                    ("violations".into(), violations),
+                    ("coverage".into(), Value::Array(coverage)),
+                    ("target_count".into(), Value::from(result.target_count)),
+                    ("kernel".into(), result.kernel),
+                    ("engine".into(), result.engine),
+                ]
+                .into_iter()
+                .collect(),
+            )
+        }),
+        "review ordinary SHACL report projection"
     );
     fixed(
         file,
@@ -82,14 +364,14 @@ pub(super) fn extract() {
         r##"{
     let schema_configuration = if caches.is_some() {
         let mut hash = Sha256::new();
-        if caches.is_some_and(|cache| cache.embedded) {
-            hash.update(b"embedded");
-        } else {
+        if let Some(shapes) = shapes.external() {
             hash.update((shapes.triples.len() as u64).to_le_bytes());
             for term in shapes.triples.iter().flatten() {
                 hash.update((term.len() as u64).to_le_bytes());
                 hash.update(term.as_bytes());
             }
+        } else {
+            hash.update(b"embedded");
         }
         hash.update((reachable.len() as u64).to_le_bytes());
         for term in reachable {
@@ -101,6 +383,7 @@ pub(super) fn extract() {
         String::new()
     };
     let (schemas, cache, active, visits) = isolation::validation();
+    let unique_visits = distinct_report_visits(foci, shapes, || queries.check())?;
     let context = Composed {
         data,
         queries,
@@ -112,12 +395,16 @@ pub(super) fn extract() {
         schema_configuration,
         schemas,
         cache,
+        unique_visits,
         active,
         visits,
         max_depth: limits.max_depth,
         work_budget: limits.work_budget,
     };
-    let result = report::aggregate(foci, context)?;
+    let result = match queries.scope() {
+        Some(scope) => report::aggregate_checked(foci, context, Some(scope))?,
+        None => report::aggregate(foci, context)?,
+    };
     let coverage = result
         .coverage
         .iter()
@@ -133,14 +420,14 @@ pub(super) fn extract() {
         checked: result.checked,
         count: result.count,
         conforms: result.conforms,
-        report: json!({
-            "conforms": result.conforms,
-            "violations": result.violations,
-            "coverage": coverage,
-            "target_count": result.targets,
-            "kernel": crate::identity::kernel(),
-            "engine": {"name": "ontokiln-rust-shacl", "version": env!("CARGO_PKG_VERSION")}
-        }),
+        report: ValidationReport {
+            conforms: result.conforms,
+            coverage,
+            engine: json!({"name": "ontokiln-rust-shacl", "version": env!("CARGO_PKG_VERSION")}),
+            kernel: crate::identity::kernel(),
+            target_count: result.targets,
+            violations: result.violations,
+        },
     })
 }"##,
     );

@@ -42,6 +42,15 @@ def expected [BEq R] (key : R → String) (visit : Visit T S R E)
   | .error e => .error e
   | .ok (rows, last) => (check last).map fun _ => summarize key groups rows
 
+/-- Once evaluation succeeds, both report checkpoints must pass before the
+    original summary may be returned. A failed evaluation takes precedence. -/
+def reportCheck {C : Type} (poll : C → Except E C) (c : C)
+    (result : Except E (Summary T R)) : Except E (Summary T R) :=
+  match result with
+  | .error e => .error e
+  | .ok summary =>
+    (poll c).bind fun next => (poll next).map fun _ => summary
+
 theorem membership [BEq R] [LawfulBEq R] (key : R → String)
     (gs : List (Group T)) (rows : List R) (r : R) :
     r ∈ (summarize key gs rows).violations ↔ r ∈ rows := by

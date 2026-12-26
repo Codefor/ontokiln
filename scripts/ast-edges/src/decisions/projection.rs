@@ -53,7 +53,7 @@ pub(super) fn extract() {
         syn::parse_str::<Block>(
             r##"{
 let collect_types = |(doc, source): (usize, &super::ParsedSource)| {
-            let mut result = HashMap::<usize, HashSet<&Term>>::new();
+        let mut result = HashMap::<usize, HashSet<&LocalTermRef<'_>>>::new();
             for [_, s, p, o] in &source.quads {
                 if Some(*p) == rules[doc].rdf_type
                     && let Some(class) = rules[doc].type_ids.get(o)
@@ -61,7 +61,7 @@ let collect_types = |(doc, source): (usize, &super::ParsedSource)| {
                     result
                         .entry(*class)
                         .or_default()
-                        .insert(reverse[doc][*s as usize]);
+                    .insert(&reverse[doc][*s as usize]);
                 }
             }
             result
@@ -104,7 +104,7 @@ let related = if documents.len() == 1 {
         for (doc, projection) in documents.iter_mut().enumerate() {
             let terms = &reverse[doc];
             for row in &projection.metadata {
-                metadata_union.insert(row.map(|id| terms[id as usize]));
+                metadata_union.insert(row.map(|id| &terms[id as usize]));
                 ensure!(
                     metadata_union.len() <= max_items,
                     "SOURCE_PROJECTION_BUDGET_EXCEEDED"
@@ -112,7 +112,7 @@ let related = if documents.len() == 1 {
             }
             for (pair, row) in std::mem::take(&mut projection.relations) {
                 first_relations
-                    .entry(pair.map(|id| terms[id as usize]))
+                    .entry(pair.map(|id| &terms[id as usize]))
                     .or_insert((doc, row));
                 ensure!(
                     first_relations.len() <= max_items,
@@ -131,15 +131,15 @@ let related = if documents.len() == 1 {
 let mut used = all_members;
         for (doc, projection) in documents.iter().enumerate() {
             for row in &projection.metadata {
-                used.extend(row.map(|id| reverse[doc][id as usize]));
+                used.extend(row.map(|id| &reverse[doc][id as usize]));
             }
         }
         for (doc, row) in first_relations.values() {
-            used.extend(row.map(|id| reverse[*doc][id as usize]));
+            used.extend(row.map(|id| &reverse[*doc][id as usize]));
         }
         let mut words = used
             .into_iter()
-            .map(|term| (term.to_string(), term))
+            .map(|term| (term.as_term().to_string(), term))
             .collect::<Vec<_>>();
         if self.parsed_sources.len() == 1 {
             words.sort_unstable_by(|a, b| a.0.cmp(&b.0));
@@ -159,7 +159,7 @@ let ids = words
             .enumerate()
             .map(|(id, (_, term))| (*term, id as u32))
             .collect::<HashMap<_, _>>();
-        let triple = |doc: usize, row: [u32; 3]| row.map(|id| ids[reverse[doc][id as usize]]);
+        let triple = |doc: usize, row: [u32; 3]| row.map(|id| ids[&reverse[doc][id as usize]]);
         let documents = documents
             .into_iter()
             .enumerate()
@@ -167,7 +167,7 @@ let ids = words
                 let mut members = projection
                     .members
                     .into_iter()
-                    .map(|id| ids[reverse[doc][id as usize]])
+                    .map(|id| ids[&reverse[doc][id as usize]])
                     .collect::<Vec<_>>();
                 members.sort_unstable();
                 let mut metadata = projection
@@ -200,14 +200,14 @@ let ids = words
             .into_iter()
             .map(|(_, term)| {
                 #[allow(unreachable_patterns)]
-                Ok(match term {
-                    Term::NamedNode(value) => SourceTerm::NamedNode {
+                Ok(match term.as_term() {
+                    TermRef::NamedNode(value) => SourceTerm::NamedNode {
                         value: value.as_str().into(),
                     },
-                    Term::BlankNode(value) => SourceTerm::BlankNode {
+                    TermRef::BlankNode(value) => SourceTerm::BlankNode {
                         value: value.as_str().into(),
                     },
-                    Term::Literal(value) => SourceTerm::Literal {
+                    TermRef::Literal(value) => SourceTerm::Literal {
                         value: value.value().into(),
                         language: value.language().map(str::to_owned),
                         datatype: value.datatype().as_str().into(),
@@ -229,7 +229,7 @@ let ids = words
         .unwrap(),
     );
     s.sequence(parse_quote!({
-        if flags & MEMBER != 0 && matches!(terms[*s as usize], Term::NamedNode(_)) {
+        if flags & MEMBER != 0 && matches!(terms[*s as usize], LocalTermRef::Named(_)) {
             result.members.insert(*s);
         }
     }));

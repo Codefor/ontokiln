@@ -1,0 +1,332 @@
+//! Capture the window and the final admission predicate. Each I/O operation
+//! is a closed instruction. Keep the projection separate from the old
+//! slice-based proof: seeking, hashing and OS semantics are assumptions.
+use super::*;
+
+#[rustfmt::skip]
+pub(super) fn extract() {
+    let file = "crates/pack/src/v4/stream.rs";
+    let parsed = syn::parse_file(&std::fs::read_to_string(file).unwrap()).unwrap();
+    let window = unique(parsed.items.iter().filter_map(|item| match item {
+        syn::Item::Const(c) if c.ident == "WINDOW" => Some(&*c.expr),
+        _ => None,
+    }), "stream window");
+    emit("ioWindow : Nat", window, &[]);
+    let b = body(file, "accept");
+    assert_eq!(b.stmts.len(), 1, "review {file} accept");
+    emit("ioAccept (counts digest endOK : Bool)", tail(&b), &[
+        (parse_quote!(same_counts), "counts"),
+        (parse_quote!(same_body), "digest"),
+        (parse_quote!(exact_end), "endOK"),
+    ]);
+    let b = body(file, "check_body");
+    assert_eq!(b.stmts.len(), 1, "review {file} check_body");
+    emit("checkBody (manifest : Bool) : Bool", tail(&b), &[(parse_quote!(manifest), "manifest")]);
+    let b = body(file, "bind_input");
+    assert_eq!(b.stmts.len(), 1, "review {file} bind_input");
+    emit("bindInput (manifest bodyOK fileOK : Bool) : Bool", tail(&b), &[
+        (parse_quote!(manifest), "manifest"),
+        (parse_quote!(body_ok), "bodyOK"),
+        (parse_quote!(file_ok), "fileOK"),
+    ]);
+    fixed(file, "chunk_size", "{ left.min(WINDOW) }");
+    println!("def ioNext (left : Nat) := min left ioWindow");
+    fixed(file, "Encoder::drain", r##"{
+        if self.failure.is_some() || self.buffer.is_empty() {
+            return;
+        }
+        if let Err(e) = (self.check)()
+            .map_err(io::Error::other)
+            .and_then(|()| self.file.write_all(&self.buffer))
+        {
+            self.failure = Some(e);
+            return;
+        }
+        self.hash.update(&self.buffer);
+        self.written += self.buffer.len();
+        self.buffer.clear();
+    }"##);
+    fixed(file, "Encoder::append", r##"{
+        while !bytes.is_empty() && self.failure.is_none() {
+            let n = bytes.len().min(WINDOW - self.buffer.len());
+            self.buffer.extend_from_slice(&bytes[..n]);
+            bytes = &bytes[n..];
+            if self.buffer.len() == WINDOW {
+                self.drain();
+            }
+        }
+    }"##);
+    let column = body(file, "Encoder::append_column");
+    let [syn::Stmt::Expr(Expr::While(writer), None)] = &column.stmts[..] else {
+        panic!("review {file} Encoder::append_column loop");
+    };
+    let next: Block = parse_quote!({
+        let Some(value) = bytes.next() else {
+            break;
+        };
+        self.append(&value);
+    });
+    assert!(writer.label.is_none() && writer.body == next,
+            "review {file} Encoder::append_column sequence");
+    emit("ioColumnOpen (failed : Bool) : Bool", &writer.cond, &[
+        (parse_quote!(self.failure.is_none()), "(!failed)"),
+        (parse_quote!(self.failure.is_some()), "failed"),
+    ]);
+    println!("def ioColumnVisits (failed : Bool) : List Bool → Nat
+  | [] => 0
+  | next :: rest => if ioColumnOpen failed then 1 + ioColumnVisits next rest else 0");
+    fixed(file, "Encoder::number", r##"{
+        self.append(&(n as u64).to_le_bytes());
+    }"##);
+    fixed(file, "Encoder::offsets", r##"{
+        self.append_column(values.iter().copied().map(u64::to_le_bytes));
+    }"##);
+    fixed(file, "Encoder::ids", r##"{
+        self.append_column(values.iter().copied().map(u32::to_le_bytes));
+    }"##);
+    fixed(file, "Encoder::quads", r##"{
+        self.ids(values.as_flattened());
+    }"##);
+    fixed(file, "Encoder::bytes", r##"{
+        self.append(values);
+    }"##);
+    fixed(file, "write_body", r##"{
+    file.write_all(&[0; 32])?;
+    let mut out = Encoder {
+        file,
+        hash: Sha256::new(),
+        buffer: Vec::with_capacity(WINDOW),
+        written: 0,
+        failure: None,
+        check,
+    };
+    body::encode(&mut out, fields);
+    out.drain();
+    if let Some(e) = out.failure {
+        return Err(e.into());
+    }
+    ensure!(out.written == bytes, "inconsistent Pack v4 encoded length");
+    let digest = out.hash.finalize();
+    file.seek(SeekFrom::Start(20))?;
+    file.write_all(&digest)?;
+    Ok(())
+}"##);
+    fixed(file, "publish", r##"{
+    use frame::Event;
+    temp.send(Event::Magic)?;
+    temp.send(Event::Version(FORMAT_VERSION))?;
+    temp.send(Event::Length(bytes))?;
+    if let Some(check) = temp.check {
+        write_body(temp.temp()?.as_file_mut(), bytes, fields, || {
+            check(SaveCheckpoint::Poll)
+        })?;
+    } else {
+        write_body(temp.temp()?.as_file_mut(), bytes, fields, || Ok(()))?;
+    }
+    temp.send(Event::SyncFile)?;
+    temp.send(Event::InstallNoReplace)?;
+    temp.send(Event::SyncDirectory)
+}"##);
+    fixed(file, "eof", r##"{
+    Ok(reader.read(&mut [0])? == 0)
+}"##);
+    fixed(file, "open", r##"{
+    let mut file = File::open(path)?;
+    let size = usize::try_from(file.metadata()?.len())?;
+    if size <= WINDOW {
+        let mut bytes = vec![0; size];
+        file.read_exact(&mut bytes)?;
+        ensure!(eof(&mut file)?, "Pack v4 body size mismatch");
+        return Ok(Source::Inline(bytes));
+    }
+    Ok(Source::Large(Stream { file, size }))
+}"##);
+    fixed(file, "Stream::decode", r##"{
+        let checked = verify(&mut self.file, self.size, expected)?;
+        decode(&mut self.file, checked)
+    }"##);
+    fixed(file, "verify", r##"{
+    let mut header = [0; HEADER_BYTES];
+    file.read_exact(&mut header)?;
+    let mut full = expected.map(|_| Sha256::new());
+    let mut hash = Sha256::new();
+    let mut counts = [0; 40];
+    file.read_exact(&mut counts)?;
+    if let Some(h) = &mut full {
+        h.update(header);
+        h.update(counts);
+    }
+    hash.update(counts);
+    let mut left = bytes
+        .checked_sub(HEADER_BYTES + counts.len())
+        .context("truncated Pack v4 body")?;
+    let mut buffer = vec![0; WINDOW];
+    while left > 0 {
+        let n = chunk_size(left);
+        file.read_exact(&mut buffer[..n])?;
+        if let Some(h) = &mut full {
+            h.update(&buffer[..n]);
+        }
+        hash.update(&buffer[..n]);
+        left -= n;
+    }
+    ensure!(eof(file)?, "Pack v4 body size mismatch");
+    let digest = full.map(|h| format!("{:x}", h.finalize()));
+    if let Some((size, sha)) = expected {
+        ensure!(
+            bytes == size && digest.as_deref() == Some(sha),
+            "Pack bytes or digest differ"
+        );
+    }
+    ensure!(&header[..8] == MAGIC, "invalid Pack v4 header");
+    let version = u32::from_le_bytes(header[8..12].try_into()?);
+    ensure!(
+        version == FORMAT_VERSION,
+        "unsupported Pack format v{version}"
+    );
+    ensure!(
+        u64::from_le_bytes(header[12..20].try_into()?) == (bytes - HEADER_BYTES) as u64,
+        "Pack v4 body size mismatch"
+    );
+    ensure!(
+        hash.finalize()[..] == header[20..],
+        "Pack v4 checksum mismatch"
+    );
+    Ok(Checked {
+        bytes,
+        header,
+        counts,
+        digest,
+    })
+}"##);
+    fixed(file, "HashRead::read", r##"{
+        let n = self.file.read(output)?;
+        if let Some(h) = &mut self.body {
+            h.update(&output[..n]);
+        }
+        self.full.update(&output[..n]);
+        self.read += n;
+        Ok(n)
+    }"##);
+    fixed(file, "Decoder::take", r##"{
+        let mut b = [0; N];
+        self.input.read_exact(&mut b)?;
+        Ok(b)
+    }"##);
+    fixed(file, "Decoder::word", r##"{
+        Ok(u32::from_le_bytes(self.take()?))
+    }"##);
+    fixed(file, "Decoder::number", r##"{
+        let raw = self.take::<8>()?;
+        ensure!(
+            self.counts.get(self.next..self.next + 8) == Some(raw.as_slice()),
+            "Pack v4 counts changed"
+        );
+        self.next += 8;
+        Ok(usize::try_from(u64::from_le_bytes(raw))?)
+    }"##);
+    fixed(file, "Decoder::check", r##"{
+        ensure!(
+            t < u32::MAX as usize && q < u32::MAX as usize,
+            "Pack v4 ID space exhausted"
+        );
+        ensure!(
+            wire_layout::matches_body_size(t, q, r, d, m, self.size),
+            "Pack v4 section lengths do not match the checksummed body"
+        );
+        Ok(())
+    }"##);
+    fixed(file, "Decoder::offsets", r##"{
+        let mut out = Vec::new();
+        out.try_reserve_exact(n)?;
+        for _ in 0..n {
+            out.push(u64::from_le_bytes(self.take()?));
+        }
+        Ok(out)
+    }"##);
+    fixed(file, "Decoder::ids", r##"{
+        let mut out = Vec::new();
+        out.try_reserve_exact(n)?;
+        for _ in 0..n {
+            out.push(self.word()?);
+        }
+        Ok(out)
+    }"##);
+    fixed(file, "Decoder::quads", r##"{
+        let mut out = Vec::new();
+        out.try_reserve_exact(n)?;
+        for _ in 0..n {
+            out.push([self.word()?, self.word()?, self.word()?, self.word()?]);
+        }
+        Ok(out)
+    }"##);
+    fixed(file, "Decoder::bytes", r##"{
+        let section = self
+            .sections
+            .next()
+            .context("unexpected Pack v4 byte section")?;
+        section.try_reserve_exact(n)?;
+        section.resize(n, 0);
+        self.input.read_exact(section)?;
+        Ok(section)
+    }"##);
+    fixed(file, "decode", r##"{
+    file.seek(SeekFrom::Start(HEADER_BYTES as u64))?;
+    let mut full = Sha256::new();
+    full.update(checked.header);
+    let source = HashRead {
+        file,
+        body: check_body(checked.digest.is_some()).then(Sha256::new),
+        full,
+        read: 0,
+    };
+    let (mut strings, mut bitmap, mut metadata) = (Vec::new(), Vec::new(), Vec::new());
+    let size = checked.bytes - HEADER_BYTES;
+    let (pack, digest) = {
+        let mut reader = Decoder {
+            input: BufReader::with_capacity(WINDOW, source),
+            sections: [&mut strings, &mut bitmap, &mut metadata].into_iter(),
+            counts: checked.counts,
+            next: 0,
+            size,
+        };
+        let fields = body::decode(&mut reader)?;
+        let exact_end = eof(&mut reader.input)?;
+        let observed = reader.input.into_inner();
+        let digest = format!("{:x}", observed.full.finalize());
+        let same_body = bind_input(
+            checked.digest.is_some(),
+            observed.body.is_some_and(|h| h.finalize()[..] == checked.header[20..]),
+            checked.digest.as_ref() == Some(&digest),
+        );
+        ensure!(
+            accept(
+                reader.next == checked.counts.len(),
+                same_body,
+                exact_end && observed.read == size
+            ),
+            "Pack v4 file changed during decode"
+        );
+        let (pack, _) = PackV4::finish(fields)?;
+        (pack, digest)
+    };
+    Ok(Verified {
+        pack,
+        metadata,
+        digest,
+        bytes: checked.bytes,
+    })
+}"##);
+    fixed("crates/pack/src/v4.rs", "PackV4::load_with_digest", r##"{
+        match stream::open(path).with_context(|| format!("read {}", path.display()))? {
+            stream::Source::Inline(bytes) => Ok((
+                Self::from_bytes(&bytes)?,
+                format!("{:x}", Sha256::digest(&bytes)),
+            )),
+            stream::Source::Large(file) => {
+                let data = file.decode(None)?;
+                Ok((data.pack, data.digest))
+            }
+        }
+    }"##);
+}

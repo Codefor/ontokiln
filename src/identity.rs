@@ -1,6 +1,6 @@
 //! Immutable Pack v4 identity and runtime capabilities.
 use anyhow::{Context, Result};
-use ontokiln_pack::v4::{FORMAT_VERSION, PackV4};
+use ontokiln_pack::v4::{FORMAT_VERSION, PackV4, stream};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -22,8 +22,20 @@ pub fn kernel() -> Value {
 }
 
 pub fn inspect(path: &Path) -> Result<Value> {
-    let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
-    inspect_bytes(&bytes)
+    match stream::open(path).with_context(|| format!("read {}", path.display()))? {
+        stream::Source::Inline(bytes) => inspect_bytes(&bytes),
+        stream::Source::Large(file) => {
+            let data = file.decode(None)?;
+            Ok(json!({
+                "pack_version": FORMAT_VERSION,
+                "pack_sha256": data.digest,
+                "terms": data.pack.term_count(),
+                "quads": data.pack.quad_count(),
+                "metadata": data.pack.metadata(),
+                "kernel": kernel()
+            }))
+        }
+    }
 }
 
 // The name may be atomically replaced after opening. No path is available here.

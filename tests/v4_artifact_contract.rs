@@ -337,3 +337,67 @@ fn inspect_reports_the_digest_and_raw_pack_from_one_image() {
     fs::write(&path, &original[1..]).unwrap();
     assert!(ontokiln::identity::inspect(&path).is_err());
 }
+
+#[test]
+fn file_boundary_preserves_frozen_layout_inventory_and_raw_metadata() {
+    use ontokiln_pack::v4::stream;
+    let root = tempdir().unwrap();
+    for total in [65535usize, 65536, 65537, 65552, 65553, 131_119] {
+        let path = root.path().join(format!("{total}.pack"));
+        let mut metadata = fixture()["metadata"].clone();
+        metadata["documents"][0]["base_iri"] = Value::Null;
+        write_raw_metadata(&path, &metadata);
+        let pad = total - fs::metadata(&path).unwrap().len() as usize;
+        metadata["profile_id"] = json!(format!(
+            "{}{}",
+            metadata["profile_id"].as_str().unwrap(),
+            "x".repeat(pad)
+        ));
+        let expected = write_raw_metadata(&path, &metadata);
+        assert_eq!(fs::metadata(&path).unwrap().len(), total as u64);
+        assert_eq!(
+            matches!(stream::open(&path).unwrap(), stream::Source::Inline(_)),
+            total <= 65536
+        );
+        let loaded = OntologyEngine::load_pack_with_manifest(&path, &expected).unwrap();
+        assert_rdf(&loaded);
+        assert_rdf(&OntologyEngine::load_pack(&path).unwrap());
+        assert_eq!(
+            ontokiln::identity::inspect(&path).unwrap()["pack_sha256"],
+            expected["pack"]["sha256"]
+        );
+        let desc = artifact::describe_pack(&path, &fixture()["producer"]).unwrap();
+        assert_eq!(serde_json::to_value(desc).unwrap(), expected);
+        for key in ["/pack/bytes", "/pack/sha256", "/metadata/profile_id"] {
+            let mut wrong = expected.clone();
+            *wrong.pointer_mut(key).unwrap() = match key {
+                "/pack/bytes" => json!(total + 1),
+                "/pack/sha256" => json!("a".repeat(64)),
+                _ => json!("wrong"),
+            };
+            assert!(artifact::load_pack(&path, &wrong).is_err());
+        }
+        // Extend only the profile in the legacy writer's bytes. Keep its
+        // field order and omitted base_iri, independently of the reader.
+        let saved = root.path().join(format!("out-{total}.pack"));
+        let mut reference = frozen_bytes();
+        let id = b"no-rules-v1";
+        let end = reference.windows(id.len()).position(|w| w == id).unwrap() + id.len();
+        reference.splice(end..end, std::iter::repeat_n(b'x', pad));
+        for at in [12, 84] {
+            let slot = &mut reference[at..at + 8];
+            let len = u64::from_le_bytes(slot.try_into().unwrap()) + pad as u64;
+            slot.copy_from_slice(&len.to_le_bytes());
+        }
+        let digest = Sha256::digest(&reference[52..]);
+        reference[20..52].copy_from_slice(&digest);
+        loaded.save_pack(&saved).unwrap();
+        assert!(loaded.save_pack(&saved).is_err());
+        assert!(fs::read(&saved).unwrap() == reference, "file size {total}");
+        let mut bad = fs::read(&path).unwrap();
+        bad[95] ^= 1;
+        fs::write(&path, bad).unwrap();
+        assert!(OntologyEngine::load_pack(&path).is_err());
+        assert!(artifact::load_pack(&path, &expected).is_err());
+    }
+}

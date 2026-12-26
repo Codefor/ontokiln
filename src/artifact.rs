@@ -1,12 +1,13 @@
 //! Shared Pack descriptor. Publication envelopes and trust policy belong to callers.
 use anyhow::{Context, Result, ensure};
-use ontokiln_pack::v4::{FORMAT_VERSION, Metadata, PackV4};
+use ontokiln_pack::v4::{FORMAT_VERSION, Metadata, PackV4, stream};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::HashSet, fs, path::Path};
+use std::{collections::HashSet, path::Path};
 
 mod binding;
+use binding::Format;
 
 struct PackFormat;
 
@@ -149,10 +150,22 @@ pub fn validate_manifest(value: &Value) -> Result<PackManifest> {
 /// from the reader currently inspecting the file. This does not authenticate that identity.
 pub fn describe_pack(path: &Path, compiler: &Value) -> Result<PackManifest> {
     validate_compiler(compiler)?;
-    let bytes = fs::read(path)
+    let input = stream::open(path)
         .with_context(|| format!("PACK_MANIFEST_MISMATCH|read {}", path.display()))?;
-    let observed =
-        binding::observe::<_, _, _, _, PackFormat>(&bytes).context("PACK_MANIFEST_MISMATCH")?;
+    let observed = match input {
+        stream::Source::Inline(bytes) => {
+            binding::observe::<_, _, _, _, PackFormat>(&bytes).context("PACK_MANIFEST_MISMATCH")?
+        }
+        stream::Source::Large(file) => {
+            let data = file.decode(None).context("PACK_MANIFEST_MISMATCH")?;
+            binding::Observation {
+                bytes: data.bytes,
+                digest: data.digest,
+                metadata: serde_json::from_slice(&data.metadata)
+                    .context("PACK_MANIFEST_MISMATCH")?,
+            }
+        }
+    };
     let manifest = PackManifest {
         pack_version: FORMAT_VERSION,
         compiler: compiler.clone(),
@@ -169,10 +182,25 @@ pub fn describe_pack(path: &Path, compiler: &Value) -> Result<PackManifest> {
 /// Validate inventory and decode exactly those bytes before exposing a Pack.
 pub fn load_pack(path: &Path, manifest: &Value) -> Result<PackV4> {
     let manifest = validate_manifest(manifest)?;
-    let bytes = fs::read(path)
+    let input = stream::open(path)
         .with_context(|| format!("PACK_MANIFEST_MISMATCH|read {}", path.display()))?;
     let expected = usize::try_from(manifest.pack.bytes)
         .context("PACK_MANIFEST_MISMATCH|Pack bytes or digest differ")?;
+    let bytes = match input {
+        stream::Source::Inline(bytes) => bytes,
+        stream::Source::Large(file) => {
+            let data = file
+                .decode(Some((expected, &manifest.pack.sha256)))
+                .map_err(|err| anyhow::anyhow!("PACK_MANIFEST_MISMATCH|{err:#}"))?;
+            let actual: Value =
+                serde_json::from_slice(&data.metadata).context("PACK_MANIFEST_MISMATCH")?;
+            ensure!(
+                PackFormat::same_metadata(&actual, &manifest.metadata),
+                "PACK_MANIFEST_MISMATCH|Pack metadata differ"
+            );
+            return Ok(data.pack);
+        }
+    };
     match binding::bind::<_, _, _, _, PackFormat>(
         &bytes,
         expected,

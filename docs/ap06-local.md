@@ -25,3 +25,5 @@
 - [原生复验](../scripts/check-api-regressions.py)使用 `local_query_distinguishes_prefixed_names_from_remote_operators`。
 
 [同一提交的生产证明和反例检查](core-v4-decisions.md#复验)须同时通过。
+
+K1 的 `crates/pack/src/v4/matching_kernel/SearchCostProof#repeated` 约束给定绑定查找序列的索引工作量。详见[成本模型与前提](cost-model.md)。

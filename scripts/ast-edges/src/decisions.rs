@@ -13,16 +13,29 @@ mod adapters;
 mod analysis;
 mod answers;
 mod build;
+mod build_budget;
 mod comparison;
+mod cost;
+mod governed;
+mod hash_join;
+mod head_bitmap;
+mod head_blocks;
+mod index_build;
 mod manifest;
 mod meter;
 mod prefix;
 mod program;
 mod projection;
 mod reads;
+mod recent;
+mod saturation_control;
+mod shacl_wire;
+mod stream;
 mod trace;
+mod validation;
 mod wire;
 mod witness;
+mod word_order;
 
 // A closed block is one instruction of the restricted interpreter. Never
 // match by substring or accept a second, unchecked entry or exit.
@@ -153,6 +166,7 @@ fn term(e: &Expr, inputs: &[(Expr, &str)]) -> String {
         }
         Expr::Lit(l) => match &l.lit {
             Lit::Int(n) => n.base10_parse::<u64>().unwrap().to_string(),
+            Lit::Byte(b) => b.value().to_string(),
             Lit::Bool(b) => b.value.to_string(),
             Lit::Str(s) => quoted(&s.value()),
             _ => panic!("unsupported literal"),
@@ -173,9 +187,10 @@ fn term(e: &Expr, inputs: &[(Expr, &str)]) -> String {
                 BinOp::Sub(_) => "-",
                 BinOp::Mul(_) => "*",
                 BinOp::Div(_) => "/",
+                BinOp::Rem(_) => "%",
                 _ => panic!("unsupported binary operation"),
             };
-            if matches!(op, "&&" | "||" | "+" | "-" | "*" | "/") {
+            if matches!(op, "&&" | "||" | "+" | "-" | "*" | "/" | "%") {
                 format!("({x} {op} {y})")
             } else {
                 format!("(decide ({x} {op} {y}))")
@@ -213,6 +228,7 @@ pub fn extract() {
     trace::extract();
     analysis::extract();
     adapters::extract();
+    shacl_wire::extract();
     witness::extract();
     answers::extract();
     meter::extract();
@@ -220,5 +236,16 @@ pub fn extract() {
     projection::extract();
     wire::extract();
     comparison::extract();
+    cost::extract();
+    governed::extract();
+    head_bitmap::extract();
+    head_blocks::extract();
+    index_build::extract();
+    recent::extract();
+    stream::extract();
+    build_budget::extract();
+    word_order::extract();
+    saturation_control::extract();
+    validation::extract();
     println!("end Captured");
 }

@@ -339,10 +339,8 @@ fn sources(paths: &[PathBuf]) -> Result<Vec<Source>> {
 
 fn load(path: &Path) -> Result<(OntologyEngine, String, Phase)> {
     let start = Measurement::start();
-    let bytes = fs::read(path).with_context(|| path.display().to_string())?;
-    let engine = OntologyEngine::from_pack(PackV4::from_bytes(&bytes)?)?;
-    let digest = sha(&bytes);
-    drop(bytes);
+    let (pack, digest) = PackV4::load_with_digest(path)?;
+    let engine = OntologyEngine::from_pack(pack)?;
     Ok((engine, digest, start.finish("load_and_hash")))
 }
 

@@ -1,3 +1,4 @@
+import crates.compiler.src.v4_materialize.IndexProof
 import crates.compiler.src.v4_materialize.BucketKeyProof
 import crates.compiler.src.v4_materialize.CandidatesProof
 import crates.compiler.src.v4_materialize.BindingProof
@@ -61,7 +62,7 @@ variable {single : S → U32 → List Nat} {pair : P → Pair → List Nat}
 
 theorem new_correct (ms : StoreContract m single) (ns : StoreContract n pair) :
     relation.IndexedRelation.new m n ⦃ r => r.rows.val = [] ∧ WellIndexed single pair r ⦄ := by
-  unfold relation.IndexedRelation.new
+  simp only [relation.IndexedRelation.new, index_plan.Plan.full, Aeneas.Std.bind_ok]
   apply Aeneas.Std.WP.spec_bind ms.empty_ok
   intro sm sempty
   apply Aeneas.Std.WP.spec_bind ns.empty_ok
@@ -75,12 +76,64 @@ private theorem index_room {K : Type} [DecidableEq K] (project : Quad → K) (ke
   simpa [expected] using (List.length_filterMap_le (l := rows.zipIdx)
     (fun (q, i) => if project q = key then some i else none))
 
-theorem insert_correct (ms : StoreContract m single) (ns : StoreContract n pair)
-    (r : relation.IndexedRelation S P) (q : Quad) (valid : WellIndexed single pair r)
-    (room : r.rows.val.length < Usize.max) :
-    relation.IndexedRelation.insert m n r q ⦃ after =>
-      after.rows.val = r.rows.val ++ [q] ∧ WellIndexed single pair after ⦄ := by
-  unfold relation.IndexedRelation.insert
+/-- Only buckets requested by the writer or advertised to readers need
+exact positions. The original four-map obligation remains the dense case. -/
+def Indexed (single : S → U32 → List Nat) (pair : P → Pair → List Nat)
+    (plan : index_plan.Plan) (r : relation.IndexedRelation S P) : Prop :=
+  (∀ k, single r.by_p k = expected p k r.rows.val) ∧
+  (plan.subject = true ∨ r.available.subject = true → ∀ k, single r.by_s k = expected s k r.rows.val) ∧
+  (plan.sp = true ∨ r.available.sp = true → ∀ k, pair r.by_sp k = expected sp k r.rows.val) ∧
+  (plan.po = true ∨ r.available.po = true → ∀ k, pair r.by_po k = expected po k r.rows.val)
+
+abbrev Readable (single : S → U32 → List Nat) (pair : P → Pair → List Nat) :=
+  Indexed single pair ⟨false,false,false⟩
+
+theorem WellIndexed.for_plan {r : relation.IndexedRelation S P}
+    (h : WellIndexed single pair r) (plan : index_plan.Plan) : Indexed single pair plan r :=
+  ⟨h.1, fun _ => h.2.1, fun _ => h.2.2.1, fun _ => h.2.2.2⟩
+
+theorem Indexed.dense {r : relation.IndexedRelation S P}
+    (h : Indexed single pair ⟨true,true,true⟩ r) : WellIndexed single pair r :=
+  ⟨h.1, h.2.1 (.inl rfl), h.2.2.1 (.inl rfl), h.2.2.2 (.inl rfl)⟩
+
+theorem Indexed.readable {r : relation.IndexedRelation S P} {plan : index_plan.Plan}
+    (h : Indexed single pair plan r) : Readable single pair r :=
+  ⟨h.1, fun e => h.2.1 (e.imp_left (fun f => (Bool.false_ne_true f).elim)),
+    fun e => h.2.2.1 (e.imp_left (fun f => (Bool.false_ne_true f).elim)),
+    fun e => h.2.2.2 (e.imp_left (fun f => (Bool.false_ne_true f).elim))⟩
+
+private theorem append_if {K M : Type} [DecidableEq K] {api : relation.BucketStore M K}
+    {contents : M → K → List Nat} (laws : StoreContract api contents)
+    (state : M) (project : Quad → K) (rows : alloc.vec.Vec Quad) (q : Quad) (key : K)
+    (enabled : Bool) (eq : key = project q)
+    (valid : enabled = true → ∀ k, contents state k = expected project k rows.val)
+    (room : rows.val.length < Usize.max) :
+    (if enabled then api.append state key (alloc.vec.Vec.len rows) else Result.ok state) ⦃ after =>
+      (enabled = true → ∀ k, contents after k = expected project k (rows.val ++ [q])) ∧
+      (enabled = false → after = state) ⦄ := by
+  cases enabled with
+  | false => simp
+  | true =>
+    apply Aeneas.Std.WP.spec_mono (laws.append_ok state key (alloc.vec.Vec.len rows)
+      (by rw [valid rfl]; exact index_room project _ _ room))
+    intro after added
+    refine ⟨?_, by simp⟩
+    intro _ k
+    rw [added, valid rfl, append_row, eq]
+    rfl
+
+/-- In addition to logical index completeness, a disabled map stays
+physically unchanged and every continuously maintained key remains usable. -/
+theorem insert_with_correct (ms : StoreContract m single) (ns : StoreContract n pair)
+    (r : relation.IndexedRelation S P) (q : Quad) (plan : index_plan.Plan)
+    (valid : Indexed single pair plan r) (room : r.rows.val.length < Usize.max) :
+    relation.IndexedRelation.insert_with m n r q plan ⦃ after =>
+      after.rows.val = r.rows.val ++ [q] ∧ Indexed single pair plan after ∧
+      (∀ k, RuleIndex.has after.available k = (RuleIndex.has r.available k && RuleIndex.has plan k)) ∧
+      (plan.subject = false → after.by_s = r.by_s) ∧
+      (plan.sp = false → after.by_sp = r.by_sp) ∧
+      (plan.po = false → after.by_po = r.by_po) ⦄ := by
+  unfold relation.IndexedRelation.insert_with
   dsimp only
   apply Aeneas.Std.WP.spec_bind (alloc.vec.Vec.push_spec r.rows q room)
   intro rows appended
@@ -89,25 +142,55 @@ theorem insert_correct (ms : StoreContract m single) (ns : StoreContract n pair)
   apply Aeneas.Std.WP.spec_bind (ms.append_ok r.by_p keys.predicate (alloc.vec.Vec.len r.rows)
     (by rw [valid.1, pred]; exact index_room p _ _ room))
   intro byp hp
-  apply Aeneas.Std.WP.spec_bind (ms.append_ok r.by_s keys.subject (alloc.vec.Vec.len r.rows)
-    (by rw [valid.2.1, subj]; exact index_room s _ _ room))
+  simp only [index_plan.Plan.retain, Aeneas.Std.bind_ok]
+  apply Aeneas.Std.WP.spec_bind (append_if ms r.by_s s r.rows q keys.subject plan.subject
+    subj (fun e => valid.2.1 (.inl e)) room)
   intro bys hs
-  apply Aeneas.Std.WP.spec_bind (ns.append_ok r.by_sp keys.subject_predicate (alloc.vec.Vec.len r.rows)
-    (by rw [valid.2.2.1, subjPred]; exact index_room sp _ _ room))
+  apply Aeneas.Std.WP.spec_bind (append_if ns r.by_sp sp r.rows q keys.subject_predicate plan.sp
+    subjPred (fun e => valid.2.2.1 (.inl e)) room)
   intro bysp hsp
-  apply Aeneas.Std.WP.spec_bind (ns.append_ok r.by_po keys.predicate_object (alloc.vec.Vec.len r.rows)
-    (by rw [valid.2.2.2, predObj]; exact index_room po _ _ room))
-  intro bypo hpo
-  rw [Aeneas.Std.WP.spec_ok]
-  refine ⟨appended, ?_⟩
-  refine ⟨fun k => ?_, fun k => ?_, fun k => ?_, fun k => ?_⟩
-  · simp [hp, valid.1, appended, append_row, pred, p]; split <;> simp_all
-  · simp [hs, valid.2.1, appended, append_row, subj, s]; split <;> simp_all
-  · simp [hsp, valid.2.2.1, appended, append_row, subjPred, sp]; split <;> simp_all
-  · simp [hpo, valid.2.2.2, appended, append_row, predObj, po]; split <;> simp_all
+  have hp' (k) : single byp k = expected p k rows.val := by
+    rw [hp, valid.1, appended, append_row, pred]
+    rfl
+  have kept {a b : Bool} (e : b = true ∨ (a && b) = true) : b = true :=
+    e.elim id (fun h => (Bool.and_eq_true _ _ |>.mp h).2)
+  split
+  · rename_i enabled
+    apply Aeneas.Std.WP.spec_bind (ns.append_ok r.by_po keys.predicate_object (alloc.vec.Vec.len r.rows)
+      (by rw [valid.2.2.2 (.inl enabled), predObj]; exact index_room po _ _ room))
+    intro bypo hpo
+    rw [Aeneas.Std.WP.spec_ok]
+    refine ⟨appended, ⟨hp', fun e => appended.symm ▸ hs.1 (kept e),
+      fun e => appended.symm ▸ hsp.1 (kept e), fun _ k => ?_⟩,
+      by intro k; cases k <;> rfl, hs.2, hsp.2, by simp [enabled]⟩
+    simp only [hpo, valid.2.2.2 (.inl enabled), appended, append_row, predObj]
+    rfl
+  · rename_i disabled
+    rw [Aeneas.Std.WP.spec_ok]
+    exact ⟨appended, ⟨hp', fun e => appended.symm ▸ hs.1 (kept e),
+      fun e => appended.symm ▸ hsp.1 (kept e), fun e => (disabled (kept e)).elim⟩,
+      by intro k; cases k <;> rfl, hs.2, hsp.2, fun _ => rfl⟩
 
-theorem select_correct (ms : StoreContract m single) (ns : StoreContract n pair)
-    (r : relation.IndexedRelation S P) (key : Key) (valid : WellIndexed single pair r) :
+theorem insert_correct (ms : StoreContract m single) (ns : StoreContract n pair)
+    (r : relation.IndexedRelation S P) (q : Quad) (valid : WellIndexed single pair r)
+    (room : r.rows.val.length < Usize.max) :
+    relation.IndexedRelation.insert m n r q ⦃ after =>
+      after.rows.val = r.rows.val ++ [q] ∧ WellIndexed single pair after ⦄ := by
+  simp only [relation.IndexedRelation.insert, index_plan.Plan.full, Aeneas.Std.bind_ok]
+  apply Aeneas.Std.WP.spec_mono
+    (insert_with_correct ms ns r q ⟨true,true,true⟩ (valid.for_plan _) room)
+  exact fun _ h => ⟨h.1, h.2.1.dense⟩
+
+def AtKey (single : S → U32 → List Nat) (pair : P → Pair → List Nat)
+    (r : relation.IndexedRelation S P) : Key → Prop
+  | .All => True
+  | .Predicate k => single r.by_p k = expected p k r.rows.val
+  | .Subject k => single r.by_s k = expected s k r.rows.val
+  | .SubjectPredicate a b => pair r.by_sp (a,b) = expected sp (a,b) r.rows.val
+  | .PredicateObject a b => pair r.by_po (a,b) = expected po (a,b) r.rows.val
+
+private theorem select_at (ms : StoreContract m single) (ns : StoreContract n pair)
+    (r : relation.IndexedRelation S P) (key : Key) (valid : AtKey single pair r key) :
     relation.IndexedRelation.select m n r key ⦃ c => Selection r key c ⦄ := by
   unfold relation.IndexedRelation.select
   cases key with
@@ -116,22 +199,54 @@ theorem select_correct (ms : StoreContract m single) (ns : StoreContract n pair)
     simp only [Aeneas.Std.bind_assoc]
     apply Aeneas.Std.WP.spec_bind (ms.lookup_ok r.by_p k)
     intro ids read
-    simp [Selection, expectedFor, candidates.Candidates.new, alloc.vec.Vec.deref, read, valid.1]
+    simp only [AtKey] at valid
+    simp [Selection, expectedFor, candidates.Candidates.new, alloc.vec.Vec.deref, read, valid]
   | Subject k =>
     simp only [Aeneas.Std.bind_assoc]
     apply Aeneas.Std.WP.spec_bind (ms.lookup_ok r.by_s k)
     intro ids read
-    simp [Selection, expectedFor, candidates.Candidates.new, alloc.vec.Vec.deref, read, valid.2.1]
+    simp only [AtKey] at valid
+    simp [Selection, expectedFor, candidates.Candidates.new, alloc.vec.Vec.deref, read, valid]
   | SubjectPredicate a b =>
     simp only [Aeneas.Std.bind_assoc]
     apply Aeneas.Std.WP.spec_bind (ns.lookup_ok r.by_sp (a, b))
     intro ids read
-    simp [Selection, expectedFor, candidates.Candidates.new, alloc.vec.Vec.deref, read, valid.2.2.1]
+    simp only [AtKey] at valid
+    simp [Selection, expectedFor, candidates.Candidates.new, alloc.vec.Vec.deref, read, valid]
   | PredicateObject a b =>
     simp only [Aeneas.Std.bind_assoc]
     apply Aeneas.Std.WP.spec_bind (ns.lookup_ok r.by_po (a, b))
     intro ids read
-    simp [Selection, expectedFor, candidates.Candidates.new, alloc.vec.Vec.deref, read, valid.2.2.2]
+    simp only [AtKey] at valid
+    simp [Selection, expectedFor, candidates.Candidates.new, alloc.vec.Vec.deref, read, valid]
+
+theorem select_correct (ms : StoreContract m single) (ns : StoreContract n pair)
+    (r : relation.IndexedRelation S P) (key : Key) (valid : WellIndexed single pair r) :
+    relation.IndexedRelation.select m n r key ⦃ c => Selection r key c ⦄ := by
+  apply select_at ms ns r key
+  cases key <;> simp [AtKey, valid.1, valid.2.1, valid.2.2.1, valid.2.2.2]
+
+private theorem available_correct (r : relation.IndexedRelation S P) (valid : Readable single pair r)
+    (key : Key) :
+    r.available.available key ⦃ k => AtKey single pair r k ∧ (k = key ∨ k = .All) ⦄ := by
+  cases key with
+  | All => exact (Aeneas.Std.WP.spec_ok _).mpr ⟨trivial, .inl rfl⟩
+  | Predicate k => exact (Aeneas.Std.WP.spec_ok _).mpr ⟨valid.1 k, .inl rfl⟩
+  | Subject k =>
+    simp only [index_plan.Plan.available]
+    split
+    · exact (Aeneas.Std.WP.spec_ok _).mpr ⟨valid.2.1 (.inr ‹_›) k, .inl rfl⟩
+    · simp [AtKey]
+  | SubjectPredicate a b =>
+    simp only [index_plan.Plan.available]
+    split
+    · exact (Aeneas.Std.WP.spec_ok _).mpr ⟨valid.2.2.1 (.inr ‹_›) (a,b), .inl rfl⟩
+    · simp [AtKey]
+  | PredicateObject a b =>
+    simp only [index_plan.Plan.available]
+    split
+    · exact (Aeneas.Std.WP.spec_ok _).mpr ⟨valid.2.2.2 (.inr ‹_›) (a,b), .inl rfl⟩
+    · simp [AtKey]
 
 private theorem index_mem_spec (rows : List Quad) (key : Key)
     (idx : Slice Usize) (repr : expectedFor rows key = some (idx.val.map UScalar.val)) (i : Nat) :
@@ -189,8 +304,8 @@ private theorem keys_cover_key (q : Quad) (key : Key)
 
 /-- The actual Rust candidates wrapper obtains valid IDs and never omits a
 row satisfying the bound coordinates, given a valid four-map index. -/
-theorem candidates_correct (ms : StoreContract m single) (ns : StoreContract n pair)
-    (r : relation.IndexedRelation S P) (pat : Pattern) (valid : WellIndexed single pair r) :
+theorem candidates_readable (ms : StoreContract m single) (ns : StoreContract n pair)
+    (r : relation.IndexedRelation S P) (pat : Pattern) (valid : Readable single pair r) :
     relation.IndexedRelation.candidates m n r pat ⦃ c =>
       c.rows.val = r.rows.val ∧ c.cursor.val = 0 ∧ RuleCandidates.Valid c.rows c.index ∧
       (∀ q ∈ r.rows.val, Follows pat q → q ∈ RuleCandidates.selected c.rows c.index) ⦄ := by
@@ -201,14 +316,26 @@ theorem candidates_correct (ms : StoreContract m single) (ns : StoreContract n p
   apply Aeneas.Std.WP.spec_bind (MaterializationBucket.choose_covers
     (atBinding pat 1) (atBinding pat 2) (atBinding pat 3))
   intro key chosen
-  apply Aeneas.Std.WP.spec_mono (select_correct ms ns r key valid)
+  apply Aeneas.Std.WP.spec_bind (available_correct r valid key)
+  rintro actual ⟨available, sameKey⟩
+  apply Aeneas.Std.WP.spec_mono (select_at ms ns r actual available)
   intro curs spec
   refine ⟨spec.1, spec.2.1, selection_in_bounds spec, ?_⟩
   intro q present follows
   let keys : bucket_key.Keys := ⟨p q, s q, sp q, po q⟩
   have same : MaterializationBucket.KeysOf q keys := ⟨rfl, rfl, rfl, rfl⟩
-  exact selection_contains spec present
-    (keys_cover_key q key keys same (chosen.2 q keys same follows.1 follows.2.1 follows.2.2))
+  rcases sameKey with rfl | rfl
+  · exact selection_contains spec present
+      (keys_cover_key q actual keys same (chosen.2 q keys same follows.1 follows.2.1 follows.2.2))
+
+  · exact selection_contains spec present trivial
+
+theorem candidates_correct (ms : StoreContract m single) (ns : StoreContract n pair)
+    (r : relation.IndexedRelation S P) (pat : Pattern) (valid : WellIndexed single pair r) :
+    relation.IndexedRelation.candidates m n r pat ⦃ c =>
+      c.rows.val = r.rows.val ∧ c.cursor.val = 0 ∧ RuleCandidates.Valid c.rows c.index ∧
+      (∀ q ∈ r.rows.val, Follows pat q → q ∈ RuleCandidates.selected c.rows c.index) ⦄ := by
+  exact candidates_readable ms ns r pat (valid.for_plan _)
 
 /-- Logical driver for the same sequence of Rust inserts used to populate
 either an all-facts relation or a delta relation. -/

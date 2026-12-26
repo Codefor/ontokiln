@@ -89,6 +89,40 @@ pub(super) fn evaluate<S: BucketStore<u32>, P: BucketStore<(u32, u32)>, O: Outpu
     Status::Done
 }
 
+// A fixed predicate absent from the frontier cannot participate in any
+// grounding of this pivot. Check before scanning even the first atom.
+pub(super) fn active<S: BucketStore<u32>, P: BucketStore<(u32, u32)>>(
+    predicate: Cell,
+    delta: &IndexedRelation<S, P>,
+) -> bool {
+    match predicate {
+        Cell::Fixed(p) => delta.predicate_count(p) > 0,
+        Cell::Var(_) => true,
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "explicit borrows for source extraction"
+)]
+fn evaluate_pivot<S: BucketStore<u32>, P: BucketStore<(u32, u32)>, O: Output>(
+    head: &[Cell; 4],
+    body: &[[Cell; 4]],
+    checks: &[(Check, usize)],
+    pivot: usize,
+    env: &mut [Option<u32>],
+    all: &IndexedRelation<S, P>,
+    delta: &IndexedRelation<S, P>,
+    kinds: &[u8],
+    output: &mut O,
+) -> Status {
+    if active(body[pivot][2], delta) {
+        evaluate(head, body, checks, 0, pivot, env, all, delta, kinds, output)
+    } else {
+        Status::Done
+    }
+}
+
 /// Feed every semi-naive pivot into the same output set.
 #[expect(
     clippy::too_many_arguments,
@@ -106,7 +140,7 @@ pub(super) fn all_pivots<S: BucketStore<u32>, P: BucketStore<(u32, u32)>, O: Out
 ) -> Status {
     let mut pivot = 0;
     while pivot < body.len() {
-        let status = evaluate(head, body, checks, 0, pivot, env, all, delta, kinds, output);
+        let status = evaluate_pivot(head, body, checks, pivot, env, all, delta, kinds, output);
         match status {
             Status::Done => {}
             error => return error,
@@ -152,6 +186,36 @@ mod tests {
         assert!(matches!(status, Status::Done));
         assert_eq!(out, HashSet::from([[g, 2, 7, 3]]));
         assert_eq!(env, [None; 2]);
+    }
+
+    #[test]
+    fn fixed_pivot_requires_a_delta_predicate_and_variables_stay_live() {
+        let g = u32::MAX;
+        let mut all = Relation::new();
+        let mut delta = Relation::new();
+        all.insert([g, 0, 5, 1]);
+        all.insert([g, 1, 6, 2]);
+        delta.insert([g, 1, 6, 2]);
+        assert!(!active(C(5), &delta));
+        assert!(active(C(6), &delta));
+        assert!(active(V(3), &delta));
+
+        // A later, variable pivot must still expose the erroneous head.
+        let mut env = [None; 4];
+        let mut out = HashSet::new();
+        let status = all_pivots(
+            &[C(g), V(0), C(7), V(2)],
+            &[[C(g), V(0), C(5), V(1)], [C(g), V(1), V(3), V(2)]],
+            &[],
+            &mut env,
+            &all,
+            &delta,
+            b"IIIIIIIL",
+            &mut out,
+        );
+        assert!(matches!(status, Status::InvalidKind));
+        assert_eq!(env, [None; 4]);
+        assert!(out.is_empty());
     }
 
     #[test]

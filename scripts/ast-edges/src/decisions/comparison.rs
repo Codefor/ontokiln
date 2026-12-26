@@ -130,10 +130,8 @@ pub(super) fn extract() {
 }"##).unwrap());
     assert_eq!(body(file,"load"),syn::parse_str::<Block>(r##"{
     let start = Measurement::start();
-    let bytes = fs::read(path).with_context(|| path.display().to_string())?;
-    let engine = OntologyEngine::from_pack(PackV4::from_bytes(&bytes)?)?;
-    let digest = sha(&bytes);
-    drop(bytes);
+    let (pack, digest) = PackV4::load_with_digest(path)?;
+    let engine = OntologyEngine::from_pack(pack)?;
     Ok((engine, digest, start.finish("load_and_hash")))
 }"##).unwrap());
     assert_eq!(body(file,"identity"),syn::parse_str::<Block>(r##"{

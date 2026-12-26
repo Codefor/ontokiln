@@ -14,6 +14,8 @@ SPECS = "scripts/core-specs.lock"
 
 
 def folder(capture):
+    if capture == "cost":
+        return Path("target", "source-decisions")
     if capture in ("pack", "rule"):
         return Path("target", f"{capture}-source-lean")
     return Path("target", f"source-{capture}")

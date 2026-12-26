@@ -37,6 +37,7 @@ REFERENCE_IMPORTS = {
                               "src/shacl/budget", "src/shacl/RdfNested"],
     "src/shacl/RdfValidation": [RDF, RULES, PATH, ALGEBRA],
     "crates/pack/src/v4/RdfWire": [RDF, RDF + "Image"],
+    "crates/pack/src/v4/ValidationBudget": [RDF],
 }
 
 

@@ -65,36 +65,75 @@ pub(super) fn extract() {
         (parse_quote!(compiler["source_revision"].as_str().is_some_and(|s|hex(s,40))),"revision"),
         (parse_quote!(compiler["kernel_sha256"].as_str().is_some_and(|s|hex(s,64))),"kernel")]);
 
-    assert_eq!(body(file,"describe_pack"),parse_quote!({
-        validate_compiler(compiler)?;
-        let bytes=fs::read(path).with_context(||format!("PACK_MANIFEST_MISMATCH|read {}",path.display()))?;
-        let observed=binding::observe::<_,_,_,_,PackFormat>(&bytes).context("PACK_MANIFEST_MISMATCH")?;
-        let manifest=PackManifest {
-            pack_version:FORMAT_VERSION,compiler:compiler.clone(),metadata:observed.metadata,
-            pack:PackInventory {sha256:observed.digest,bytes:observed.bytes as u64,},
-        };
-        validate_manifest(&serde_json::to_value(&manifest)?)?;
-        Ok(manifest)
-    }));
-    let loader=body(file,"load_pack");
-    assert_eq!(loader,parse_quote!({
-        let manifest=validate_manifest(manifest)?;
-        let bytes=fs::read(path).with_context(||format!("PACK_MANIFEST_MISMATCH|read {}",path.display()))?;
-        let expected=usize::try_from(manifest.pack.bytes)
-            .context("PACK_MANIFEST_MISMATCH|Pack bytes or digest differ")?;
-        match binding::bind::<_,_,_,_,PackFormat>(
-            &bytes,expected,&manifest.pack.sha256,&manifest.metadata,
-        ) {
-            binding::ArtifactBinding::InventoryMismatch=>{
-                anyhow::bail!("PACK_MANIFEST_MISMATCH|Pack bytes or digest differ")
-            }
-            binding::ArtifactBinding::DecodeFailed(error)=>{Err(error.context("PACK_MANIFEST_MISMATCH"))}
-            binding::ArtifactBinding::MetadataMismatch=>{
-                anyhow::bail!("PACK_MANIFEST_MISMATCH|Pack metadata differ")
-            }
-            binding::ArtifactBinding::Bound(pack)=>Ok(pack),
+    fixed(file, "describe_pack", r##"{
+    validate_compiler(compiler)?;
+    let input = stream::open(path)
+        .with_context(|| format!("PACK_MANIFEST_MISMATCH|read {}", path.display()))?;
+    let observed = match input {
+        stream::Source::Inline(bytes) => {
+            binding::observe::<_, _, _, _, PackFormat>(&bytes).context("PACK_MANIFEST_MISMATCH")?
         }
-    }));
+        stream::Source::Large(file) => {
+            let data = file.decode(None).context("PACK_MANIFEST_MISMATCH")?;
+            binding::Observation {
+                bytes: data.bytes,
+                digest: data.digest,
+                metadata: serde_json::from_slice(&data.metadata)
+                    .context("PACK_MANIFEST_MISMATCH")?,
+            }
+        }
+    };
+    let manifest = PackManifest {
+        pack_version: FORMAT_VERSION,
+        compiler: compiler.clone(),
+        metadata: observed.metadata,
+        pack: PackInventory {
+            sha256: observed.digest,
+            bytes: observed.bytes as u64,
+        },
+    };
+    validate_manifest(&serde_json::to_value(&manifest)?)?;
+    Ok(manifest)
+}"##);
+    fixed(file, "load_pack", r##"{
+    let manifest = validate_manifest(manifest)?;
+    let input = stream::open(path)
+        .with_context(|| format!("PACK_MANIFEST_MISMATCH|read {}", path.display()))?;
+    let expected = usize::try_from(manifest.pack.bytes)
+        .context("PACK_MANIFEST_MISMATCH|Pack bytes or digest differ")?;
+    let bytes = match input {
+        stream::Source::Inline(bytes) => bytes,
+        stream::Source::Large(file) => {
+            let data = file
+                .decode(Some((expected, &manifest.pack.sha256)))
+                .map_err(|err| anyhow::anyhow!("PACK_MANIFEST_MISMATCH|{err:#}"))?;
+            let actual: Value =
+                serde_json::from_slice(&data.metadata).context("PACK_MANIFEST_MISMATCH")?;
+            ensure!(
+                PackFormat::same_metadata(&actual, &manifest.metadata),
+                "PACK_MANIFEST_MISMATCH|Pack metadata differ"
+            );
+            return Ok(data.pack);
+        }
+    };
+    match binding::bind::<_, _, _, _, PackFormat>(
+        &bytes,
+        expected,
+        &manifest.pack.sha256,
+        &manifest.metadata,
+    ) {
+        binding::ArtifactBinding::InventoryMismatch => {
+            anyhow::bail!("PACK_MANIFEST_MISMATCH|Pack bytes or digest differ")
+        }
+        binding::ArtifactBinding::DecodeFailed(error) => {
+            Err(error.context("PACK_MANIFEST_MISMATCH"))
+        }
+        binding::ArtifactBinding::MetadataMismatch => {
+            anyhow::bail!("PACK_MANIFEST_MISMATCH|Pack metadata differ")
+        }
+        binding::ArtifactBinding::Bound(pack) => Ok(pack),
+    }
+}"##);
     assert_eq!(body(file,"PackFormat::digest"),parse_quote!({format!("{:x}",Sha256::digest(bytes))}));
     assert_eq!(body(file,"PackFormat::same_digest"),parse_quote!({actual==expected}));
     assert_eq!(body("crates/pack/src/v4.rs","PackV4::from_bytes_with_metadata"),parse_quote!({

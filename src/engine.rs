@@ -2,6 +2,7 @@
 //! Compilation returns a live Reasoner and a persistable Pack, not a service.
 //! SHACL shares a lazily built validation graph across requests.
 pub mod controlled;
+pub mod governed;
 /// On-demand evidence for materialized Pack facts.
 pub use ontokiln_compiler::v4_materialize::witness as explain;
 pub(crate) mod isolation;
@@ -21,14 +22,12 @@ use ontokiln_reasoner::{
 };
 use oxigraph::io::{RdfFormat, RdfParser};
 use oxrdf::{Term, Variable};
-use rudof_rdf::rdf_impl::InMemoryGraph;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
-use std::sync::OnceLock;
 
 /// Request-scoped derived data and intermediate/fact budget configuration.
 #[derive(Clone, Copy)]
@@ -158,8 +157,8 @@ impl
 
 pub struct OntologyEngine {
     reasoner: EngineV4,
-    validation_graph: OnceLock<Graph>,
-    native_graph: OnceLock<std::result::Result<InMemoryGraph, String>>,
+    validation_graph: crate::shacl::NativeCache<Graph>,
+    native_graph: crate::shacl::NativeCache,
     shacl_schemas: crate::shacl::SchemaCache,
 }
 impl publication::Reader<PackV4, anyhow::Error> for OntologyEngine {
@@ -172,8 +171,8 @@ impl publication::Reader<PackV4, anyhow::Error> for OntologyEngine {
     fn initialize(pack: PackV4) -> Self {
         Self {
             reasoner: EngineV4::new(pack),
-            validation_graph: OnceLock::new(),
-            native_graph: OnceLock::new(),
+            validation_graph: crate::shacl::NativeCache::default(),
+            native_graph: crate::shacl::NativeCache::default(),
             shacl_schemas: crate::shacl::SchemaCache::default(),
         }
     }
@@ -399,23 +398,29 @@ impl OntologyEngine {
     }
 
     pub(crate) fn data_graph(&self) -> &Graph {
-        self.validation_graph.get_or_init(|| {
-            let pack = self.pack();
-            Graph {
-                triples: pack
-                    .union_triples(None, None, None, crate::shacl::targets::data_view())
-                    .map(|[s, p, o]| {
-                        [
-                            pack.term(s).expect("validated Pack subject ID").to_owned(),
-                            pack.term(p)
-                                .expect("validated Pack predicate ID")
-                                .to_owned(),
-                            pack.term(o).expect("validated Pack object ID").to_owned(),
-                        ]
-                    })
-                    .collect(),
-            }
+        self.data_graph_in_scope(None)
+            .expect("validated Pack data graph")
+    }
+
+    fn data_graph_in_scope(
+        &self,
+        scope: Option<&ontokiln_reasoner::v4::controlled::Execution<'_>>,
+    ) -> Result<&Graph> {
+        self.validation_graph.get_or_build(scope, || {
+            build_validation_graph(self.pack(), scope.map(|scope| move || scope.check()))
         })
+    }
+
+    pub(crate) fn validation_shape_graph<'a>(
+        &'a self,
+        shapes: Option<&'a Graph>,
+        scope: Option<&ontokiln_reasoner::v4::controlled::Execution<'_>>,
+    ) -> Result<&'a Graph> {
+        let shapes = match (shapes, scope) {
+            (None, Some(scope)) => Some(self.data_graph_in_scope(Some(scope))?),
+            (shapes, _) => shapes,
+        };
+        Ok(shapes.unwrap_or_else(|| self.data_graph()))
     }
     /// Parse and validate the supplied frozen external Shapes source files.
     /// It accepts the same four local RDF source formats as Full. Each source
@@ -442,40 +447,79 @@ impl OntologyEngine {
         focus_node: Option<&str>,
         max_depth: usize,
     ) -> Result<Value> {
-        let embedded = shapes.is_none();
-        let shapes = shapes.unwrap_or_else(|| self.data_graph());
-        let selected = selected_shapes.cloned().unwrap_or_else(|| {
-            let indexed = if embedded {
-                shapes.indexed().with_pack(self.pack())
-            } else {
-                shapes.indexed()
-            };
-            crate::shacl::targets::discover(&indexed)
+        let report =
+            self.validate_in_scope::<Value>(shapes, selected_shapes, focus_node, max_depth, None)?;
+        let mut output = json!({
+            "conforms":report.conforms,
+            "checked_shapes":report.checked,
+            "violations":report.count,
         });
+        output["report"] = crate::shacl::ValidationReport::into_value(report.report);
+        Ok(output)
+    }
+
+    pub(crate) fn validate_in_scope<R: crate::shacl::ValidationRow>(
+        &self,
+        shapes: Option<&Graph>,
+        selected_shapes: Option<&BTreeSet<String>>,
+        focus_node: Option<&str>,
+        max_depth: usize,
+        scope: Option<&ontokiln_reasoner::v4::controlled::Execution<'_>>,
+    ) -> Result<crate::shacl::Validation<R>> {
+        crate::rdf_graph::check_scope(scope)?;
+        let (shapes, data) = match shapes {
+            Some(shapes) => (
+                Some(self.validation_shape_graph(Some(shapes), scope)?),
+                crate::rdf_graph::GraphSource::Resident(self),
+            ),
+            None => (None, crate::rdf_graph::GraphSource::Embedded(self)),
+        };
         let report = crate::shacl::validate_with_native_cache(
-            if embedded {
-                crate::rdf_graph::GraphSource::Ready(shapes)
-            } else {
-                crate::rdf_graph::GraphSource::Resident(self)
-            },
+            data,
             shapes,
-            &selected,
+            selected_shapes,
             focus_node,
             max_depth,
             crate::shacl::ValidationCaches {
                 native: &self.native_graph,
                 schemas: &self.shacl_schemas,
                 pack: self.pack(),
-                embedded,
             },
+            scope,
         )?;
-        Ok(json!({
-            "conforms":report.conforms,
-            "checked_shapes":report.checked,
-            "violations":report.count,
-            "report":report.report
-        }))
+        crate::rdf_graph::check_scope(scope)?;
+        Ok(report)
     }
+}
+
+fn build_validation_graph(
+    pack: &PackV4,
+    check: Option<impl FnMut() -> std::io::Result<()>>,
+) -> Result<Graph> {
+    let view = crate::shacl::targets::data_view();
+    let decode = |[s, p, o]: [u32; 3]| {
+        [
+            pack.term(s).expect("validated Pack subject ID").to_owned(),
+            pack.term(p)
+                .expect("validated Pack predicate ID")
+                .to_owned(),
+            pack.term(o).expect("validated Pack object ID").to_owned(),
+        ]
+    };
+    let triples = if let Some(mut check) = check {
+        // A stopped scan drops its rows before constructing the ordered set.
+        let rows = pack
+            .checked_union_triples(None, None, None, view, &mut check)
+            .map(|row| row.map(decode))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        check()?;
+        rows.into_iter().collect()
+    } else {
+        pack.union_triples(None, None, None, view)
+            .map(decode)
+            .collect()
+    };
+    Ok(Graph { triples })
 }
 
 // Observe the scoped subject before union deduplication, from the same
@@ -902,15 +946,26 @@ mod tests {
         let report = validate_query();
         assert_eq!(report["conforms"], false);
         assert_eq!(report["violations"], 1);
-        let cached = engine.validation_graph.get().unwrap();
         assert!(engine.native_graph.get().is_none());
         assert_eq!(check(Some("<urn:s>")), cold);
         assert_eq!(validate_query(), report);
-        assert!(std::ptr::eq(cached, engine.validation_graph.get().unwrap()));
+        assert!(engine.validation_graph.get().is_none());
+        assert!(engine.native_graph.get().is_none());
+
+        let standalone = Graph {
+            triples: BTreeSet::from([["<urn:s>".into(), "<urn:p>".into(), "<urn:o>".into()]]),
+        };
+        assert_eq!(
+            standalone
+                .select_focus("SELECT $this WHERE { $this <urn:p> <urn:o> }", "<urn:s>")
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]
-    fn embedded_shapes_materialize_the_data_graph_on_first_validation() {
+    fn embedded_shapes_with_value_local_constraints_keep_the_graph_unbuilt() {
         let dir = tempdir().unwrap();
         let data = format!(
             r#"@prefix sh: <{SH}> .
@@ -923,7 +978,192 @@ mod tests {
         assert!(engine.validation_graph.get().is_none());
         let report = engine.validate(None, None, None, 64).unwrap();
         assert_eq!(report["violations"], 1);
-        assert!(engine.validation_graph.get().is_some());
+        assert!(engine.validation_graph.get().is_none());
+        assert!(engine.native_graph.get().is_none());
+        assert_eq!(engine.validate(None, None, None, 64).unwrap(), report);
+    }
+
+    #[test]
+    fn embedded_class_builds_the_native_union_without_a_string_graph() {
+        let dir = tempdir().unwrap();
+        let text = format!(
+            r#"@prefix sh: <{SH}> .
+            @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+            <urn:kind> rdfs:subPropertyOf <{RDF}type> .
+            <urn:good> <urn:kind> <urn:Required> .
+            <urn:g1> {{ <urn:good> <urn:p> <urn:focus> . <urn:bad> <urn:p> <urn:focus> . }}
+            <urn:g2> {{ <urn:good> <urn:p> <urn:focus> . }}
+            <urn:Shape> sh:targetNode <urn:focus> ;
+              sh:property [ sh:path [ sh:inversePath <urn:p> ] ; sh:class <urn:Required> ] ."#
+        );
+        let mut input = source(dir.path(), "data.trig", &text);
+        input.format = "trig".to_owned();
+        let (engine, _) = OntologyEngine::build(&[input], "rdfs-supported-v1", &[]).unwrap();
+        let path = dir.path().join("embedded-class.pack");
+        engine.save_pack(&path).unwrap();
+        let loaded = OntologyEngine::load_pack(&path).unwrap();
+        for instance in [&engine, &loaded] {
+            let report = instance.validate(None, None, None, 64).unwrap();
+            assert_eq!(report["violations"], 1, "{report}");
+            let violation = &report["report"]["violations"][0];
+            assert_eq!(violation["value"], "urn:bad", "{report}");
+            assert_eq!(
+                violation["source_constraint_component"],
+                "http://www.w3.org/ns/shacl#ClassConstraintComponent"
+            );
+            assert!(instance.validation_graph.get().is_none());
+            assert!(instance.native_graph.get().is_some());
+            assert_eq!(instance.validate(None, None, None, 64).unwrap(), report);
+        }
+    }
+
+    #[test]
+    fn embedded_class_projection_matches_full_graph_with_and_without_inference() {
+        let dir = tempdir().unwrap();
+        let text = format!(
+            r#"@prefix sh: <{SH}> .
+            @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+            <urn:Root> sh:targetNode <urn:focus> ;
+              sh:property <urn:ClassPath> .
+            <urn:ClassPath> sh:path <urn:p> ; sh:class <urn:Required> ; sh:minCount 5 .
+            <urn:ClassNode> sh:targetNode <urn:child>, <urn:chain>, "text" ; sh:class <urn:Required> .
+            <urn:Warm> sh:targetNode <urn:focus> ; sh:closed true .
+            <urn:g1> {{
+              <urn:focus> <urn:p> <urn:child>, <urn:chain>, <urn:inferred>, _:b, "text" .
+              <urn:child> a <urn:Middle> .
+              _:b a <urn:Required> .
+              <urn:Middle> rdfs:subClassOf <urn:Required> .
+            }}
+            <urn:g2> {{
+              <urn:focus> <urn:p> <urn:child> .
+              <urn:child> a <urn:Middle> .
+            }}
+            <urn:chain> a <urn:Bottom> .
+            <urn:Bottom> rdfs:subClassOf <urn:Between> .
+            <urn:Between> rdfs:subClassOf <urn:Required> .
+            <urn:kind> rdfs:subPropertyOf <{RDF}type> .
+            <urn:inferred> <urn:kind> <urn:Required> ."#
+        );
+        let mut input = source(dir.path(), "data.trig", &text);
+        input.format = "trig".to_owned();
+        let selected = |name: &str| BTreeSet::from([format!("<urn:{name}>")]);
+        for (profile, expected) in [("no-rules-v1", [3, 2]), ("rdfs-supported-v1", [1, 1])] {
+            let (engine, _) =
+                OntologyEngine::build(std::slice::from_ref(&input), profile, &[]).unwrap();
+            let validate = |root| {
+                engine
+                    .validate(None, Some(&selected(root)), None, 64)
+                    .unwrap()
+            };
+            let reports = [validate("Root"), validate("ClassNode")];
+            for (report, count) in reports.iter().zip(expected) {
+                assert_eq!(report["violations"], count, "{report}");
+            }
+            assert!(engine.validation_graph.get().is_none());
+            assert!(engine.native_graph.get().is_none());
+            validate("Warm");
+            assert!(engine.native_graph.get().is_some());
+            assert_eq!([validate("Root"), validate("ClassNode")], reports);
+        }
+    }
+
+    #[test]
+    fn embedded_class_projection_falls_back_after_the_combined_physical_limit() {
+        use std::fmt::Write as _;
+
+        let dir = tempdir().unwrap();
+        let mut text = format!(
+            r#"@prefix sh: <{SH}> .
+            @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+            <urn:Root> sh:targetNode <urn:node> ; sh:class <urn:Required> .
+            <urn:extra> {{ <urn:Actual> rdfs:subClassOf <urn:Required> . }}
+            "#
+        );
+        for i in 0..2048 {
+            writeln!(
+                text,
+                "<urn:g{i}> {{ <urn:node> a <urn:Actual> . <urn:Actual> rdfs:subClassOf <urn:Required> . }}"
+            )
+            .unwrap();
+        }
+        let mut input = source(dir.path(), "wide.trig", &text);
+        input.format = "trig".to_owned();
+        let (engine, _) = OntologyEngine::build(&[input], "no-rules-v1", &[]).unwrap();
+        let report = engine.validate(None, None, None, 64).unwrap();
+        assert_eq!(report["violations"], 0, "{report}");
+        assert!(engine.native_graph.get().is_some());
+        assert!(engine.validation_graph.get().is_none());
+    }
+
+    #[test]
+    fn validation_graph_retains_inferred_facts() {
+        let dir = tempdir().unwrap();
+        let rdf = concat!(
+            "<urn:Sub> <http://www.w3.org/2000/01/rdf-schema#subClassOf> <urn:Base> .\n",
+            "<urn:item> a <urn:Sub> .\n",
+        );
+        let (engine, _) = OntologyEngine::build(
+            &[source(dir.path(), "data.ttl", rdf)],
+            "rdfs-supported-v1",
+            &[],
+        )
+        .unwrap();
+        let graph = engine.data_graph();
+        let rdf_type = iri(&format!("{RDF}type"));
+        assert!(graph.has("<urn:item>", &rdf_type, "<urn:Sub>"));
+        assert!(graph.has("<urn:item>", &rdf_type, "<urn:Base>"));
+    }
+
+    #[test]
+    fn embedded_graph_stop_leaves_the_unbuilt_cache_for_retry() {
+        use std::fmt::Write as _;
+
+        let dir = tempdir().unwrap();
+        let mut data = format!(
+            r#"@prefix sh: <{SH}> .
+            <urn:Shape> a sh:NodeShape ; sh:targetNode <urn:s> ;
+              sh:property [ sh:path <urn:p> ; sh:hasValue <urn:missing> ] ."#
+        );
+        for i in 0..300 {
+            writeln!(data, "<urn:node:{i}> <urn:p> <urn:o> .").unwrap();
+        }
+        let (engine, _) =
+            OntologyEngine::build(&[source(dir.path(), "data.ttl", &data)], "no-rules-v1", &[])
+                .unwrap();
+        for stop_at in [2, 3] {
+            let options = controlled::Options::default();
+            let reply = ontokiln_reasoner::v4::controlled::Execution::run(&options, |scope| {
+                engine.validation_graph.get_or_build(Some(scope), || {
+                    let mut checks = 0;
+                    build_validation_graph(
+                        engine.pack(),
+                        Some(|| {
+                            checks += 1;
+                            if checks == stop_at {
+                                options.cancellation.cancel();
+                            }
+                            scope.check()
+                        }),
+                    )
+                })?;
+                Ok(vec![])
+            });
+            assert_eq!(reply.report.status, controlled::Status::Cancelled);
+            assert!(reply.answer.is_none());
+            assert!(engine.validation_graph.get().is_none());
+        }
+        let retry = controlled::validate(
+            &engine,
+            None,
+            None,
+            None,
+            64,
+            &controlled::Options::default(),
+        );
+        assert_eq!(retry.report.status, controlled::Status::Complete);
+        let report: Value = serde_json::from_slice(&retry.answer.unwrap()).unwrap();
+        assert_eq!(report["violations"], 1);
+        assert!(engine.validation_graph.get().is_none());
         assert_eq!(engine.validate(None, None, None, 64).unwrap(), report);
     }
 

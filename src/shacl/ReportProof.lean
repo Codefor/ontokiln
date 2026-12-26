@@ -226,6 +226,44 @@ private theorem collect_loop (v : Visits ctx see visit check) (vec : Vector rows
 termination_by gs.val.length - i.val
 decreasing_by scalar_decr_tac
 
+private theorem collected_expected (v : Visits ctx see visit check) (vec : Vector rows key)
+    (gs : Slice (report.Group T)) (c : C)
+    (room : (jobs (gs.val.map group)).length ≤ Usize.max)
+    (cap : Fits visit (see c) [] (jobs (gs.val.map group))) :
+    report.collect rows ctx gs c ⦃ r =>
+      (collected r).map (fun p => { summarize key (gs.val.map group) p.2 with targets := p.1 }) =
+        expected key visit check (see c) (gs.val.map group) ⦄ := by
+  have zero : (0#usize).val = 0 := by decide
+  have empty : (alloc.vec.Vec.new R).val = [] := rfl
+  have all := collect_loop v vec gs c (alloc.vec.Vec.new R) 0#usize 0#usize (by
+    simpa [pending, zero] using room) (by simpa [pending, zero, empty] using cap)
+  simp only [pending, zero, empty, List.drop_zero, Nat.zero_add] at all
+  unfold report.collect
+  apply Aeneas.Std.WP.spec_mono all
+  intro result checked
+  unfold expected
+  unfold run at checked
+  cases eval : evaluate visit (see c) (jobs (gs.val.map group)) with
+  | error e => simp [eval, Except.map, finish] at checked; rw [checked]; rfl
+  | ok p =>
+    rcases p with ⟨vs, last⟩
+    cases err : check last <;>
+      simp [eval, Except.map, finish, err] at checked ⊢ <;> rw [checked]; rfl
+
+private theorem summary_correct (vec : Vector rows key) (gs : Slice (report.Group T))
+    (n : Usize) (raw : List R) (sorted : alloc.vec.Vec R)
+    (ordered : sorted.val = raw.mergeSort (fun a b => decide (key a ≤ key b))) :
+    report.summarize rows gs n sorted ⦃ r =>
+      view (E := E) (.Ok r) = .ok { summarize key (gs.val.map group) raw with targets := n.val } ⦄ := by
+  unfold report.summarize
+  apply Aeneas.Std.WP.spec_bind (vec.dedup sorted raw ordered)
+  intro final unique
+  apply Aeneas.Std.WP.spec_bind (alloc.vec.Vec.is_empty.spec final)
+  intro b test
+  simp [view, summarize, alloc.vec.Vec.len, Slice.len, unique, ordered]
+  rw [Bool.eq_iff_iff, test]
+  simp [alloc.vec.Vec.length, unique, ordered]
+
 /-- Source refinement of the ordered visit list and atomic report. No
     assumption about shape counts, target totals or successful completion. -/
 theorem aggregate_correct (v : Visits ctx see visit check) (vec : Vector rows key)
@@ -234,25 +272,9 @@ theorem aggregate_correct (v : Visits ctx see visit check) (vec : Vector rows ke
     (cap : Fits visit (see c) [] (jobs (gs.val.map group))) :
     report.aggregate rows ctx gs c ⦃ r =>
       view r = expected key visit check (see c) (gs.val.map group) ⦄ := by
-  have zero : (0#usize).val = 0 := by decide
-  have empty : (alloc.vec.Vec.new R).val = [] := rfl
-  have all := collect_loop v vec gs c (alloc.vec.Vec.new R) 0#usize 0#usize (by
-    simpa [pending, zero] using room) (by simpa [pending, zero, empty] using cap)
-  simp only [pending, zero, empty, List.drop_zero, Nat.zero_add] at all
   unfold report.aggregate
-  apply Aeneas.Std.WP.spec_bind all
-  intro result checked
-  have ready : (collected result).map
-      (fun p => { summarize key (gs.val.map group) p.2 with targets := p.1 }) =
-      expected key visit check (see c) (gs.val.map group) := by
-    unfold expected
-    unfold run at checked
-    cases eval : evaluate visit (see c) (jobs (gs.val.map group)) with
-    | error e => simp [eval, Except.map, finish] at checked; rw [checked]; rfl
-    | ok p =>
-      rcases p with ⟨vs, last⟩
-      cases err : check last <;>
-        simp [eval, Except.map, finish, err] at checked ⊢ <;> rw [checked]; rfl
+  apply Aeneas.Std.WP.spec_bind (collected_expected v vec gs c room cap)
+  intro result ready
   rw [← ready]
   cases result with
   | Err => simp [view, collected, Except.map]
@@ -260,18 +282,60 @@ theorem aggregate_correct (v : Visits ctx see visit check) (vec : Vector rows ke
     rcases pair with ⟨n, raw⟩
     apply Aeneas.Std.WP.spec_bind (vec.sort raw)
     intro sorted ordered
-    apply Aeneas.Std.WP.spec_bind (vec.dedup sorted raw.val ordered)
-    intro final unique
-    apply Aeneas.Std.WP.spec_bind (alloc.vec.Vec.is_empty.spec final)
-    intro b test
-    simp [view, collected, Except.map, summarize, alloc.vec.Vec.len,
-      Slice.len, unique, ordered]
-    rw [Bool.eq_iff_iff, test]
-    simp [alloc.vec.Vec.length, unique, ordered]
+    apply Aeneas.Std.WP.spec_bind (summary_correct (E := E) vec gs n raw.val sorted ordered)
+    intro result correct
+    rw [Aeneas.Std.WP.spec_ok]
+    simpa only [collected, Except.map] using correct
+
+def pollResult {P : Type} (r : core.result.Result Unit E × P) : Except E P :=
+  (status r.1).map fun _ => r.2
+
+/-- The original visit result is refined by the two phase checkpoints.
+    The observations can change between polls. Shared-scope timing and the
+    cancellation token are supplied by the concrete Rust adapter. -/
+theorem aggregate_checked_correct {P : Type} (gate : report.Checkpoint P E)
+    (poll : P → Except E P) (stepPoll : ∀ p, gate.poll p ⦃ r => pollResult r = poll p ⦄)
+    (v : Visits ctx see visit check) (vec : Vector rows key)
+    (gs : Slice (report.Group T)) (c : C) (p : P)
+    (room : (jobs (gs.val.map group)).length ≤ Usize.max)
+    (cap : Fits visit (see c) [] (jobs (gs.val.map group))) :
+    report.aggregate_checked rows ctx gate gs c p ⦃ r =>
+      view r = reportCheck poll p (expected key visit check (see c) (gs.val.map group)) ⦄ := by
+  unfold report.aggregate_checked
+  apply Aeneas.Std.WP.spec_bind (collected_expected v vec gs c room cap)
+  intro result ready
+  rw [← ready]
+  cases result with
+  | Err => simp [view, collected, reportCheck, Except.map]
+  | Ok pair =>
+    rcases pair with ⟨n, raw⟩
+    simp only [collected, Except.map, reportCheck]
+    apply Aeneas.Std.WP.spec_bind (stepPoll p)
+    rintro ⟨first, next⟩ observed
+    rw [← observed]
+    cases first with
+    | Err => simp [pollResult, status, view, Except.map, Except.bind]
+    | Ok value =>
+      cases value
+      simp only [pollResult, status, Except.map, Except.bind]
+      apply Aeneas.Std.WP.spec_bind (vec.sort raw)
+      intro sorted ordered
+      apply Aeneas.Std.WP.spec_bind (stepPoll next)
+      rintro ⟨last, final⟩ observed
+      rw [← observed]
+      cases last with
+      | Err => simp [pollResult, status, view, Except.map]
+      | Ok value =>
+        cases value
+        simp only [pollResult, status, Except.map]
+        apply Aeneas.Std.WP.spec_bind (summary_correct (E := E) vec gs n raw.val sorted ordered)
+        intro result correct
+        rw [Aeneas.Std.WP.spec_ok]
+        exact correct
 
 open Lean in
 run_cmd do
-  for n in [``aggregate_correct, ``membership, ``distinct, ``conforms_iff] do
+  for n in [``aggregate_correct, ``aggregate_checked_correct, ``membership, ``distinct, ``conforms_iff] do
     for a in ← Lean.collectAxioms n do
       unless a ∈ [``propext, ``Classical.choice, ``Quot.sound] do
         throwError "{n} uses unexpected axiom {a}"

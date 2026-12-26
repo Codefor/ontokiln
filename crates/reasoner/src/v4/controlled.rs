@@ -32,6 +32,8 @@ pub struct Options {
     pub max_buffered_rows: Option<u64>,
     /// SELECT solutions only. ASK has no solution sequence.
     pub max_rows: Option<u64>,
+    /// Serialized answer bytes. This limit applies even when row truncation is allowed.
+    pub max_output_bytes: Option<usize>,
     pub allow_truncation: bool,
     pub analyze: bool,
 }
@@ -50,6 +52,7 @@ pub enum Status {
     SortBudgetExceeded,
     BufferBudgetExceeded,
     ResultBudgetExceeded,
+    OutputBudgetExceeded,
     Failed,
 }
 
@@ -131,8 +134,11 @@ impl<'a> Execution<'a> {
             .and_then(|()| work(&scope));
         // EXISTS, ASK or an aggregate can consume a dataset error internally.
         // A latched stop always wins, even if the evaluator returns Ok.
-        debug_assert_eq!(scope.buffered.get(), 0);
         let _ = scope.check();
+        // A missing return invalidates the answer even in a release build.
+        if scope.buffered.get() != 0 {
+            let _ = scope.halt(Status::Failed);
+        }
         let (status, answer, error) = match (scope.stop.get(), result) {
             (Some(reason), _) => (reason, None, None),
             (None, Err(e)) => (Status::Failed, None, Some(format!("{e:#}"))),
@@ -172,7 +178,8 @@ impl<'a> Execution<'a> {
         io::Error::other("query execution stopped")
     }
 
-    fn check(&self) -> io::Result<()> {
+    #[doc(hidden)]
+    pub fn check(&self) -> io::Result<()> {
         if let Some(status) = self.stop.get() {
             return Err(self.halt(status));
         }
@@ -189,12 +196,26 @@ impl<'a> Execution<'a> {
         Ok(())
     }
 
+    #[doc(hidden)]
+    pub fn cancellation(&self) -> CancellationToken {
+        self.options.cancellation.clone()
+    }
+
     fn charge(&self, used: &Cell<u64>, limit: Option<u64>, reason: Status) -> io::Result<()> {
         let n = used.get();
         if limit.is_some_and(|max| n >= max) {
             return Err(self.halt(reason));
         }
         used.set(n.saturating_add(1));
+        Ok(())
+    }
+
+    fn release(&self, n: u64) -> io::Result<()> {
+        let live = self.buffered.get();
+        if n > live {
+            return Err(self.halt(Status::Failed));
+        }
+        self.buffered.set(live - n);
         Ok(())
     }
 
@@ -326,6 +347,7 @@ impl<'a> Execution<'a> {
                     &engine.named_closure,
                 ),
                 overlay: &overlay,
+                scope: Some(self),
             },
             scope: self,
         };
@@ -354,34 +376,105 @@ impl<'a> Execution<'a> {
     }
 
     fn collect(&self, results: QueryResults<'_>) -> Result<Vec<u8>> {
-        let mut out = Vec::new();
-        let serializer = QueryResultsSerializer::from_format(QueryResultsFormat::Json);
-        match results {
-            QueryResults::Boolean(value) => {
-                serializer.serialize_boolean_to_writer(&mut out, value)?;
-            }
-            QueryResults::Solutions(rows) => {
-                let mut writer = serializer
-                    .serialize_solutions_to_writer(&mut out, rows.variables().to_vec())?;
-                for row in rows {
-                    self.check()?;
-                    let row = row?;
-                    let n = self.solutions.get();
-                    if self.options.max_rows.is_some_and(|cap| n >= cap) {
-                        if !self.options.allow_truncation {
-                            return Err(self.halt(Status::ResultBudgetExceeded).into());
-                        }
-                        self.truncated.set(true);
-                        break;
-                    }
-                    writer.serialize(&row)?;
-                    self.solutions.set(n.saturating_add(1));
+        self.write_output(|out| {
+            let serializer = QueryResultsSerializer::from_format(QueryResultsFormat::Json);
+            match results {
+                QueryResults::Boolean(value) => {
+                    serializer.serialize_boolean_to_writer(out, value)?;
                 }
-                writer.finish()?;
+                QueryResults::Solutions(rows) => {
+                    let mut writer =
+                        serializer.serialize_solutions_to_writer(out, rows.variables().to_vec())?;
+                    for row in rows {
+                        self.check()?;
+                        let row = row?;
+                        let n = self.solutions.get();
+                        if self.options.max_rows.is_some_and(|cap| n >= cap) {
+                            if !self.options.allow_truncation {
+                                return Err(self.halt(Status::ResultBudgetExceeded).into());
+                            }
+                            self.truncated.set(true);
+                            break;
+                        }
+                        writer.serialize(&row)?;
+                        self.solutions.set(n.saturating_add(1));
+                    }
+                    writer.finish()?;
+                }
+                QueryResults::Graph(_) => anyhow::bail!("expected SELECT or ASK"),
             }
-            QueryResults::Graph(_) => anyhow::bail!("expected SELECT or ASK"),
+            Ok(())
+        })
+    }
+
+    /// Encode a report with the request's output byte budget.
+    #[doc(hidden)]
+    pub fn encode_json(&self, report: &impl Serialize) -> Result<Vec<u8>> {
+        self.write_output(|out| {
+            serde_json::to_writer(out, report)?;
+            Ok(())
+        })
+    }
+
+    fn write_output(
+        &self,
+        write: impl FnOnce(&mut OutputBuffer<'_>) -> Result<()>,
+    ) -> Result<Vec<u8>> {
+        self.check()?;
+        let mut output = OutputBuffer {
+            scope: self,
+            bytes: Vec::new(),
+        };
+        write(&mut output)?;
+        self.check()?;
+        Ok(output.bytes)
+    }
+}
+
+const OUTPUT_WINDOW: usize = 4096;
+
+struct OutputBuffer<'a> {
+    scope: &'a Execution<'a>,
+    bytes: Vec<u8>,
+}
+
+impl io::Write for OutputBuffer<'_> {
+    #[inline]
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let offset = self.bytes.len() % OUTPUT_WINDOW;
+        if offset == 0 {
+            self.scope.check()?;
         }
-        Ok(out)
+        // Let write_all retry at the next window. An error from write
+        // must never report failure after consuming part of the slice.
+        let len = data.len().min(OUTPUT_WINDOW - offset);
+        if let Some(limit) = self.scope.options.max_output_bytes {
+            if data.len() > limit - self.bytes.len() {
+                self.scope.check()?;
+                return Err(self.scope.halt(Status::OutputBudgetExceeded));
+            }
+            // Avoid Vec's geometric growth exceeding the logical byte allowance.
+            let needed = self.bytes.len() + len;
+            if needed > self.bytes.capacity() {
+                self.scope.check()?;
+                let target = self
+                    .bytes
+                    .capacity()
+                    .saturating_mul(2)
+                    .max(OUTPUT_WINDOW)
+                    .max(needed)
+                    .min(limit);
+                self.bytes
+                    .try_reserve_exact(target - self.bytes.len())
+                    .map_err(io::Error::other)?;
+            }
+        }
+        self.bytes.extend_from_slice(&data[..len]);
+        Ok(len)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.scope.check()
     }
 }
 
@@ -400,9 +493,9 @@ fn sanitize(node: &mut Value) {
     }
 }
 
-struct Metered<'a> {
-    source: Dataset<'a>,
-    scope: &'a Execution<'a>,
+pub(super) struct Metered<'a> {
+    pub(super) source: Dataset<'a>,
+    pub(super) scope: &'a Execution<'a>,
 }
 impl<'a> QueryableDataset<'a> for Metered<'a> {
     type InternalTerm = Encoded;
@@ -437,8 +530,7 @@ impl<'a> QueryableDataset<'a> for Metered<'a> {
                     return true;
                 }
                 Work::Release(n) => {
-                    scope.buffered.set(scope.buffered.get() - n);
-                    return !stopped;
+                    return scope.release(n).is_ok() && !stopped;
                 }
                 Work::PlanRow => (
                     &scope.plan_rows,
@@ -497,6 +589,77 @@ impl<'a> QueryableDataset<'a> for Metered<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn output_stops_at_the_next_byte_window_and_discards_the_prefix() {
+        let opts = Options::default();
+        let pending = [b'x'; OUTPUT_WINDOW * 2];
+        let response = Execution::run(&opts, |scope| {
+            let result = scope.write_output(|out| {
+                out.write_all(b"x")?;
+                opts.cancellation.cancel();
+                assert_eq!(out.write(&pending)?, OUTPUT_WINDOW - 1);
+                assert!(out.write_all(&pending).is_err());
+                assert!(out.flush().is_err());
+                Ok(())
+            });
+            assert!(result.is_err());
+            Ok(vec![1])
+        });
+        assert_eq!(response.report.status, Status::Cancelled);
+        assert!(response.answer.is_none());
+    }
+
+    #[test]
+    fn invalid_buffer_returns_never_publish_or_replace_the_first_stop() {
+        for (missing, stopped, expected) in [
+            (true, false, Status::Failed),
+            (false, false, Status::Failed),
+            (true, true, Status::Cancelled),
+            (false, true, Status::Cancelled),
+        ] {
+            let response = Execution::run(&Options::default(), |scope| {
+                scope.buffered.set(1);
+                if stopped {
+                    let _ = scope.halt(Status::Cancelled);
+                }
+                if !missing {
+                    assert!(scope.release(2).is_err());
+                    assert_eq!(scope.buffered.get(), 1);
+                    scope.release(1)?;
+                    assert_eq!(scope.buffered.get(), 0);
+                }
+                Ok(vec![1])
+            });
+            assert_eq!(response.report.status, expected);
+            assert!(response.answer.is_none());
+        }
+    }
+
+    #[test]
+    fn stage_deltas_saturate_and_denied_charges_do_not_count() {
+        let response = Execution::run(&Options::default(), |scope| {
+            scope.scanned.set(u64::MAX - 1);
+            scope.plan_rows.set(3);
+            let (result, stage) = scope.measure(|| {
+                for _ in 0..3 {
+                    scope.charge(&scope.scanned, None, Status::ScanBudgetExceeded)?;
+                }
+                scope.charge(&scope.plan_rows, Some(4), Status::PlanBudgetExceeded)?;
+                scope.charge(&scope.plan_rows, Some(4), Status::PlanBudgetExceeded)?;
+                Ok(())
+            });
+            assert!(result.is_err());
+            assert_eq!((stage.scan_rows, stage.plan_rows), (1, 1));
+            assert_eq!(stage.scan_requests, 0);
+            Ok(vec![])
+        });
+        assert_eq!(response.report.status, Status::PlanBudgetExceeded);
+        assert_eq!(response.report.scan_rows, u64::MAX);
+        assert_eq!(response.report.plan_rows, 4);
+        assert!(response.answer.is_none());
+    }
 
     #[test]
     fn stopping_with_live_sort_rows_releases_the_reservations() {
@@ -537,6 +700,46 @@ mod tests {
         });
         assert_eq!(reply.report.status, Status::Cancelled);
         assert_eq!(reply.report.scan_rows, 1);
+        assert!(reply.answer.is_none());
+    }
+
+    #[test]
+    fn rejected_named_rows_poll_the_request_scope() {
+        use ontokiln_pack::v4::{DEFAULT_GRAPH, Metadata, PackV4, Statement};
+        let pack = PackV4::from_statements(
+            vec![
+                "<urn:g>".into(),
+                "<urn:o>".into(),
+                "<urn:p>".into(),
+                "<urn:s>".into(),
+            ],
+            vec![Statement {
+                quad: [DEFAULT_GRAPH, 3, 2, 1],
+                asserted: true,
+                sources: vec![],
+            }],
+            Metadata::new("no-rules-v1", true),
+        )
+        .unwrap();
+        let opts = Options::default();
+        let reply = Execution::run(&opts, |scope| {
+            let overlay = Default::default();
+            let raw = Dataset {
+                pack: &pack,
+                view: View::Closure,
+                names: &[0],
+                overlay: &overlay,
+                scope: Some(scope),
+            };
+            let mut rows = raw.internal_quads_for_pattern(None, None, None, None);
+            // Stop after building the raw stream. The only physical row is
+            // a default quad, so no named row would reach the outer meter.
+            opts.cancellation.cancel();
+            assert!(rows.next().unwrap().is_err());
+            assert!(rows.next().is_none());
+            Ok(vec![1])
+        });
+        assert_eq!(reply.report.status, Status::Cancelled);
         assert!(reply.answer.is_none());
     }
 
@@ -624,6 +827,7 @@ mod tests {
                         view: View::Closure,
                         names: &[],
                         overlay: &overlay,
+                        scope: Some(scope),
                     },
                     scope,
                 }

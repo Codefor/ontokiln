@@ -45,7 +45,8 @@ jobs:
         # other runners partition every case in check-lean-source-mutants.
         shard: [0, 1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Shard 0 also compiles the independent specification controls.
+    timeout-minutes: ${{ matrix.shard == 0 && 45 || 30 }}
     # Each matrix runner emits only its own uniquely named report.
     outputs:
       shard_1: ${{ steps.mutants.outputs.shard_1 }}

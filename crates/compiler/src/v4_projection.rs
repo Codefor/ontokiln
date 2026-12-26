@@ -1,8 +1,8 @@
 //! Caller-selected metadata over frozen RDF IDs; no rule or business vocabulary.
-use super::PreparedSources;
+use super::{LocalTermRef, PreparedSources, source_ids::Local};
 use anyhow::{Result, ensure};
 use ontokiln_pack::v4::Document;
-use oxrdf::{NamedNode, Term};
+use oxrdf::{NamedNode, Term, TermRef};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -147,8 +147,8 @@ impl PreparedSources {
             .iter()
             .map(|source| {
                 let mut terms = vec![None; source.terms.len()];
-                for (term, id) in &source.terms {
-                    terms[*id as usize] = Some(term);
+                for (term, id) in source.terms.iter() {
+                    terms[id as usize] = Some(term);
                 }
                 terms.into_iter().map(Option::unwrap).collect::<Vec<_>>()
             })
@@ -161,14 +161,14 @@ impl PreparedSources {
                 let mut metadata = HashMap::new();
                 for (predicate, objects) in &predicates {
                     if let Some(id) = source.terms.get(predicate) {
-                        flags[*id as usize] |= METADATA;
+                        flags[id as usize] |= METADATA;
                         metadata.insert(
-                            *id,
+                            id,
                             LocalRule {
                                 objects: objects.as_ref().map(|objects| {
                                     objects
                                         .iter()
-                                        .filter_map(|term| source.terms.get(term).copied())
+                                        .filter_map(|term| source.terms.get(term))
                                         .collect()
                                 }),
                                 types: type_constraints
@@ -180,12 +180,12 @@ impl PreparedSources {
                 }
                 for p in &member_predicates {
                     if let Some(id) = source.terms.get(p) {
-                        flags[*id as usize] |= MEMBER;
+                        flags[id as usize] |= MEMBER;
                     }
                 }
                 for p in &relation_predicates {
                     if let Some(id) = source.terms.get(p) {
-                        flags[*id as usize] |= RELATION;
+                        flags[id as usize] |= RELATION;
                     }
                 }
                 DocumentRules {
@@ -193,15 +193,15 @@ impl PreparedSources {
                     metadata,
                     type_ids: classes
                         .iter()
-                        .filter_map(|(term, class)| source.terms.get(term).map(|id| (*id, *class)))
+                        .filter_map(|(term, class)| source.terms.get(term).map(|id| (id, *class)))
                         .collect(),
-                    rdf_type: source.terms.get(&rdf_type).copied(),
+                    rdf_type: source.terms.get(&rdf_type),
                 }
             })
             .collect::<Vec<_>>();
         // Sparse maps are sized by observed RDF, not by caller-declared class count.
         let collect_types = |(doc, source): (usize, &super::ParsedSource)| {
-            let mut result = HashMap::<usize, HashSet<&Term>>::new();
+            let mut result = HashMap::<usize, HashSet<&LocalTermRef<'_>>>::new();
             for [_, s, p, o] in &source.quads {
                 if Some(*p) == rules[doc].rdf_type
                     && let Some(class) = rules[doc].type_ids.get(o)
@@ -209,7 +209,7 @@ impl PreparedSources {
                     result
                         .entry(*class)
                         .or_default()
-                        .insert(reverse[doc][*s as usize]);
+                        .insert(&reverse[doc][*s as usize]);
                 }
             }
             result
@@ -229,7 +229,7 @@ impl PreparedSources {
                 .map(collect_types)
                 .collect::<Vec<_>>()
         };
-        let mut subjects_by_type = HashMap::<usize, HashSet<&Term>>::new();
+        let mut subjects_by_type = HashMap::<usize, HashSet<&LocalTermRef<'_>>>::new();
         for row in type_rows {
             for (class, subjects) in row {
                 subjects_by_type.entry(class).or_default().extend(subjects);
@@ -241,7 +241,7 @@ impl PreparedSources {
             let rules = &rules[doc];
             for [_, s, p, o] in &source.quads {
                 let flags = rules.flags[*p as usize];
-                if flags & MEMBER != 0 && matches!(terms[*s as usize], Term::NamedNode(_)) {
+                if flags & MEMBER != 0 && matches!(terms[*s as usize], LocalTermRef::Named(_)) {
                     result.members.insert(*s);
                 }
                 if flags & METADATA != 0 {
@@ -254,7 +254,7 @@ impl PreparedSources {
                             classes.iter().any(|class| {
                                 subjects_by_type
                                     .get(class)
-                                    .is_some_and(|subjects| subjects.contains(terms[*s as usize]))
+                                    .is_some_and(|subjects| subjects.contains(&terms[*s as usize]))
                             })
                         })
                     {
@@ -283,7 +283,7 @@ impl PreparedSources {
         };
         let mut documents = selected.into_iter().collect::<Result<Vec<_>>>()?;
         let mut selected_subjects = HashSet::new();
-        let mut all_members = HashSet::new();
+        let mut all_members = HashSet::<&LocalTermRef<'_>>::new();
         let mut metadata_union = HashSet::new();
         let mut member_count = 0usize;
         for (doc, projection) in documents.iter().enumerate() {
@@ -295,10 +295,10 @@ impl PreparedSources {
                 member_count <= max_items,
                 "SOURCE_PROJECTION_BUDGET_EXCEEDED"
             );
-            all_members.extend(projection.members.iter().map(|id| terms[*id as usize]));
+            all_members.extend(projection.members.iter().map(|id| &terms[*id as usize]));
             for row in &projection.metadata {
-                metadata_union.insert(row.map(|id| terms[id as usize]));
-                selected_subjects.insert(terms[row[0] as usize]);
+                metadata_union.insert(row.map(|id| &terms[id as usize]));
+                selected_subjects.insert(&terms[row[0] as usize]);
                 ensure!(
                     metadata_union.len() <= max_items,
                     "SOURCE_PROJECTION_BUDGET_EXCEEDED"
@@ -311,7 +311,7 @@ impl PreparedSources {
                 if rules[doc].flags[*p as usize] & RELATION == 0 {
                     continue;
                 }
-                let subject = terms[*s as usize];
+                let subject = &terms[*s as usize];
                 let selected = selected_subjects.contains(subject);
                 if !selected && !all_members.contains(subject) {
                     continue;
@@ -346,7 +346,7 @@ impl PreparedSources {
         for (doc, projection) in documents.iter_mut().enumerate() {
             let terms = &reverse[doc];
             for row in &projection.metadata {
-                metadata_union.insert(row.map(|id| terms[id as usize]));
+                metadata_union.insert(row.map(|id| &terms[id as usize]));
                 ensure!(
                     metadata_union.len() <= max_items,
                     "SOURCE_PROJECTION_BUDGET_EXCEEDED"
@@ -354,7 +354,7 @@ impl PreparedSources {
             }
             for (pair, row) in std::mem::take(&mut projection.relations) {
                 first_relations
-                    .entry(pair.map(|id| terms[id as usize]))
+                    .entry(pair.map(|id| &terms[id as usize]))
                     .or_insert((doc, row));
                 ensure!(
                     first_relations.len() <= max_items,
@@ -366,15 +366,15 @@ impl PreparedSources {
         let mut used = all_members;
         for (doc, projection) in documents.iter().enumerate() {
             for row in &projection.metadata {
-                used.extend(row.map(|id| reverse[doc][id as usize]));
+                used.extend(row.map(|id| &reverse[doc][id as usize]));
             }
         }
         for (doc, row) in first_relations.values() {
-            used.extend(row.map(|id| reverse[*doc][id as usize]));
+            used.extend(row.map(|id| &reverse[*doc][id as usize]));
         }
         let mut words = used
             .into_iter()
-            .map(|term| (term.to_string(), term))
+            .map(|term| (term.as_term().to_string(), term))
             .collect::<Vec<_>>();
         if self.parsed_sources.len() == 1 {
             words.sort_unstable_by(|a, b| a.0.cmp(&b.0));
@@ -390,7 +390,7 @@ impl PreparedSources {
             .enumerate()
             .map(|(id, (_, term))| (*term, id as u32))
             .collect::<HashMap<_, _>>();
-        let triple = |doc: usize, row: [u32; 3]| row.map(|id| ids[reverse[doc][id as usize]]);
+        let triple = |doc: usize, row: [u32; 3]| row.map(|id| ids[&reverse[doc][id as usize]]);
         let documents = documents
             .into_iter()
             .enumerate()
@@ -398,7 +398,7 @@ impl PreparedSources {
                 let mut members = projection
                     .members
                     .into_iter()
-                    .map(|id| ids[reverse[doc][id as usize]])
+                    .map(|id| ids[&reverse[doc][id as usize]])
                     .collect::<Vec<_>>();
                 members.sort_unstable();
                 let mut metadata = projection
@@ -431,14 +431,14 @@ impl PreparedSources {
             .into_iter()
             .map(|(_, term)| {
                 #[allow(unreachable_patterns)]
-                Ok(match term {
-                    Term::NamedNode(value) => SourceTerm::NamedNode {
+                Ok(match term.as_term() {
+                    TermRef::NamedNode(value) => SourceTerm::NamedNode {
                         value: value.as_str().into(),
                     },
-                    Term::BlankNode(value) => SourceTerm::BlankNode {
+                    TermRef::BlankNode(value) => SourceTerm::BlankNode {
                         value: value.as_str().into(),
                     },
-                    Term::Literal(value) => SourceTerm::Literal {
+                    TermRef::Literal(value) => SourceTerm::Literal {
                         value: value.value().into(),
                         language: value.language().map(str::to_owned),
                         datatype: value.datatype().as_str().into(),

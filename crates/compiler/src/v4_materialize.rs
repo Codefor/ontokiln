@@ -4,7 +4,9 @@
 //! ontology-rule-ir/v1 profile, but runtime relationships remain integer IDs.
 //! These rules operate on the physical default graph unless an atom explicitly
 //! declares a graph. The SPARQL default-graph union is NOT a rule input scope.
-use crate::v4::{BuildPhase, CompiledSources, source_statements, term_kind};
+use crate::v4::{
+    BuildPhase, CompiledSources, source_statements, source_statements_checked, term_kind,
+};
 use anyhow::{Context, Result, bail, ensure};
 use ontokiln_pack::v4::{DEFAULT_GRAPH, PackV4, Quad, Statement};
 use oxrdf::Term;
@@ -54,9 +56,11 @@ mod filters;
 use filters::Check;
 #[path = "v4_materialize/frontier.rs"]
 mod frontier;
+pub mod governed;
 #[path = "v4_materialize/head.rs"]
 mod head;
 pub mod incremental;
+mod index_plan;
 #[path = "v4_materialize/join.rs"]
 mod join;
 mod rule_admission;
@@ -69,6 +73,7 @@ mod rule_plan;
 mod rule_text;
 #[path = "v4_materialize/saturation.rs"]
 mod saturation;
+mod saturation_control;
 #[path = "v4_materialize/slot_plan.rs"]
 mod slot_plan;
 pub mod witness;
@@ -221,7 +226,23 @@ fn normalize_rules(rules: &[Rule]) -> Result<Vec<Normalized>> {
     })
 }
 
-fn compile_rules(rules: &[Normalized], terms: &HashMap<&str, u32>) -> Result<Vec<Program>> {
+// Both the source compiler and constant expansion assign IDs in spelling order.
+struct SortedVocabulary<'a>(&'a [String]);
+
+impl rule_ir::Vocabulary<&str> for SortedVocabulary<'_> {
+    fn id(&self, key: &str) -> Option<u32> {
+        let index = self
+            .0
+            .binary_search_by(|word| word.as_str().cmp(key))
+            .ok()?;
+        u32::try_from(index).ok()
+    }
+}
+
+fn compile_rules(
+    rules: &[Normalized],
+    terms: &impl for<'a> rule_ir::Vocabulary<&'a str>,
+) -> Result<Vec<Program>> {
     rule_batch::traverse(rules, |rule: &Normalized| {
         let slots: Vec<_> = rule.slots.iter().map(String::as_str).collect();
         let body: Vec<_> = rule.body.iter().map(tokens).collect();
@@ -647,12 +668,32 @@ pub(crate) fn materialize_compiled(
     materialize_with_base(input, profile, user_rules, start, None)
 }
 
+pub(crate) fn materialize_compiled_checked(
+    input: CompiledSources,
+    profile: &str,
+    user_rules: &[Rule],
+    check: crate::v4::PrepareCheck<'_>,
+) -> Result<(PackV4, Materialization)> {
+    materialize_inner::<true>(input, profile, user_rules, &mut |_| {}, None, check)
+}
+
 fn materialize_with_base(
+    input: CompiledSources,
+    profile: &str,
+    user_rules: &[Rule],
+    start: &mut impl FnMut(BuildPhase),
+    base: Option<(&PackV4, &mut incremental::Report)>,
+) -> Result<(PackV4, Materialization)> {
+    materialize_inner::<false>(input, profile, user_rules, start, base, &|| Ok(()))
+}
+
+fn materialize_inner<const CHECKED: bool>(
     mut input: CompiledSources,
     profile: &str,
     user_rules: &[Rule],
     start: &mut impl FnMut(BuildPhase),
     base: Option<(&PackV4, &mut incremental::Report)>,
+    check: crate::v4::PrepareCheck<'_>,
 ) -> Result<(PackV4, Materialization)> {
     let mut rules = profile_rules(profile)?;
     ensure!(
@@ -670,7 +711,14 @@ fn materialize_with_base(
             );
         }
         start(BuildPhase::Pack);
-        let pack = input.into_pack()?;
+        if CHECKED {
+            check()?;
+        }
+        let pack = if CHECKED {
+            input.into_pack_checked(check)?
+        } else {
+            input.into_pack()?
+        };
         let stats = Materialization {
             explicit_facts: pack.quad_count(),
             ..Materialization::default()
@@ -682,6 +730,9 @@ fn materialize_with_base(
     }
     rules.extend(user_rules.iter().cloned());
     let rules = normalize_rules(&rules)?;
+    if CHECKED {
+        check()?;
+    }
     let atoms = rules
         .iter()
         .flat_map(|rule| std::iter::once(&rule.head).chain(&rule.body).map(tokens));
@@ -726,28 +777,40 @@ fn materialize_with_base(
         }
         (words, kinds)
     };
-    let dictionary: HashMap<_, _> = vocabulary
-        .iter()
-        .enumerate()
-        .map(|(id, term)| (term.as_str(), id as u32))
-        .collect();
-    let program = compile_rules(&rules, &dictionary)?;
+    let program = compile_rules(&rules, &SortedVocabulary(&vocabulary))?;
+    if CHECKED {
+        check()?;
+    }
     let seed = rule_seed(&program, kind.len(), &quads);
     let recipe = serde_json::to_vec(&(profile, &rules))?;
+    if CHECKED {
+        check()?;
+    }
     let resumed = match base {
-        Some(previous) => incremental::attempt(
-            previous,
-            &recipe,
-            &dictionary,
-            &quads,
-            &seed,
-            &program,
-            &kind,
-        )?,
+        Some(previous) => {
+            let dictionary: HashMap<_, _> = vocabulary
+                .iter()
+                .enumerate()
+                .map(|(id, term)| (term.as_str(), id as u32))
+                .collect();
+            incremental::attempt(
+                previous,
+                &recipe,
+                &dictionary,
+                &quads,
+                &seed,
+                &program,
+                &kind,
+            )?
+        }
         None => None,
     };
     let result = if let Some(result) = resumed {
         result
+    } else if CHECKED {
+        saturation_control::run::<_, HashSet<Quad>, HashMap<_, _>, HashMap<_, _>>(
+            &program, &kind, &seed, check,
+        )?
     } else {
         let (result, _) = saturation::checked::<_, HashSet<Quad>, HashMap<_, _>, HashMap<_, _>>(
             &program, &kind, &seed,
@@ -758,19 +821,11 @@ fn materialize_with_base(
     rule_status(result.status)?;
     let inferred = result.inferred;
     let inferred_facts = inferred.len();
-    drop((seed, program, kind, dictionary));
+    drop((seed, program, kind));
     start(BuildPhase::Pack);
-    let mut rows = source_statements(
-        quads,
-        input.source_offsets,
-        input.source_ids,
-        inferred_facts,
-    )?;
-    rows.extend(inferred.into_iter().map(|quad| Statement {
-        quad,
-        asserted: false,
-        sources: vec![],
-    }));
+    if CHECKED {
+        check()?;
+    }
     let mut metadata = input.metadata;
     metadata.profile_id = profile.into();
     metadata.fixpoint_reached = true;
@@ -778,7 +833,29 @@ fn materialize_with_base(
         "{:x}",
         Sha256::digest([metadata.source_tree_digest.as_bytes(), &recipe].concat())
     );
-    let pack = PackV4::from_sorted_statements(vocabulary, rows.sorted(), metadata)?;
+    let pack = if CHECKED {
+        let rows = source_statements_checked(
+            quads,
+            input.source_offsets,
+            input.source_ids,
+            inferred,
+            check,
+        )?;
+        PackV4::from_sorted_statements_checked(vocabulary, rows, metadata, check)?
+    } else {
+        let mut rows = source_statements(
+            quads,
+            input.source_offsets,
+            input.source_ids,
+            inferred_facts,
+        )?;
+        rows.extend(inferred.into_iter().map(|quad| Statement {
+            quad,
+            asserted: false,
+            sources: vec![],
+        }));
+        PackV4::from_sorted_statements(vocabulary, rows.sorted(), metadata)?
+    };
     // Count distinct assertions after compaction, including every dormant predicate.
     let explicit_facts = pack
         .quad_count()
@@ -798,6 +875,67 @@ mod tests {
     use super::relation::Relation;
     use super::*;
     use ontokiln_pack::v4::{Document, Metadata, Statement, View};
+
+    #[test]
+    fn checked_materialization_does_not_enter_pack_when_the_request_stops() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        for (profile, checks_before_pack) in [("no-rules-v1", 0), ("datalog-v1", 5)] {
+            let input = CompiledSources {
+                terms: vec!["<urn:t>".into()],
+                quads: vec![[DEFAULT_GRAPH, 0, 0, 0]],
+                source_offsets: vec![],
+                source_ids: vec![0],
+                metadata: Metadata::new("no-rules-v1", true),
+                kind: vec![b'I'],
+            };
+            let checks = AtomicUsize::new(0);
+            let outcome = materialize_compiled_checked(input, profile, &[], &|| {
+                ensure!(
+                    checks.fetch_add(1, Relaxed) < checks_before_pack,
+                    "pack stage stopped"
+                );
+                Ok(())
+            });
+            assert_eq!(outcome.err().unwrap().to_string(), "pack stage stopped");
+            assert_eq!(checks.load(Relaxed), checks_before_pack + 1);
+        }
+    }
+
+    #[test]
+    fn materialization_seed_borrows_dense_predicates() {
+        use std::borrow::Cow;
+        let rule = |predicate| Program {
+            head: [
+                Cell::Fixed(DEFAULT_GRAPH),
+                Cell::Var(0),
+                predicate,
+                Cell::Var(1),
+            ],
+            body: vec![],
+            filters: vec![],
+            variables: 2,
+        };
+        for n in 0..=17 {
+            for hits in 0..=n {
+                let input: Vec<Quad> = (0..n)
+                    .map(|i| [DEFAULT_GRAPH, i, u32::from(i < hits), 0])
+                    .collect();
+                let seed = rule_seed(&[rule(Cell::Fixed(1))], 2, &input);
+                if 2 * hits > n {
+                    assert!(matches!(seed, Cow::Borrowed(_)), "cost-seedcopy");
+                    assert_eq!(&*seed, &input);
+                } else {
+                    assert!(matches!(seed, Cow::Owned(_)), "cost-seedcopy");
+                    assert_eq!(&*seed, &input[..hits as usize]);
+                }
+                assert!(matches!(
+                    rule_seed(&[rule(Cell::Var(2))], 2, &input),
+                    Cow::Borrowed(_)
+                ));
+                assert!(rule_seed(&[], 2, &input).is_empty());
+            }
+        }
+    }
 
     #[test]
     fn actual_bucket_wiring_never_discards_a_full_scan_match() {
@@ -1250,6 +1388,39 @@ mod tests {
         ));
         assert!(matches!(&encoded[0].filters[..], [(Check::Resource, 1)]));
         assert!(compile_rules(&normalized, &HashMap::new()).is_err());
+    }
+
+    #[test]
+    fn rule_compilation_uses_the_sorted_vocabulary_positions() {
+        use rule_ir::Vocabulary;
+
+        let words = ["\"a\"", "<urn:g>", "<urn:p>", "<urn:q>"].map(str::to_owned);
+        let dictionary = SortedVocabulary(&words);
+        assert_eq!(dictionary.id("\"a\""), Some(0));
+        assert_eq!(dictionary.id("<urn:outside>"), None);
+        assert_eq!(SortedVocabulary(&[]).id("<urn:g>"), None);
+        let rule = build(
+            "copy",
+            &["?s", "<urn:q>", r#""\u0061""#],
+            &[&["<urn:g>", "?s", "<urn:p>", "?o"]],
+            &[],
+        );
+        let normalized = normalize_rules(&[rule]).unwrap();
+        let program = compile_rules(&normalized, &dictionary).unwrap();
+        assert!(matches!(
+            program[0].head,
+            [
+                Cell::Fixed(DEFAULT_GRAPH),
+                Cell::Var(0),
+                Cell::Fixed(3),
+                Cell::Fixed(0)
+            ]
+        ));
+        assert!(matches!(
+            program[0].body[0],
+            [Cell::Fixed(1), Cell::Var(0), Cell::Fixed(2), Cell::Var(1)]
+        ));
+        assert!(compile_rules(&normalized, &SortedVocabulary(&words[..3])).is_err());
     }
 
     #[test]

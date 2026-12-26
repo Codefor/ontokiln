@@ -10,6 +10,26 @@
 | `crates/reasoner/src/v4/StopProof#frame`、`crates/reasoner/src/v4/StopProof#comparisons`、`crates/reasoner/src/v4/StopProof#ordered` | 缓冲以同时占用计算，显式释放和析构合起来还原其他持有者的用量。归并时每次比较消费一个下标，输出有序并保留两侧全部重数。 |
 | `crates/reasoner/src/v4/StopProof#first_failure`、`crates/reasoner/src/v4/StopProof#one_event`、`crates/reasoner/src/v4/StopProof#sticky`、`crates/reasoner/src/v4/StopProof#stop_wins` | 从首次停止开始，后续成功与其他错误均不能取代原停止原因。 |
 | `crates/reasoner/src/v4/StopProof#collect_rows`、`crates/reasoner/src/v4/StopProof#outcome` | 对任意已观察需求序列、空答案、错误、ASK 和 SELECT，交付结果等于产品发布规格。 |
+| `crates/reasoner/src/v4/SortCostProof#bound`、`crates/reasoner/src/v4/SortCostProof#progress` | 受控排序比较次数上界和安全下标条件。 |
+| `crates/reasoner/src/v4/StageCostProof#boundary`、`crates/reasoner/src/v4/StageCostProof#marginal`、`crates/reasoner/src/v4/StageCostProof#total` | 六类不重叠阶段增量与请求总量一致。 |
+| `crates/reasoner/src/v4/HashJoinCostProof#prefix_exact`、`crates/reasoner/src/v4/HashJoinCostProof#minimal` | 内连接和无条件左连接按需读取同一哈希桶，保留既有输出前缀，只计实际尝试的候选。 |
+| `crates/reasoner/src/v4/RequestCostProof#delivery`、`crates/reasoner/src/v4/RequestCostProof#reserved`、`crates/reasoner/src/v4/RequestCostProof#work`、`crates/reasoner/src/v4/RequestCostProof#resident` | 超额释放和未清余额阻止发布。给定访问与占用轨迹时，工作量和共享空间可组合。 |
+| `crates/reasoner/src/v4/OutputCostProof#append_exact`、`crates/reasoner/src/v4/OutputCostProof#exact`、`crates/reasoner/src/v4/OutputCostProof#window_bound` | 逐片写入的接受边界等于最终 JSON 字节上限，窗口余量为 1 到 4096 字节。由原生回归核对序列化器的完整结果和取消后丢弃。 |
+| `crates/compiler/src/v4_materialize/governed/ForecastProof#batch`、`crates/compiler/src/v4_materialize/governed/ForecastProof#rounds` | 给定扇出和容量后，预算入口按区间价格计算批量查找并约束成功的闭包轮次。 |
+| `crates/compiler/src/v4_materialize/governed/GovernorProof#trace`、`crates/compiler/src/v4_materialize/governed/GovernorProof#pool` | 所有收费事件都通过时累计值不超过上限。归还一份预留保留其他持有者的份额。 |
+| `crates/compiler/src/v4_materialize/governed/StrategyProof#optimal`、`crates/compiler/src/v4_materialize/governed/StrategyProof#cheapest_access` | 按给定代价及可行性，在两个候选中选出较便宜的可行方案。 |
+| `crates/compiler/src/v4_materialize/governed/OptionalProof#complete`、`crates/compiler/src/v4_materialize/governed/OptionalProof#bagBound` | 在右侧已完整求值的前提下，无匹配时补一行，有匹配时保留重数。 |
+| `crates/compiler/src/v4_materialize/governed/DistinctProof#runs`、`crates/compiler/src/v4_materialize/governed/DistinctProof#address`、`crates/compiler/src/v4_materialize/governed/DistinctProof#portfolio` | 在首键有序或词典有效的前提下验证去重判断及位图地址，三个候选按可行性选择最低报价。 |
+| `crates/compiler/src/v4_materialize/governed/PredicateProof#scope`、`crates/compiler/src/v4_materialize/governed/PredicateProof#charge` | 按三值语义保留满足条件的可选解，右侧为空时补左行。给定指令序列时按每次求值计费。 |
+| `crates/compiler/src/v4_materialize/governed/SampleProof#inside`、`crates/compiler/src/v4_materialize/governed/SampleProof#bounded`、`crates/compiler/src/v4_materialize/governed/SampleProof#sparse` | 采样位置在物理区间内，校准扇出位于均摊估计与区间上限之间。稀疏样本整批估算匹配数，实际命中数需独立计量。 |
+| `crates/compiler/src/v4_materialize/governed/BatchProof#exact`、`crates/compiler/src/v4_materialize/governed/BatchProof#saving` | 给定一批区间宽度时，批量估价等于逐次定位与物理访问之和。宽度来自采样时，费用仍是预测。 |
+| `crates/compiler/src/v4_materialize/governed/HybridProof#payload`、`crates/compiler/src/v4_materialize/governed/HybridProof#minimum` | 移除单张表保留其他载荷。给定候选及其估价，按两项额度筛选后保留预计工作量最低者。 |
+| `crates/compiler/src/v4_materialize/governed/RetryProof#remaining`、`crates/compiler/src/v4_materialize/governed/RetryProof#held`、`crates/compiler/src/v4_materialize/governed/RetryProof#together` | 回退只使用已预留空间和剩余额度。峰值保留较大值，扣费等价于两段连续执行。 |
+| `crates/compiler/src/v4_materialize/governed/BlockProof#sliced`、`crates/compiler/src/v4_materialize/governed/BlockProof#ordered` | 首匹配已确定投影时，每个有结果的首匹配只需一条记录。假设分段及切片正确，按次数展开保持行顺序和重数，记录数不超过首区间宽度与 LIMIT 中较小者。 |
+| `crates/compiler/src/v4_materialize/governed/AdmissionProof#authorized`、`crates/compiler/src/v4_materialize/governed/AdmissionProof#metered` | 报价筛选后若尝试重复投影绑定计划，其最大工作区须装得下，工作额度须为正。仍由原额度限制计量轨迹。 |
+| `crates/compiler/src/v4_materialize/governed/RuleByteAdmissionProof#boundary`、`crates/compiler/src/v4_materialize/governed/RuleByteAdmissionProof#lease_fits`、`crates/compiler/src/v4_materialize/governed/RuleByteAdmissionProof#append_fits` | 规则绑定计划的初始工作区须装入可租用的整字空间，首轮报价须装入正工作额度。追加事实仍逐次核对实际租约。 |
+
+[预算执行](governed.md)是独立入口。限定代数内，计划可改变未排序的枚举顺序，公开结果按 SPARQL 多重集合同判定。固定工作区含紧凑结果，不含准备和序列化。
 
 ## 前提如何成立
 
@@ -26,3 +46,5 @@ Q2–Q4 给出绑定、叠加图和读取序列，见 `crates/reasoner/src/v4/Ro
 - [原生复验](../scripts/check-api-regressions.py)使用 `inner_scans_cannot_publish_partial_aggregates_or_false_negatives`。
 
 [同一提交的生产证明和反例检查](core-v4-decisions.md#复验)须同时通过。
+
+K2 的 `crates/pack/src/v4/SpaceCostProof#sort_bound` 和 K3 的 `crates/reasoner/src/v4/MeterCostProof#bounded`、`crates/reasoner/src/v4/MeterCostProof#cleanup` 分别核对分页逻辑空间、有限额度与清理。详见[成本模型与前提](cost-model.md)。

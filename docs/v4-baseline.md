@@ -48,9 +48,31 @@ Rust example: examples/v4_resident_bench.rs。
 
 Rust 原始报告和 Python 汇总报告均升级到 v2。旧版本 `shacl_focused.first_ms` 对应上表的 `after_full_ms`。跨版本比较会被拒绝，请使用同一版基准重新测量。此变更仅涉及基准报告，Pack v4 和生产接口保持不变。
 
-本套件的外部 `ProbeShape` 通过 `rdf:type` 和 `sh:hasValue` 检查一条推导类型，直接读取 Pack 索引。它不需要创建数据图或 Rudof 原生图。外部 Shapes 的[单焦点属性值约束](query-control.md)可委托 Rudof 校验临时图。需要完整数据的原生约束才从 Pack 的去重闭包直接构建原生图，按词项 ID 解析，并沿用同一实例的只读缓存。嵌入式 Shapes 先构建数据图，再根据需要从该图构建原生图。SHACL-SPARQL 仍按需使用数据图及查询数据集。即使只指定一个焦点，也可能触发这些路径。报告仅代表被测形状及其约束。
+本套件的外部 `ProbeShape` 通过 `rdf:type` 和 `sh:hasValue` 检查一条推导类型，直接读取 Pack 索引。外部 Shapes 的[单焦点属性值约束](query-control.md)可委托 Rudof 校验临时图。需要完整数据的原生约束才从 Pack 的去重闭包直接构建原生图，按词项 ID 解析，并沿用同一实例的只读缓存。嵌入式 Shapes 仍从数据图读取形状定义。Pack 上的 SHACL-SPARQL 直接借用去重闭包作为默认图，具名图对这些约束不可见。独立 `Graph` 上的 SPARQL 按需构造 RDF Dataset。
 
 这里的“冷”指引擎实例尚未执行过校验。进程、内存分配器和文件系统页缓存仍可复用。Linux 上用 `memory.before_validation` 与 `after_first_full`、`before_focused` 与 `after_first_focused` 查看首次校验前后进程的驻留量。高水位覆盖整个进程，不能据此分摊每个实例或某个缓存的内存。
+
+### 外部单焦点 SHACL-SPARQL 的共享 Pack 对照
+
+冻结 Pack 包含 100,000 个不同三元组和一条跨图重复物理行。约束要求在默认图中恰好命中一条事实，同时具名图查询返回空。每次报告均须包含一个目标和一条指定违规。以 `dc62160` 为基线，在同一 Linux 核交错执行 15 对 Release 进程，各自先预热一个进程。每个进程加载相同 Pack 后，执行一次首次校验与三次热校验。对照用的 Pack SHA-256 为 `3db6cddbd20d30a271809cd81e96f67379d2b27188b043d9dff63d368cce1f3b`。
+
+| 中位数 | 基线 | 借用 Pack |
+|---|---:|---:|
+| 首次校验耗时 | 617.87 ms | 1.92 ms |
+| 热校验耗时 | 555.52 ms | 0.173 ms |
+| 热校验期间的新增堆峰值 | 106,210,955 B | 24,192 B |
+| 首次校验结束后额外保留的堆 | 10,125,194 B | 5,186 B |
+| 整个进程的 RSS 峰值 | 141,396 KiB | 24,688 KiB |
+
+请求计时从 `validate` 入口到 Rust 返回报告，包含请求内的 Shape 准备和查询求值。堆峰值以每次请求前的存活分配为基线。RSS 由 Linux `wait4` 读取，包含 Pack 加载。此样本衡量单点索引探测省掉的整图复制成本。扫描型约束和 Rudof 全图校验需要各自的测量。
+
+在两个源码工作区用相同的 [example](../examples/v4_shacl_sparql.rs) 运行 `cargo build --release --locked --example v4_shacl_sparql`。基线只需加入 example 源文件。随后用同一可用 CPU 运行：
+
+```sh
+taskset -c 0 python3 -B benchmarks/v4_shacl_sparql.py \
+  --before /path/to/baseline/v4_shacl_sparql \
+  --after target/release/examples/v4_shacl_sparql --pairs 15
+```
 
 ## 可复现命令
 

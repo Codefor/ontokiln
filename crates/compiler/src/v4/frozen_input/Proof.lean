@@ -50,6 +50,77 @@ private theorem finish_correct (result : frozen_input.Attempt P E) :
     finish result ⦃ answer => answerOf answer = some (close (attemptOf result)) ⦄ := by
   cases result <;> simp [finish, answerOf, close, attemptOf]
 
+private theorem decode_snapshot_correct
+    {digest : List U8 → H}
+    {interpret : C → List U8 → FrozenInput.Syntax → Option B → FrozenInput.Attempt P E}
+    {pathBase : C → Except E B}
+    (law : DecoderLaw (adapter := adapter) digest interpret pathBase)
+    (ctx : C) (snapshot : Slice U8) (grammar : frozen_input.Syntax) (base : Option B) :
+    decode_snapshot adapter ctx snapshot grammar base ⦃ r =>
+      answerOf r = some (decode (syntaxOf grammar) base
+        (interpret ctx snapshot.val (syntaxOf grammar)) (pathBase ctx)) ⦄ := by
+  unfold decode_snapshot
+  cases base with
+  | some explicit =>
+    apply Aeneas.Std.WP.spec_bind (law.parses ctx snapshot grammar (some explicit))
+    intro first hFirst
+    simpa only [explicit_base, ← hFirst] using finish_correct first
+  | none =>
+    apply Aeneas.Std.WP.spec_bind (law.parses ctx snapshot grammar none)
+    intro first hFirst
+    cases first with
+    | Accepted p =>
+      cases grammar <;> simp only [syntaxOf] at hFirst <;> simp [retry_allowed, finish, answerOf, decode, externalBase,
+        syntaxOf, ← hFirst, attemptOf, close]
+    | OtherError e =>
+      cases grammar <;> simp only [syntaxOf] at hFirst <;> simp [retry_allowed, finish, answerOf, decode, externalBase,
+        syntaxOf, ← hFirst, attemptOf, close]
+    | SyntaxError e =>
+      cases grammar with
+      | NTriples =>
+        simp only [syntaxOf] at hFirst
+        simp [retry_allowed, finish, answerOf, decode, externalBase, syntaxOf, ← hFirst, attemptOf, close]
+      | NQuads =>
+        simp only [syntaxOf] at hFirst
+        simp [retry_allowed, finish, answerOf, decode, externalBase, syntaxOf, ← hFirst, attemptOf, close]
+      | Turtle | TriG =>
+        simp only [syntaxOf] at hFirst
+        simp only [retry_allowed, Aeneas.Std.bind_ok, ite_true]
+        apply Aeneas.Std.WP.spec_bind (law.localBase ctx)
+        intro localResult hBase
+        cases localResult with
+        | Err ioError =>
+          simp [answerOf, decode, externalBase, syntaxOf, ← hFirst, attemptOf, ← hBase, baseOf, Except.bind]
+        | Ok localUrl =>
+          apply Aeneas.Std.WP.spec_bind (law.parses ctx snapshot _ (some localUrl))
+          intro second hSecond
+          simp only [syntaxOf] at hSecond
+          simpa [decode, externalBase, syntaxOf, ← hFirst, attemptOf, ← hBase, baseOf, Except.bind, ← hSecond]
+            using finish_correct second
+
+open Classical in
+theorem verify_observed_correct
+    {digest : List U8 → H}
+    {interpret : C → List U8 → FrozenInput.Syntax → Option B → FrozenInput.Attempt P E}
+    {pathBase : C → Except E B}
+    (law : DecoderLaw (adapter := adapter) digest interpret pathBase)
+    (ctx : C) (snapshot : Slice U8) (grammar : frozen_input.Syntax) (base : Option B) (observed expected : H) :
+    verify_observed adapter ctx snapshot grammar base observed expected ⦃ r =>
+      if observed = expected then
+        answerOf r = some (decode (syntaxOf grammar) base (interpret ctx snapshot.val (syntaxOf grammar)) (pathBase ctx))
+      else answerOf r = none ⦄ := by
+  unfold verify_observed
+  apply Aeneas.Std.WP.spec_bind (law.equal observed expected)
+  intro yes hMatches
+  cases yes with
+  | false =>
+    have bad : observed ≠ expected := by
+      intro forgone
+      exact Bool.false_ne_true (hMatches.mpr forgone)
+    simp [answerOf, bad]
+  | true =>
+    simpa only [hMatches.mp rfl, ite_true] using decode_snapshot_correct law ctx snapshot grammar base
+
 open Classical in
 theorem verify_correct
     {digest : List U8 → H}
@@ -61,13 +132,12 @@ theorem verify_correct
       if digest snapshot.val = expected then
         answerOf r = some (decode (syntaxOf grammar) base (interpret ctx snapshot.val (syntaxOf grammar)) (pathBase ctx))
       else answerOf r = none ⦄ := by
-  classical
   unfold verify
   apply Aeneas.Std.WP.spec_bind (law.checksum snapshot)
   intro observed hHash
   apply Aeneas.Std.WP.spec_bind (law.equal observed expected)
-  intro digestOk hMatches
-  cases digestOk with
+  intro yes hMatches
+  cases yes with
   | false =>
     have bad : digest snapshot.val ≠ expected := by
       intro forgone
@@ -75,48 +145,11 @@ theorem verify_correct
     simp [answerOf, bad]
   | true =>
     have good := hHash.symm.trans (hMatches.mp rfl)
-    simp only [good, ite_true, Bool.false_eq_true, ite_false]
-    cases base with
-    | some explicit =>
-      apply Aeneas.Std.WP.spec_bind (law.parses ctx snapshot grammar (some explicit))
-      intro first hFirst
-      simpa only [explicit_base, ← hFirst] using finish_correct first
-    | none =>
-      apply Aeneas.Std.WP.spec_bind (law.parses ctx snapshot grammar none)
-      intro first hFirst
-      cases first with
-      | Accepted p =>
-        cases grammar <;> simp only [syntaxOf] at hFirst <;> simp [retry_allowed, finish, answerOf, decode, externalBase,
-          syntaxOf, ← hFirst, attemptOf, close]
-      | OtherError e =>
-        cases grammar <;> simp only [syntaxOf] at hFirst <;> simp [retry_allowed, finish, answerOf, decode, externalBase,
-          syntaxOf, ← hFirst, attemptOf, close]
-      | SyntaxError e =>
-        cases grammar with
-        | NTriples =>
-          simp only [syntaxOf] at hFirst
-          simp [retry_allowed, finish, answerOf, decode, externalBase, syntaxOf, ← hFirst, attemptOf, close]
-        | NQuads =>
-          simp only [syntaxOf] at hFirst
-          simp [retry_allowed, finish, answerOf, decode, externalBase, syntaxOf, ← hFirst, attemptOf, close]
-        | Turtle | TriG =>
-          simp only [syntaxOf] at hFirst
-          simp only [retry_allowed, Aeneas.Std.bind_ok, ite_true]
-          apply Aeneas.Std.WP.spec_bind (law.localBase ctx)
-          intro localResult hBase
-          cases localResult with
-          | Err ioError =>
-            simp [answerOf, decode, externalBase, syntaxOf, ← hFirst, attemptOf, ← hBase, baseOf, Except.bind]
-          | Ok localUrl =>
-            apply Aeneas.Std.WP.spec_bind (law.parses ctx snapshot _ (some localUrl))
-            intro second hSecond
-            simp only [syntaxOf] at hSecond
-            simpa [decode, externalBase, syntaxOf, ← hFirst, attemptOf, ← hBase, baseOf, Except.bind, ← hSecond]
-              using finish_correct second
+    simpa only [good, ite_true] using decode_snapshot_correct law ctx snapshot grammar base
 
 open Lean in
 run_cmd do
-  for theoremName in [``verify_correct] do
+  for theoremName in [``verify_correct, ``verify_observed_correct] do
     for dependency in ← Lean.collectAxioms theoremName do
       unless dependency ∈ [``propext, ``Classical.choice, ``Quot.sound] do
         throwError "{theoremName} uses unexpected axiom {dependency}"

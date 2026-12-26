@@ -1,10 +1,98 @@
 use super::*;
 
+fn output(file: &str) {
+    let b = body(file, "OutputBuffer::write");
+    let sites = Sites::new(&b);
+    let rejected = sites.condition(parse_quote!({
+        self.scope.check()?;
+        return Err(self.scope.halt(Status::OutputBudgetExceeded));
+    }));
+    emit(
+        "rejectOutput (held chunk limit : Nat)",
+        rejected,
+        &[
+            (parse_quote!(self.bytes.len()), "held"),
+            (parse_quote!(data.len()), "chunk"),
+            (parse_quote!(limit), "limit"),
+        ],
+    );
+    let offset = sites.local("offset");
+    emit(
+        "outputOffset (held window : Nat) : Nat",
+        offset,
+        &[
+            (parse_quote!(self.bytes.len()), "held"),
+            (parse_quote!(OUTPUT_WINDOW), "window"),
+        ],
+    );
+    let window = unique(
+        syn::parse_file(&std::fs::read_to_string(file).unwrap())
+            .unwrap()
+            .items
+            .into_iter()
+            .filter_map(|i| match i {
+                syn::Item::Const(c) if c.ident == "OUTPUT_WINDOW" => Some(*c.expr),
+                _ => None,
+            }),
+        "output window",
+    );
+    emit("outputWindow : Nat", &window, &[]);
+    assert_eq!(
+        b,
+        parse_quote!({
+            let offset = #offset;
+            if offset == 0 {
+                self.scope.check()?;
+            }
+            let len = data.len().min(OUTPUT_WINDOW - offset);
+            if let Some(limit) = self.scope.options.max_output_bytes {
+                if #rejected {
+                    self.scope.check()?;
+                    return Err(self.scope.halt(Status::OutputBudgetExceeded));
+                }
+                let needed = self.bytes.len() + len;
+                if needed > self.bytes.capacity() {
+                    self.scope.check()?;
+                    let target = self.bytes.capacity().saturating_mul(2).max(OUTPUT_WINDOW).max(needed).min(limit);
+                    self.bytes.try_reserve_exact(target - self.bytes.len()).map_err(io::Error::other)?;
+                }
+            }
+            self.bytes.extend_from_slice(&data[..len]);
+            Ok(len)
+        }),
+        "review OutputBuffer::write"
+    );
+    fixed(
+        file,
+        "Execution::encode_json",
+        "{ self.write_output(|out| { serde_json::to_writer(out, report)?; Ok(()) }) }",
+    );
+    fixed(
+        file,
+        "Execution::write_output",
+        "{
+        self.check()?;
+        let mut output = OutputBuffer { scope: self, bytes: Vec::new(), };
+        write(&mut output)?;
+        self.check()?;
+        Ok(output.bytes)
+    }",
+    );
+}
+
 pub(super) fn extract() {
     let file = "crates/reasoner/src/v4/controlled.rs";
     let b = body(file, "Execution::charge");
     let s = Sites::new(&b);
     let over = s.lambda(parse_quote!(limit), "is_some_and");
+    let inc = unique(
+        s.exprs.iter().filter_map(|e| match e {
+            Expr::MethodCall(m) if m.method == "saturating_add" => Some(&m.args[0]),
+            _ => None,
+        }),
+        "work increment",
+    );
+    emit("increment : Nat", inc, &[]);
     emit(
         "overBudget (used limit : Nat)",
         over,
@@ -17,7 +105,7 @@ pub(super) fn extract() {
             if limit.is_some_and(|max| #over) {
                 return Err(self.halt(reason));
             }
-            used.set(n.saturating_add(1));
+            used.set(n.saturating_add(#inc));
             Ok(())
         }),
         "review Execution::charge"
@@ -33,15 +121,15 @@ pub(super) fn extract() {
     assert_eq!(
         b,
         parse_quote!({
-            let mut out = Vec::new();
+            self.write_output(|out| {
             let serializer = QueryResultsSerializer::from_format(QueryResultsFormat::Json);
             match results {
                 QueryResults::Boolean(value) => {
-                    serializer.serialize_boolean_to_writer(&mut out, value)?;
+                    serializer.serialize_boolean_to_writer(out, value)?;
                 }
                 QueryResults::Solutions(rows) => {
                     let mut writer = serializer
-                        .serialize_solutions_to_writer(&mut out, rows.variables().to_vec())?;
+                        .serialize_solutions_to_writer(out, rows.variables().to_vec())?;
                     for row in rows {
                         self.check()?;
                         let row = row?;
@@ -60,67 +148,82 @@ pub(super) fn extract() {
                 }
                 QueryResults::Graph(_) => anyhow::bail!("expected SELECT or ASK"),
             }
-            Ok(out)
+                Ok(())
+            })
         }),
         "review Execution::collect"
     );
-    fixed(
-        file,
-        "Execution::run",
-        r##"{
-        let scope = Self {
-            options,
-            start: Instant::now(),
-            stop: Cell::new(None),
-            requests: Cell::new(0),
-            scanned: Cell::new(0),
-            plan_rows: Cell::new(0),
-            join_candidates: Cell::new(0),
-            path_steps: Cell::new(0),
-            sort_comparisons: Cell::new(0),
-            buffered: Cell::new(0),
-            peak_buffered: Cell::new(0),
-            solutions: Cell::new(0),
-            truncated: Cell::new(false),
-            explanation: Cell::new(None),
-        };
-        let result = scope
-            .check()
-            .map_err(anyhow::Error::from)
-            .and_then(|()| work(&scope));
-        debug_assert_eq!(scope.buffered.get(), 0);
-        let _ = scope.check();
-        let (status, answer, error) = match (scope.stop.get(), result) {
-            (Some(reason), _) => (reason, None, None),
-            (None, Err(e)) => (Status::Failed, None, Some(format!("{e:#}"))),
-            (None, Ok(bytes)) => (
-                if scope.truncated.get() {
-                    Status::Truncated
-                } else {
-                    Status::Complete
+    output(file);
+    stages(file);
+    let b = body(file, "Execution::run");
+    let sites = Sites::new(&b);
+    let outstanding = sites.condition(parse_quote!({
+        let _ = scope.halt(Status::Failed);
+    }));
+    emit(
+        "outstanding (live : Nat)",
+        outstanding,
+        &[(parse_quote!(scope.buffered.get()), "live")],
+    );
+    assert_eq!(
+        b,
+        parse_quote!({
+            let scope = Self {
+                options,
+                start: Instant::now(),
+                stop: Cell::new(None),
+                requests: Cell::new(0),
+                scanned: Cell::new(0),
+                plan_rows: Cell::new(0),
+                join_candidates: Cell::new(0),
+                path_steps: Cell::new(0),
+                sort_comparisons: Cell::new(0),
+                buffered: Cell::new(0),
+                peak_buffered: Cell::new(0),
+                solutions: Cell::new(0),
+                truncated: Cell::new(false),
+                explanation: Cell::new(None),
+            };
+            let result = scope
+                .check()
+                .map_err(anyhow::Error::from)
+                .and_then(|()| work(&scope));
+            let _ = scope.check();
+            if #outstanding {
+                let _ = scope.halt(Status::Failed);
+            }
+            let (status, answer, error) = match (scope.stop.get(), result) {
+                (Some(reason), _) => (reason, None, None),
+                (None, Err(e)) => (Status::Failed, None, Some(format!("{e:#}"))),
+                (None, Ok(bytes)) => (
+                    if scope.truncated.get() {
+                        Status::Truncated
+                    } else {
+                        Status::Complete
+                    },
+                    Some(bytes),
+                    None,
+                ),
+            };
+            Response {
+                answer,
+                report: Report {
+                    status,
+                    elapsed_ms: scope.start.elapsed().as_secs_f64() * 1000.,
+                    scan_requests: scope.requests.get(),
+                    scan_rows: scope.scanned.get(),
+                    plan_rows: scope.plan_rows.get(),
+                    join_candidates: scope.join_candidates.get(),
+                    path_steps: scope.path_steps.get(),
+                    sort_comparisons: scope.sort_comparisons.get(),
+                    peak_buffered_rows: scope.peak_buffered.get(),
+                    solution_rows: scope.solutions.get(),
+                    explanation: scope.explanation.take(),
+                    error,
                 },
-                Some(bytes),
-                None,
-            ),
-        };
-        Response {
-            answer,
-            report: Report {
-                status,
-                elapsed_ms: scope.start.elapsed().as_secs_f64() * 1000.,
-                scan_requests: scope.requests.get(),
-                scan_rows: scope.scanned.get(),
-                plan_rows: scope.plan_rows.get(),
-                join_candidates: scope.join_candidates.get(),
-                path_steps: scope.path_steps.get(),
-                sort_comparisons: scope.sort_comparisons.get(),
-                peak_buffered_rows: scope.peak_buffered.get(),
-                solution_rows: scope.solutions.get(),
-                explanation: scope.explanation.take(),
-                error,
-            },
-        }
-    }"##,
+            }
+        }),
+        "review {file} Execution::run"
     );
     println!(
         "def deliver {{α : Type}} (stopped : Bool) (result : Option α) : Option α :=
@@ -130,6 +233,107 @@ pub(super) fn extract() {
     scenario();
     incremental();
     diff();
+}
+
+// Each delta is translated with its own two legal operands. In particular a
+// snapshot of a different counter must fail even if both happen to be zero.
+fn stages(file: &str) {
+    let b = body(file, "Execution::measure");
+    let sites = Sites::new(&b);
+    let metrics = unique(
+        sites.exprs.iter().filter_map(|e| match e {
+            Expr::Struct(st) if st.path.is_ident("StageMetrics") => Some(st),
+            _ => None,
+        }),
+        "stage metrics",
+    );
+    let field = |name: &str| {
+        unique(
+            metrics.fields.iter().filter_map(|f| match &f.member {
+                syn::Member::Named(id) if id == name => Some(&f.expr),
+                _ => None,
+            }),
+            name,
+        )
+    };
+    let requests = field("scan_requests");
+    let scans = field("scan_rows");
+    let plan = field("plan_rows");
+    let joins = field("join_candidates");
+    let paths = field("path_steps");
+    let sorts = field("sort_comparisons");
+    assert_eq!(
+        b,
+        parse_quote!({
+            let start = Instant::now();
+            let requests = self.requests.get();
+            let scanned = self.scanned.get();
+            let plan = self.plan_rows.get();
+            let joins = self.join_candidates.get();
+            let paths = self.path_steps.get();
+            let sorts = self.sort_comparisons.get();
+            let result = self.check().map_err(anyhow::Error::from).and_then(|()| work());
+            let result = self.check().map_err(anyhow::Error::from).and(result);
+            (
+                result,
+                StageMetrics {
+                    elapsed_ms: start.elapsed().as_secs_f64() * 1000.,
+                    scan_requests: #requests,
+                    scan_rows: #scans,
+                    plan_rows: #plan,
+                    join_candidates: #joins,
+                    path_steps: #paths,
+                    sort_comparisons: #sorts,
+                    explanation: self.explanation.take(),
+                },
+            )
+        }),
+        "review {file} Execution::measure"
+    );
+    for (name, expr, current, prior) in [
+        (
+            "requests",
+            requests,
+            parse_quote!(self.requests.get()),
+            parse_quote!(requests),
+        ),
+        (
+            "scans",
+            scans,
+            parse_quote!(self.scanned.get()),
+            parse_quote!(scanned),
+        ),
+        (
+            "plan",
+            plan,
+            parse_quote!(self.plan_rows.get()),
+            parse_quote!(plan),
+        ),
+        (
+            "joins",
+            joins,
+            parse_quote!(self.join_candidates.get()),
+            parse_quote!(joins),
+        ),
+        (
+            "paths",
+            paths,
+            parse_quote!(self.path_steps.get()),
+            parse_quote!(paths),
+        ),
+        (
+            "sorts",
+            sorts,
+            parse_quote!(self.sort_comparisons.get()),
+            parse_quote!(sorts),
+        ),
+    ] {
+        emit(
+            &format!("{name}Delta (after prior : Nat)"),
+            expr,
+            &[(current, "after"), (prior, "prior")],
+        );
+    }
 }
 
 fn witness() {

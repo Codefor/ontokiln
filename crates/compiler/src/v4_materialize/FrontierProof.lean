@@ -1,3 +1,4 @@
+import src.engine.Cost
 import crates.compiler.src.v4_materialize.JoinProof
 
 /-! Verify the actual frontier transition. The collection boundary consists of
@@ -45,16 +46,70 @@ structure Seeded (members : F → Quad → Prop) (one : S → U32 → List Nat)
   indexed : WellIndexed one two all
   distinct : all.rows.val.Nodup
 
-private theorem seed_loop_correct (facts : FactsContract api members pending)
+structure PlannedSeed (plan : index_plan.Plan) (members : F → Quad → Prop) (one : S → U32 → List Nat)
+    (two : P → Pair → List Nat) (input : List Quad) (known : F)
+    (all : relation.IndexedRelation S P) : Prop where
+  agrees : ∀ q, members known q ↔ q ∈ all.rows.val
+  exact_set : ∀ q, q ∈ all.rows.val ↔ q ∈ input
+  indexed : RuleRelation.Indexed one two plan all
+  distinct : all.rows.val.Nodup
+
+private theorem insert_seed_correct (plan : index_plan.Plan) (facts : FactsContract api members pending)
+    (single : StoreContract m one) (pair : StoreContract n two)
+    (known : F) (all : relation.IndexedRelation S P) (q : Quad)
+    (valid : RuleRelation.Indexed one two plan all) (distinct : all.rows.val.Nodup)
+    (agrees : ∀ x, members known x ↔ x ∈ all.rows.val)
+    (room : all.rows.val.length < Usize.max) :
+    frontier.insert_seed api m n known all q plan ⦃ r =>
+      RuleRelation.Indexed one two plan r.2 ∧ r.2.rows.val.Nodup ∧
+        (∀ x, members r.1 x ↔ x ∈ r.2.rows.val) ∧
+        (∀ x, x ∈ r.2.rows.val ↔ x ∈ all.rows.val ∨ x = q) ∧
+        r.2.rows.val.length ≤ all.rows.val.length + 1 ⦄ := by
+  unfold frontier.insert_seed
+  refine Aeneas.Std.WP.spec_bind (k := fun (added, now) =>
+    if added then do
+      let full ← relation.IndexedRelation.insert_with m n all q plan
+      Result.ok (now, full)
+    else Result.ok (now, all)) (facts.insert known q) ?_
+  rintro ⟨added, now⟩ ⟨didAdd, membersNow⟩
+  cases added with
+  | false =>
+    have knownQ : q ∈ all.rows.val := (agrees q).mp (by simpa using didAdd)
+    simp only [Bool.false_eq_true, ite_false, Aeneas.Std.WP.spec_ok]
+    have kept (x : Quad) : x ∈ all.rows.val ↔ x ∈ all.rows.val ∨ x = q := by
+      constructor
+      · exact Or.inl
+      · rintro (h | rfl)
+        · exact h
+        · exact knownQ
+    exact ⟨valid, distinct, fun x => (membersNow x).trans ((or_congr (agrees x) Iff.rfl).trans (kept x).symm),
+      kept, by omega⟩
+  | true =>
+    simp only [ite_true]
+    refine Aeneas.Std.WP.spec_bind (k := fun full => Result.ok (now, full))
+      (RuleRelation.insert_with_correct single pair all q plan valid room) ?_
+    intro full ⟨appended, good, _⟩
+    rw [Aeneas.Std.WP.spec_ok]
+    have fresh : q ∉ all.rows.val := (didAdd.mp rfl) ∘ (agrees q).mpr
+    have addedMem (x : Quad) : x ∈ full.rows.val ↔ x ∈ all.rows.val ∨ x = q := by
+      rw [appended, List.mem_append, List.mem_singleton]
+    refine ⟨good, ?_, fun x => (membersNow x).trans
+      ((or_congr (agrees x) Iff.rfl).trans (addedMem x).symm), addedMem, by simp [appended]⟩
+    rw [appended, List.nodup_append]
+    refine ⟨distinct, by simp, ?_⟩
+    simp only [List.mem_singleton, forall_eq]
+    exact fun x h eq => fresh (eq ▸ h)
+
+private theorem seed_loop_correct (plan : index_plan.Plan) (facts : FactsContract api members pending)
     (single : StoreContract m one) (pair : StoreContract n two)
     (rows : Slice Quad) (known : F) (all : relation.IndexedRelation S P)
-    (valid : WellIndexed one two all) (distinct : all.rows.val.Nodup)
+    (valid : RuleRelation.Indexed one two plan all) (distinct : all.rows.val.Nodup)
     (agrees : ∀ q, members known q ↔ q ∈ all.rows.val) (i : Usize)
     (room : all.rows.val.length + (rows.val.drop i.val).length ≤ Usize.max) :
-    frontier.seed_loop api m n rows known all i ⦃ r =>
-      Seeded members one two (all.rows.val ++ rows.val.drop i.val) r.1 r.2 ⦄ := by
+    frontier.seed_with_loop api m n rows plan known all i ⦃ r =>
+      PlannedSeed plan members one two (all.rows.val ++ rows.val.drop i.val) r.1 r.2 ⦄ := by
   classical
-  rw [frontier.seed_loop.eq_def]
+  rw [frontier.seed_with_loop.eq_def]
   dsimp only
   split
   · rename_i more
@@ -65,45 +120,14 @@ private theorem seed_loop_correct (facts : FactsContract api members pending)
     apply Aeneas.Std.WP.spec_bind (Slice.index_usize_spec rows i fits)
     intro q read
     rw [← read]
-    apply Aeneas.Std.WP.spec_bind (facts.insert known q)
-    rintro ⟨added, now⟩ ⟨didAdd, membersNow⟩
-    have extend :
-        (if added then relation.IndexedRelation.insert m n all q else Result.ok all) ⦃ full =>
-          WellIndexed one two full ∧ full.rows.val.Nodup ∧
-          (∀ x, members now x ↔ x ∈ full.rows.val) ∧
-          (∀ x, x ∈ full.rows.val ↔ x ∈ all.rows.val ∨ x = q) ∧
-          full.rows.val.length ≤ all.rows.val.length + 1 ⦄ := by
-      cases added with
-      | false =>
-        have knownQ : q ∈ all.rows.val := (agrees q).mp (by simpa using didAdd)
-        simp only [Bool.false_eq_true, ite_false, Aeneas.Std.WP.spec_ok]
-        have kept (x : Quad) : x ∈ all.rows.val ↔ x ∈ all.rows.val ∨ x = q := by
-          constructor
-          · exact Or.inl
-          · rintro (h | rfl)
-            · exact h
-            · exact knownQ
-        exact ⟨valid, distinct, fun x => (membersNow x).trans ((or_congr (agrees x) Iff.rfl).trans (kept x).symm),
-          kept, by omega⟩
-      | true =>
-        simp only [ite_true]
-        apply Aeneas.Std.WP.spec_mono (RuleRelation.insert_correct single pair all q valid (by omega))
-        intro full ⟨appended, good⟩
-        have fresh : q ∉ all.rows.val := (didAdd.mp rfl) ∘ (agrees q).mpr
-        have addedMem (x : Quad) : x ∈ full.rows.val ↔ x ∈ all.rows.val ∨ x = q := by
-          rw [appended, List.mem_append, List.mem_singleton]
-        refine ⟨good, ?_, fun x => (membersNow x).trans
-          ((or_congr (agrees x) Iff.rfl).trans (addedMem x).symm), addedMem, by simp [appended]⟩
-        rw [appended, List.nodup_append]
-        refine ⟨distinct, by simp, ?_⟩
-        simp only [List.mem_singleton, forall_eq]
-        exact fun x h eq => fresh (eq ▸ h)
-    apply Aeneas.Std.WP.spec_bind extend
-    intro full ⟨indexed, unique, same, membership, count⟩
+    apply Aeneas.Std.WP.spec_bind
+      (insert_seed_correct plan facts single pair known all q valid distinct agrees (by omega))
+    rintro ⟨now, full⟩ ⟨indexed, unique, same, membership, count⟩
+    dsimp only at indexed unique same membership count
     step as ⟨j, next⟩
     rw [← next] at room ⊢
     apply Aeneas.Std.WP.spec_mono
-      (seed_loop_correct facts single pair rows now full indexed unique same j (by omega))
+      (seed_loop_correct plan facts single pair rows now full indexed unique same j (by omega))
     intro r spec
     refine ⟨spec.agrees, ?_, spec.indexed, spec.distinct⟩
     intro x
@@ -115,18 +139,26 @@ private theorem seed_loop_correct (facts : FactsContract api members pending)
 termination_by rows.val.length - i.val
 decreasing_by scalar_decr_tac
 
-theorem seed_correct (facts : FactsContract api members pending)
+theorem seed_with_correct (plan : index_plan.Plan) (facts : FactsContract api members pending)
     (single : StoreContract m one) (pair : StoreContract n two) (rows : Slice Quad) :
-    frontier.seed api m n rows ⦃ r => Seeded members one two rows.val r.1 r.2 ⦄ := by
-  unfold frontier.seed
+    frontier.seed_with api m n rows plan ⦃ r => PlannedSeed plan members one two rows.val r.1 r.2 ⦄ := by
+  unfold frontier.seed_with
   apply Aeneas.Std.WP.spec_bind (facts.reserve (Slice.len rows))
   intro known emptySet
   apply Aeneas.Std.WP.spec_bind (RuleRelation.new_correct single pair)
   intro all ⟨empty, valid⟩
   have zero : (0#usize).val = 0 := by decide
   simpa only [zero, List.drop_zero, empty, List.nil_append] using
-    seed_loop_correct facts single pair rows known all valid (by simp [empty])
+    seed_loop_correct plan facts single pair rows known all (valid.for_plan plan) (by simp [empty])
       (by intro q; simp [empty, emptySet q]) 0#usize (by simp [zero, empty])
+
+theorem seed_correct (facts : FactsContract api members pending)
+    (single : StoreContract m one) (pair : StoreContract n two) (rows : Slice Quad) :
+    frontier.seed api m n rows ⦃ r => Seeded members one two rows.val r.1 r.2 ⦄ := by
+
+  simp only [frontier.seed, index_plan.Plan.full, Aeneas.Std.bind_ok]
+  apply Aeneas.Std.WP.spec_mono (seed_with_correct ⟨true,true,true⟩ facts single pair rows)
+  exact fun _ h => ⟨h.agrees, h.exact_set, h.indexed.dense, h.distinct⟩
 
 noncomputable def unknown (known : Quad → Prop) (rows : List Quad) : List Quad :=
   open Classical in rows.filter (fun q => decide (¬ known q))
@@ -196,7 +228,20 @@ private theorem novel_correct (facts : FactsContract api members pending) (known
   · rw [filtered]
     exact nodup.filter _
 
-structure Installed (members : F → Quad → Prop)
+structure Transition (members : F → Quad → Prop)
+    (one : S → U32 → List Nat) (two : P → Pair → List Nat)
+    (known emitted : F) (all : relation.IndexedRelation S P) (inferred : Rows)
+    (next : Option (relation.IndexedRelation S P)) (now : F)
+    (full : relation.IndexedRelation S P) (log : Rows) : Prop where
+  novel : Fresh (members known) (members emitted) (next.toList.flatMap (fun r => r.rows.val))
+  progress : ∀ r, next = some r → r.rows.val ≠ []
+  known_eq : ∀ q, members now q ↔ members known q ∨ members emitted q
+  all_eq : full.rows.val = all.rows.val ++ next.toList.flatMap (fun r => r.rows.val)
+  log_eq : log.val = inferred.val ++ next.toList.flatMap (fun r => r.rows.val)
+  indexed : WellIndexed one two full
+  next_indexed : ∀ r, next = some r → WellIndexed one two r
+
+structure Installed (plan : index_plan.Plan) (members : F → Quad → Prop)
     (one : S → U32 → List Nat) (two : P → Pair → List Nat)
     (items : List Quad) (known : F) (all upcoming : relation.IndexedRelation S P) (inferred : Rows)
     (front : relation.IndexedRelation S P) (now : F) (full : relation.IndexedRelation S P) (log : Rows) : Prop where
@@ -204,18 +249,18 @@ structure Installed (members : F → Quad → Prop)
   rows_eq : full.rows.val = all.rows.val ++ items
   next_eq : front.rows.val = upcoming.rows.val ++ items
   inferred_eq : log.val = inferred.val ++ items
-  full_valid : WellIndexed one two full
-  next_valid : WellIndexed one two front
+  full_valid : RuleRelation.Indexed one two plan full
+  next_valid : RuleRelation.Indexed one two plan front
 
-private theorem install_loop_correct (facts : FactsContract api members pending)
+private theorem install_loop_correct (plan : index_plan.Plan) (facts : FactsContract api members pending)
     (single : StoreContract m one) (pair : StoreContract n two)
     (items : Slice Quad) (known : F) (all upcoming : relation.IndexedRelation S P) (inferred : Rows)
-    (valid : WellIndexed one two all) (upValid : WellIndexed one two upcoming) (i : Usize)
+    (valid : RuleRelation.Indexed one two plan all) (upValid : RuleRelation.Indexed one two plan upcoming) (i : Usize)
     (roomFull : all.rows.val.length + (items.val.drop i.val).length ≤ Usize.max)
     (roomDelta : upcoming.rows.val.length + (items.val.drop i.val).length ≤ Usize.max)
     (roomLog : inferred.val.length + (items.val.drop i.val).length ≤ Usize.max) :
-    frontier.install_loop api m n items known all inferred upcoming i ⦃ r =>
-      Installed members one two (items.val.drop i.val) known all upcoming inferred r.1 r.2.1 r.2.2.1 r.2.2.2 ⦄ := by
+    frontier.install_loop api m n items plan known all inferred upcoming i ⦃ r =>
+      Installed plan members one two (items.val.drop i.val) known all upcoming inferred r.1 r.2.1 r.2.2.1 r.2.2.2 ⦄ := by
   rw [frontier.install_loop.eq_def]
   dsimp only
   split
@@ -230,16 +275,16 @@ private theorem install_loop_correct (facts : FactsContract api members pending)
     rw [← hq] at *
     apply Aeneas.Std.WP.spec_bind (facts.output.insert known q)
     intro next ins
-    apply Aeneas.Std.WP.spec_bind (RuleRelation.insert_correct single pair all q valid (by omega))
-    intro full ⟨rows, indexed⟩
-    apply Aeneas.Std.WP.spec_bind (RuleRelation.insert_correct single pair upcoming q upValid (by omega))
-    intro front ⟨delta, nextIndex⟩
+    apply Aeneas.Std.WP.spec_bind (RuleRelation.insert_with_correct single pair all q plan valid (by omega))
+    intro full ⟨rows, indexed, _⟩
+    apply Aeneas.Std.WP.spec_bind (RuleRelation.insert_with_correct single pair upcoming q plan upValid (by omega))
+    intro front ⟨delta, nextIndex, _⟩
     apply Aeneas.Std.WP.spec_bind (alloc.vec.Vec.push_spec inferred q (by omega))
     intro log logs
     step as ⟨j, nextCol⟩
     rw [← nextCol] at roomFull roomDelta roomLog ⊢
     apply Aeneas.Std.WP.spec_mono
-      (install_loop_correct facts single pair items next full front log indexed nextIndex j
+      (install_loop_correct plan facts single pair items next full front log indexed nextIndex j
         (by rw [rows]; simp only [List.length_append, List.length_singleton]; omega)
         (by rw [delta]; simp only [List.length_append, List.length_singleton]; omega)
         (by rw [logs]; simp only [List.length_append, List.length_singleton]; omega))
@@ -257,23 +302,23 @@ private theorem install_loop_correct (facts : FactsContract api members pending)
 termination_by items.val.length - i.val
 decreasing_by scalar_decr_tac
 
-private theorem install_correct (facts : FactsContract api members pending)
+private theorem install_correct (plan : index_plan.Plan) (facts : FactsContract api members pending)
     (single : StoreContract m one) (pair : StoreContract n two)
     (items : Slice Quad) (known : F) (all : relation.IndexedRelation S P) (inferred : Rows)
-    (valid : WellIndexed one two all)
+    (valid : RuleRelation.Indexed one two plan all)
     (roomFull : all.rows.val.length + items.val.length ≤ Usize.max)
     (roomLog : inferred.val.length + items.val.length ≤ Usize.max) :
-    frontier.install api m n items known all inferred ⦃ r =>
+    frontier.install api m n items plan known all inferred ⦃ r =>
       (∀ q, members r.2.1 q ↔ members known q ∨ q ∈ items.val) ∧
       r.2.2.1.rows.val = all.rows.val ++ items.val ∧ r.1.rows.val = items.val ∧
       r.2.2.2.val = inferred.val ++ items.val ∧
-      WellIndexed one two r.2.2.1 ∧ WellIndexed one two r.1 ⦄ := by
+      RuleRelation.Indexed one two plan r.2.2.1 ∧ RuleRelation.Indexed one two plan r.1 ⦄ := by
   unfold frontier.install
   apply Aeneas.Std.WP.spec_bind (RuleRelation.new_correct single pair)
   intro upcoming ⟨empty, upValid⟩
   have zero : (0#usize).val = 0 := by decide
   apply Aeneas.Std.WP.spec_mono
-    (install_loop_correct facts single pair items known all upcoming inferred valid upValid 0#usize
+    (install_loop_correct plan facts single pair items known all upcoming inferred valid (upValid.for_plan plan) 0#usize
       (by simpa [zero] using roomFull) (by simp [zero, empty])
       (by simpa [zero] using roomLog))
   intro r post
@@ -282,7 +327,7 @@ private theorem install_correct (facts : FactsContract api members pending)
     by have eq := post.next_eq; simpa only [zero, empty, List.drop_zero, List.nil_append] using eq, by simpa [zero] using post.inferred_eq,
     post.full_valid, post.next_valid⟩
 
-structure Transition (members : F → Quad → Prop)
+structure PlannedTransition (plan : index_plan.Plan) (members : F → Quad → Prop)
     (one : S → U32 → List Nat) (two : P → Pair → List Nat)
     (known emitted : F) (all : relation.IndexedRelation S P) (inferred : Rows)
     (next : Option (relation.IndexedRelation S P)) (now : F)
@@ -292,22 +337,22 @@ structure Transition (members : F → Quad → Prop)
   known_eq : ∀ q, members now q ↔ members known q ∨ members emitted q
   all_eq : full.rows.val = all.rows.val ++ next.toList.flatMap (fun r => r.rows.val)
   log_eq : log.val = inferred.val ++ next.toList.flatMap (fun r => r.rows.val)
-  indexed : WellIndexed one two full
-  next_indexed : ∀ r, next = some r → WellIndexed one two r
+  indexed : RuleRelation.Indexed one two plan full
+  next_indexed : ∀ r, next = some r → RuleRelation.Indexed one two plan r
 
-theorem advance_correct (facts : FactsContract api members pending)
+theorem advance_with_correct (plan : index_plan.Plan) (facts : FactsContract api members pending)
     (single : StoreContract m one) (pair : StoreContract n two)
     (known emitted : F) (all : relation.IndexedRelation S P) (inferred : Rows)
-    (valid : WellIndexed one two all)
+    (valid : RuleRelation.Indexed one two plan all)
     (room : ∀ it, (pending it).Nodup → (∀ q, q ∈ pending it ↔ members emitted q) → (pending it).length ≤ Usize.max)
     (roomFull : ∀ rows, Fresh (members known) (members emitted) rows →
       all.rows.val.length + rows.length ≤ Usize.max)
     (roomLog : ∀ rows, Fresh (members known) (members emitted) rows →
       inferred.val.length + rows.length ≤ Usize.max) :
-    frontier.advance api m n known all inferred emitted ⦃ r =>
-      Transition members one two known emitted all inferred r.1 r.2.1 r.2.2.1 r.2.2.2 ⦄ := by
+    frontier.advance_with api m n known all inferred emitted plan ⦃ r =>
+      PlannedTransition plan members one two known emitted all inferred r.1 r.2.1 r.2.2.1 r.2.2.2 ⦄ := by
   classical
-  unfold frontier.advance
+  unfold frontier.advance_with
   apply Aeneas.Std.WP.spec_bind (novel_correct facts known emitted room)
   intro new spec
   apply Aeneas.Std.WP.spec_bind (alloc.vec.Vec.is_empty.spec new)
@@ -326,7 +371,7 @@ theorem advance_correct (facts : FactsContract api members pending)
       intro empty
       simp [alloc.vec.Vec.length, empty] at h
     simp only [Bool.false_eq_true, ite_false]
-    have installed := install_correct facts single pair (alloc.vec.Vec.deref new)
+    have installed := install_correct plan facts single pair (alloc.vec.Vec.deref new)
       known all inferred valid (by simpa [alloc.vec.Vec.deref] using roomFull _ spec)
       (by simpa [alloc.vec.Vec.deref] using roomLog _ spec)
     apply Aeneas.Std.WP.spec_bind installed
@@ -337,6 +382,62 @@ theorem advance_correct (facts : FactsContract api members pending)
     exact ⟨by simpa [deltaEq] using spec, by simpa [deltaEq] using nonempty,
       union now knownEq, by simpa [deltaEq] using fullEq, by simpa [deltaEq] using logEq,
       indexed, by simpa using nextIndex⟩
+
+theorem advance_correct (facts : FactsContract api members pending)
+    (single : StoreContract m one) (pair : StoreContract n two)
+    (known emitted : F) (all : relation.IndexedRelation S P) (inferred : Rows)
+    (valid : WellIndexed one two all)
+    (room : ∀ it, (pending it).Nodup → (∀ q, q ∈ pending it ↔ members emitted q) → (pending it).length ≤ Usize.max)
+    (roomFull : ∀ rows, Fresh (members known) (members emitted) rows →
+      all.rows.val.length + rows.length ≤ Usize.max)
+    (roomLog : ∀ rows, Fresh (members known) (members emitted) rows →
+      inferred.val.length + rows.length ≤ Usize.max) :
+    frontier.advance api m n known all inferred emitted ⦃ r =>
+      Transition members one two known emitted all inferred r.1 r.2.1 r.2.2.1 r.2.2.2 ⦄ := by
+
+  simp only [frontier.advance, index_plan.Plan.full, Aeneas.Std.bind_ok]
+  apply Aeneas.Std.WP.spec_mono
+    (advance_with_correct ⟨true,true,true⟩ facts single pair known emitted all inferred
+      (valid.for_plan _) room roomFull roomLog)
+  exact fun _ h => ⟨h.novel, h.progress, h.known_eq, h.all_eq, h.log_eq, h.indexed.dense,
+    fun r eq => (h.next_indexed r eq).dense⟩
+
+open Classical in
+/-- The exact cost of extending both the full relation and the inference log
+is the cardinality of the emitted set minus its overlap with known rows.
+Any enumeration of the emitted set gives the same count. -/
+theorem advance_cost (facts : FactsContract api members pending)
+    (single : StoreContract m one) (pair : StoreContract n two)
+    (known emitted : F) (all : relation.IndexedRelation S P) (inferred : Rows)
+    (valid : WellIndexed one two all)
+    (room : ∀ it, (pending it).Nodup → (∀ q, q ∈ pending it ↔ members emitted q) → (pending it).length ≤ Usize.max)
+    (roomFull : ∀ rows, Fresh (members known) (members emitted) rows →
+      all.rows.val.length + rows.length ≤ Usize.max)
+    (roomLog : ∀ rows, Fresh (members known) (members emitted) rows →
+      inferred.val.length + rows.length ≤ Usize.max)
+    (output : List Quad) (unique : output.Nodup)
+    (prior : ∀ q, members known q ↔ q ∈ all.rows.val)
+    (outputs : ∀ q, members emitted q ↔ q ∈ output) :
+    frontier.advance api m n known all inferred emitted ⦃ r =>
+      let count := (Cost.newFacts all.rows.val output).length
+      r.2.2.1.rows.val.length = all.rows.val.length + count ∧
+      r.2.2.2.val.length = inferred.val.length + count ∧
+      (r.1 = none ↔ count = 0) ⦄ := by
+  apply Aeneas.Std.WP.spec_mono
+    (advance_correct facts single pair known emitted all inferred valid room roomFull roomLog)
+  rintro ⟨next, now, full, log⟩ transition
+  let delta := next.toList.flatMap (fun r => r.rows.val)
+  have same : delta.Perm (Cost.newFacts all.rows.val output) := by
+    apply (List.perm_ext_iff_of_nodup transition.novel.nodup (unique.filter _)).mpr
+    intro q
+    rw [transition.novel.mem, outputs, prior]
+    simp
+  dsimp only
+  rw [transition.all_eq, transition.log_eq, List.length_append, List.length_append, ← same.length_eq]
+  refine ⟨rfl, rfl, ?_⟩
+  cases next with
+  | none => simp [delta]
+  | some front => simp [delta, transition.progress front rfl]
 
 /-- info: 'RuleFrontier.seed_correct' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in

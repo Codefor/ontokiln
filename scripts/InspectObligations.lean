@@ -112,6 +112,8 @@ private def checkPremises (n : Name) (ty : Expr) : MetaM Nat :=
       throwError "contradictory premises in {n}"
     return count
 
+-- The premise check can recurse through Nat.le indices with fixed cutoffs.
+set_option maxRecDepth 8192 in
 run_cmd do
   let env ← getEnv
   let some path ← IO.getEnv "CORE_OBLIGATIONS" | throwError "missing obligation list"

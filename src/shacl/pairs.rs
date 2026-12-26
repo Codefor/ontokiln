@@ -83,17 +83,18 @@ impl Composed<'_, '_, '_> {
                 // Keep only the distinct objects. Check the product before
                 // evaluating any SPARQL or allocating any comparison results.
                 let mut others = BTreeSet::new();
-                self.data.visit_objects(focus, predicate, |right| {
-                    if query.is_some() {
-                        for left in values {
-                            charge(left, right)?;
+                self.data
+                    .visit_objects(focus, predicate, self.queries.scope(), |right| {
+                        if query.is_some() {
+                            for left in values {
+                                charge(left, right)?;
+                            }
+                        } else {
+                            charge("", right)?;
                         }
-                    } else {
-                        charge("", right)?;
-                    }
-                    others.insert(right.to_owned());
-                    Ok(())
-                })?;
+                        others.insert(right.to_owned());
+                        Ok(())
+                    })?;
                 if let Some(ask) = query {
                     if others.is_empty() {
                         continue;

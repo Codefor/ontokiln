@@ -15,6 +15,20 @@ impl<'a> Candidates<'a> {
             cursor: 0,
         }
     }
+
+    /// Limit a fresh cursor to the given suffix of the append-only relation.
+    pub(super) fn suffix(self, first: usize) -> Self {
+        if first == 0 {
+            return self;
+        }
+        match self.index {
+            Some(index) => {
+                let offset = index.partition_point(|&row| row < first);
+                Self::new(self.rows, Some(&index[offset..]))
+            }
+            None => Self::new(&self.rows[first..], None),
+        }
+    }
 }
 
 impl<'a> Iterator for Candidates<'a> {
@@ -55,6 +69,31 @@ mod tests {
                 .copied()
                 .collect::<Vec<_>>(),
             [rows[2], rows[0], rows[2]],
+        );
+    }
+
+    #[test]
+    fn ordered_suffix_keeps_its_first_row_and_holes_in_the_index() {
+        let rows = [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11], [12, 13, 14, 15]];
+        let ids = [0, 1, 3];
+        assert!(
+            Candidates::new(&rows, Some(&ids))
+                .suffix(1)
+                .eq([&rows[1], &rows[3]])
+        );
+        assert!(Candidates::new(&rows, Some(&ids)).suffix(2).eq([&rows[3]]));
+        assert_eq!(
+            Candidates::new(&rows, Some(&ids))
+                .suffix(rows.len())
+                .count(),
+            0
+        );
+        assert!(Candidates::new(&rows, None).suffix(1).eq(rows[1..].iter()));
+        assert_eq!(Candidates::new(&rows, None).suffix(rows.len()).count(), 0);
+        assert!(
+            Candidates::new(&rows, Some(&ids))
+                .suffix(0)
+                .eq(ids.map(|id| &rows[id]))
         );
     }
 }

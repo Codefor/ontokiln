@@ -59,7 +59,7 @@ pub(crate) enum IndexCheck {
 }
 
 #[inline]
-fn increasing(previous: Option<Quad>, current: Quad) -> bool {
+pub(super) fn increasing(previous: Option<Quad>, current: Quad) -> bool {
     match previous {
         Some(previous) => before(previous, current, false),
         None => true,
@@ -174,6 +174,31 @@ pub struct Matches<'a> {
     query: Query,
 }
 
+impl Matches<'_> {
+    /// Inspect one position in the remaining physical interval in constant
+    /// time. A hidden row is a miss, not a request to find the next match.
+    /// Does not change the iterator or expose an ineligible row.
+    pub fn physical_at(&self, offset: usize) -> Option<(usize, Quad)> {
+        if offset >= self.end - self.cursor {
+            return None;
+        }
+        let id = self.permutation[self.cursor + offset] as usize;
+        let row = self.quads[id];
+        eligible(self.query, row, self.asserted, id).then_some((id, row))
+    }
+}
+
+impl<'a> Matches<'a> {
+    /// Check cooperatively between physical windows, including rejected rows.
+    #[doc(hidden)]
+    pub fn checked<E>(
+        self,
+        check: impl FnMut() -> Result<(), E>,
+    ) -> impl Iterator<Item = Result<(usize, Quad), E>> {
+        checked_rows(self, |matches| matches, check)
+    }
+}
+
 impl Iterator for Matches<'_> {
     type Item = (usize, Quad);
 
@@ -239,6 +264,47 @@ impl Iterator for UnionTriples<'_> {
             }
         }
     }
+}
+
+const UNION_WINDOW: usize = 256;
+
+/// Reuse the same union cursor inside physical windows. Both skipped view
+/// rows and cross-graph duplicates use up space in the current window.
+pub(crate) fn checked_union<E>(
+    matches: Matches<'_>,
+    check: impl FnMut() -> Result<(), E>,
+) -> impl Iterator<Item = Result<Triple, E>> {
+    checked_rows(
+        UnionTriples::new(matches),
+        |source| &mut source.matches,
+        check,
+    )
+}
+
+fn checked_rows<'a, I: Iterator, E>(
+    mut source: I,
+    physical: impl Fn(&mut I) -> &mut Matches<'a>,
+    mut check: impl FnMut() -> Result<(), E>,
+) -> impl Iterator<Item = Result<I::Item, E>> {
+    let matches = physical(&mut source);
+    let mut end = matches.end;
+    matches.end = matches.cursor;
+    std::iter::from_fn(move || {
+        loop {
+            if let Some(row) = source.next() {
+                return Some(Ok(row));
+            }
+            let matches = physical(&mut source);
+            if matches.cursor == end {
+                return None;
+            }
+            if let Err(error) = check() {
+                end = matches.cursor;
+                return Some(Err(error));
+            }
+            matches.end = end.min(matches.cursor.saturating_add(UNION_WINDOW));
+        }
+    })
 }
 
 #[inline]
