@@ -2598,45 +2598,62 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
         ready
             .as_ref()
             .map_err(|message| anyhow::anyhow!("SHACL input failed: {message}"))
+    }) && route!(s, "build_pack_native", {
+        let mut graph = InMemoryGraph::new();
+        let decode = |id| native_term(pack.term(id).expect("validated Pack term"));
+        let mut add = |ids: [u32; 3]| -> Result<()> {
+            let [s, p, o] = match &mut terms {
+                PackNativeTerms::Dense(terms) => {
+                    for id in ids {
+                        let slot = &mut terms[id as usize];
+                        if slot.is_none() {
+                            *slot = Some(decode(id)?);
+                        }
+                    }
+                    ids.map(|id| terms[id as usize].as_ref().expect("decoded Pack term"))
+                }
+                PackNativeTerms::Sparse(terms) => {
+                    for id in ids {
+                        if let std::collections::hash_map::Entry::Vacant(entry) = terms.entry(id) {
+                            entry.insert(decode(id)?);
+                        }
+                    }
+                    ids.map(|id| &terms[&id])
+                }
+            };
+            add_native(&mut graph, s, p, o)?;
+            Ok(())
+        };
+        if let Some(mut check) = check {
+            for ids in pack.checked_union_triples(None, None, None, targets::data_view(), &mut check) {
+                add(ids?)?;
+            }
+            check()?;
+        } else {
+            for ids in pack.union_triples(None, None, None, targets::data_view()) {
+                add(ids)?;
+            }
+        }
+        Ok(graph)
     }) && route!(s, "native_graph", {
         crate::rdf_graph::check_scope(scope)?;
         let _build = profile::native_build();
-        let mut graph = InMemoryGraph::new();
-        if let ValidationData::Pack {
-            pack,
-            graph: crate::rdf_graph::GraphSource::Resident(_),
-        } = data
-        {
-            // Only decode IDs in the same distinct SPO closure used by data_graph.
-            // Graph names and unused rule constants can occur solely in the dictionary.
-            let mut terms = vec![None; pack.term_count()];
-            let mut add = |ids: [u32; 3]| -> Result<()> {
-                for id in ids {
-                    let slot = &mut terms[id as usize];
-                    if slot.is_none() {
-                        *slot = Some(native_term(pack.term(id).expect("validated Pack term"))?);
-                    }
-                }
-                let [s, p, o] = ids.map(|id| terms[id as usize].as_ref().expect("decoded Pack term"));
-                add_native(&mut graph, s, p, o)?;
-                Ok(())
-            };
-            if let Some(scope) = scope {
-                for ids in
-                    pack.checked_union_triples(None, None, None, targets::data_view(), || scope.check())
-                {
-                    add(ids?)?;
-                }
-            } else {
-                for ids in pack.union_triples(None, None, None, targets::data_view()) {
-                    add(ids)?;
-                }
-            }
-            crate::rdf_graph::check_scope(scope)?;
-            return Ok(graph);
+        let packed = match data {
+            ValidationData::Pack {
+                pack,
+                graph: crate::rdf_graph::GraphSource::Resident(_),
+            } => Some((*pack, PackNativeTerms::Dense(vec![None; pack.term_count()]))),
+            ValidationData::Pack {
+                pack,
+                graph: crate::rdf_graph::GraphSource::Embedded(_),
+            } => Some((*pack, PackNativeTerms::Sparse(HashMap::new()))),
+            _ => None,
+        };
+        if let Some((pack, terms)) = packed {
+            return build_pack_native(pack, terms, scope.map(|scope| move || scope.check()));
         }
 
-        // Embedded shapes already need the shared data graph for discovery.
+        let mut graph = InMemoryGraph::new();
         let triples = &data.graph(scope)?.triples;
         let mut terms = HashMap::new();
         for (index, term) in triples.iter().flatten().enumerate() {

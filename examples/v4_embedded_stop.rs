@@ -43,7 +43,7 @@ struct Args {
     targets: u32,
     #[arg(long)]
     with_class: bool,
-    #[arg(long, requires = "build", conflicts_with = "with_class")]
+    #[arg(long, requires = "build")]
     named_duplicates: bool,
 }
 

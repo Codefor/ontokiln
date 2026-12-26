@@ -997,6 +997,21 @@ cases = {
         "graph: crate::rdf_graph::GraphSource::Resident(_),",
         "graph: crate::rdf_graph::GraphSource::Ready(_),",
     ),
+    "api-validate-native-embedded": (
+        "src/shacl.rs",
+        "graph: crate::rdf_graph::GraphSource::Embedded(_),",
+        "graph: crate::rdf_graph::GraphSource::Ready(_),",
+    ),
+    "api-validate-native-pack-window": (
+        "src/shacl.rs",
+        "pack.checked_union_triples(None, None, None, targets::data_view(), &mut check)",
+        "pack.checked_union_triples(None, None, None, targets::data_view(), || Ok::<(), std::io::Error>(()))",
+    ),
+    "api-validate-native-pack-finish": (
+        "src/shacl.rs",
+        "        check()?;\n    } else {\n        for ids in pack.union_triples",
+        "    } else {\n        for ids in pack.union_triples",
+    ),
     "api-validate-eager": (
         "src/engine.rs",
         "shapes.unwrap_or_else(|| self.data_graph())",

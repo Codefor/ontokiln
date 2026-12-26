@@ -984,6 +984,40 @@ mod tests {
     }
 
     #[test]
+    fn embedded_class_builds_the_native_union_without_a_string_graph() {
+        let dir = tempdir().unwrap();
+        let text = format!(
+            r#"@prefix sh: <{SH}> .
+            @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+            <urn:kind> rdfs:subPropertyOf <{RDF}type> .
+            <urn:good> <urn:kind> <urn:Required> .
+            <urn:g1> {{ <urn:focus> <urn:p> <urn:good>, <urn:bad> . }}
+            <urn:g2> {{ <urn:focus> <urn:p> <urn:good> . }}
+            <urn:Shape> sh:targetNode <urn:focus> ;
+              sh:property [ sh:path <urn:p> ; sh:class <urn:Required> ] ."#
+        );
+        let mut input = source(dir.path(), "data.trig", &text);
+        input.format = "trig".to_owned();
+        let (engine, _) = OntologyEngine::build(&[input], "rdfs-supported-v1", &[]).unwrap();
+        let path = dir.path().join("embedded-class.pack");
+        engine.save_pack(&path).unwrap();
+        let loaded = OntologyEngine::load_pack(&path).unwrap();
+        for instance in [&engine, &loaded] {
+            let report = instance.validate(None, None, None, 64).unwrap();
+            assert_eq!(report["violations"], 1, "{report}");
+            let violation = &report["report"]["violations"][0];
+            assert_eq!(violation["value"], "urn:bad", "{report}");
+            assert_eq!(
+                violation["source_constraint_component"],
+                "http://www.w3.org/ns/shacl#ClassConstraintComponent"
+            );
+            assert!(instance.validation_graph.get().is_none());
+            assert!(instance.native_graph.get().is_some());
+            assert_eq!(instance.validate(None, None, None, 64).unwrap(), report);
+        }
+    }
+
+    #[test]
     fn embedded_graph_stop_leaves_the_unbuilt_cache_for_retry() {
         use std::fmt::Write as _;
 

@@ -217,6 +217,59 @@ mod native_cache_tests {
     }
 
     #[test]
+    fn packed_native_build_stops_inside_duplicates_and_before_handoff() {
+        use ontokiln_pack::v4::{Metadata, Statement};
+
+        let mut terms: Vec<_> = (0..600).map(|i| format!("<urn:g{i:03}>")).collect();
+        terms.extend(["<urn:s>", "<urn:p>", "<urn:a>", "<urn:b>"].map(str::to_owned));
+        terms.sort_unstable();
+        let id = |term: &str| terms.binary_search_by(|x| x.as_str().cmp(term)).unwrap() as u32;
+        let (s, p, a) = (id("<urn:s>"), id("<urn:p>"), id("<urn:a>"));
+        let row = |g, o| Statement {
+            quad: [g, s, p, o],
+            asserted: true,
+            sources: Vec::new(),
+        };
+        let mut rows: Vec<_> = (0..600)
+            .map(|i| row(id(&format!("<urn:g{i:03}>")), a))
+            .collect();
+        rows.push(row(id("<urn:g000>"), id("<urn:b>")));
+        let pack =
+            PackV4::from_statements(terms, rows, Metadata::new("no-rules-v1", true)).unwrap();
+        let cache = NativeCache::default();
+        let sparse = || PackNativeTerms::Sparse(HashMap::new());
+        for stop_at in [2, 4] {
+            let options = Options::default();
+            let reply = Execution::run(&options, |scope| {
+                cache.get_or_build(Some(scope), || {
+                    let mut checks = 0;
+                    build_pack_native(
+                        &pack,
+                        sparse(),
+                        Some(|| {
+                            checks += 1;
+                            if checks == stop_at {
+                                options.cancellation.cancel();
+                            }
+                            scope.check()
+                        }),
+                    )
+                })?;
+                Ok(Vec::new())
+            });
+            assert_eq!(reply.report.status, Status::Cancelled);
+            assert!(reply.answer.is_none());
+            assert!(cache.get().is_none());
+        }
+        let graph = cache
+            .get_or_build(None, || {
+                build_pack_native(&pack, sparse(), None::<fn() -> std::io::Result<()>>)
+            })
+            .unwrap();
+        assert_eq!(graph.len(), 2);
+    }
+
+    #[test]
     fn value_projection_stops_in_the_second_window_and_before_return() {
         let schema = native_schema(
             SchemaIR::from_str(
@@ -1851,45 +1904,75 @@ fn value_graph(
     Ok(Some(graph))
 }
 
+enum PackNativeTerms {
+    Dense(Vec<Option<oxrdf::Term>>),
+    Sparse(HashMap<u32, oxrdf::Term>),
+}
+
+fn build_pack_native(
+    pack: &PackV4,
+    mut terms: PackNativeTerms,
+    check: Option<impl FnMut() -> std::io::Result<()>>,
+) -> Result<InMemoryGraph> {
+    let mut graph = InMemoryGraph::new();
+    let decode = |id| native_term(pack.term(id).expect("validated Pack term"));
+    let mut add = |ids: [u32; 3]| -> Result<()> {
+        let [s, p, o] = match &mut terms {
+            PackNativeTerms::Dense(terms) => {
+                for id in ids {
+                    let slot = &mut terms[id as usize];
+                    if slot.is_none() {
+                        *slot = Some(decode(id)?);
+                    }
+                }
+                ids.map(|id| terms[id as usize].as_ref().expect("decoded Pack term"))
+            }
+            PackNativeTerms::Sparse(terms) => {
+                for id in ids {
+                    if let std::collections::hash_map::Entry::Vacant(entry) = terms.entry(id) {
+                        entry.insert(decode(id)?);
+                    }
+                }
+                ids.map(|id| &terms[&id])
+            }
+        };
+        add_native(&mut graph, s, p, o)?;
+        Ok(())
+    };
+    if let Some(mut check) = check {
+        for ids in pack.checked_union_triples(None, None, None, targets::data_view(), &mut check) {
+            add(ids?)?;
+        }
+        check()?;
+    } else {
+        for ids in pack.union_triples(None, None, None, targets::data_view()) {
+            add(ids)?;
+        }
+    }
+    Ok(graph)
+}
+
 fn native_graph(data: &ValidationData<'_>, scope: Option<&Execution<'_>>) -> Result<InMemoryGraph> {
     crate::rdf_graph::check_scope(scope)?;
     let _build = profile::native_build();
-    let mut graph = InMemoryGraph::new();
-    if let ValidationData::Pack {
-        pack,
-        graph: crate::rdf_graph::GraphSource::Resident(_),
-    } = data
-    {
-        // Only decode IDs in the same distinct SPO closure used by data_graph.
-        // Graph names and unused rule constants can occur solely in the dictionary.
-        let mut terms = vec![None; pack.term_count()];
-        let mut add = |ids: [u32; 3]| -> Result<()> {
-            for id in ids {
-                let slot = &mut terms[id as usize];
-                if slot.is_none() {
-                    *slot = Some(native_term(pack.term(id).expect("validated Pack term"))?);
-                }
-            }
-            let [s, p, o] = ids.map(|id| terms[id as usize].as_ref().expect("decoded Pack term"));
-            add_native(&mut graph, s, p, o)?;
-            Ok(())
-        };
-        if let Some(scope) = scope {
-            for ids in
-                pack.checked_union_triples(None, None, None, targets::data_view(), || scope.check())
-            {
-                add(ids?)?;
-            }
-        } else {
-            for ids in pack.union_triples(None, None, None, targets::data_view()) {
-                add(ids)?;
-            }
-        }
-        crate::rdf_graph::check_scope(scope)?;
-        return Ok(graph);
+    let packed = match data {
+        ValidationData::Pack {
+            pack,
+            graph: crate::rdf_graph::GraphSource::Resident(_),
+        } => Some((*pack, PackNativeTerms::Dense(vec![None; pack.term_count()]))),
+        // Graph names can occupy most of the dictionary while contributing no
+        // terms to the native union. Allocate sparse entries only for used IDs.
+        ValidationData::Pack {
+            pack,
+            graph: crate::rdf_graph::GraphSource::Embedded(_),
+        } => Some((*pack, PackNativeTerms::Sparse(HashMap::new()))),
+        _ => None,
+    };
+    if let Some((pack, terms)) = packed {
+        return build_pack_native(pack, terms, scope.map(|scope| move || scope.check()));
     }
 
-    // Preserve sparse term decoding for embedded Packs and standalone graphs.
+    let mut graph = InMemoryGraph::new();
     let triples = &data.graph(scope)?.triples;
     let mut terms = HashMap::new();
     for (index, term) in triples.iter().flatten().enumerate() {
