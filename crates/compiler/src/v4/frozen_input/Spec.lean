@@ -30,15 +30,6 @@ noncomputable def decode {B P E : Type} (grammar : Syntax) (requested : Option B
     | result => close result
   else close (run requested)
 
-theorem explicit_base {B P E : Type} (grammar : Syntax) (base : B)
-    (run : Option B → Attempt P E) (fileBase : Except E B) :
-    decode grammar (some base) run fileBase = close (run (some base)) := by
-  simp [decode]
-
-theorem quads_do_not_retry {B P E : Type} (run : Option B → Attempt P E) (fileBase : Except E B) :
-    decode .nquads none run fileBase = close (run none) := by
-  simp [decode, externalBase]
-
 namespace Preparation
 
 /- Each observed snapshot byte is read and hashed before either decoder runs.
@@ -51,5 +42,14 @@ def pullDue (accepted : Nat) : Bool := decide (accepted % 256 = 0)
 def publish (ready running : Bool) : Bool := ready && running
 
 end Preparation
+
+theorem explicit_base {B P E : Type} (grammar : Syntax) (base : B)
+    (run : Option B → Attempt P E) (fileBase : Except E B) :
+    decode grammar (some base) run fileBase = close (run (some base)) := by
+  simp [decode]
+
+theorem quads_do_not_retry {B P E : Type} (run : Option B → Attempt P E) (fileBase : Except E B) :
+    decode .nquads none run fileBase = close (run none) := by
+  simp [decode, externalBase]
 
 end FrozenInput
