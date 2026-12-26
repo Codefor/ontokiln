@@ -2536,6 +2536,8 @@ decision_witnesses = {
     "cost-prefix-limit": "counterprefixlimit",
     "cost-prefix-strata": "counterprefixstrata",
     "cost-prefix-hash": "counterprefixhash",
+    "cost-overlap-budget": "counteroverlapbudget",
+    "cost-overlap-equal": "counteroverlapequal",
     "cost-headblock-rank": "counterblockrank",
     "cost-headblock-work": "counterblockwork",
     "cost-headbitmap-address": "counterbitmapaddress",
