@@ -11,6 +11,10 @@ theorem external_io : localRead true false false false = true ∧ localRead fals
 theorem wrong_width : acceptsTable 2 2 true [2, 2] = true ∧ acceptsTable 2 2 true [2, 1] = false := by decide
 theorem reserved_write : allowDerived (some 1) 1 = false ∧ allowDerived none 1 = true := by decide
 theorem sibling : followSibling true true = true ∧ followSibling true false = false := by decide
+theorem byte_order :
+    violationOrder [92, 34] [92, 92] = .lt ∧
+    violationOrder [65] [65, 92] = .lt ∧
+    violationOrder [65] [65] = .eq := by decide
 theorem wrong_value : sameEdge 1 2 3 1 2 4 = false ∧ sameEdge 1 2 3 1 2 3 = true := by decide
 theorem exact_cap : overBudget 2 3 = false ∧ overBudget 3 3 = true := by decide
 theorem disconnected : allUsed 3 [0] = false ∧ allUsed 3 [0, 1] = true := by decide

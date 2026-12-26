@@ -115,7 +115,7 @@ P9 decisions src/artifact/InventoryProof src/artifact.rs inventory metadata prod
 Q1 decisions src/query/LocalProof src/query.rs admission operators integer_operations facets serialize delivered default_once
 Q2 decisions crates/reasoner/src/parameters/TablesProof crates/reasoner/src/parameters.rs table columns external_table correlated_bag public_only optional_fallback
 E2 decisions src/engine/ReservationProof src/engine.rs reservation chain_length stages valid_triple fresh_scope matches_request isolated
-S3 decisions src/shacl/SiblingsProof src/shacl.rs follow reachable direct_only path_order link_set dependency_closure local_values key_injective fail_closed framed_key violation_rows cached_conforms
+S3 decisions src/shacl/SiblingsProof src/shacl.rs follow reachable direct_only path_order link_set dependency_closure local_values key_injective fail_closed framed_key violation_rows cached_conforms violation_order
 S4 decisions src/engine/EdgeProof src/engine/provenance.rs exact_edge physical select_terms status attribution closed_missing local_identity external_sources embedded_sources preserves comparison
 Q4 decisions crates/reasoner/src/v4/StopProof crates/reasoner/src/v4/controlled.rs boundary bounded_increment stop_wins usage poll frame one_event sticky collect_rows outcome first_failure comparisons ordered
 M6 decisions crates/compiler/src/v4_materialize/ReplayProof crates/compiler/src/v4_materialize/witness.rs all_used replay connected receipt arity line_iff replay_lines acceptance generation recipe_spec sound

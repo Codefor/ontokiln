@@ -1777,7 +1777,15 @@ impl report::Row for Value {
     }
     fn sort(rows: &mut Vec<Self>) {
         profile::begin_report();
-        rows.sort_by_key(Value::to_string);
+        let mut left_key = Vec::new();
+        let mut right_key = Vec::new();
+        rows.sort_by(|left, right| {
+            left_key.clear();
+            right_key.clear();
+            serde_json::to_writer(&mut left_key, left).expect("JSON value written to a vector");
+            serde_json::to_writer(&mut right_key, right).expect("JSON value written to a vector");
+            left_key.cmp(&right_key)
+        });
     }
     fn dedup(rows: &mut Vec<Self>) {
         rows.dedup();
@@ -1873,4 +1881,28 @@ fn validate_composed(
             .collect(),
         ),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn report_rows_keep_compact_json_order_with_reused_keys() {
+        let ordered = [
+            json!({"message": ""}),
+            json!({"message": "A", "nested": [1, 10]}),
+            json!({"message": "A", "nested": [1, 2]}),
+            json!({"message": "\""}),
+            json!({"message": "\""}),
+            json!({"message": "\\a"}),
+            json!({"message": "字"}),
+        ];
+        let mut rows: Vec<_> = [6, 2, 4, 1, 3, 5, 0]
+            .into_iter()
+            .map(|index| ordered[index].clone())
+            .collect();
+        <Value as report::Row>::sort(&mut rows);
+        assert_eq!(rows, ordered);
+    }
 }

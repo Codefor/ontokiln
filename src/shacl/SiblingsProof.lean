@@ -28,6 +28,16 @@ theorem violation_rows {R : Type} (rows coverage : List R) :
 theorem counter09report :
     Captured.shaclViolationRows [3, 1, 2, 1] [9] = ([3, 1, 2, 1] : List Nat) := by decide
 
+/-- The Rust sort uses fresh compact UTF-8 bytes for each side of each
+comparison. The source check fixes buffer clearing and serializer inputs.
+The pinned JSON serializer and stable slice sort are library boundaries. -/
+theorem violation_order {R : Type} (encode : R → List UInt8) (rows : List R) :
+    rows.mergeSort (fun a b => (Captured.shaclViolationOrder (encode a) (encode b)).isLE) =
+      rows.mergeSort (fun a b => (ContractDecisions.violationOrder (encode a) (encode b)).isLE) := by rfl
+
+theorem counter09sort :
+    Captured.shaclViolationOrder [92, 34] [92, 92] = .lt := by decide
+
 open ShaclBudget.Memo in
 /-- Once the request check passes, reading a cached sequence without
 cloning it gives the result and state of the original budgeted visit. -/

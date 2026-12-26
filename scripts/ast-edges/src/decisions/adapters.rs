@@ -2,6 +2,44 @@ use super::*;
 
 pub(super) fn extract() {
     let file = "src/shacl.rs";
+    let sort = body(file, "Value::sort");
+    let sites = Sites::new(&sort);
+    let Expr::Block(comparison) = sites.lambda(parse_quote!(rows), "sort_by") else {
+        panic!("expected SHACL violation comparison block");
+    };
+    let cmp = tail(&comparison.block);
+    let Expr::MethodCall(order) = cmp else {
+        panic!("expected SHACL violation key comparison");
+    };
+    assert_eq!(order.method, "cmp");
+    assert_eq!(order.args.len(), 1);
+    let left = term(
+        &order.receiver,
+        &[(parse_quote!(left_key), "left"), (parse_quote!(right_key), "right")],
+    );
+    let right = term(
+        &order.args[0],
+        &[(parse_quote!(&left_key), "left"), (parse_quote!(&right_key), "right")],
+    );
+    println!(
+        "def shaclViolationOrder (left right : List UInt8) : Ordering := compare {left} {right}"
+    );
+    assert_eq!(
+        sort,
+        parse_quote!({
+            profile::begin_report();
+            let mut left_key = Vec::new();
+            let mut right_key = Vec::new();
+            rows.sort_by(|left, right| {
+                left_key.clear();
+                right_key.clear();
+                serde_json::to_writer(&mut left_key, left).expect("JSON value written to a vector");
+                serde_json::to_writer(&mut right_key, right).expect("JSON value written to a vector");
+                #cmp
+            });
+        }),
+        "review SHACL violation sort and serializer inputs"
+    );
     let pair = body("src/shacl/pairs.rs", "Composed::pairs");
     Sites::new(&pair).sequence(parse_quote!({
         let mut others = BTreeSet::new();

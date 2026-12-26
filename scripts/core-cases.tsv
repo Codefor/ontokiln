@@ -187,6 +187,7 @@ Q1	src/engine/ContractDecisions	DecisionCases	external_io		"external = false"	"e
 Q2	src/engine/ContractDecisions	DecisionCases	wrong_width		"rows.all"	"rows.any"
 E2	src/engine/ContractDecisions	DecisionCases	reserved_write		"reserved ≠ some predicate"	"reserved = some predicate"
 S3	src/engine/ContractDecisions	DecisionCases	sibling		"isDisjoint = true ∧"	"isDisjoint = true ∨"
+S3	src/engine/ContractDecisions	DecisionCases	byte_order		"compare left right"	"compare right left"
 S4	src/engine/ContractDecisions	DecisionCases	wrong_value		"o = object"	"o ≠ object"
 Q4	src/engine/ContractDecisions	DecisionCases	exact_cap		"used + 1 > limit"	"used > limit"
 M6	src/engine/ContractDecisions	DecisionCases	disconnected		"List.range (n - 1)"	"List.range (n - 2)"

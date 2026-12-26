@@ -20,6 +20,7 @@ NATIVE_CACHE = "ontokiln", "engine::tests::full_shacl_core_runs_on_memory_pack"
 NATIVE_PUBLICATION = "ontokiln", "shacl::native_cache_tests::cancelled_build_can_be_retried_in_the_same_cache"
 NATIVE_WAIT = "ontokiln", "shacl::native_cache_tests::waiting_for_native_graph_obeys_the_readers_deadline"
 CORE_STOP = "ontokiln", "rdf_graph::ordered_shape_tests::core_pack_reads_poll_while_skipping_duplicate_quads"
+REPORT_SORT = "ontokiln", "shacl::tests::report_rows_keep_compact_json_order_with_reused_keys"
 DEFERRED = "ontokiln", "engine::tests::external_pack_validation_defers_graph_until_sparql"
 OVERLAY = {"overlay-skip", "overlay-match", "overlay-overlap", "overlay-external-identity",
            "overlay-build-object", "dataset-overlay-only"}
@@ -36,6 +37,7 @@ EXPECTED = {
     "api-validate-core-stop": CORE_STOP,
     "decision-09cache": ("v4_shacl", "logical_lists_propagate_late_errors_and_keep_repeated_members"),
     "decision-09report": ("v4_shacl", "direct_select_preserves_each_solution_before_deduplication"),
+    "decision-09sort": REPORT_SORT,
     "cost-outputedge": ("v4_shacl", "controlled_report_bytes_are_exact_and_never_publish_a_prefix"),
     "api-dataset-named-unchecked": NAMED_STOP,
     "api-validate-sparql-unmetered": (
@@ -196,7 +198,7 @@ def run(root, env, case, expected):
     suite, name = case
     target = ["-p", suite, "--lib"] if case in (
         ADAPTER, PULL, DEFERRED, NATIVE_CACHE, NATIVE_PUBLICATION, NATIVE_WAIT, PROJECTION,
-        UNION_WINDOW, NAMED_STOP, CORE_STOP, PREPARE_WINDOW, NORMALIZE_WINDOW, COMPACT_WINDOW,
+        UNION_WINDOW, NAMED_STOP, CORE_STOP, REPORT_SORT, PREPARE_WINDOW, NORMALIZE_WINDOW, COMPACT_WINDOW,
     ) else ["--test", suite]
     result = subprocess.run(
         ["cargo", "test", "--locked", *target, "--", "--exact", name],
