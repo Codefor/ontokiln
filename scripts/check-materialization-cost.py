@@ -110,7 +110,7 @@ def instrument(root, module, site, counter):
     path.write_text(code.replace(site, site + counter))
 
 
-def hashbrown_library():
+def hashbrown_library(target, rustc):
     packages = tomllib.loads(Path("Cargo.lock").read_text())["package"]
     compiler, = (p for p in packages if p["name"] == "ontokiln-compiler")
     dependency, = (dep for dep in compiler["dependencies"] if dep.split()[0] == "hashbrown")
@@ -118,8 +118,8 @@ def hashbrown_library():
     # The copied frontier module also compiles the checked implementation.
     result = subprocess.run(
         ["cargo", "build", "--locked", "--release", "--lib", "-p", package,
-         "--message-format=json"],
-        check=True, stdout=subprocess.PIPE, text=True,
+         "--target-dir", target, "--message-format=json"],
+        check=True, stdout=subprocess.PIPE, text=True, env={**os.environ, "RUSTC": rustc},
     )
     library, = (
         Path(name).resolve()
@@ -130,7 +130,7 @@ def hashbrown_library():
     return library
 
 
-def check(guarded, chains, hashbrown):
+def check(guarded, chains, hashbrown, rustc):
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
         for module in MODULES:
@@ -156,10 +156,13 @@ def check(guarded, chains, hashbrown):
             "pub type Result<T> = std::result::Result<T, ()>;\n"
             f"pub mod v4 {{ use crate::Result; {quad} {graph} {prepare_check} }}\n"
             f"const GUARDED: bool = {str(guarded).lower()};\n{modules}{program}\n{DRIVER}")
+        # Keep the repository cwd so the rustup toolchain selection is
+        # identical to the Cargo invocation that produced the dependency.
         subprocess.run(
-            ["rustc", "--edition=2024", "-Adead_code", "-O", "main.rs",
-             "--extern", f"hashbrown={hashbrown}", "-L", f"dependency={hashbrown.parent / 'deps'}"],
-            cwd=root, check=True,
+            [rustc, "--edition=2024", "-Adead_code", "-O", root / "main.rs",
+             "--extern", f"hashbrown={hashbrown}", "-L", f"dependency={hashbrown.parent / 'deps'}",
+             "-o", root / "main"],
+            check=True,
         )
         subprocess.run([root / "main", str(chains)], check=True)
 
@@ -168,6 +171,8 @@ if __name__ == "__main__":
     count = int(os.getenv("COST_CHAINS", "11"))
     if not 1 <= count <= 1_000_000:
         raise ValueError("Use 1..1000000 ten-node chains")
-    hashbrown = hashbrown_library()
-    check(False, count, hashbrown)
-    check(True, count, hashbrown)
+    rustc = os.environ.get("RUSTC", "rustc")
+    with TemporaryDirectory() as target:
+        hashbrown = hashbrown_library(target, rustc)
+        check(False, count, hashbrown, rustc)
+        check(True, count, hashbrown, rustc)
