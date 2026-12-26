@@ -44,6 +44,12 @@ EXPECTED = {
     "api-validate-native-wait": NATIVE_WAIT,
     "api-validate-embedded-window": EMBEDDED_STOP,
     "api-validate-embedded-before-set": EMBEDDED_STOP,
+    "api-validate-embedded-admission-view": (
+        "v4_shacl", "embedded_admission_checks_predicates_in_the_full_pack_closure"
+    ),
+    "api-validate-embedded-admission-tail": (
+        "v4_shacl", "embedded_admission_checks_terms_beyond_the_index_probe_limit"
+    ),
     "api-validate-core-stop": CORE_STOP,
     "decision-09cache": ("v4_shacl", "logical_lists_propagate_late_errors_and_keep_repeated_members"),
     "decision-09report": ("v4_shacl", "direct_select_preserves_each_solution_before_deduplication"),

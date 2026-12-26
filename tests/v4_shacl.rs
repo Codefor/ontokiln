@@ -360,6 +360,86 @@ fn native_shapes_read_distinct_pack_closure_before_and_after_reload() {
 }
 
 #[test]
+fn embedded_admission_checks_predicates_in_the_full_pack_closure() {
+    let root = tempdir().unwrap();
+    let data = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix owl: <http://www.w3.org/2002/07/owl#> .
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+        <urn:Shape> a sh:NodeShape ; sh:targetNode <urn:item> .
+        <urn:p> rdfs:subPropertyOf sh:unlisted .
+        <urn:item> <urn:mentions> sh:unlisted, owl:imports, <http://www.w3.org/ns/shacl0#rule> .
+        sh:unlisted <urn:mentions> <urn:item> .
+    "#;
+    let engine = build(root.path(), data, "trig", "rdfs-supported-v1");
+    let report = engine.validate(None, None, None, 64).unwrap();
+    assert_eq!(report["conforms"], true, "{report}");
+    assert_eq!(report["checked_shapes"], 1);
+
+    for (index, (extra, expected)) in [
+        (
+            "<urn:unselected> <urn:p> <urn:item> .",
+            "unsupported Shapes predicate: <http://www.w3.org/ns/shacl#unlisted>",
+        ),
+        (
+            "<urn:g> { <urn:unselected> sh:unlisted <urn:item> . }",
+            "unsupported Shapes predicate: <http://www.w3.org/ns/shacl#unlisted>",
+        ),
+        (
+            "<urn:g> { <urn:aaa> owl:imports <urn:item> . } <urn:zzz> sh:unlisted <urn:item> .",
+            "remote Shapes imports are unsupported",
+        ),
+        (
+            "<urn:aaa> sh:unlisted <urn:item> . <urn:g> { <urn:zzz> owl:imports <urn:item> . }",
+            "unsupported Shapes predicate: <http://www.w3.org/ns/shacl#unlisted>",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let engine = build(
+            root.path(),
+            &format!("{data}\n{extra}"),
+            "trig",
+            "rdfs-supported-v1",
+        );
+        let path = root.path().join(format!("admission-{index}.pack"));
+        engine.save_pack(&path).unwrap();
+        let loaded = OntologyEngine::load_pack(&path).unwrap();
+        for instance in [&engine, &loaded] {
+            for _ in 0..2 {
+                let error = instance.validate(None, None, None, 64).unwrap_err();
+                assert_eq!(error.to_string(), expected, "{extra}");
+            }
+        }
+    }
+}
+
+#[test]
+fn embedded_admission_checks_terms_beyond_the_index_probe_limit() {
+    use std::fmt::Write;
+
+    let root = tempdir().unwrap();
+    let mut data = String::from("@prefix sh: <http://www.w3.org/ns/shacl#> .\n");
+    for index in 0..129 {
+        writeln!(data, "<urn:item> <urn:mentions> sh:a{index:03} .").unwrap();
+    }
+    let engine = build(root.path(), &data, "turtle", "no-rules-v1");
+    assert_eq!(
+        engine.validate(None, None, None, 64).unwrap()["conforms"],
+        true
+    );
+
+    data.push_str("<urn:item> sh:zzz <urn:item> .");
+    let engine = build(root.path(), &data, "turtle", "no-rules-v1");
+    let error = engine.validate(None, None, None, 64).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "unsupported Shapes predicate: <http://www.w3.org/ns/shacl#zzz>"
+    );
+}
+
+#[test]
 fn alternative_inverse_and_repeated_paths_use_the_same_focus() {
     let root = tempdir().unwrap();
     let engine = build(

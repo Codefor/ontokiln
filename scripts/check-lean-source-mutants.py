@@ -19,6 +19,16 @@ cases = {
         "        check()?;\n        rows.into_iter().collect()",
         "        rows.into_iter().collect()",
     ),
+    "api-validate-embedded-admission-view": (
+        "src/shacl.rs",
+        "pack.matching(None, Some(predicate), None, None, targets::data_view())",
+        "pack.matching(None, Some(predicate), None, None, ontokiln_pack::v4::View::Asserted)",
+    ),
+    "api-validate-embedded-admission-tail": (
+        "src/shacl.rs",
+        "if offset == MAX_ADMISSION_PROBES\n            || (!supported_shapes_predicate",
+        "if offset == MAX_ADMISSION_PROBES { return Ok(()); }\n        if (!supported_shapes_predicate",
+    ),
     "api-validate-native-publication": (
         "src/shacl.rs",
         "crate::rdf_graph::check_scope(scope)?;\n        Self::graph(self.ready.get_or_init",

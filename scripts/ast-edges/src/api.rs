@@ -2048,14 +2048,56 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                 self.data.check_error()
             }
         },
-    ) && route!(s, "validate_data", {
+    ) && route!(s, "admit_embedded_shapes", {
+        let has_predicate = |predicate| {
+            pack.matching(None, Some(predicate), None, None, targets::data_view())
+                .next()
+                .is_some()
+        };
+        if pack.term_id(OWL_IMPORTS).is_some_and(has_predicate) {
+            return admit_shapes(shapes, scope);
+        }
+        let terms = pack.terms();
+        let first = terms.partition_point(|term| term.as_str() < SHAPES_IRI_PREFIX);
+        for (offset, term) in terms[first..].iter().enumerate() {
+            let Some(local) = term.strip_prefix(SHAPES_IRI_PREFIX) else {
+                break;
+            };
+            crate::rdf_graph::check_scope(scope)?;
+            let local = local.strip_suffix('>').expect("validated Pack IRI");
+            if offset == MAX_ADMISSION_PROBES
+                || (!supported_shapes_predicate(local) && has_predicate((first + offset) as u32))
+            {
+                return admit_shapes(shapes, scope);
+            }
+        }
+        Ok(())
+    }) && route!(s, "admit_shapes", {
+        for t in &shapes.triples {
+            crate::rdf_graph::check_scope(scope)?;
+            if let Some(local) = value(&t[1]).strip_prefix(SH) {
+                ensure!(
+                    supported_shapes_predicate(local),
+                    "unsupported Shapes predicate: {}",
+                    t[1]
+                );
+            }
+            ensure!(
+                t[1] != OWL_IMPORTS,
+                "remote Shapes imports are unsupported"
+            );
+        }
+        Ok(())
+    }) && route!(s, "validate_data", {
         let work_budget = usize::MAX;
         ensure!(max_depth > 0, "invalid SHACL validation depth");
         if let Some(cache) = caches.filter(|cache| cache.embedded) {
             cache
                 .schemas
                 .embedded_admission
-                .get_or_init(|| admit_shapes(shapes, None).map_err(|e| e.to_string()))
+                .get_or_build(scope, || {
+                    Ok(admit_embedded_shapes(cache.pack, shapes, scope).map_err(|e| e.to_string()))
+                })?
                 .as_ref()
                 .map_err(|error| anyhow::anyhow!("{error}"))?;
         } else {

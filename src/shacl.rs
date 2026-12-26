@@ -20,6 +20,7 @@ use crate::rdf_graph::{
 };
 use anyhow::{Result, ensure};
 use constraints::Logical;
+use ontokiln_pack::v4::PackV4;
 use ontokiln_reasoner::v4::controlled::Execution;
 use rudof_rdf::rdf_core::SHACLPath;
 use rudof_rdf::rdf_impl::InMemoryGraph;
@@ -55,7 +56,7 @@ impl isolation::Map<String, Arc<SchemaIR>> for Schemas {
 #[derive(Default)]
 pub(crate) struct SchemaCache {
     configuration: Mutex<CachedSchemas>,
-    embedded_admission: OnceLock<std::result::Result<(), String>>,
+    embedded_admission: NativeCache<std::result::Result<(), String>>,
 }
 impl SchemaCache {
     fn get_or_compile(
@@ -74,7 +75,7 @@ impl SchemaCache {
     }
 }
 
-/// An immutable graph shared by ordinary and controlled validation.
+/// An immutable input shared by ordinary and controlled validation.
 pub(crate) struct NativeCache<T = InMemoryGraph> {
     ready: OnceLock<std::result::Result<T, String>>,
     building: Mutex<()>,
@@ -430,7 +431,9 @@ fn validate_data<R: ValidationRow>(
         cache
             .schemas
             .embedded_admission
-            .get_or_init(|| admit_shapes(shapes, None).map_err(|e| e.to_string()))
+            .get_or_build(scope, || {
+                Ok(admit_embedded_shapes(cache.pack, shapes, scope).map_err(|e| e.to_string()))
+            })?
             .as_ref()
             .map_err(|error| anyhow::anyhow!("{error}"))?;
     } else {
@@ -580,24 +583,63 @@ fn validate_data<R: ValidationRow>(
     )
 }
 
+const SHAPES_IRI_PREFIX: &str = concat!("<", sh_iri!());
+const OWL_IMPORTS: &str = "<http://www.w3.org/2002/07/owl#imports>";
+const MAX_ADMISSION_PROBES: usize = 128;
+
+fn supported_shapes_predicate(local: &str) -> bool {
+    let supported = "targetClass targetNode targetSubjectsOf targetObjectsOf target targetType path inversePath alternativePath zeroOrMorePath oneOrMorePath zeroOrOnePath property node class datatype nodeKind minCount maxCount minExclusive minInclusive maxExclusive maxInclusive minLength maxLength pattern flags languageIn uniqueLang equals disjoint lessThan lessThanOrEquals not and or xone in hasValue closed ignoredProperties qualifiedValueShape qualifiedMinCount qualifiedMaxCount qualifiedValueShapesDisjoint deactivated severity message name description order group defaultValue select ask prefixes declare prefix namespace parameter optional returnType validator sparql labelTemplate";
+    supported.split_whitespace().any(|p| p == local)
+}
+
+fn admit_embedded_shapes(
+    pack: &PackV4,
+    shapes: &Graph,
+    scope: Option<&Execution<'_>>,
+) -> Result<()> {
+    let has_predicate = |predicate| {
+        pack.matching(None, Some(predicate), None, None, targets::data_view())
+            .next()
+            .is_some()
+    };
+    if pack.term_id(OWL_IMPORTS).is_some_and(has_predicate) {
+        return admit_shapes(shapes, scope);
+    }
+    // The canonical dictionary is sorted, so the SHACL IRI prefix is one
+    // interval. Only terms used as predicates can fail admission.
+    let terms = pack.terms();
+    let first = terms.partition_point(|term| term.as_str() < SHAPES_IRI_PREFIX);
+    for (offset, term) in terms[first..].iter().enumerate() {
+        let Some(local) = term.strip_prefix(SHAPES_IRI_PREFIX) else {
+            break;
+        };
+        crate::rdf_graph::check_scope(scope)?;
+        let local = local.strip_suffix('>').expect("validated Pack IRI");
+        if offset == MAX_ADMISSION_PROBES
+            || (!supported_shapes_predicate(local) && has_predicate((first + offset) as u32))
+        {
+            // Bound index probes for unusually wide vocabularies and preserve
+            // the first diagnostic in the graph's SPO order.
+            return admit_shapes(shapes, scope);
+        }
+    }
+    Ok(())
+}
+
 fn admit_shapes(
     shapes: &Graph,
     scope: Option<&ontokiln_reasoner::v4::controlled::Execution<'_>>,
 ) -> Result<()> {
-    let supported = "targetClass targetNode targetSubjectsOf targetObjectsOf target targetType path inversePath alternativePath zeroOrMorePath oneOrMorePath zeroOrOnePath property node class datatype nodeKind minCount maxCount minExclusive minInclusive maxExclusive maxInclusive minLength maxLength pattern flags languageIn uniqueLang equals disjoint lessThan lessThanOrEquals not and or xone in hasValue closed ignoredProperties qualifiedValueShape qualifiedMinCount qualifiedMaxCount qualifiedValueShapesDisjoint deactivated severity message name description order group defaultValue select ask prefixes declare prefix namespace parameter optional returnType validator sparql labelTemplate";
     for t in &shapes.triples {
         crate::rdf_graph::check_scope(scope)?;
         if let Some(local) = value(&t[1]).strip_prefix(SH) {
             ensure!(
-                supported.split_whitespace().any(|p| p == local),
+                supported_shapes_predicate(local),
                 "unsupported Shapes predicate: {}",
                 t[1]
             );
         }
-        ensure!(
-            t[1] != iri("http://www.w3.org/2002/07/owl#imports"),
-            "remote Shapes imports are unsupported"
-        );
+        ensure!(t[1] != OWL_IMPORTS, "remote Shapes imports are unsupported");
     }
     Ok(())
 }
