@@ -237,6 +237,41 @@ d=$(mktemp -d)
 "$bin" --complete "$d/embedded.pack"
 ```
 
+### 嵌入 Shapes 的焦点局部图
+
+完整 Rudof 图尚未缓存时，嵌入 Shapes 也可以为基数、词项类型等现有白名单中的约束只构造当前焦点的局部图。取值沿用 Pack 闭包的去重并集。投影在第一个值前、此后每 256 个值和交付局部图前检查停止。局部图只存活于单次约束访问。类约束需要值节点的类型事实，继续使用完整原生图。已有的完整图可供后续请求复用。[入口提取证明](../src/engine/RoutesProof.lean) · [局部值与形状边界](../src/shacl/SiblingsProof.lean)
+
+以 `08bf47f` 加同一示例为基线。冻结样本保留单焦点 Pack，另加 8,192 焦点、要求完整图的类约束，以及 262,145 个具名图共享同一 SPO 的宽词典。两版 Rust 1.95 Release 在同一 Linux 主机用单 Rayon 线程，两个 CPU 亲和配置各预热后交错五对。逐对核对全部目标、违规类型及完整报告。报告摘要只排除两个内核身份字段。冷校验从 Pack 加载完成开始计时，进程峰值 RSS 覆盖 Pack 加载、冷校验、报告核对和热校验。
+
+| 场景 | 冷校验中位数，ms | 峰值 RSS 配对差，KiB |
+|---|---:|---:|
+| 单焦点基数 | 2,083.03 → 208.14 / 1,887.36 → 217.74 | −319,704 / −319,924 |
+| 8,192 焦点基数 | 2,269.85 → 545.68 / 2,371.46 → 516.52 | −316,244 / −316,856 |
+| 单焦点类约束 | 1,882.88 → 1,882.84 / 1,927.86 → 1,944.13 | +260 / −32 |
+| 宽词典基数 | 6.45 → 6.29 / 6.56 → 6.48 | +52 / −332 |
+
+8,192 焦点的热校验配对差为 +14.00 / −1.91 ms。基数样本的冷校验没有构建全图。类约束两版均构建一次，后续读复用该图。
+
+同一单焦点 Pack 给 5 ms 截止，返回耗时中位数为 6.33 → 6.37 ms / 6.31 → 6.34 ms。发出取消到返回为 1.85 → 1.54 ms / 2.53 → 1.54 ms。两组共 20 对停止请求均无报告，返回时新增存活堆均为 0 B。重试与随后热读的完整报告摘要一致。257 个值的原生回归在第二个窗口和局部图交付前分别触发停止。
+
+单焦点与宽词典 Pack 的摘要分别为 `ad0917fdfe381994e5648d16ff9f4a509ba493635b57c171481d1a595db90697`、`098fa037505672ef3cfb7377ed64d2d31958bdd220a838277e4d2dc1db89f954`。多焦点与类约束 Pack 的摘要分别为 `1e4e1e21c467f6a5b12b49502c9185a217bde136de13b0897777734e6f6ce37b`、`eb922e6bb8592ef21258a9866793d38d3f14bef2f080e09d26ab19cd504b3972`。
+
+两组交错对照记录的 SHA-256 为 `2dba743930c495f37f9266544631ef7b74014cdf06d27305ca7d4becf3627aa8`、`c88a799c8ad5a00e7fad7277305229fcc3078cef1f44da3002048befc6866453`。
+
+```sh
+cargo build --locked --release --example v4_embedded_stop
+bin=${CARGO_TARGET_DIR:-target}/release/examples/v4_embedded_stop
+d=$(mktemp -d)
+"$bin" --build "$d/single.pack"
+"$bin" --build --targets 8192 "$d/many.pack"
+"$bin" --build --with-class "$d/class.pack"
+"$bin" --build --named-duplicates "$d/wide.pack"
+"$bin" --complete "$d/single.pack"
+"$bin" --complete --targets 8192 "$d/many.pack"
+"$bin" --complete --with-class "$d/class.pack"
+"$bin" --complete "$d/wide.pack"
+```
+
 ## Rust 输出字节上限
 
 `Options.max_output_bytes` 可限制受控 SELECT、ASK、派生链的最终答案以及 SHACL 报告。额度按实际 JSON 字节计算，含头、标点、转义和闭合符。恰好 N 字节可交付，少一字节返回 `output_budget_exceeded` 和 `answer=None`。即使允许 SELECT 行数截断，最终前缀编码也必须放得下。

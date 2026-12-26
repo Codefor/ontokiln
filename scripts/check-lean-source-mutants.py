@@ -932,6 +932,21 @@ cases = {
         "| ComponentIR::NodeKind(_)",
         "",
     ),
+    "api-validate-projection-embedded": (
+        "src/shacl.rs",
+        "&& matches!(self.data, ValidationData::Pack { .. })",
+        "&& matches!(self.data, ValidationData::Pack { graph: crate::rdf_graph::GraphSource::Resident(_), .. })",
+    ),
+    "api-validate-projection-window": (
+        "src/shacl.rs",
+        "for (index, object) in values.iter().enumerate() {\n            if index % 256 == 0 {",
+        "for (index, object) in values.iter().enumerate() {\n            if index % 512 == 0 {",
+    ),
+    "api-validate-projection-finish": (
+        "src/shacl.rs",
+        "    check()?;\n    Ok(Some(graph))",
+        "    Ok(Some(graph))",
+    ),
     "api-validate-count-projection": (
         "src/shacl.rs",
         "add_native(&mut graph, focus, &predicate, &native_term(object)?)?;",

@@ -20,6 +20,7 @@ NATIVE_CACHE = "ontokiln", "engine::tests::full_shacl_core_runs_on_memory_pack"
 NATIVE_PUBLICATION = "ontokiln", "shacl::native_cache_tests::cancelled_build_can_be_retried_in_the_same_cache"
 NATIVE_WAIT = "ontokiln", "shacl::native_cache_tests::waiting_for_native_graph_obeys_the_readers_deadline"
 EMBEDDED_STOP = "ontokiln", "engine::tests::embedded_graph_stop_leaves_the_unbuilt_cache_for_retry"
+PROJECTION_STOP = "ontokiln", "shacl::native_cache_tests::value_projection_stops_in_the_second_window_and_before_return"
 CORE_STOP = "ontokiln", "rdf_graph::ordered_shape_tests::core_pack_reads_poll_while_skipping_duplicate_quads"
 REPORT_SORT = "ontokiln", "shacl::tests::report_rows_keep_compact_json_order_with_reused_keys"
 REPORT_FOCUS_ORDER = "ontokiln", "shacl::tests::report_focus_preview_matches_the_full_json_order"
@@ -171,6 +172,10 @@ EXPECTED = {
     "api-validate-projection-class": (
         "v4_shacl", "mixed_value_projection_matches_native_union_and_keeps_graph_dependencies"),
     "api-validate-projection-kind": NATIVE_CACHE,
+    "api-validate-projection-embedded": (
+        "v4_shacl", "embedded_projection_matches_the_full_union_across_foci"),
+    "api-validate-projection-window": PROJECTION_STOP,
+    "api-validate-projection-finish": PROJECTION_STOP,
     "api-validate-count-projection": (
         "v4_shacl", "count_only_projection_matches_the_full_native_graph_at_every_focus"),
     **{f"api-validate-native-{name}": ("v4_shacl", "native_shapes_read_distinct_pack_closure_before_and_after_reload")
@@ -214,7 +219,7 @@ EXPECTED = {
 def run(root, env, case, expected):
     suite, name = case
     target = ["-p", suite, "--lib"] if case in (
-        ADAPTER, PULL, DEFERRED, NATIVE_CACHE, NATIVE_PUBLICATION, NATIVE_WAIT, EMBEDDED_STOP, PROJECTION,
+        ADAPTER, PULL, DEFERRED, NATIVE_CACHE, NATIVE_PUBLICATION, NATIVE_WAIT, EMBEDDED_STOP, PROJECTION, PROJECTION_STOP,
         UNION_WINDOW, NAMED_STOP, CORE_STOP, REPORT_SORT, REPORT_FOCUS_ORDER, REPORT_WIRE_BOUND, REPORT_WIRE_ORDER, REPORT_CHECKPOINTS,
         PREPARE_WINDOW, NORMALIZE_WINDOW, COMPACT_WINDOW, HEAD_BLOCK_CHARGE,
     ) else ["--test", suite]

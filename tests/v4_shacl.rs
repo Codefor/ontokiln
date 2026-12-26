@@ -1879,6 +1879,56 @@ fn count_only_projection_matches_the_full_native_graph_at_every_focus() {
 }
 
 #[test]
+fn embedded_projection_matches_the_full_union_across_foci() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        r#"
+        @prefix : <urn:> .
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        :alias <http://www.w3.org/2000/01/rdf-schema#subPropertyOf> :p .
+        :a :alias 7 ; :link :child .
+        :b :p "x"@fr, "x"@en ; :link :untyped .
+        :g { :a :p 7 . :b :p "x"@fr . :child a :Expected . }
+        :Count a sh:PropertyShape ; sh:targetNode :a, :b ;
+            sh:path :p ; sh:minCount 1 ; sh:maxCount 1 .
+        :Class a sh:PropertyShape ; sh:targetNode :a, :b ;
+            sh:path :link ; sh:nodeKind sh:IRI ; sh:class :Expected .
+        "#,
+        "trig",
+        "rdfs-supported-v1",
+    );
+    let validate = |shape: &str, component: &str| {
+        let selected = std::collections::BTreeSet::from([shape.to_owned()]);
+        let (reply, stages) = ontokiln::shacl::measure(|| {
+            controlled::validate(
+                &engine,
+                None,
+                Some(&selected),
+                None,
+                64,
+                &Options::default(),
+            )
+        });
+        assert_eq!(reply.report.status, Status::Complete);
+        let report: Value = serde_json::from_slice(&reply.answer.unwrap()).unwrap();
+        assert_eq!(report["report"]["target_count"], 2);
+        assert_eq!(report["violations"], 1, "{report}");
+        let row = &report["report"]["violations"][0];
+        assert_eq!(row["focus_term"], "<urn:b>");
+        assert_eq!(
+            row["source_constraint_component"],
+            format!("http://www.w3.org/ns/shacl#{component}ConstraintComponent")
+        );
+        (report, stages["native_graph_builds"].as_u64().unwrap())
+    };
+    let (projected, builds) = validate("<urn:Count>", "MaxCount");
+    assert_eq!(builds, 0);
+    assert_eq!(validate("<urn:Class>", "Class").1, 1);
+    assert_eq!(validate("<urn:Count>", "MaxCount"), (projected, 0));
+}
+
+#[test]
 fn mixed_value_projection_matches_native_union_and_keeps_graph_dependencies() {
     let dir = tempdir().unwrap();
     let data = r#"

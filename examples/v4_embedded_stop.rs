@@ -13,7 +13,8 @@ use ontokiln_pack::v4::{DEFAULT_GRAPH, Metadata, PackV4, Statement};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    path::{Path, PathBuf},
+    collections::BTreeSet,
+    path::PathBuf,
     sync::{Barrier, atomic::Ordering::Relaxed},
     thread,
     time::{Duration, Instant},
@@ -38,22 +39,44 @@ struct Args {
     cancel: bool,
     #[arg(long, conflicts_with_all = ["build", "cancel"])]
     complete: bool,
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=i64::from(FACTS)))]
+    targets: u32,
+    #[arg(long)]
+    with_class: bool,
+    #[arg(long, requires = "build", conflicts_with = "with_class")]
+    named_duplicates: bool,
 }
 
-fn build(path: &Path) -> Result<()> {
-    let shapes = [
+fn build(args: &Args) -> Result<()> {
+    ensure!(!args.named_duplicates || args.targets == 1);
+    let mut shapes = vec![
         [SHAPE.into(), format!("<{SH}targetNode>"), STEM.into()],
         [SHAPE.into(), format!("<{SH}property>"), PROPERTY.into()],
         [PROPERTY.into(), format!("<{SH}path>"), PREDICATE.into()],
         [
             PROPERTY.into(),
             format!("<{SH}minCount>"),
-            "\"2\"^^<http://www.w3.org/2001/XMLSchema#integer>".into(),
+            format!(
+                "\"{}\"^^<http://www.w3.org/2001/XMLSchema#integer>",
+                if args.with_class { 1 } else { 2 }
+            ),
         ],
     ];
     let subjects: Vec<_> = (0..FACTS)
         .map(|i| format!("<urn:embedded:s{i:06}>"))
         .collect();
+    shapes.extend(
+        subjects[1..args.targets as usize]
+            .iter()
+            .map(|subject| [SHAPE.into(), format!("<{SH}targetNode>"), subject.clone()]),
+    );
+    if args.with_class {
+        shapes.push([
+            PROPERTY.into(),
+            format!("<{SH}class>"),
+            "<urn:embedded:missing-class>".into(),
+        ]);
+    }
     let mut terms = subjects.clone();
     terms.extend([GRAPH.into(), OBJECT.into(), PREDICATE.into()]);
     terms.extend(shapes.iter().flatten().cloned());
@@ -69,7 +92,11 @@ fn build(path: &Path) -> Result<()> {
     let mut rows: Vec<_> = subjects
         .iter()
         .map(|subject| Statement {
-            quad: [DEFAULT_GRAPH, index(subject), id_p, id_o],
+            quad: if args.named_duplicates {
+                [index(subject), index(STEM), id_p, id_o]
+            } else {
+                [DEFAULT_GRAPH, index(subject), id_p, id_o]
+            },
             asserted: true,
             sources: vec![],
         })
@@ -84,21 +111,28 @@ fn build(path: &Path) -> Result<()> {
         asserted: true,
         sources: vec![],
     }));
-    PackV4::from_statements(terms, rows, Metadata::new("no-rules-v1", true))?.save(path)
+    PackV4::from_statements(terms, rows, Metadata::new("no-rules-v1", true))?.save(&args.pack)
 }
 
 fn run(engine: &OntologyEngine, options: &Options) -> Response {
     validate(engine, None, None, None, 64, options)
 }
 
-fn verify(reply: &Response) -> Result<String> {
+fn verify(reply: &Response, args: &Args) -> Result<String> {
     ensure!(reply.report.status == Status::Complete, "{reply:?}");
     let mut value: Value = serde_json::from_slice(reply.answer.as_ref().unwrap())?;
-    ensure!(value["conforms"] == false && value["violations"] == 1);
-    ensure!(value["report"]["target_count"] == 1);
-    let row = &value["report"]["violations"][0];
-    ensure!(row["focus_node"] == "urn:embedded:s000000");
-    ensure!(row["source_constraint_component"] == format!("{SH}MinCountConstraintComponent"));
+    ensure!(value["conforms"] == false && value["violations"] == args.targets);
+    ensure!(value["report"]["target_count"] == args.targets);
+    let component = if args.with_class { "Class" } else { "MinCount" };
+    let component = format!("{SH}{component}ConstraintComponent");
+    let rows = value["report"]["violations"].as_array().unwrap();
+    let mut foci = BTreeSet::new();
+    for row in rows {
+        ensure!(row["source_constraint_component"] == component);
+        ensure!(foci.insert(row["focus_node"].as_str().unwrap()));
+    }
+    ensure!(foci.len() == args.targets as usize);
+    ensure!((0..args.targets).all(|i| foci.contains(format!("urn:embedded:s{i:06}").as_str())));
     let kernel = value["report"]["kernel"].as_object_mut().unwrap();
     kernel.remove("source_revision");
     kernel.remove("kernel_sha256");
@@ -108,19 +142,22 @@ fn verify(reply: &Response) -> Result<String> {
 fn main() -> Result<()> {
     let args = Args::parse();
     if args.build {
-        return build(&args.pack);
+        return build(&args);
     }
     ensure!(!cfg!(debug_assertions), "use Release for timing");
     let engine = OntologyEngine::load_pack(&args.pack)?;
-    ensure!(engine.pack().quad_count() == FACTS as usize + 5);
+    ensure!(
+        engine.pack().quad_count()
+            == (FACTS + args.targets + 4) as usize + usize::from(args.with_class)
+    );
     let before = LIVE.load(Relaxed);
     PEAK.store(before, Relaxed);
     if args.complete {
         let (first, stages) = ontokiln::shacl::measure(|| run(&engine, &Options::default()));
         let peak = PEAK.load(Relaxed).saturating_sub(before);
-        let digest = verify(&first)?;
+        let digest = verify(&first, &args)?;
         let hot = run(&engine, &Options::default());
-        ensure!(verify(&hot)? == digest);
+        ensure!(verify(&hot, &args)? == digest);
         println!(
             "{}",
             json!({
@@ -178,9 +215,9 @@ fn main() -> Result<()> {
     let stopped_heap = PEAK.load(Relaxed).saturating_sub(before);
     let retained_heap = LIVE.load(Relaxed).saturating_sub(before);
     let retry = run(&engine, &Options::default());
-    let digest = verify(&retry)?;
+    let digest = verify(&retry, &args)?;
     let hot = run(&engine, &Options::default());
-    ensure!(verify(&hot)? == digest);
+    ensure!(verify(&hot, &args)? == digest);
     println!(
         "{}",
         json!({

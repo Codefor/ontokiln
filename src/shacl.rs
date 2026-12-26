@@ -212,6 +212,53 @@ mod native_cache_tests {
         });
         assert!(cache.get().is_none());
     }
+
+    #[test]
+    fn value_projection_stops_in_the_second_window_and_before_return() {
+        let schema = native_schema(
+            SchemaIR::from_str(
+                &format!(
+                    r#"<urn:S> a <{SH}PropertyShape> ;
+                        <{SH}path> <urn:p> ; <{SH}minCount> 1 ."#
+                ),
+                &RDFFormat::Turtle,
+                None,
+                &ReaderMode::default(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let (_, shape) = schema.iter().next().unwrap();
+        let focus = native_term("<urn:s>").unwrap();
+        let values = (0..257).map(|i| format!("<urn:o:{i}>")).collect();
+        for stop_at in [2, 3] {
+            let options = Options::default();
+            let reply = Execution::run(&options, |scope| {
+                let mut checks = 0;
+                let projected = value_graph(shape, &focus, Some("<urn:p>"), &values, || {
+                    checks += 1;
+                    if checks == stop_at {
+                        options.cancellation.cancel();
+                    }
+                    scope.check()?;
+                    Ok(())
+                });
+                assert!(
+                    projected.is_err(),
+                    "projection returned before check {stop_at}"
+                );
+                projected?;
+                Ok(vec![])
+            });
+            assert_eq!(reply.report.status, Status::Cancelled);
+            assert!(reply.answer.is_none());
+        }
+        assert!(
+            value_graph(shape, &focus, Some("<urn:p>"), &values, || Ok(()))
+                .unwrap()
+                .is_some()
+        );
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1127,19 +1174,16 @@ impl Composed<'_, '_, '_> {
             focus,
             |focus: &str| -> Result<Vec<Value>> {
                 let term = native_term(focus)?;
+                let scope = self.queries.scope();
                 let local = if self.native_cache.is_some_and(|cache| cache.get().is_none())
-                    && matches!(
-                        self.data,
-                        ValidationData::Pack {
-                            graph: crate::rdf_graph::GraphSource::Resident(_engine),
-                            ..
-                        }
-                    ) {
-                    value_graph(compiled, &term, path.as_deref(), &values)?
+                    && matches!(self.data, ValidationData::Pack { .. })
+                {
+                    value_graph(compiled, &term, path.as_deref(), &values, || {
+                        crate::rdf_graph::check_scope(scope)
+                    })?
                 } else {
                     None
                 };
-                let scope = self.queries.scope();
                 let native = if let Some(graph) = &local {
                     graph
                 } else if let Some(cache) = self.native_cache {
@@ -1663,6 +1707,7 @@ fn value_graph(
     focus: &oxrdf::Term,
     path: Option<&str>,
     values: &BTreeSet<String>,
+    mut check: impl FnMut() -> Result<()>,
 ) -> Result<Option<InMemoryGraph>> {
     use shacl_ir::compiled::component_ir::ComponentIR;
     let wrong_path = match (shape.path(), path) {
@@ -1699,10 +1744,14 @@ fn value_graph(
     let mut graph = InMemoryGraph::new();
     if let Some(path) = path {
         let predicate = native_term(path)?;
-        for object in values {
+        for (index, object) in values.iter().enumerate() {
+            if index % 256 == 0 {
+                check()?;
+            }
             add_native(&mut graph, focus, &predicate, &native_term(object)?)?;
         }
     }
+    check()?;
     Ok(Some(graph))
 }
 

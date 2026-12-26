@@ -2205,10 +2205,14 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
         let mut graph = InMemoryGraph::new();
         if let Some(path) = path {
             let predicate = native_term(path)?;
-            for object in values {
+            for (index, object) in values.iter().enumerate() {
+                if index % 256 == 0 {
+                    check()?;
+                }
                 add_native(&mut graph, focus, &predicate, &native_term(object)?)?;
             }
         }
+        check()?;
         Ok(Some(graph))
     }) && route!(s, "NativeCache::default", {
         Self {
@@ -2446,19 +2450,16 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             focus,
             |focus: &str| -> Result<Vec<Value>> {
                 let term = native_term(focus)?;
+                let scope = self.queries.scope();
                 let local = if self.native_cache.is_some_and(|cache| cache.get().is_none())
-                    && matches!(
-                        self.data,
-                        ValidationData::Pack {
-                            graph: crate::rdf_graph::GraphSource::Resident(_engine),
-                            ..
-                        }
-                    ) {
-                    value_graph(compiled, &term, path.as_deref(), &values)?
+                    && matches!(self.data, ValidationData::Pack { .. })
+                {
+                    value_graph(compiled, &term, path.as_deref(), &values, || {
+                        crate::rdf_graph::check_scope(scope)
+                    })?
                 } else {
                     None
                 };
-                let scope = self.queries.scope();
                 let native = if let Some(graph) = &local {
                     graph
                 } else if let Some(cache) = self.native_cache {
