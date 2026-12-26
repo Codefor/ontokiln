@@ -33,6 +33,7 @@ NATIVE_REPORT_STOP = "ontokiln", "shacl::native_cache_tests::native_report_stops
 SMALL_NATIVE_REPORT = "ontokiln", "shacl::native_cache_tests::native_report_coalesces_small_passes_but_checks_both_boundaries"
 ORIGINAL_VALUE_REPORT = "ontokiln", "shacl::native_cache_tests::original_value_reports_poll_across_components_and_before_return"
 LANGUAGE_STOP = "ontokiln", "shacl::native_cache_tests::language_ranges_poll_by_width_and_before_return"
+LANGUAGE_MATCH = "ontokiln", "shacl::native_cache_tests::language_ranges_keep_wildcard_prefix_and_rdf_value_semantics"
 DEFERRED = "ontokiln", "engine::tests::external_pack_validation_defers_graph_until_sparql"
 OVERLAY = {"overlay-skip", "overlay-match", "overlay-overlap", "overlay-external-identity",
            "overlay-build-object", "dataset-overlay-only"}
@@ -165,9 +166,7 @@ EXPECTED = {
     "api-validate-original-value-display": ORIGINAL_VALUE_REPORT,
     "api-validate-language-window": LANGUAGE_STOP,
     "api-validate-language-finish": LANGUAGE_STOP,
-    "api-validate-language-prefix": (
-        "ontokiln", "shacl::native_cache_tests::language_ranges_keep_wildcard_prefix_and_rdf_value_semantics"
-    ),
+    "api-validate-language-prefix": LANGUAGE_MATCH,
     **{name: ("v4_shacl", "logical_lists_propagate_late_errors_and_keep_repeated_members")
        for name in ("api-validate-logic-xone", "constraint-logic-early", "constraint-logic-invert")},
     **{name: ("v4_shacl", "visits_reuse_completed_pairs_only_within_one_validation")
@@ -282,7 +281,7 @@ def run(root, env, case, expected):
         UNION_WINDOW, NAMED_STOP, CORE_STOP, REPORT_SORT, REPORT_FOCUS_ORDER, REPORT_WIRE_BOUND, REPORT_WIRE_ORDER, REPORT_CHECKPOINTS,
         PREPARE_WINDOW, NORMALIZE_WINDOW, COMPACT_WINDOW, HEAD_BLOCK_CHARGE, HEAD_BUCKET_CEIL,
         EMBEDDED_SHAPE_WINDOW, EMBEDDED_NATIVE, PACK_NATIVE_STOP, CLASS_PROJECTION, CLASS_WINDOW, VISIT_BUDGET,
-        NATIVE_REPORT_STOP, SMALL_NATIVE_REPORT, ORIGINAL_VALUE_REPORT,
+        NATIVE_REPORT_STOP, SMALL_NATIVE_REPORT, ORIGINAL_VALUE_REPORT, LANGUAGE_STOP, LANGUAGE_MATCH,
     ) else ["--test", suite]
     result = subprocess.run(
         ["cargo", "test", "--locked", *target, "--", "--exact", name],
