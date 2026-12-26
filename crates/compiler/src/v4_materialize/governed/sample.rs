@@ -1,6 +1,7 @@
 //! Bounded, deterministic statistics for the first join and singleton
 //! prefixes. Inspect physical positions and endpoints without walking intervals.
 use super::{Cell, DEFAULT_GRAPH, Program, Task, View, atom_pattern, bind_atom};
+use ontokiln_pack::v4::{Matches, Quad};
 use serde::Serialize;
 
 const STRATA: u64 = 32;
@@ -40,6 +41,14 @@ fn raise(uniform: u64, observed: u64) -> bool {
 
 fn singleton(physical: usize) -> bool {
     physical == 1
+}
+
+fn overlap_budget(left: u64, right: u64) -> bool {
+    left <= 4096 && right <= 4096 - left
+}
+
+fn overlap_advance(left: u32, right: u32) -> (bool, bool) {
+    (left <= right, right <= left)
 }
 
 // Price endpoint work per lookup, but round expected output once for the
@@ -142,6 +151,62 @@ impl Task<'_> {
                 .all(|v| v == key || !left_binds(v))
     }
 
+    // With fixed predicate and object, POS presents the interval in
+    // subject order. A visible default-graph row is unique for each subject.
+    fn subject_overlap(
+        &self,
+        left: &[Cell; 4],
+        rows: &Matches<'_>,
+        size: u64,
+        right: &[Cell; 4],
+    ) -> Option<u64> {
+        if self.is_rules()
+            || !self.optional_starts.is_empty()
+            || self.skip != 0
+            || self.limit != u64::MAX
+            || !matches!((left[1], right[1]), (Cell::Var(a), Cell::Var(b)) if a == b)
+            || !matches!(
+                atom_pattern(left, &self.conditions.seed),
+                [Some(DEFAULT_GRAPH), None, Some(_), Some(_)]
+            )
+        {
+            return None;
+        }
+        let [Some(DEFAULT_GRAPH), None, Some(p), Some(o)] =
+            atom_pattern(right, &self.conditions.seed)
+        else {
+            return None;
+        };
+        let other = self
+            .pack
+            .matching(None, Some(p), Some(o), None, View::Closure);
+        let other_size = other.size_hint().1? as u64;
+        if !overlap_budget(size, other_size) {
+            return None;
+        }
+        let subject = |(id, [graph, subject, _, _]): (usize, Quad)| {
+            (graph == DEFAULT_GRAPH && self.visible(id)).then_some(subject)
+        };
+        let mut left = (0..size)
+            .map(|i| rows.physical_at(i as usize).and_then(subject))
+            .peekable();
+        let mut right = (0..other_size)
+            .map(|i| other.physical_at(i as usize).and_then(subject))
+            .peekable();
+        let mut hits = 0;
+        while let (Some(&a), Some(&b)) = (left.peek(), right.peek()) {
+            let (advance_left, advance_right) = overlap_advance(a?, b?);
+            if advance_left {
+                let _ = left.next();
+            }
+            if advance_right {
+                let _ = right.next();
+            }
+            hits += u64::from(advance_left && advance_right);
+        }
+        Some(hits)
+    }
+
     pub(super) fn sample(
         &self,
         p: &Program,
@@ -164,6 +229,20 @@ impl Task<'_> {
         let [_, s, pred, o] = atom_pattern(left, &self.conditions.seed);
         let rows = self.pack.matching(s, pred, o, None, View::Closure);
         let size = rows.size_hint().1? as u64;
+        if middle.is_none()
+            && size > STRATA
+            && let Some(hits) = self.subject_overlap(left, &rows, size, right)
+        {
+            let uniform = width.div_ceil((self.pack.term_count() as u64).max(1));
+            let peak = u64::from(hits != 0);
+            return Some(Sample {
+                probes: size,
+                total_width: hits,
+                max_width: peak,
+                uniform,
+                fanout: uniform.max(peak),
+            });
+        }
         if middle.is_some() && !allows_correlated_prefix(size) {
             return None;
         }

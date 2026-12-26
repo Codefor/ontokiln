@@ -167,6 +167,8 @@ EXPECTED = {
     "api-validate-language-window": LANGUAGE_STOP,
     "api-validate-language-finish": LANGUAGE_STOP,
     "api-validate-language-prefix": LANGUAGE_MATCH,
+    **{name: ("v4_governed", "bounded_subject_overlap_quotes_the_full_correlated_slice")
+       for name in ("cost-overlap-budget", "cost-overlap-equal")},
     **{name: ("v4_shacl", "logical_lists_propagate_late_errors_and_keep_repeated_members")
        for name in ("api-validate-logic-xone", "constraint-logic-early", "constraint-logic-invert")},
     **{name: ("v4_shacl", "visits_reuse_completed_pairs_only_within_one_validation")
@@ -307,6 +309,7 @@ def main():
                 "cost-headblock-rank", "cost-headblock-work",
                 "cost-headbitmap-address", "cost-headbitmap-charge", "cost-headbucket-ceil",
                 "cost-both", "cost-either", "cost-ops", "cost-position", "cost-mean", "cost-raise", "cost-scale",
+                "cost-overlap-budget", "cost-overlap-equal",
                 "cost-batch", "cost-penalty", "cost-freed", "cost-reclaim", "cost-water",
                 "cost-blocksize", "cost-stable", "cost-copies", "cost-decode", "cost-attempt",
                 "cost-outer", "cost-floor", "cost-bitmap", "cost-entry", "cost-bits", "cost-absent",

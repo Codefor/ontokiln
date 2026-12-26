@@ -131,4 +131,90 @@ theorem dense (incoming fan : Nat) (h : 0 < fan) :
   have bound := Nat.mul_le_mul_left incoming h
   split <;> simp_all <;> omega
 
+
+theorem counteroverlapbudget :
+    Captured.overlapBudget 2048 2048 = true ∧ Captured.overlapBudget 2048 2049 = false := by decide
+
+theorem counteroverlapequal :
+    Captured.overlapLeft 7 7 = true ∧ Captured.overlapRight 7 7 = true := by decide
+
+theorem overlap_bound (left right : Nat) :
+    Captured.overlapBudget left right = true ↔ left + right ≤ 4096 := by
+  simp [Captured.overlapBudget]
+  omega
+
+theorem overlap_progress (left right : Nat) :
+    (Captured.overlapLeft left right || Captured.overlapRight left right) = true ∧
+    ((Captured.overlapLeft left right && Captured.overlapRight left right) = true ↔ left = right) := by
+  simp [Captured.overlapLeft, Captured.overlapRight]
+  omega
+
+def mergeOverlap (left right : List Nat) : Nat :=
+  match left, right with
+  | a :: as, b :: bs =>
+    if Captured.overlapLeft a b then
+      if Captured.overlapRight a b then 1 + mergeOverlap as bs
+      else mergeOverlap as (b :: bs)
+    else mergeOverlap (a :: as) bs
+  | _, _ => 0
+termination_by left.length + right.length
+
+private theorem below_keys {a b : Nat} {tail : List Nat} (lo : a < b)
+    (sorted : List.Pairwise (· < ·) (b :: tail)) : a ∉ b :: tail := by
+  intro member
+  rcases List.mem_cons.mp member with same | rest
+  · omega
+  · have order := (List.pairwise_cons.mp sorted).1 a rest
+    omega
+
+private theorem drop_key (xs ys : List Nat) (key : Nat) (absent : key ∉ xs) :
+    (xs.filter (fun x => (key :: ys).contains x)) = xs.filter ys.contains := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    have different : key ≠ x := fun same => absent (by simp [same])
+    have tail : key ∉ xs := fun member => absent (List.mem_cons_of_mem x member)
+    rw [List.filter_cons, List.filter_cons, ih tail]
+    simp [Ne.symm different]
+
+theorem merge_overlap (left right : List Nat)
+    (sortedLeft : List.Pairwise (· < ·) left) (sortedRight : List.Pairwise (· < ·) right) :
+    mergeOverlap left right = (left.filter right.contains).length := by
+  cases left with
+  | nil => simp [mergeOverlap]
+  | cons a as =>
+    cases right with
+    | nil =>
+      have empty (xs : List Nat) : xs.filter ([] : List Nat).contains = [] := by
+        induction xs with
+        | nil => rfl
+        | cons x xs ih => exact ih
+      simp [mergeOverlap, empty]
+    | cons b bs =>
+      have sl := (List.pairwise_cons.mp sortedLeft).2
+      have sr := (List.pairwise_cons.mp sortedRight).2
+      by_cases ab : a ≤ b
+      · by_cases ba : b ≤ a
+        · have same : a = b := by omega
+          subst b
+          have absent : a ∉ as := by
+            intro member
+            have order := (List.pairwise_cons.mp sortedLeft).1 a member
+            omega
+          simp only [mergeOverlap, Captured.overlapLeft, Captured.overlapRight, Nat.le_refl,
+            decide_true, ite_true, List.filter_cons, List.contains_cons, BEq.rfl,
+            Bool.true_or, List.length_cons]
+          rw [drop_key as bs a absent, merge_overlap as bs sl sr]
+          omega
+        · have absent := below_keys (Nat.lt_of_not_ge ba) sortedRight
+          have miss : (b :: bs).contains a = false := by simpa using absent
+          simp only [mergeOverlap, Captured.overlapLeft, Captured.overlapRight, ab, ba,
+            decide_true, decide_false, ite_true, List.filter_cons, miss]
+          exact merge_overlap as (b :: bs) sl sortedRight
+      · have absent := below_keys (Nat.lt_of_not_ge ab) sortedLeft
+        rw [drop_key (a :: as) bs b absent]
+        simp only [mergeOverlap, Captured.overlapLeft, ab, decide_false]
+        exact merge_overlap (a :: as) bs sortedLeft sr
+termination_by left.length + right.length
+
 end Cost.Sample

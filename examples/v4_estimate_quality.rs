@@ -10,6 +10,7 @@ use ontokiln_pack::v4::{DEFAULT_GRAPH, View::Closure};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 use std::{collections::BTreeMap, fmt::Write as _, fs};
 
@@ -25,6 +26,8 @@ struct Args {
     wide_head: bool,
     #[arg(long, conflicts_with_all = ["deep", "wide_head"])]
     correlation_skew: bool,
+    #[arg(long, conflicts_with_all = ["deep", "wide_head", "correlation_skew"])]
+    orders_pack: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -412,6 +415,98 @@ fn check_chain(
     Ok(())
 }
 
+fn check_orders(answer: &Answer<'_, '_>, expected: &[[String; 3]]) -> Result<()> {
+    let mut rows = Vec::with_capacity(expected.len());
+    let term = |id| answer.prepared().term(id).context("unknown order binding");
+    for row in answer.rows() {
+        let [order, customer, region] = row else {
+            anyhow::bail!("wrong order projection width");
+        };
+        rows.push([term(*order)?, term(*customer)?, term(*region)?]);
+    }
+    rows.sort_unstable();
+    ensure!(
+        answer.count() == expected.len() as u64
+            && rows.into_iter().eq(expected
+                .iter()
+                .map(|row| row.each_ref().map(String::as_str))),
+        "order join differs from the generator oracle"
+    );
+    Ok(())
+}
+
+fn order_join_matrix(out: &mut impl Write, path: &Path) -> Result<()> {
+    const NS: &str = "urn:ontokiln:kernel-bench:";
+    const RECORDS: usize = 9_999;
+    let engine = OntologyEngine::load_pack(path)?;
+    ensure!(
+        engine.pack().quad_count() == 186_240,
+        "expected the 100K orders Pack"
+    );
+    writeln!(
+        out,
+        "{}",
+        json!({"suite":"v4-estimate-orders/v1","quads":engine.pack().quad_count(),
+            "kernel":ontokiln::identity::kernel()})
+    )?;
+    let mut outcomes = Outcomes::default();
+    let mut missing = 0;
+    for region in 0..8 {
+        let region_term = format!("<{NS}region/{region}>");
+        for segment in 0..5 {
+            let case = format!("region_{region}_segment_{segment}");
+            let query = format!(
+                "PREFIX b: <{NS}> SELECT ?order ?customer ?region WHERE {{
+                  ?order b:customer ?customer .
+                  ?customer b:region ?region ; b:segment <{NS}segment/{segment}> .
+                  FILTER(?region = {region_term})
+                }}"
+            );
+            let expected: Vec<_> = (0..RECORDS)
+                .filter(|i| i % 8 == region && i % 5 == segment)
+                .map(|i| {
+                    [
+                        format!("<{NS}order/{i:09}>"),
+                        format!("<{NS}customer/{i:09}>"),
+                        region_term.clone(),
+                    ]
+                })
+                .collect();
+            let start = Instant::now();
+            let task = governed::query(&engine, &query, ontokiln_pack::v4::View::Asserted)?;
+            let prepare_ns = start.elapsed().as_nanos();
+            writeln!(
+                out,
+                "{}",
+                json!({"case":case,"prepare_ns":prepare_ns,"query":query})
+            )?;
+            let compact = expected.len() as u64 * 3 * 4;
+            for bytes in [compact, WIDE] {
+                if let Err(error) = observe(out, &mut outcomes, &case, &task, bytes, |answer| {
+                    check_orders(answer, &expected)
+                }) {
+                    let Some(rejected) = error.downcast_ref::<governed::Rejected>() else {
+                        return Err(error);
+                    };
+                    ensure!(rejected.reason == Stop::AdmissionBytes, error);
+                    missing += 1;
+                    writeln!(
+                        out,
+                        "{}",
+                        json!({"case":case,"bytes":bytes,"reference_rejection":rejected})
+                    )?;
+                }
+            }
+        }
+    }
+    summarize(out, outcomes)?;
+    ensure!(
+        missing == 0,
+        "{missing} orders reference executions could not start"
+    );
+    Ok(())
+}
+
 fn observe(
     out: &mut impl Write,
     outcomes: &mut Outcomes,
@@ -598,6 +693,9 @@ fn deep_chain(out: &mut impl Write, engine: &OntologyEngine, order: NodeOrder) -
 fn main() -> Result<()> {
     let args = Args::parse();
     let mut out = io::BufWriter::new(io::stdout().lock());
+    if let Some(path) = &args.orders_pack {
+        return order_join_matrix(&mut out, path);
+    }
     let mut outcomes = Outcomes::default();
     let dir = tempfile::tempdir()?;
     let graph = if args.correlation_skew {

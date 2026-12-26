@@ -49,6 +49,95 @@ fn bag(mut v: Value) -> Value {
     v
 }
 #[test]
+fn bounded_subject_overlap_quotes_the_full_correlated_slice() {
+    for (width, named_duplicate) in [(2048, false), (256, true)] {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("overlap.trig");
+        let mut data = String::from("@prefix : <urn:> .\n");
+        let hits = width / 4;
+        for i in 0..width {
+            writeln!(data, ":s{i:05} :p :a .").unwrap();
+            if i % 4 == 0 {
+                writeln!(data, ":s{i:05} :q :b .").unwrap();
+            }
+        }
+        for i in width..2 * width - hits {
+            writeln!(data, ":s{i:05} :q :b .").unwrap();
+        }
+        if named_duplicate {
+            data += ":g { :s00000 :p :a }";
+        }
+        fs::write(&path, &data).unwrap();
+        let engine = OntologyEngine::build(
+            &[Source {
+                path,
+                document_id: "overlap".into(),
+                format: "trig".into(),
+                base_iri: None,
+                expected_sha256: format!("{:x}", Sha256::digest(&data)),
+            }],
+            "no-rules-v1",
+            &[],
+        )
+        .unwrap()
+        .0;
+        let task = query(
+            &engine,
+            "SELECT ?s WHERE { ?s <urn:p> <urn:a>; <urn:q> <urn:b> }",
+            Closure,
+        )
+        .unwrap();
+        let bind = &task.estimate().bind;
+        let estimate = bind.steps[0].last().unwrap().sample.unwrap();
+        let limits = if named_duplicate {
+            assert_eq!(estimate.probes, 32);
+            BIG
+        } else {
+            assert_eq!(estimate.probes, width as u64);
+            assert_eq!(estimate.total_width, hits as u64);
+            assert_eq!(bind.estimated_bytes, hits as u64 * 4);
+            Limits {
+                bytes: bind.estimated_bytes,
+                work: bind.work,
+            }
+        };
+        let pool = Governor::new(limits.bytes);
+        let response = task.execute(&pool, limits).unwrap();
+        let mut got: Vec<_> = response
+            .rows()
+            .map(|row| response.prepared().term(row[0]).unwrap())
+            .collect();
+        got.sort_unstable();
+        assert_eq!(
+            got,
+            (0..width)
+                .step_by(4)
+                .map(|i| format!("<urn:s{i:05}>"))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(response.count(), hits as u64);
+        let used = response.usage();
+        drop(response);
+        assert_eq!(pool.live_bytes(), 0);
+        if !named_duplicate {
+            for tight in [
+                Limits {
+                    work: used.work - 1,
+                    ..limits
+                },
+                Limits {
+                    bytes: limits.bytes - 1,
+                    ..limits
+                },
+            ] {
+                assert!(task.execute(&pool, tight).is_err());
+                assert_eq!(pool.live_bytes(), 0);
+            }
+        }
+    }
+}
+
+#[test]
 fn price_and_choose() {
     let e = engine(false);
     let request = query(&e, READ, Closure).unwrap();

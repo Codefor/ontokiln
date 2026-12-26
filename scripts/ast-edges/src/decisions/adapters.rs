@@ -326,6 +326,7 @@ pub(super) fn extract() {
         String::new()
     };
     let (schemas, cache, active, visits) = isolation::validation();
+    let unique_visits = distinct_report_visits(foci, shapes, || queries.check())?;
     let context = Composed {
         data,
         queries,
@@ -337,6 +338,7 @@ pub(super) fn extract() {
         schema_configuration,
         schemas,
         cache,
+        unique_visits,
         active,
         visits,
         max_depth: limits.max_depth,

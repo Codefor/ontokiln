@@ -35,6 +35,9 @@ jobs:
           mkdir -p target/budget-acceptance
           cargo run --locked --example v4_estimate_quality > target/budget-acceptance/estimate.jsonl
           cargo run --locked --example v4_estimate_quality -- --correlation-skew > target/budget-acceptance/estimate-correlation-skew.jsonl
+          cargo build --locked --bin ontokiln
+          python3 -B benchmarks/v4_estimate_orders.py target/debug/ontokiln target/order-estimate > target/budget-acceptance/orders-input.json
+          cargo run --locked --example v4_estimate_quality -- --orders-pack target/order-estimate/orders.pack > target/budget-acceptance/estimate-orders.jsonl
           cargo run --locked --example v4_estimate_quality -- --deep padded > target/budget-acceptance/estimate-padded.jsonl
           cargo run --locked --example v4_estimate_quality -- --deep mixed-width > target/budget-acceptance/estimate-mixed-width.jsonl
           cargo run --locked --example v4_estimate_quality -- --wide-head > target/budget-acceptance/estimate-wide-head.jsonl

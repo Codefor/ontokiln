@@ -57,6 +57,39 @@ pub(super) fn extract() {
         &[(parse_quote!(width),"width")]);
     emit("exactPrefix (correlated : Bool) (width : Nat) : Bool",tail(&body(sample,"exact_prefix")),
         &[(parse_quote!(correlated),"correlated"),(parse_quote!(width),"width")]);
+    let overlap_fields = [(parse_quote!(left),"left"),(parse_quote!(right),"right")];
+    emit("overlapBudget (left right : Nat) : Bool",tail(&body(sample,"overlap_budget")),&overlap_fields);
+    let advances=body(sample,"overlap_advance");
+    let Expr::Tuple(pair)=tail(&advances) else {panic!("review overlap advances");};
+    assert_eq!(pair.elems.len(),2);
+    emit("overlapLeft (left right : Nat) : Bool",&pair.elems[0],&overlap_fields);
+    emit("overlapRight (left right : Nat) : Bool",&pair.elems[1],&overlap_fields);
+    fixed(sample,"Task::subject_overlap",r"{
+        if self.is_rules() || !self.optional_starts.is_empty() || self.skip!=0
+            || self.limit!=u64::MAX
+            || !matches!((left[1],right[1]),(Cell::Var(a),Cell::Var(b)) if a==b)
+            || !matches!(atom_pattern(left, &self.conditions.seed),
+                         [Some(DEFAULT_GRAPH),None,Some(_),Some(_)])
+        { return None; }
+        let [Some(DEFAULT_GRAPH),None,Some(p),Some(o)] =
+            atom_pattern(right,&self.conditions.seed) else { return None; };
+        let other=self.pack.matching(None,Some(p),Some(o),None,View::Closure);
+        let other_size=other.size_hint().1? as u64;
+        if !overlap_budget(size,other_size) { return None; }
+        let subject=|(id,[graph,subject,_,_]): (usize,Quad)| {
+            (graph==DEFAULT_GRAPH && self.visible(id)).then_some(subject)
+        };
+        let mut left=(0..size).map(|i| rows.physical_at(i as usize).and_then(subject)).peekable();
+        let mut right=(0..other_size).map(|i| other.physical_at(i as usize).and_then(subject)).peekable();
+        let mut hits=0;
+        while let (Some(&a),Some(&b))=(left.peek(),right.peek()) {
+            let (advance_left,advance_right)=overlap_advance(a?,b?);
+            if advance_left { let _=left.next(); }
+            if advance_right { let _=right.next(); }
+            hits+=u64::from(advance_left && advance_right);
+        }
+        Some(hits)
+    }");
     fixed(sample,"Sample::rows","{
         if incoming==0 {return 0;}
         let batch=if self.probes==STRATA {
@@ -119,6 +152,15 @@ pub(super) fn extract() {
     }));
     Sites::new(&observe).sequence(parse_quote!({
         let size=rows.size_hint().1? as u64;
+        if middle.is_none() && size>STRATA
+            && let Some(hits)=self.subject_overlap(left,&rows,size,right)
+        {
+            let uniform=width.div_ceil((self.pack.term_count() as u64).max(1));
+            let peak=u64::from(hits!=0);
+            return Some(Sample{
+                probes:size,total_width:hits,max_width:peak,uniform,fanout:uniform.max(peak),
+            });
+        }
         if middle.is_some() && !allows_correlated_prefix(size) {return None;}
         let exact=exact_prefix(middle.is_some(),size);
         let probes=if exact{size}else{STRATA};

@@ -2112,6 +2112,16 @@ cases = {
         "s.probes < order[0].physical_width",
         "s.probes <= order[0].physical_width",
     ),
+    "cost-overlap-budget": (
+        "crates/compiler/src/v4_materialize/governed/sample.rs",
+        "left <= 4096 && right <= 4096 - left",
+        "left <= 4096 && right < 4096 - left",
+    ),
+    "cost-overlap-equal": (
+        "crates/compiler/src/v4_materialize/governed/sample.rs",
+        "(left <= right, right <= left)",
+        "(left < right, right <= left)",
+    ),
     "cost-raise": (
         "crates/compiler/src/v4_materialize/governed/sample.rs",
         "observed > uniform",
@@ -2403,6 +2413,8 @@ decision_modules = {
     "cost-prefix-limit": "crates/compiler/src/v4_materialize/governed/SampleProof",
     "cost-prefix-strata": "crates/compiler/src/v4_materialize/governed/SampleProof",
     "cost-prefix-hash": "crates/compiler/src/v4_materialize/governed/SampleProof",
+    "cost-overlap-budget": "crates/compiler/src/v4_materialize/governed/SampleProof",
+    "cost-overlap-equal": "crates/compiler/src/v4_materialize/governed/SampleProof",
     "cost-raise": "crates/compiler/src/v4_materialize/governed/SampleProof",
     "cost-outer": "crates/compiler/src/v4_materialize/governed/OptionalProof",
     "cost-floor": "crates/compiler/src/v4_materialize/governed/OptionalProof",
