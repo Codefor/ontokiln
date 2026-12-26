@@ -9,6 +9,16 @@ import subprocess
 from spec_matrix import check_chain_failure, check_charge_failure, check_failed_goal, check_pull_failure
 
 cases = {
+    "api-validate-embedded-window": (
+        "src/engine.rs",
+        ".checked_union_triples(None, None, None, view, &mut check)",
+        ".checked_union_triples(None, None, None, view, || Ok(()))",
+    ),
+    "api-validate-embedded-before-set": (
+        "src/engine.rs",
+        "        check()?;\n        rows.into_iter().collect()",
+        "        rows.into_iter().collect()",
+    ),
     "api-validate-native-publication": (
         "src/shacl.rs",
         "crate::rdf_graph::check_scope(scope)?;\n        Self::graph(self.ready.get_or_init",

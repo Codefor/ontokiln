@@ -28,7 +28,6 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
-use std::sync::OnceLock;
 
 /// Request-scoped derived data and intermediate/fact budget configuration.
 #[derive(Clone, Copy)]
@@ -158,7 +157,7 @@ impl
 
 pub struct OntologyEngine {
     reasoner: EngineV4,
-    validation_graph: OnceLock<Graph>,
+    validation_graph: crate::shacl::NativeCache<Graph>,
     native_graph: crate::shacl::NativeCache,
     shacl_schemas: crate::shacl::SchemaCache,
 }
@@ -172,7 +171,7 @@ impl publication::Reader<PackV4, anyhow::Error> for OntologyEngine {
     fn initialize(pack: PackV4) -> Self {
         Self {
             reasoner: EngineV4::new(pack),
-            validation_graph: OnceLock::new(),
+            validation_graph: crate::shacl::NativeCache::default(),
             native_graph: crate::shacl::NativeCache::default(),
             shacl_schemas: crate::shacl::SchemaCache::default(),
         }
@@ -399,22 +398,16 @@ impl OntologyEngine {
     }
 
     pub(crate) fn data_graph(&self) -> &Graph {
-        self.validation_graph.get_or_init(|| {
-            let pack = self.pack();
-            Graph {
-                triples: pack
-                    .union_triples(None, None, None, crate::shacl::targets::data_view())
-                    .map(|[s, p, o]| {
-                        [
-                            pack.term(s).expect("validated Pack subject ID").to_owned(),
-                            pack.term(p)
-                                .expect("validated Pack predicate ID")
-                                .to_owned(),
-                            pack.term(o).expect("validated Pack object ID").to_owned(),
-                        ]
-                    })
-                    .collect(),
-            }
+        self.data_graph_in_scope(None)
+            .expect("validated Pack data graph")
+    }
+
+    fn data_graph_in_scope(
+        &self,
+        scope: Option<&ontokiln_reasoner::v4::controlled::Execution<'_>>,
+    ) -> Result<&Graph> {
+        self.validation_graph.get_or_build(scope, || {
+            build_validation_graph(self.pack(), scope.map(|scope| move || scope.check()))
         })
     }
     /// Parse and validate the supplied frozen external Shapes source files.
@@ -463,6 +456,10 @@ impl OntologyEngine {
     ) -> Result<crate::shacl::Validation<R>> {
         crate::rdf_graph::check_scope(scope)?;
         let embedded = shapes.is_none();
+        let shapes = match (shapes, scope) {
+            (None, Some(scope)) => Some(self.data_graph_in_scope(Some(scope))?),
+            (shapes, _) => shapes,
+        };
         let shapes = shapes.unwrap_or_else(|| self.data_graph());
         let selected = selected_shapes.cloned().unwrap_or_else(|| {
             let indexed = if embedded {
@@ -493,6 +490,36 @@ impl OntologyEngine {
         crate::rdf_graph::check_scope(scope)?;
         Ok(report)
     }
+}
+
+fn build_validation_graph(
+    pack: &PackV4,
+    check: Option<impl FnMut() -> std::io::Result<()>>,
+) -> Result<Graph> {
+    let view = crate::shacl::targets::data_view();
+    let decode = |[s, p, o]: [u32; 3]| {
+        [
+            pack.term(s).expect("validated Pack subject ID").to_owned(),
+            pack.term(p)
+                .expect("validated Pack predicate ID")
+                .to_owned(),
+            pack.term(o).expect("validated Pack object ID").to_owned(),
+        ]
+    };
+    let triples = if let Some(mut check) = check {
+        // A stopped scan drops its rows before constructing the ordered set.
+        let rows = pack
+            .checked_union_triples(None, None, None, view, &mut check)
+            .map(|row| row.map(decode))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        check()?;
+        rows.into_iter().collect()
+    } else {
+        pack.union_triples(None, None, None, view)
+            .map(decode)
+            .collect()
+    };
+    Ok(Graph { triples })
 }
 
 // Observe the scoped subject before union deduplication, from the same
@@ -950,6 +977,59 @@ mod tests {
                 .unwrap();
         assert!(engine.validation_graph.get().is_none());
         let report = engine.validate(None, None, None, 64).unwrap();
+        assert_eq!(report["violations"], 1);
+        assert!(engine.validation_graph.get().is_some());
+        assert_eq!(engine.validate(None, None, None, 64).unwrap(), report);
+    }
+
+    #[test]
+    fn embedded_graph_stop_leaves_the_unbuilt_cache_for_retry() {
+        use std::fmt::Write as _;
+
+        let dir = tempdir().unwrap();
+        let mut data = format!(
+            r#"@prefix sh: <{SH}> .
+            <urn:Shape> a sh:NodeShape ; sh:targetNode <urn:s> ;
+              sh:property [ sh:path <urn:p> ; sh:hasValue <urn:missing> ] ."#
+        );
+        for i in 0..300 {
+            writeln!(data, "<urn:node:{i}> <urn:p> <urn:o> .").unwrap();
+        }
+        let (engine, _) =
+            OntologyEngine::build(&[source(dir.path(), "data.ttl", &data)], "no-rules-v1", &[])
+                .unwrap();
+        for stop_at in [2, 3] {
+            let options = controlled::Options::default();
+            let reply = ontokiln_reasoner::v4::controlled::Execution::run(&options, |scope| {
+                engine.validation_graph.get_or_build(Some(scope), || {
+                    let mut checks = 0;
+                    build_validation_graph(
+                        engine.pack(),
+                        Some(|| {
+                            checks += 1;
+                            if checks == stop_at {
+                                options.cancellation.cancel();
+                            }
+                            scope.check()
+                        }),
+                    )
+                })?;
+                Ok(vec![])
+            });
+            assert_eq!(reply.report.status, controlled::Status::Cancelled);
+            assert!(reply.answer.is_none());
+            assert!(engine.validation_graph.get().is_none());
+        }
+        let retry = controlled::validate(
+            &engine,
+            None,
+            None,
+            None,
+            64,
+            &controlled::Options::default(),
+        );
+        assert_eq!(retry.report.status, controlled::Status::Complete);
+        let report: Value = serde_json::from_slice(&retry.answer.unwrap()).unwrap();
         assert_eq!(report["violations"], 1);
         assert!(engine.validation_graph.get().is_some());
         assert_eq!(engine.validate(None, None, None, 64).unwrap(), report);

@@ -1179,7 +1179,7 @@ fn dataset(e: &Bodies, r: &Bodies) -> bool {
         && route!(e, "OntologyEngine::initialize", {
             Self {
                 reasoner: EngineV4::new(pack),
-                validation_graph: OnceLock::new(),
+                validation_graph: crate::shacl::NativeCache::default(),
                 native_graph: crate::shacl::NativeCache::default(),
                 shacl_schemas: crate::shacl::SchemaCache::default(),
             }
@@ -1963,6 +1963,10 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
     }) && route!(e, "OntologyEngine::validate_in_scope", {
         crate::rdf_graph::check_scope(scope)?;
         let embedded = shapes.is_none();
+        let shapes = match (shapes, scope) {
+            (None, Some(scope)) => Some(self.data_graph_in_scope(Some(scope))?),
+            (shapes, _) => shapes,
+        };
         let shapes = shapes.unwrap_or_else(|| self.data_graph());
         let selected = selected_shapes.cloned().unwrap_or_else(|| {
             let indexed = if embedded {
@@ -1996,23 +2000,32 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
         let shapes = read_shape_sources(sources, |_, _| {})?;
         self.validate(Some(&shapes), selected_shapes, focus_node, max_depth)
     }) && route!(e, "OntologyEngine::data_graph", {
-        self.validation_graph.get_or_init(|| {
-            let pack = self.pack();
-            Graph {
-                triples: pack
-                    .union_triples(None, None, None, crate::shacl::targets::data_view())
-                    .map(|[s, p, o]| {
-                        [
-                            pack.term(s).expect("validated Pack subject ID").to_owned(),
-                            pack.term(p)
-                                .expect("validated Pack predicate ID")
-                                .to_owned(),
-                            pack.term(o).expect("validated Pack object ID").to_owned(),
-                        ]
-                    })
-                    .collect(),
-            }
+        self.data_graph_in_scope(None)
+            .expect("validated Pack data graph")
+    }) && route!(e, "OntologyEngine::data_graph_in_scope", {
+        self.validation_graph.get_or_build(scope, || {
+            build_validation_graph(self.pack(), scope.map(|scope| move || scope.check()))
         })
+    }) && route!(e, "build_validation_graph", {
+        let view = crate::shacl::targets::data_view();
+        let decode = |[s, p, o]: [u32; 3]| {
+            [
+                pack.term(s).expect("validated Pack subject ID").to_owned(),
+                pack.term(p).expect("validated Pack predicate ID").to_owned(),
+                pack.term(o).expect("validated Pack object ID").to_owned(),
+            ]
+        };
+        let triples = if let Some(mut check) = check {
+            let rows = pack
+                .checked_union_triples(None, None, None, view, &mut check)
+                .map(|row| row.map(decode))
+                .collect::<std::io::Result<Vec<_>>>()?;
+            check()?;
+            rows.into_iter().collect()
+        } else {
+            pack.union_triples(None, None, None, view).map(decode).collect()
+        };
+        Ok(Graph { triples })
     }) && route!(s, "validate_with_native_cache", {
         validate_data(
             ValidationData::Pack {
@@ -2197,6 +2210,11 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             }
         }
         Ok(Some(graph))
+    }) && route!(s, "NativeCache::default", {
+        Self {
+            ready: OnceLock::new(),
+            building: Mutex::new(()),
+        }
     }) && route!(s, "NativeCache::get", {
         self.ready.get()
     }) && route!(s, "NativeCache::lock", {

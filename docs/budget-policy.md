@@ -22,7 +22,7 @@
 | 序列化与交付 | 引擎序列化在进程预算内。stdout 在磁盘暂存且有字节上限，stderr 诊断保留前 1 MiB。通过检查后才复制结果到调用方。构建在目标目录下暂存 Pack，成功后原子替换。Pack 文件和构建临时文件的磁盘额度由宿主提供。最终 stdout 复制与 Pack 重命名属于发布段，调用方的 I/O 阻塞可延长总返回时间 | 精确输出上限可交付，少 1 字节无输出。打断或拒绝构建保留既有 Pack |
 | 取消与 RSS | 适配器接收 SIGINT 或 SIGTERM 后停止子进程组，并返回观测到的信号至回收延迟。轮询目标间隔为 10 ms，系统调度和不可中断 I/O 影响实测延迟。RSS 用 Linux `wait4` 的子进程历史峰值，从 KiB 转换到字节。可将 RSS 峰值作为交付门槛。宿主需要在执行期间硬限制整个进程组的内存时，应使用受委派的 cgroup 并核对 OOM 结果 | 控制程序模拟正在写出的请求，验证取消及超时均无结果。真实 CLI 核对 RSS 门槛拒绝。cgroup 口径另验 |
 
-常驻 SDK 的 SHACL-SPARQL 从当前 Pack 读取去重闭包，校验请求只持有自身的计划、求值及报告状态。嵌入式形状定义及 Rudof 原生全图约束仍有按需缓存。共享 Pack 和这些缓存都属于实例内存。请求级完整计量和取消需要覆盖第三方求值以及报告收集。[同机校验耗时、堆与 RSS 实测](v4-baseline.md#外部单焦点-shacl-sparql-的共享-pack-对照)
+常驻 SDK 的 SHACL-SPARQL 从当前 Pack 读取去重闭包，校验请求只持有自身的计划、求值及报告状态。嵌入式形状定义及 Rudof 原生全图约束仍有按需缓存，共享 Pack 和这些缓存都属于实例内存。嵌入 Shapes 的冷准备在读取物理候选、构造有序集合前和发布缓存前观察请求停止。请求级完整计量和取消还需覆盖嵌入 Shapes 准入、第三方求值以及报告收集。[嵌入 Shapes 冷准备](query-control.md#嵌入-shapes-的冷准备) · [同机校验耗时、堆与 RSS 实测](v4-baseline.md#外部单焦点-shacl-sparql-的共享-pack-对照)
 
 进程预算覆盖子进程的进程生命周期。适配器自身的内存、临时盘管理及向调用方传输的开销另计。预算入口拒绝 `--allow-truncation`。stderr 的最后一行报告 `child_exit`、`peak_rss_bytes`、`child_wall_ms`、`stop_to_reap_ms`、`cancel_to_reap_ms` 和已交付的 `output_bytes`。调用方应以退出码 0 判定完整交付，底层传输 I/O 错误可能截断已开始传输的结果。子进程通过验收后即进入发布段。若 Pack 已替换但目标目录同步失败，回执为 `publication_sync_failed` 和 `pack_replaced: true`，调用方可据此复核目标文件。
 

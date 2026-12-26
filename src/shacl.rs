@@ -74,14 +74,23 @@ impl SchemaCache {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct NativeCache {
-    ready: OnceLock<std::result::Result<InMemoryGraph, String>>,
+/// An immutable graph shared by ordinary and controlled validation.
+pub(crate) struct NativeCache<T = InMemoryGraph> {
+    ready: OnceLock<std::result::Result<T, String>>,
     building: Mutex<()>,
 }
 
-impl NativeCache {
-    pub(crate) fn get(&self) -> Option<&std::result::Result<InMemoryGraph, String>> {
+impl<T> Default for NativeCache<T> {
+    fn default() -> Self {
+        Self {
+            ready: OnceLock::new(),
+            building: Mutex::new(()),
+        }
+    }
+}
+
+impl<T> NativeCache<T> {
+    pub(crate) fn get(&self) -> Option<&std::result::Result<T, String>> {
         self.ready.get()
     }
 
@@ -99,11 +108,11 @@ impl NativeCache {
         }
     }
 
-    fn get_or_build(
+    pub(crate) fn get_or_build(
         &self,
         scope: Option<&Execution<'_>>,
-        build: impl FnOnce() -> Result<InMemoryGraph>,
-    ) -> Result<&InMemoryGraph> {
+        build: impl FnOnce() -> Result<T>,
+    ) -> Result<&T> {
         crate::rdf_graph::check_scope(scope)?;
         if let Some(ready) = self.get() {
             return Self::graph(ready);
@@ -119,7 +128,7 @@ impl NativeCache {
         Self::graph(self.ready.get_or_init(|| built.map_err(|e| e.to_string())))
     }
 
-    fn graph(ready: &std::result::Result<InMemoryGraph, String>) -> Result<&InMemoryGraph> {
+    fn graph(ready: &std::result::Result<T, String>) -> Result<&T> {
         ready
             .as_ref()
             .map_err(|message| anyhow::anyhow!("SHACL input failed: {message}"))
@@ -160,7 +169,7 @@ mod native_cache_tests {
                 .unwrap();
             assert!(std::ptr::eq(graph, again));
         }
-        let cache = NativeCache::default();
+        let cache: NativeCache = NativeCache::default();
         assert!(
             cache
                 .get_or_build(None, || anyhow::bail!("invalid RDF"))
@@ -178,7 +187,7 @@ mod native_cache_tests {
 
     #[test]
     fn waiting_for_native_graph_obeys_the_readers_deadline() {
-        let cache = NativeCache::default();
+        let cache: NativeCache = NativeCache::default();
         let guard = cache.building.lock().unwrap();
         let (sent, received) = std::sync::mpsc::sync_channel(1);
         std::thread::scope(|threads| {

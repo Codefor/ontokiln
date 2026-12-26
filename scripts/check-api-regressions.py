@@ -19,6 +19,7 @@ UNION_WINDOW = "ontokiln-pack", "v4::tests::checked_union_keeps_its_key_and_can_
 NATIVE_CACHE = "ontokiln", "engine::tests::full_shacl_core_runs_on_memory_pack"
 NATIVE_PUBLICATION = "ontokiln", "shacl::native_cache_tests::cancelled_build_can_be_retried_in_the_same_cache"
 NATIVE_WAIT = "ontokiln", "shacl::native_cache_tests::waiting_for_native_graph_obeys_the_readers_deadline"
+EMBEDDED_STOP = "ontokiln", "engine::tests::embedded_graph_stop_leaves_the_unbuilt_cache_for_retry"
 CORE_STOP = "ontokiln", "rdf_graph::ordered_shape_tests::core_pack_reads_poll_while_skipping_duplicate_quads"
 REPORT_SORT = "ontokiln", "shacl::tests::report_rows_keep_compact_json_order_with_reused_keys"
 REPORT_FOCUS_ORDER = "ontokiln", "shacl::tests::report_focus_preview_matches_the_full_json_order"
@@ -39,6 +40,8 @@ EXPECTED = {
     "cost-compactbudget": COMPACT_WINDOW,
     "api-validate-native-publication": NATIVE_PUBLICATION,
     "api-validate-native-wait": NATIVE_WAIT,
+    "api-validate-embedded-window": EMBEDDED_STOP,
+    "api-validate-embedded-before-set": EMBEDDED_STOP,
     "api-validate-core-stop": CORE_STOP,
     "decision-09cache": ("v4_shacl", "logical_lists_propagate_late_errors_and_keep_repeated_members"),
     "decision-09report": ("v4_shacl", "direct_select_preserves_each_solution_before_deduplication"),
@@ -211,7 +214,7 @@ EXPECTED = {
 def run(root, env, case, expected):
     suite, name = case
     target = ["-p", suite, "--lib"] if case in (
-        ADAPTER, PULL, DEFERRED, NATIVE_CACHE, NATIVE_PUBLICATION, NATIVE_WAIT, PROJECTION,
+        ADAPTER, PULL, DEFERRED, NATIVE_CACHE, NATIVE_PUBLICATION, NATIVE_WAIT, EMBEDDED_STOP, PROJECTION,
         UNION_WINDOW, NAMED_STOP, CORE_STOP, REPORT_SORT, REPORT_FOCUS_ORDER, REPORT_WIRE_BOUND, REPORT_WIRE_ORDER, REPORT_CHECKPOINTS,
         PREPARE_WINDOW, NORMALIZE_WINDOW, COMPACT_WINDOW, HEAD_BLOCK_CHARGE,
     ) else ["--test", suite]
