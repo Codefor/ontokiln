@@ -1840,10 +1840,15 @@ fn native_report_rows(s: &Bodies) -> bool {
     let wrapper = route!(s, "native_rows", {
         use rudof_rdf::rdf_core::term::Object;
         let window = 256;
+        let short = values.len() <= 10 && report.len() <= 10;
+        if short && !report.is_empty() {
+            check()?;
+        }
+        let periodic = || if short { Ok(()) } else { check() };
         let mut literal_results = false;
         let mut language_results = false;
         for candidates in report.chunks(window) {
-            check()?;
+            periodic()?;
             literal_results = literal_results
                 || candidates
                     .iter()
@@ -1861,7 +1866,7 @@ fn native_report_rows(s: &Bodies) -> bool {
         if literal_results {
             for (lexical_index, spelling) in values.iter().enumerate() {
                 if lexical_index.is_multiple_of(window) {
-                    check()?;
+                    periodic()?;
                 }
                 if !spelling.starts_with('"') {
                     continue;
@@ -1889,7 +1894,7 @@ fn native_report_rows(s: &Bodies) -> bool {
         };
         let mut emit = |component: &str, message: &str, spelling: Option<&str>| -> Result<()> {
             if rows.len().is_multiple_of(window) {
-                check()?;
+                periodic()?;
             }
             let row = row(component, message);
             rows.push(match spelling {
@@ -1902,7 +1907,7 @@ fn native_report_rows(s: &Bodies) -> bool {
         if language_results {
             for (language_index, text) in values.iter().enumerate() {
                 if language_index.is_multiple_of(window) {
-                    check()?;
+                    periodic()?;
                 }
                 if text.starts_with('"')
                     && let oxrdf::Term::Literal(lit) = native_term(text)?
@@ -1924,7 +1929,7 @@ fn native_report_rows(s: &Bodies) -> bool {
         && *batch.expr == parse_quote!(report.iter().enumerate())
         && batch.body.stmts.first() == Some(&parse_quote! {
             if result_index.is_multiple_of(window) {
-                check()?;
+                periodic()?;
             }
         })
         && batch.body.stmts.last() == Some(&emit)

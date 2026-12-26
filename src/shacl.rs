@@ -394,6 +394,64 @@ mod native_cache_tests {
     }
 
     #[test]
+    fn native_report_coalesces_small_passes_but_checks_both_boundaries() {
+        use rudof_rdf::rdf_core::term::Object;
+        use shacl_ir::severity::CompiledSeverity;
+        use std::cell::Cell;
+
+        let native = |text| Object::try_from(native_term(text).unwrap()).unwrap();
+        let result = ValidationResult::new(
+            native("<urn:s>"),
+            native(sh_iri!("class")),
+            CompiledSeverity::Violation,
+        )
+        .with_value(Some(native("<urn:o:0>")));
+        for (result_count, value_count, expected) in
+            [(0, 1, 1), (1, 0, 2), (10, 10, 2), (11, 1, 4), (1, 11, 4)]
+        {
+            let values = (0..value_count).map(|i| format!("<urn:o:{i}>")).collect();
+            let report = vec![result.clone(); result_count];
+            let checks = Cell::new(0);
+            let rows = native_rows("<urn:S>", "<urn:s>", None, &values, &report, || {
+                checks.set(checks.get() + 1);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(
+                checks.get(),
+                expected,
+                "{result_count} results, {value_count} values"
+            );
+            assert_eq!(rows.len(), result_count);
+        }
+        let values = BTreeSet::from(["<urn:o:0>".to_owned()]);
+        for stop_at in [1, 2] {
+            let options = Options::default();
+            let response = Execution::run(&options, |scope| {
+                let checks = Cell::new(0);
+                let rows = native_rows(
+                    "<urn:S>",
+                    "<urn:s>",
+                    None,
+                    &values,
+                    std::slice::from_ref(&result),
+                    || {
+                        checks.set(checks.get() + 1);
+                        if checks.get() == stop_at {
+                            options.cancellation.cancel();
+                        }
+                        scope.check()?;
+                        Ok(())
+                    },
+                )?;
+                Ok(serde_json::to_vec(&rows)?)
+            });
+            assert_eq!(response.report.status, Status::Cancelled);
+            assert!(response.answer.is_none());
+        }
+    }
+
+    #[test]
     fn class_projection_counts_physical_rows_and_checks_duplicate_windows() {
         use ontokiln_pack::v4::{Metadata, Statement};
 
@@ -1751,10 +1809,17 @@ fn native_rows(
 ) -> Result<Vec<Value>> {
     use rudof_rdf::rdf_core::term::Object;
     let window = 256;
+    // The two counts bound the total across passes, including spelling
+    // expansion and language diagnostics, to 250 items in a short report.
+    let short = values.len() <= 10 && report.len() <= 10;
+    if short && !report.is_empty() {
+        check()?;
+    }
+    let periodic = || if short { Ok(()) } else { check() };
     let mut literal_results = false;
     let mut language_results = false;
     for candidates in report.chunks(window) {
-        check()?;
+        periodic()?;
         literal_results = literal_results
             || candidates
                 .iter()
@@ -1775,7 +1840,7 @@ fn native_rows(
     if literal_results {
         for (lexical_index, spelling) in values.iter().enumerate() {
             if lexical_index.is_multiple_of(window) {
-                check()?;
+                periodic()?;
             }
             if !spelling.starts_with('"') {
                 continue;
@@ -1803,7 +1868,7 @@ fn native_rows(
     };
     let mut emit = |component: &str, message: &str, spelling: Option<&str>| -> Result<()> {
         if rows.len().is_multiple_of(window) {
-            check()?;
+            periodic()?;
         }
         let row = row(component, message);
         rows.push(match spelling {
@@ -1819,7 +1884,7 @@ fn native_rows(
     if language_results {
         for (language_index, text) in values.iter().enumerate() {
             if language_index.is_multiple_of(window) {
-                check()?;
+                periodic()?;
             }
             if text.starts_with('"')
                 && let oxrdf::Term::Literal(lit) = native_term(text)?
@@ -1834,7 +1899,7 @@ fn native_rows(
     }
     for (result_index, result) in report.iter().enumerate() {
         if result_index.is_multiple_of(window) {
-            check()?;
+            periodic()?;
         }
         let Object::Iri(component) = result.component() else {
             anyhow::bail!("SHACL component must be an IRI")

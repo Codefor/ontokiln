@@ -30,6 +30,7 @@ REPORT_WIRE_BOUND = "ontokiln", "shacl::wire::tests::compact_rows_bound_worst_ca
 REPORT_WIRE_ORDER = "ontokiln", "shacl::wire::tests::compact_and_retained_rows_share_value_order_and_deduplication"
 REPORT_CHECKPOINTS = "ontokiln", "shacl::report::tests::report_stops_before_sort_and_after_sort"
 NATIVE_REPORT_STOP = "ontokiln", "shacl::native_cache_tests::native_report_stops_inside_lexical_scan_and_alias_expansion"
+SMALL_NATIVE_REPORT = "ontokiln", "shacl::native_cache_tests::native_report_coalesces_small_passes_but_checks_both_boundaries"
 DEFERRED = "ontokiln", "engine::tests::external_pack_validation_defers_graph_until_sparql"
 OVERLAY = {"overlay-skip", "overlay-match", "overlay-overlap", "overlay-external-identity",
            "overlay-build-object", "dataset-overlay-only"}
@@ -155,6 +156,8 @@ EXPECTED = {
     ),
     "api-validate-native-report-lexical-window": NATIVE_REPORT_STOP,
     "api-validate-native-report-emit-window": NATIVE_REPORT_STOP,
+    "api-validate-native-report-short-values": SMALL_NATIVE_REPORT,
+    "api-validate-native-report-short-entry": SMALL_NATIVE_REPORT,
     **{name: ("v4_shacl", "logical_lists_propagate_late_errors_and_keep_repeated_members")
        for name in ("api-validate-logic-xone", "constraint-logic-early", "constraint-logic-invert")},
     **{name: ("v4_shacl", "visits_reuse_completed_pairs_only_within_one_validation")
@@ -269,7 +272,7 @@ def run(root, env, case, expected):
         UNION_WINDOW, NAMED_STOP, CORE_STOP, REPORT_SORT, REPORT_FOCUS_ORDER, REPORT_WIRE_BOUND, REPORT_WIRE_ORDER, REPORT_CHECKPOINTS,
         PREPARE_WINDOW, NORMALIZE_WINDOW, COMPACT_WINDOW, HEAD_BLOCK_CHARGE, HEAD_BUCKET_CEIL,
         EMBEDDED_SHAPE_WINDOW, EMBEDDED_NATIVE, PACK_NATIVE_STOP, CLASS_PROJECTION, CLASS_WINDOW, VISIT_BUDGET,
-        NATIVE_REPORT_STOP,
+        NATIVE_REPORT_STOP, SMALL_NATIVE_REPORT,
     ) else ["--test", suite]
     result = subprocess.run(
         ["cargo", "test", "--locked", *target, "--", "--exact", name],

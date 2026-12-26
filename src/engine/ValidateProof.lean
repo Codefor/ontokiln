@@ -217,4 +217,19 @@ theorem native_report_windows {Row Error : Type} (index : Nat)
   dsimp
   refine ⟨validation_path, ⟨?_, ?_, ?_⟩, rfl⟩ <;> omega
 
+/-- Two result classifications and one result traversal contribute at
+most three visits per native result. There are at most two spelling
+index scans. Each result can refer to all spellings in a language
+diagnostic and can emit either one row or at most one row per spelling.
+Both counts in the checked short branch therefore fit in one window. -/
+theorem short_native_report_work (results values : Nat)
+    (resultSmall : results ≤ 10) (valueSmall : values ≤ 10) :
+    extracted.validate = true ∧
+      3 * results + 2 * values + results * max values 1 + results * values ≤ 250 := by
+  refine ⟨validation_path, ?_⟩
+  have cap : max values 1 ≤ 10 := Nat.max_le.mpr ⟨valueSmall, by decide⟩
+  have output : results * max values 1 ≤ 10 * 10 := Nat.mul_le_mul resultSmall cap
+  have language : results * values ≤ 10 * 10 := Nat.mul_le_mul resultSmall valueSmall
+  omega
+
 end Api

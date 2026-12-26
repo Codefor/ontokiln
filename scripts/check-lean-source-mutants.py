@@ -174,6 +174,16 @@ cases = {
         "if rows.len().is_multiple_of(window) {",
         "if false && rows.len().is_multiple_of(window) {",
     ),
+    "api-validate-native-report-short-values": (
+        "src/shacl.rs",
+        "let short = values.len() <= 10 && report.len() <= 10;",
+        "let short = report.len() <= 10;",
+    ),
+    "api-validate-native-report-short-entry": (
+        "src/shacl.rs",
+        "if short && !report.is_empty() {",
+        "if false && short && !report.is_empty() {",
+    ),
     "constraint-visit-save": (
         "src/shacl/budget.rs",
         "ctx.save(key, rows);",
