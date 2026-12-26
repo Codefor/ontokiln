@@ -29,6 +29,11 @@ cases = {
         "if offset == MAX_ADMISSION_PROBES\n            || (!supported_shapes_predicate",
         "if offset == MAX_ADMISSION_PROBES { return Ok(()); }\n        if (!supported_shapes_predicate",
     ),
+    "api-validate-shape-row-head": (
+        "src/shacl.rs",
+        "for row in shapes.outgoing(subject) {",
+        "for row in shapes.outgoing(subject).skip(1) {",
+    ),
     "api-validate-native-publication": (
         "src/shacl.rs",
         "crate::rdf_graph::check_scope(scope)?;\n        Self::graph(self.ready.get_or_init",

@@ -50,6 +50,9 @@ EXPECTED = {
     "api-validate-embedded-admission-tail": (
         "v4_shacl", "embedded_admission_checks_terms_beyond_the_index_probe_limit"
     ),
+    "api-validate-shape-row-head": (
+        "v4_shacl", "reachable_schema_projection_keeps_the_first_constraint_in_both_walks"
+    ),
     "api-validate-core-stop": CORE_STOP,
     "decision-09cache": ("v4_shacl", "logical_lists_propagate_late_errors_and_keep_repeated_members"),
     "decision-09report": ("v4_shacl", "direct_select_preserves_each_solution_before_deduplication"),

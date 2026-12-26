@@ -440,6 +440,37 @@ fn embedded_admission_checks_terms_beyond_the_index_probe_limit() {
 }
 
 #[test]
+fn reachable_schema_projection_keeps_the_first_constraint_in_both_walks() {
+    use std::fmt::Write;
+
+    let root = tempdir().unwrap();
+    let mut data = String::from(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:Shape> sh:targetNode <urn:focus>; sh:property <urn:Property> .
+        <urn:Property> sh:minCount 2; sh:path <urn:p> .
+        <urn:focus> <urn:p> <urn:value> .
+        "#,
+    );
+    for unrelated in [0, 128] {
+        for index in 0..unrelated {
+            writeln!(data, "<urn:unrelated:{index:03}> <urn:p> <urn:value> .").unwrap();
+        }
+        let engine = build(root.path(), &data, "turtle", "no-rules-v1");
+        let report = engine.validate(None, None, None, 64).unwrap();
+        assert_eq!(report["checked_shapes"], 1, "{report}");
+        assert_eq!(report["report"]["target_count"], 1, "{report}");
+        let violations = report["report"]["violations"].as_array().unwrap();
+        assert_eq!(violations.len(), 1, "{report}");
+        assert_eq!(violations[0]["focus_node"], "urn:focus");
+        assert_eq!(
+            violations[0]["source_constraint_component"],
+            "http://www.w3.org/ns/shacl#MinCountConstraintComponent"
+        );
+    }
+}
+
+#[test]
 fn alternative_inverse_and_repeated_paths_use_the_same_focus() {
     let root = tempdir().unwrap();
     let engine = build(

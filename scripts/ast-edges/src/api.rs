@@ -1821,6 +1821,10 @@ fn validation_graph(g: &Bodies, r: &Bodies) -> bool {
         }
     }) && route!(g, "Graph::prepare_queries", {
         Ok(PreparedQueries::new(GraphSource::Ready(self), None))
+    }) && route!(g, "Graph::outgoing", {
+        self.triples
+            .range([s.to_owned(), String::new(), String::new()]..)
+            .take_while(move |t| t[0] == s)
     }) && route!(g, "PreparedQueries::new", {
         Self {
             source,
@@ -2088,6 +2092,25 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             );
         }
         Ok(())
+    }) && route!(s, "visit_shape_rows", {
+        check()?;
+        if reachable.len().saturating_mul(8) < shapes.triples.len() {
+            for subject in reachable {
+                check()?;
+                for row in shapes.outgoing(subject) {
+                    check()?;
+                    visit(row)?;
+                }
+            }
+        } else {
+            for row in &shapes.triples {
+                check()?;
+                if reachable.contains(&row[0]) {
+                    visit(row)?;
+                }
+            }
+        }
+        check()
     }) && route!(s, "validate_data", {
         let work_budget = usize::MAX;
         ensure!(max_depth > 0, "invalid SHACL validation depth");
@@ -2199,6 +2222,18 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             }
         }
         ..;
+        visit_shape_rows(
+            &shapes,
+            &reachable,
+            || queries.check(),
+            |t| {
+                ensure!(
+                    t[1] != sh_iri!("js") && t[1] != sh_iri!("rule"),
+                    "SHACL JS/rules are outside inference=none, advanced=false validation"
+                );
+                Ok(())
+            },
+        )?;
         validate_composed(
             &data,
             &queries,
@@ -2484,7 +2519,94 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             );
             values.insert(focus.to_owned());
         }
-        ..;
+        let schema_key = shape.to_owned();
+        if !self.schemas.contains_key(&schema_key) {
+            let delegated = [
+                "property",
+                "hasValue",
+                "languageIn",
+                "equals",
+                "disjoint",
+                "lessThan",
+                "lessThanOrEquals",
+                "node",
+                "not",
+                "or",
+                "and",
+                "xone",
+                "sparql",
+                "qualifiedValueShape",
+                "qualifiedMinCount",
+                "qualifiedMaxCount",
+                "qualifiedValueShapesDisjoint",
+            ];
+            let compile = || {
+                let mut rows = Vec::new();
+                visit_shape_rows(
+                    self.shapes,
+                    self.reachable,
+                    || self.queries.check(),
+                    |t| {
+                        if !TARGETS.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
+                            && !delegated.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
+                        {
+                            rows.push(t.clone());
+                        }
+                        Ok(())
+                    },
+                )?;
+                let mut graph = Graph {
+                    triples: rows.into_iter().collect(),
+                };
+                graph.triples.insert([
+                    shape.into(),
+                    iri(&format!("{RDF}type")),
+                    iri(&format!(
+                        "{SH}{}",
+                        if path.is_some() {
+                            "PropertyShape"
+                        } else {
+                            "NodeShape"
+                        }
+                    )),
+                ]);
+                if self
+                    .shapes
+                    .objects(shape, sh_iri!("closed"))
+                    .iter()
+                    .any(|v| value(v) == "true")
+                {
+                    for child in self.shapes.objects(shape, sh_iri!("property")) {
+                        graph
+                            .triples
+                            .retain(|t| t[0] != child || t[1] == iri(&format!("{SH}path")));
+                        graph
+                            .triples
+                            .insert([shape.into(), iri(&format!("{SH}property")), child]);
+                    }
+                }
+                SchemaIR::from_str(
+                    &graph.nt(),
+                    &RDFFormat::NTriples,
+                    None,
+                    &ReaderMode::default(),
+                )
+                .map_err(|e| anyhow::anyhow!("SHACL compilation failed: {e}"))
+                .and_then(native_schema)
+            };
+            let schema = if let Some(cache) = self.schema_cache {
+                cache.get_or_compile(&self.schema_configuration, &schema_key, compile)?
+            } else {
+                Arc::new(compile()?)
+            };
+            self.schemas.insert(schema_key.clone(), (schema, None));
+        }
+        let (schema, runner) = self.schemas.get_mut(&schema_key).expect("prepared shape");
+        let compiled = schema
+            .iter()
+            .find(|(id, _)| id.to_string() == shape || id.to_string() == value(shape))
+            .map(|(_, shape)| shape)
+            .ok_or_else(|| anyhow::anyhow!("compiled SHACL shape unavailable"))?;
         let mut violations = evaluation::native(
             compiled.closed(),
             !compiled.components().is_empty(),

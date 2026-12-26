@@ -560,15 +560,18 @@ fn validate_data<R: ValidationRow>(
             }
         }
     }
-    for t in &shapes.triples {
-        queries.check()?;
-        if reachable.contains(&t[0]) {
+    visit_shape_rows(
+        &shapes,
+        &reachable,
+        || queries.check(),
+        |t| {
             ensure!(
-                t[1] != iri(&format!("{SH}js")) && t[1] != iri(&format!("{SH}rule")),
+                t[1] != sh_iri!("js") && t[1] != sh_iri!("rule"),
                 "SHACL JS/rules are outside inference=none, advanced=false validation"
             );
-        }
-    }
+            Ok(())
+        },
+    )?;
     validate_composed(
         &data,
         &queries,
@@ -581,6 +584,34 @@ fn validate_data<R: ValidationRow>(
         },
         caches,
     )
+}
+
+fn visit_shape_rows(
+    shapes: &Graph,
+    reachable: &BTreeSet<String>,
+    mut check: impl FnMut() -> Result<()>,
+    mut visit: impl FnMut(&[String; 3]) -> Result<()>,
+) -> Result<()> {
+    check()?;
+    // Sparse selections can seek directly to their subject ranges. Keep the
+    // sequential walk when many distinct subjects could require seeks.
+    if reachable.len().saturating_mul(8) < shapes.triples.len() {
+        for subject in reachable {
+            check()?;
+            for row in shapes.outgoing(subject) {
+                check()?;
+                visit(row)?;
+            }
+        }
+    } else {
+        for row in &shapes.triples {
+            check()?;
+            if reachable.contains(&row[0]) {
+                visit(row)?;
+            }
+        }
+    }
+    check()
 }
 
 const SHAPES_IRI_PREFIX: &str = concat!("<", sh_iri!());
@@ -1144,18 +1175,22 @@ impl Composed<'_, '_, '_> {
                 "qualifiedValueShapesDisjoint",
             ];
             let compile = || {
+                let mut rows = Vec::new();
+                visit_shape_rows(
+                    self.shapes,
+                    self.reachable,
+                    || self.queries.check(),
+                    |t| {
+                        if !TARGETS.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
+                            && !delegated.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
+                        {
+                            rows.push(t.clone());
+                        }
+                        Ok(())
+                    },
+                )?;
                 let mut graph = Graph {
-                    triples: self
-                        .shapes
-                        .triples
-                        .iter()
-                        .filter(|t| {
-                            self.reachable.contains(&t[0])
-                                && !TARGETS.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
-                                && !delegated.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
-                        })
-                        .cloned()
-                        .collect(),
+                    triples: rows.into_iter().collect(),
                 };
                 graph.triples.insert([
                     shape.into(),
