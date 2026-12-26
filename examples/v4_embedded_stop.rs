@@ -25,6 +25,13 @@ const SH: &str = "http://www.w3.org/ns/shacl#";
 const STEM: &str = "<urn:embedded:s000000>";
 const PREDICATE: &str = "<urn:embedded:p>";
 const OBJECT: &str = "<urn:embedded:o>";
+const EXTRA_VALUES: [&str; 5] = [
+    r#""07"^^<http://www.w3.org/2001/XMLSchema#integer>"#,
+    r#""7"^^<http://www.w3.org/2001/XMLSchema#integer>"#,
+    r#""11.1"^^<http://www.w3.org/2001/XMLSchema#decimal>"#,
+    r#""une,\" phrase"@en"#,
+    "_:z_v",
+];
 const SHAPE: &str = "<urn:embedded:shape>";
 const PROPERTY: &str = "<urn:embedded:property>";
 const GRAPH: &str = "<urn:embedded:named>";
@@ -43,6 +50,8 @@ struct Args {
     targets: u32,
     #[arg(long)]
     with_class: bool,
+    #[arg(long, requires = "with_class", conflicts_with = "named_duplicates")]
+    mixed_values: bool,
     #[arg(long, requires = "build")]
     named_duplicates: bool,
 }
@@ -80,6 +89,9 @@ fn build(args: &Args) -> Result<()> {
     let mut terms = subjects.clone();
     terms.extend([GRAPH.into(), OBJECT.into(), PREDICATE.into()]);
     terms.extend(shapes.iter().flatten().cloned());
+    if args.mixed_values {
+        terms.extend(EXTRA_VALUES.iter().map(|term| (*term).to_owned()));
+    }
     terms.sort_unstable();
     terms.dedup();
     let index = |word: &str| {
@@ -101,6 +113,17 @@ fn build(args: &Args) -> Result<()> {
             sources: vec![],
         })
         .collect();
+    if args.mixed_values {
+        for subject in &subjects[..args.targets as usize] {
+            for term in EXTRA_VALUES {
+                rows.push(Statement {
+                    quad: [DEFAULT_GRAPH, index(subject), id_p, index(term)],
+                    asserted: true,
+                    sources: vec![],
+                });
+            }
+        }
+    }
     rows.push(Statement {
         quad: [index(GRAPH), index(STEM), id_p, id_o],
         asserted: false,
@@ -121,18 +144,41 @@ fn run(engine: &OntologyEngine, options: &Options) -> Response {
 fn verify(reply: &Response, args: &Args) -> Result<String> {
     ensure!(reply.report.status == Status::Complete, "{reply:?}");
     let mut value: Value = serde_json::from_slice(reply.answer.as_ref().unwrap())?;
-    ensure!(value["conforms"] == false && value["violations"] == args.targets);
+    let value_count = if args.mixed_values {
+        1 + EXTRA_VALUES.len()
+    } else {
+        1
+    };
+    ensure!(
+        value["conforms"] == false && value["violations"] == args.targets as usize * value_count
+    );
     ensure!(value["report"]["target_count"] == args.targets);
     let component = if args.with_class { "Class" } else { "MinCount" };
     let component = format!("{SH}{component}ConstraintComponent");
     let rows = value["report"]["violations"].as_array().unwrap();
-    let mut foci = BTreeSet::new();
+    let mut observed = BTreeSet::new();
     for row in rows {
         ensure!(row["source_constraint_component"] == component);
-        ensure!(foci.insert(row["focus_node"].as_str().unwrap()));
+        ensure!(row["source_shape"] == "urn:embedded:property");
+        ensure!(row["path"] == PREDICATE);
+        ensure!(observed.insert((
+            row["focus_term"].as_str().unwrap(),
+            row["value_term"].as_str(),
+        )));
     }
-    ensure!(foci.len() == args.targets as usize);
-    ensure!((0..args.targets).all(|i| foci.contains(format!("urn:embedded:s{i:06}").as_str())));
+    ensure!(observed.len() == args.targets as usize * value_count);
+    for i in 0..args.targets {
+        let focus = format!("<urn:embedded:s{i:06}>");
+        ensure!(observed.contains(&(focus.as_str(), args.with_class.then_some(OBJECT))));
+        if args.mixed_values {
+            for term in EXTRA_VALUES {
+                ensure!(
+                    observed.contains(&(focus.as_str(), Some(term))),
+                    "missing {focus} {term}"
+                );
+            }
+        }
+    }
     let kernel = value["report"]["kernel"].as_object_mut().unwrap();
     kernel.remove("source_revision");
     kernel.remove("kernel_sha256");
@@ -148,7 +194,13 @@ fn main() -> Result<()> {
     let engine = OntologyEngine::load_pack(&args.pack)?;
     ensure!(
         engine.pack().quad_count()
-            == (FACTS + args.targets + 4) as usize + usize::from(args.with_class)
+            == (FACTS + args.targets + 4) as usize
+                + usize::from(args.with_class)
+                + if args.mixed_values {
+                    args.targets as usize * EXTRA_VALUES.len()
+                } else {
+                    0
+                }
     );
     let before = LIVE.load(Relaxed);
     PEAK.store(before, Relaxed);

@@ -184,4 +184,24 @@ theorem projected_direct_values {Term Predicate : Type}
     · exact Or.inl
   rw [same]
 
+/-- The checked native report adapter emits one row for each spelling in
+the first result's literal bucket, in bucket order. A repeated bucket adds
+no rows, and a failed spelling lookup still rejects the report. Here render
+receives the same focus and source spellings throughout an invocation. -/
+theorem native_literal_rows {Term Row Error : Type}
+    (duplicate : Bool) (lookup : Except Error (List Term))
+    (render : Term → Row) (before : List Row) :
+    extracted.validate = true ∧
+    (if duplicate then Except.ok before else
+      lookup.map (fun terms => terms.foldl (fun rows term => rows ++ [render term]) before)) =
+    (if duplicate then Except.ok before else
+      lookup.map (fun terms => before ++ terms.map render)) := by
+  refine ⟨validation_path, ?_⟩
+  have emit (terms : List Term) (rows : List Row) :
+      terms.foldl (fun acc term => acc ++ [render term]) rows = rows ++ terms.map render := by
+    induction terms generalizing rows with
+    | nil => simp
+    | cons term rest ih => simp [ih, List.append_assoc]
+  cases duplicate <;> cases lookup <;> simp [Except.map, emit]
+
 end Api

@@ -1693,7 +1693,17 @@ fn native_rows(
         }
     }
     let mut rows = Vec::new();
-    let mut recovered = std::collections::HashSet::new();
+    let mut recovered = HashMap::new();
+    let mut labels = None;
+    let mut row = |component: &str, message: &str| {
+        let (focus, source) = labels.get_or_insert_with(|| (value(focus_term), value(shape)));
+        json!({
+            "focus_node": focus.as_str(), "focus_term": focus_term, "path": path,
+            "message": message,
+            "source_shape": source.as_str(), "shape_ref": source.as_str(),
+            "source_constraint_component": component
+        })
+    };
     // Rudof 0.2.12 formats duplicate languages from an unordered set.
     // Use the original sorted terms solely to render an existing failure.
     // Do not split a human message on commas inside RDF literals.
@@ -1753,33 +1763,30 @@ fn native_rows(
             );
             message = &rendered;
         }
-        let row = json!({
-            "focus_node": value(focus_term), "focus_term": focus_term, "path": path,
-            "message": message,
-            "source_shape": value(shape), "shape_ref": value(shape),
-            "source_constraint_component": component.as_str()
-        });
         if let Some(Object::Literal(lit)) = result.value() {
             // Several lexical forms can normalize to the same native value.
             // Expand that bucket just once per component and diagnostic.
-            if !recovered.insert((component, result.message(), lit.datatype(), lit)) {
+            let std::collections::hash_map::Entry::Vacant(entry) =
+                recovered.entry((component, result.message(), lit.datatype(), lit))
+            else {
                 continue;
-            }
+            };
             let spellings = originals
                 .get(&(lit.datatype(), lit.clone()))
                 .ok_or_else(|| anyhow::anyhow!("cannot recover original SHACL literal"))?;
             for spelling in spellings {
-                rows.push(with_value(row.clone(), spelling));
+                rows.push(with_value(row(&entry.key().0, message), spelling));
             }
+            entry.insert(());
         } else if let Some(object) = result.value() {
             ensure!(
                 !matches!(object, Object::Triple { .. }),
                 "unsupported SHACL triple value"
             );
             let term = oxrdf::Term::from(object.clone());
-            rows.push(with_value(row, &term.to_string()));
+            rows.push(with_value(row(&component, message), &term.to_string()));
         } else {
-            rows.push(row);
+            rows.push(row(&component, message));
         }
     }
     Ok(rows)

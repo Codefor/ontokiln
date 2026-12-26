@@ -159,6 +159,11 @@ cases = {
         "let entry = subject.then(|| (focus.clone(), FocusNodes::new(objects)));",
         "let entry = Some((focus.clone(), FocusNodes::new(objects)));",
     ),
+    "api-validate-native-literal-spellings": (
+        "src/shacl.rs",
+        "for spelling in spellings {",
+        "for spelling in spellings.iter().take(1) {",
+    ),
     "constraint-visit-save": (
         "src/shacl/budget.rs",
         "ctx.save(key, rows);",

@@ -1803,6 +1803,63 @@ fn request_visits(s: &Bodies) -> bool {
     )
 }
 
+// Validate the native report loop's final emission and its shared display values.
+fn native_report_rows(s: &Bodies) -> bool {
+    let name = "native_rows";
+    let Some([(_, body)]) = s.get(name).map(Vec::as_slice) else {
+        return false;
+    };
+    let [.., Stmt::Expr(Expr::ForLoop(batch), None), _] = body.stmts.as_slice() else {
+        return false;
+    };
+    let emit: Stmt = parse_quote! {
+        if let Some(Object::Literal(lit)) = result.value() {
+            let std::collections::hash_map::Entry::Vacant(entry) =
+                recovered.entry((component, result.message(), lit.datatype(), lit))
+            else {
+                continue;
+            };
+            let spellings = originals
+                .get(&(lit.datatype(), lit.clone()))
+                .ok_or_else(|| anyhow::anyhow!("cannot recover original SHACL literal"))?;
+            for spelling in spellings {
+                rows.push(with_value(row(&entry.key().0, message), spelling));
+            }
+            entry.insert(());
+        } else if let Some(object) = result.value() {
+            ensure!(
+                !matches!(object, Object::Triple { .. }),
+                "unsupported SHACL triple value"
+            );
+            let term = oxrdf::Term::from(object.clone());
+            rows.push(with_value(row(&component, message), &term.to_string()));
+        } else {
+            rows.push(row(&component, message));
+        }
+    };
+    let wrapper = route!(s, "native_rows", {
+        ..;
+        let mut rows = Vec::new();
+        let mut recovered = HashMap::new();
+        let mut labels = None;
+        let mut row = |component: &str, message: &str| {
+            let (focus, source) = labels.get_or_insert_with(|| (value(focus_term), value(shape)));
+            json!({
+                "focus_node": focus.as_str(), "focus_term": focus_term, "path": path,
+                "message": message,
+                "source_shape": source.as_str(), "shape_ref": source.as_str(),
+                "source_constraint_component": component
+            })
+        };
+        ..;
+        Ok(rows)
+    });
+    wrapper
+        && *batch.pat == parse_quote!(result)
+        && *batch.expr == parse_quote!(report)
+        && batch.body.stmts.last() == Some(&emit)
+}
+
 // Pack SHACL queries reuse the verified default-union adapter with named
 // graphs disabled. Standalone Graphs retain their RDF dataset conversion.
 fn validation_graph(g: &Bodies, r: &Bodies) -> bool {
@@ -3290,6 +3347,7 @@ pub fn extract() {
         && shape_reads(&read("src/shacl/shapes.rs"))
         && validation_graph(&read("src/rdf_graph.rs"), &r)
         && request_visits(&s)
+        && native_report_rows(&s)
         && route!(controlled, "validate", {
             Scope::run(options, |scope| {
                 let report = engine.validate_in_scope::<crate::shacl::WireViolation>(
