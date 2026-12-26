@@ -982,9 +982,10 @@ fn validate_data<R: ValidationRow>(
             {
                 for member in members {
                     if (member.starts_with('<') || member.starts_with("_:"))
-                        && reachable.insert(member.clone())
+                        && !reachable.contains(member)
                     {
-                        pending.push(member);
+                        reachable.insert(member.to_owned());
+                        pending.push(member.to_owned());
                     }
                 }
             }
@@ -1235,17 +1236,24 @@ fn parameter_bindings(
     })
 }
 
-fn rdf_list(shapes: &ShapeGraph<'_>, head: &str) -> Result<Vec<String>> {
-    let mut node = head.to_owned();
+fn list_room(items: usize) -> bool {
+    items < 256
+}
+
+fn rdf_list<'a>(shapes: &'a ShapeGraph<'_>, head: &'a str) -> Result<Vec<&'a str>> {
+    const NIL: &str = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#nil>";
+    const FIRST: &str = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#first>";
+    const REST: &str = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#rest>";
+    let mut node = head;
     let mut result = vec![];
     let mut seen = BTreeSet::new();
-    while node != iri(&format!("{RDF}nil")) {
+    while node != NIL {
         ensure!(
-            seen.insert(node.clone()) && result.len() < 256,
+            seen.insert(node) && list_room(result.len()),
             "invalid or oversized SHACL list"
         );
-        result.push(shapes.one(&node, &iri(&format!("{RDF}first")))?);
-        node = shapes.one(&node, &iri(&format!("{RDF}rest")))?;
+        result.push(shapes.one_term(node, FIRST)?);
+        node = shapes.one_term(node, REST)?;
     }
     Ok(result)
 }
@@ -1262,7 +1270,10 @@ impl path::Graph<String, anyhow::Error> for ShapeGraph<'_> {
     }
 
     fn list(&self, head: &String) -> Result<Vec<String>> {
-        rdf_list(self, head)
+        Ok(rdf_list(self, head)?
+            .into_iter()
+            .map(str::to_owned)
+            .collect())
     }
 
     fn single(child: String) -> Vec<String> {
@@ -1919,10 +1930,11 @@ impl Composed<'_, '_, '_> {
             ("and", "AndConstraintComponent", Logical::All),
             ("xone", "XoneConstraintComponent", Logical::ExactlyOne),
         ] {
-            for head in self.shapes.objects(shape, &iri(&format!("{SH}{local}"))) {
-                let children = rdf_list(self.shapes, &head)?;
+            let predicate = iri(&format!("{SH}{local}"));
+            for head in self.shapes.object_terms(shape, &predicate) {
+                let children = rdf_list(self.shapes, head)?;
                 for node in &values {
-                    if !constraints::combine(kind, &children, &mut |child: &String| {
+                    if !constraints::combine(kind, &children, &mut |child: &&str| {
                         self.conforms(child, node)
                     })? {
                         violations.push(value_violation(component, node));
@@ -2248,7 +2260,7 @@ fn language_values(
         let ranges = rdf_list(shapes, head)?
             .into_iter()
             .map(|term| {
-                let oxrdf::Term::Literal(range) = native_term(&term)? else {
+                let oxrdf::Term::Literal(range) = native_term(term)? else {
                     anyhow::bail!("sh:languageIn requires string ranges")
                 };
                 ensure!(

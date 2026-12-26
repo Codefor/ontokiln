@@ -3,6 +3,15 @@ import src.engine.ContractDecisions
 
 namespace CoreV4.ShaclWire
 
+theorem counter09list : Captured.shaclListRoom 255 = true ∧
+    Captured.shaclListRoom 256 = false := by decide
+
+/-- An accepted list step can append one member within the list budget. -/
+theorem list_room (items : Nat) :
+    Captured.shaclListRoom items = true ↔ items + 1 ≤ 256 := by
+  simp [Captured.shaclListRoom]
+  omega
+
 /-- Both row representations use the same compact serializer. Tree/Tree
 uses the already proved focused comparator. -/
 theorem wire_order (compactA compactB : Bool) (rawA treeA rawB treeB : List UInt8)

@@ -1732,6 +1732,11 @@ cases = {
         "if !have_focus_order {",
         "if have_focus_order {",
     ),
+    "cost-shacl-list-room": (
+        "src/shacl.rs",
+        "    items < 256\n",
+        "    items <= 256\n",
+    ),
     "cost-shacl-wire-size": (
         "src/shacl/wire.rs",
         "text.len().saturating_mul(6).saturating_add(2)",
@@ -2532,6 +2537,7 @@ decision_modules = {
     "decision-09cache": "src/shacl/SiblingsProof",
     "decision-09sort": "src/shacl/SiblingsProof",
     "decision-09focus": "src/shacl/SiblingsProof",
+    "cost-shacl-list-room": "src/shacl/WireReportProof",
     "cost-shacl-wire-size": "src/shacl/WireReportProof",
     "cost-shacl-wire-order": "src/shacl/WireReportProof",
     "decision-10focus": "src/engine/EdgeProof",
@@ -2557,6 +2563,7 @@ decision_witnesses = {
     "cost-headbitmap-address": "counterbitmapaddress",
     "cost-headbitmap-charge": "counterbitmapcharge",
     "cost-headbucket-ceil": "counterheadbucket",
+    "cost-shacl-list-room": "counter09list",
     "cost-shacl-wire-size": "counter09wire",
     "cost-shacl-wire-order": "counter09wire_focus",
     "cost-spo-count-fits": "counterspocount",

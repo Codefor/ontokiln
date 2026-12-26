@@ -74,6 +74,7 @@ EXPECTED = {
     "decision-09report": ("v4_shacl", "direct_select_preserves_each_solution_before_deduplication"),
     "decision-09sort": REPORT_SORT,
     "decision-09focus": REPORT_FOCUS_ORDER,
+    "cost-shacl-list-room": ("v4_shacl", "logical_list_keeps_the_exact_input_limit"),
     "cost-shacl-wire-size": REPORT_WIRE_BOUND,
     "cost-shacl-wire-order": REPORT_WIRE_ORDER,
     "cost-headblock-rank": ("v4_governed", "unordered_rule_heads_dedup_indexed_blocks_and_keep_the_tight_scan"),
@@ -305,7 +306,7 @@ def main():
     )
     entries = {k for k in controls if k.startswith(prefixes) or k in OVERLAY or k in
                ("cost-prepare", "cost-normalizebudget", "cost-compactbudget", "cost-meter", "cost-bucket", "cost-resume", "cost-fallback", "cost-unionwindow", "cost-outputedge",
-                "cost-shacl-wire-order", "cost-shacl-wire-size",
+                "cost-shacl-wire-order", "cost-shacl-wire-size", "cost-shacl-list-room",
                 "cost-headblock-rank", "cost-headblock-work",
                 "cost-headbitmap-address", "cost-headbitmap-charge", "cost-headbucket-ceil",
                 "cost-both", "cost-either", "cost-ops", "cost-position", "cost-mean", "cost-raise", "cost-scale",

@@ -184,13 +184,17 @@ impl ShapeGraph<'_> {
     }
 
     pub(super) fn one(&self, s: &str, p: &str) -> Result<String> {
+        Ok(self.one_term(s, p)?.to_owned())
+    }
+
+    pub(super) fn one_term<'a>(&'a self, s: &'a str, p: &'a str) -> Result<&'a str> {
         let mut terms = self.object_terms(s, p);
         let first = terms.next();
         ensure!(
             first.is_some() && terms.next().is_none(),
             "Expected one value for {p}"
         );
-        Ok(first.expect("one value").to_owned())
+        Ok(first.expect("one value"))
     }
 
     pub(super) fn subjects(&self, p: &str, o: &str) -> BTreeSet<String> {

@@ -2255,13 +2255,18 @@ fn shape_reads(g: &Bodies) -> bool {
     }) &&
     method(g, "ShapeGraph", parse_quote! {
         pub(super) fn one(&self, s: &str, p: &str) -> Result<String> {
+            Ok(self.one_term(s, p)?.to_owned())
+        }
+    }) &&
+    method(g, "ShapeGraph", parse_quote! {
+        pub(super) fn one_term<'a>(&'a self, s: &'a str, p: &'a str) -> Result<&'a str> {
             let mut terms = self.object_terms(s, p);
             let first = terms.next();
             ensure!(
                 first.is_some() && terms.next().is_none(),
                 "Expected one value for {p}"
             );
-            Ok(first.expect("one value").to_owned())
+            Ok(first.expect("one value"))
         }
     }) &&
     method(g, "ShapeGraph", parse_quote! {
@@ -2591,10 +2596,11 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                     && let Ok(members) = rdf_list(&shapes, t[2])
                 {
                     for member in members {
-                        if (member.starts_with('<') || member.starts_with("_:"))
-                            && reachable.insert(member.clone())
+                    if (member.starts_with('<') || member.starts_with("_:"))
+                        && !reachable.contains(member)
                         {
-                            pending.push(member);
+                        reachable.insert(member.to_owned());
+                        pending.push(member.to_owned());
                         }
                     }
                 }
@@ -3065,16 +3071,19 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
         }
         Ok(rows)
     }) && route!(s, "rdf_list", {
-        let mut node = head.to_owned();
+        const NIL: &str = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#nil>";
+        const FIRST: &str = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#first>";
+        const REST: &str = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#rest>";
+        let mut node = head;
         let mut result = vec![];
         let mut seen = BTreeSet::new();
-        while node != iri(&format!("{RDF}nil")) {
+        while node != NIL {
             ensure!(
-                seen.insert(node.clone()) && result.len() < 256,
+                seen.insert(node) && list_room(result.len()),
                 "invalid or oversized SHACL list"
             );
-            result.push(shapes.one(&node, &iri(&format!("{RDF}first")))?);
-            node = shapes.one(&node, &iri(&format!("{RDF}rest")))?;
+            result.push(shapes.one_term(node, FIRST)?);
+            node = shapes.one_term(node, REST)?;
         }
         Ok(result)
     }) && route!(s, "language_values", {
@@ -3084,7 +3093,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             let ranges = rdf_list(shapes, head)?
                 .into_iter()
                 .map(|term| {
-                    let oxrdf::Term::Literal(range) = native_term(&term)? else {
+                    let oxrdf::Term::Literal(range) = native_term(term)? else {
                         anyhow::bail!("sh:languageIn requires string ranges")
                     };
                     ensure!(
@@ -3372,10 +3381,11 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             ("and", "AndConstraintComponent", Logical::All),
             ("xone", "XoneConstraintComponent", Logical::ExactlyOne),
         ] {
-            for head in self.shapes.objects(shape, &iri(&format!("{SH}{local}"))) {
-                let children = rdf_list(self.shapes, &head)?;
+            let predicate = iri(&format!("{SH}{local}"));
+            for head in self.shapes.object_terms(shape, &predicate) {
+                let children = rdf_list(self.shapes, head)?;
                 for node in &values {
-                    if !constraints::combine(kind, &children, &mut |child: &String| {
+                    if !constraints::combine(kind, &children, &mut |child: &&str| {
                         self.conforms(child, node)
                     })? {
                         violations.push(value_violation(component, node));

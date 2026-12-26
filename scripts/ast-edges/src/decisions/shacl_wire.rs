@@ -2,6 +2,30 @@ use super::*;
 
 pub(super) fn extract() {
     let file = "src/shacl/wire.rs";
+    let list_room = body("src/shacl.rs", "list_room");
+    emit(
+        "shaclListRoom (items : Nat) : Bool",
+        tail(&list_room),
+        &[(parse_quote!(items), "items")],
+    );
+    fixed(
+        "src/shacl.rs",
+        "rdf_list",
+        r#"{
+        const NIL: &str = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#nil>";
+        const FIRST: &str = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#first>";
+        const REST: &str = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#rest>";
+        let mut node = head;
+        let mut result = vec![];
+        let mut seen = BTreeSet::new();
+        while node != NIL {
+            ensure!(seen.insert(node) && list_room(result.len()), "invalid or oversized SHACL list");
+            result.push(shapes.one_term(node, FIRST)?);
+            node = shapes.one_term(node, REST)?;
+        }
+        Ok(result)
+    }"#,
+    );
     fixed("src/shacl.rs", "Value::prepare", "{ Ok(rows) }");
     fixed(
         file,

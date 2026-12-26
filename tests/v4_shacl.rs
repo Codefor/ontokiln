@@ -1550,6 +1550,36 @@ fn logical_lists_propagate_late_errors_and_keep_repeated_members() {
 }
 
 #[test]
+fn logical_list_keeps_the_exact_input_limit() {
+    let dir = tempdir().unwrap();
+    let engine = build(
+        dir.path(),
+        "<urn:f> <urn:p> <urn:y> .",
+        "turtle",
+        "no-rules-v1",
+    );
+    let run = |count| {
+        let members = "<urn:Y> ".repeat(count);
+        let ttl = format!(
+            "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             <urn:R> sh:targetNode <urn:f>; sh:and ({members}) .\n\
+             <urn:Y> sh:hasValue <urn:f> ."
+        );
+        engine.validate_shape_sources(
+            &[source(dir.path(), "list.ttl", "turtle", &ttl)],
+            None,
+            None,
+            2,
+        )
+    };
+    assert_eq!(run(256).unwrap()["conforms"], true);
+    assert_eq!(
+        run(257).unwrap_err().to_string(),
+        "invalid or oversized SHACL list"
+    );
+}
+
+#[test]
 fn embedded_logical_shape_compiles_nested_iris_for_the_selected_root() {
     let dir = tempdir().unwrap();
     let e = build(
