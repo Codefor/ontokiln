@@ -3025,7 +3025,45 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                 })?;
             }
         }
-        ..;
+        let mut lexical_offset = 0usize;
+        let mut checked_lexical = false;
+        for check in compiled.components() {
+            let component = match check {
+                ComponentIR::Pattern(_) => "PatternConstraintComponent",
+                ComponentIR::MinLength(_) => "MinLengthConstraintComponent",
+                ComponentIR::MaxLength(_) => "MaxLengthConstraintComponent",
+                _ => continue,
+            };
+            for node in values {
+                if lexical_offset == 0 {
+                    crate::rdf_graph::check_scope(scope)?;
+                    checked_lexical = true;
+                }
+                lexical_offset = (lexical_offset + 1) % 256;
+                let text = value(node);
+                let pass = !node.starts_with("_:")
+                    && match check {
+                        ComponentIR::Pattern(pattern) => pattern.match_str(&text),
+                        ComponentIR::MinLength(limit) => {
+                            text.chars().count() as isize >= limit.min_length()
+                        }
+                        ComponentIR::MaxLength(limit) => {
+                            text.chars().count() as isize <= limit.max_length()
+                        }
+                        _ => unreachable!(),
+                    };
+                if !pass {
+                    let mut result = violation(component);
+                    result["value"] = Value::String(text);
+                    result["value_term"] = json!(node);
+                    rows.push(result);
+                }
+            }
+        }
+        if checked_lexical {
+            crate::rdf_graph::check_scope(scope)?;
+        }
+        Ok(rows)
     }) && route!(s, "Composed::evaluate_inner", {
         ..;
         let mut values = if let Some(path) = &path {

@@ -4,7 +4,7 @@ mod allocations;
 
 use allocations::{LIVE, PEAK};
 use anyhow::{Result, ensure};
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use ontokiln::engine::{
     OntologyEngine,
     controlled::{Options, Response, Status, validate},
@@ -37,6 +37,12 @@ const PROPERTY: &str = "<urn:embedded:property>";
 const GRAPH: &str = "<urn:embedded:named>";
 const WINDOW: Duration = Duration::from_millis(5);
 
+#[derive(Clone, Copy, ValueEnum)]
+enum Lexical {
+    Pattern,
+    MinLength,
+}
+
 #[derive(Parser)]
 struct Args {
     pack: PathBuf,
@@ -52,8 +58,15 @@ struct Args {
     with_class: bool,
     #[arg(long, requires = "with_class", conflicts_with = "named_duplicates")]
     mixed_values: bool,
-    #[arg(long, requires = "with_class", conflicts_with_all = ["mixed_values", "named_duplicates"])]
+    #[arg(long, conflicts_with_all = ["mixed_values", "named_duplicates"])]
     wide_values: bool,
+    #[arg(
+        long,
+        value_enum,
+        requires = "wide_values",
+        conflicts_with = "with_class"
+    )]
+    lexical: Option<Lexical>,
     #[arg(long, requires = "build")]
     named_duplicates: bool,
 }
@@ -72,7 +85,6 @@ fn extra_values(args: &Args) -> Vec<String> {
 
 fn build(args: &Args) -> Result<()> {
     ensure!(!args.named_duplicates || args.targets == 1);
-    ensure!(!args.wide_values || args.targets == 1);
     let extra_values = extra_values(args);
     let mut shapes = vec![
         [SHAPE.into(), format!("<{SH}targetNode>"), STEM.into()],
@@ -83,7 +95,11 @@ fn build(args: &Args) -> Result<()> {
             format!("<{SH}minCount>"),
             format!(
                 "\"{}\"^^<http://www.w3.org/2001/XMLSchema#integer>",
-                if args.with_class { 1 } else { 2 }
+                if args.with_class || args.lexical.is_some() {
+                    1
+                } else {
+                    2
+                }
             ),
         ],
     ];
@@ -101,6 +117,16 @@ fn build(args: &Args) -> Result<()> {
             format!("<{SH}class>"),
             "<urn:embedded:missing-class>".into(),
         ]);
+    }
+    if let Some(lexical) = args.lexical {
+        let (name, term) = match lexical {
+            Lexical::Pattern => ("pattern", r#""^Z""#),
+            Lexical::MinLength => (
+                "minLength",
+                r#""99"^^<http://www.w3.org/2001/XMLSchema#integer>"#,
+            ),
+        };
+        shapes.push([PROPERTY.into(), format!("<{SH}{name}>"), term.into()]);
     }
     let mut terms = subjects.clone();
     terms.extend([GRAPH.into(), OBJECT.into(), PREDICATE.into()]);
@@ -162,7 +188,12 @@ fn verify(reply: &Response, args: &Args) -> Result<String> {
         value["conforms"] == false && value["violations"] == args.targets as usize * value_count
     );
     ensure!(value["report"]["target_count"] == args.targets);
-    let component = if args.with_class { "Class" } else { "MinCount" };
+    let component = match args.lexical {
+        Some(Lexical::Pattern) => "Pattern",
+        Some(Lexical::MinLength) => "MinLength",
+        None if args.with_class => "Class",
+        None => "MinCount",
+    };
     let component = format!("{SH}{component}ConstraintComponent");
     let rows = value["report"]["violations"].as_array().unwrap();
     let mut observed = BTreeSet::new();
@@ -170,6 +201,15 @@ fn verify(reply: &Response, args: &Args) -> Result<String> {
         ensure!(row["source_constraint_component"] == component);
         ensure!(row["source_shape"] == "urn:embedded:property");
         ensure!(row["path"] == PREDICATE);
+        if args.lexical.is_some() {
+            let term = row["value_term"].as_str().unwrap();
+            let display = if term == OBJECT {
+                "urn:embedded:o"
+            } else {
+                term.strip_prefix('"').unwrap().split_once('"').unwrap().0
+            };
+            ensure!(row["value"] == display);
+        }
         ensure!(observed.insert((
             row["focus_term"].as_str().unwrap(),
             row["value_term"].as_str(),
@@ -178,7 +218,8 @@ fn verify(reply: &Response, args: &Args) -> Result<String> {
     ensure!(observed.len() == args.targets as usize * value_count);
     for i in 0..args.targets {
         let focus = format!("<urn:embedded:s{i:06}>");
-        ensure!(observed.contains(&(focus.as_str(), args.with_class.then_some(OBJECT))));
+        let expected = (args.with_class || args.lexical.is_some()).then_some(OBJECT);
+        ensure!(observed.contains(&(focus.as_str(), expected)));
         for term in &extra_values {
             ensure!(
                 observed.contains(&(focus.as_str(), Some(term.as_str()))),
@@ -194,6 +235,10 @@ fn verify(reply: &Response, args: &Args) -> Result<String> {
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    ensure!(
+        !args.wide_values || (args.targets == 1 && (args.with_class || args.lexical.is_some())),
+        "wide values require one target and a Class or lexical constraint"
+    );
     if args.build {
         return build(&args);
     }
@@ -202,7 +247,7 @@ fn main() -> Result<()> {
     ensure!(
         engine.pack().quad_count()
             == (FACTS + args.targets + 4) as usize
-                + usize::from(args.with_class)
+                + usize::from(args.with_class || args.lexical.is_some())
                 + args.targets as usize * extra_values(&args).len()
     );
     let before = LIVE.load(Relaxed);

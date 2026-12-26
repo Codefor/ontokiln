@@ -232,4 +232,19 @@ theorem short_native_report_work (results values : Nat)
   have language : results * values ≤ 10 * 10 := Nat.mul_le_mul resultSmall valueSmall
   omega
 
+/-- Pattern and length checks share a cyclic window across component
+boundaries. The checked adapter advances once per processed term,
+with the offset limited to the window. A failed final check suppresses
+the unreturned rows, including when the last term completed a window. -/
+theorem original_value_windows {Row Error : Type} (processed offset : Nat)
+    (current : offset = processed % 256) (rows : List Row) (stop : Error) :
+    extracted.validate = true ∧
+      (offset + 1) % 256 = (processed + 1) % 256 ∧
+      offset < 256 ∧
+      (Except.error stop : Except Error Unit).map (fun _ => rows) = Except.error stop := by
+  refine ⟨validation_path, ?_, ?_, rfl⟩
+  · rw [current, Nat.mod_add_mod]
+  · rw [current]
+    exact Nat.mod_lt _ (by decide)
+
 end Api

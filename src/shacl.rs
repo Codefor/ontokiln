@@ -452,6 +452,66 @@ mod native_cache_tests {
     }
 
     #[test]
+    fn original_value_reports_poll_across_components_and_before_return() {
+        use std::cell::Cell;
+
+        let schema = native_schema(
+            SchemaIR::from_str(
+                r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
+                    <urn:S> a sh:PropertyShape ;
+                        sh:path <urn:p> ;
+                        sh:pattern "^Z" ;
+                        sh:minLength 99 ."#,
+                &RDFFormat::Turtle,
+                None,
+                &ReaderMode::default(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let (_, shape) = schema.iter().next().unwrap();
+        let graph = Graph::default();
+        let data = ValidationData::Memory(graph.indexed());
+        for (count, signal) in [(130, 1), (128, 256)] {
+            let values = (0..count).map(|i| format!("\"{i:04}\"")).collect();
+            let rows = original_values(
+                &data,
+                shape,
+                &values,
+                None,
+                |component| json!({"source_constraint_component": component}),
+            )
+            .unwrap();
+            assert_eq!(rows.len(), count * 2);
+            for row in rows {
+                let raw = row["value_term"].as_str().unwrap();
+                assert_eq!(row["value"], raw.trim_matches('"'));
+            }
+
+            let options = Options::default();
+            let visited = Cell::new(0);
+            let response = Execution::run(&options, |scope| {
+                let stopped = original_values(&data, shape, &values, Some(scope), |component| {
+                    visited.set(visited.get() + 1);
+                    if visited.get() == signal {
+                        options.cancellation.cancel();
+                    }
+                    json!({"source_constraint_component": component})
+                });
+                assert!(
+                    stopped.is_err(),
+                    "lexical scan returned an assembled report"
+                );
+                stopped?;
+                Ok(vec![])
+            });
+            assert_eq!(response.report.status, Status::Cancelled);
+            assert!(response.answer.is_none());
+            assert_eq!(visited.get(), 256);
+        }
+    }
+
+    #[test]
     fn class_projection_counts_physical_rows_and_checks_duplicate_windows() {
         use ontokiln_pack::v4::{Metadata, Statement};
 
@@ -2003,6 +2063,8 @@ fn original_values(
             })?;
         }
     }
+    let mut lexical_offset = 0usize;
+    let mut checked_lexical = false;
     for check in compiled.components() {
         let component = match check {
             ComponentIR::Pattern(_) => "PatternConstraintComponent",
@@ -2011,6 +2073,11 @@ fn original_values(
             _ => continue,
         };
         for node in values {
+            if lexical_offset == 0 {
+                crate::rdf_graph::check_scope(scope)?;
+                checked_lexical = true;
+            }
+            lexical_offset = (lexical_offset + 1) % 256;
             let text = value(node);
             let pass = !node.starts_with("_:")
                 && match check {
@@ -2024,9 +2091,15 @@ fn original_values(
                     _ => unreachable!(),
                 };
             if !pass {
-                rows.push(with_value(violation(component), node));
+                let mut result = violation(component);
+                result["value"] = Value::String(text);
+                result["value_term"] = json!(node);
+                rows.push(result);
             }
         }
+    }
+    if checked_lexical {
+        crate::rdf_graph::check_scope(scope)?;
     }
     Ok(rows)
 }

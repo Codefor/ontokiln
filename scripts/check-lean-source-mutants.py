@@ -184,6 +184,21 @@ cases = {
         "if short && !report.is_empty() {",
         "if false && short && !report.is_empty() {",
     ),
+    "api-validate-original-value-window": (
+        "src/shacl.rs",
+        "if lexical_offset == 0 {",
+        "if false && lexical_offset == 0 {",
+    ),
+    "api-validate-original-value-finish": (
+        "src/shacl.rs",
+        "if checked_lexical {",
+        "if false && checked_lexical {",
+    ),
+    "api-validate-original-value-display": (
+        "src/shacl.rs",
+        "result[\"value\"] = Value::String(text);",
+        "result[\"value\"] = Value::String(node.to_owned());",
+    ),
     "constraint-visit-save": (
         "src/shacl/budget.rs",
         "ctx.save(key, rows);",
