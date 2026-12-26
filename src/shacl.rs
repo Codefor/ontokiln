@@ -1802,6 +1802,12 @@ impl report::Evaluation<String, Value, anyhow::Error> for Composed<'_, '_, '_> {
     }
 }
 
+impl report::Checkpoint<anyhow::Error> for Option<&Execution<'_>> {
+    fn poll(&mut self) -> Result<()> {
+        crate::rdf_graph::check_scope(*self)
+    }
+}
+
 fn validate_composed(
     data: &ValidationData<'_>,
     queries: &PreparedQueries<'_>,
@@ -1848,7 +1854,10 @@ fn validate_composed(
         max_depth: limits.max_depth,
         work_budget: limits.work_budget,
     };
-    let result = report::aggregate(foci, context)?;
+    let result = match queries.scope() {
+        Some(scope) => report::aggregate_checked(foci, context, Some(scope))?,
+        None => report::aggregate(foci, context)?,
+    };
     let coverage = result
         .coverage
         .iter()

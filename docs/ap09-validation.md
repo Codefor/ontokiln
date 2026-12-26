@@ -19,6 +19,8 @@
 
 受控的简单属性路径、属性对取值和闭合 Shape 读取使用 [K1 的物理窗口](cost-model.md)。入口检查核对当前作用域、闭包视图以及停止错误传播。普通读取沿用原游标。Rudof 原生调用、约束内比较与属性读取后的工作各自保留现有停止粒度。
 
+受控报告在求值状态释放后检查请求，在排序与去重之间复查。`src/shacl/ReportProof#aggregate_checked_correct` 从生产 MIR 核对求值错误优先、两次检查的传递以及两次成功时得到原规格的完整报告。入口检查核对读取同一作用域。两个阶段的停止与跳过相应工作由原生对照复验。
+
 完整原生图的初始化使用同一物理窗口。入口检查固定单构建者、等待时检查作用域、读取已完成结果，以及构建后先检查停止状态再发布的顺序。原生对照分别绕过发布前检查和等待检查，验证同一缓存能重试，以及等待者能独立返回。依赖标准锁、线程调度和 Rudof 单次调用。
 
 ## 独立对照
@@ -32,5 +34,6 @@
 - [错误规格](../scripts/core-cases.tsv)对应 `sibling`、`byte_order`。
 - [单边 Rust 变体](../scripts/check-lean-source-mutants.py)包含 `decision-09`、`decision-09report`、`decision-09cache`、`decision-09sort`。
 - [原生复验](../scripts/check-api-regressions.py)使用 `selected_property_keeps_native_sibling_constraints`、`direct_select_preserves_each_solution_before_deduplication`、`logical_lists_propagate_late_errors_and_keep_repeated_members` 和 `shacl::tests::report_rows_keep_compact_json_order_with_reused_keys`。
+- 报告检查使用独立反例 `report_check_order`、Rust 变体 `report-before-sort`、`report-after-sort` 及原生测试 `shacl::report::tests::report_stops_before_sort_and_after_sort`。
 
 [同一提交的生产证明和反例检查](core-v4-decisions.md#复验)须同时通过。

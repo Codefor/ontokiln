@@ -2609,7 +2609,10 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             max_depth: limits.max_depth,
             work_budget: limits.work_budget,
         };
-        let result = report::aggregate(foci, context)?;
+        let result = match queries.scope() {
+            Some(scope) => report::aggregate_checked(foci, context, Some(scope))?,
+            None => report::aggregate(foci, context)?,
+        };
         ..;
     })
 }

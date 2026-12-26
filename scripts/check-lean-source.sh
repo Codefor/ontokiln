@@ -111,6 +111,7 @@ case "$kind" in
     symbol=ontokiln::shacl::budget::admit
     symbols+=(--start-from ontokiln::shacl::budget::evaluate)
     symbols+=(--start-from ontokiln::shacl::report::aggregate)
+    symbols+=(--start-from ontokiln::shacl::report::aggregate_checked)
     symbols+=(--start-from ontokiln::shacl::targets::discover)
     symbols+=(--start-from ontokiln::shacl::targets::choose)
     symbols+=(--start-from ontokiln::shacl::targets::data_view)

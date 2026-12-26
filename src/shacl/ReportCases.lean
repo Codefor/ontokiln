@@ -11,3 +11,14 @@ theorem report_counts :
     simp
   simp only [summarize, sorted]
   decide
+
+theorem report_check_order :
+    let summary := summarize (fun _ : Nat => "") [Group.mk 1 [7]] [1]
+    let later := fun done : Bool => if done then Except.error "after sort" else .ok true
+    reportCheck later false (.ok summary) = .error "after sort" ∧
+    reportCheck later true (.ok summary) = .error "after sort" ∧
+    reportCheck later false (.error "evaluation" : Except String (Summary Nat Nat)) =
+      .error "evaluation" ∧
+    reportCheck (fun done : Bool => (Except.ok done : Except String Bool)) false (.ok summary) =
+      .ok summary := by
+  exact ⟨rfl, rfl, rfl, rfl⟩

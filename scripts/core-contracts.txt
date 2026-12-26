@@ -89,7 +89,7 @@ S3 shacl src/shacl/ConstraintsProof src/shacl/constraints.rs tally_correct decla
 S3 shacl src/shacl/LogicalProof src/shacl/constraints.rs combine_exact combine_semantics qualifies_state
 S3 shacl src/shacl/NestedProof src/shacl/constraints.rs handler_correct nested_exact
 S3 shacl src/shacl/EvaluationProof src/shacl/evaluation.rs native_correct direct_correct scope_correct check_correct product_correct solution_witness solutions_correct
-S4 shacl src/shacl/ReportProof src/shacl/report.rs aggregate_correct
+S4 shacl src/shacl/ReportProof src/shacl/report.rs aggregate_correct aggregate_checked_correct
 S4 shacl src/shacl/ValueReportProof src/shacl/report.rs emit_exact vector_witness prefix_capacity aggregate_values_exact
 S4 shacl src/shacl/BatchProof src/shacl/report.rs aggregate_exact direct_exact
 S4 shacl src/shacl/VisitReportProof src/shacl/report.rs report_exact

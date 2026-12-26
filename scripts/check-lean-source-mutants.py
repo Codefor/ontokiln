@@ -1302,6 +1302,16 @@ cases = {
         "context.check()?;",
         "let _ = context.check();",
     ),
+    "report-before-sort": (
+        "src/shacl/report.rs",
+        '    if let Err(error) = checkpoint.poll() {\n        return Err(error);\n    }\n    R::sort(&mut violations);',
+        "    R::sort(&mut violations);",
+    ),
+    "report-after-sort": (
+        "src/shacl/report.rs",
+        '    R::sort(&mut violations);\n    if let Err(error) = checkpoint.poll() {\n        return Err(error);\n    }',
+        "    R::sort(&mut violations);",
+    ),
     "report-duplicates": (
         "src/shacl/report.rs",
         "R::dedup(&mut violations);",

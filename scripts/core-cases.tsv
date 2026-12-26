@@ -44,6 +44,7 @@ S3	src/shacl/constraints	ConstraintCases	exclusive_or		".exactlyOne => passed = 
 S3	src/shacl/constraints	ConstraintCases	solution_payloads		"else .ok (rows.map render)"	"else .ok ((rows.take 1).map render)"
 S3	src/shacl/constraints	ConstraintCases	solution_failure		"if rows.any failed then"	"if rows.all failed then"
 S4	src/shacl/report	ReportCases	report_counts	theorem membership	".eraseDups"	""
+S4	src/shacl/report	ReportCases	report_check_order	theorem membership	"(poll c).bind fun next => (poll next).map fun _ => summary"	"(poll c).map fun _ => summary"
 M1	crates/pack/src/v4/Rdf	RdfCases	position_cases	theorem check_exact	"| _ => none"	"| _ => some ⟨none, ⟨.iri \"urn:s\", \"urn:p\", .resource (.iri \"urn:o\")⟩⟩"
 P5	crates/pack/src/v4/Rdf	RdfCases	term_cases	theorem check_exact	"Literal.language s tag.toLower direction"	"Literal.language s tag direction"
 C3	crates/pack/src/v4/Rdf	RdfCases	separate_occurrences	theorem check_exact	"decide (e.2 = q)"	"decide (e.2.triple = q.triple)"

@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) fn extract() {
     let file = "src/shacl.rs";
+    fixed(file, "Option::poll", "{ crate::rdf_graph::check_scope(*self) }");
     let sort = body(file, "Value::sort");
     let sites = Sites::new(&sort);
     let Expr::Block(comparison) = sites.lambda(parse_quote!(rows), "sort_by") else {
@@ -224,7 +225,10 @@ pub(super) fn extract() {
         max_depth: limits.max_depth,
         work_budget: limits.work_budget,
     };
-    let result = report::aggregate(foci, context)?;
+    let result = match queries.scope() {
+        Some(scope) => report::aggregate_checked(foci, context, Some(scope))?,
+        None => report::aggregate(foci, context)?,
+    };
     let coverage = result
         .coverage
         .iter()
