@@ -64,6 +64,7 @@ struct Outcomes {
     reference_feasible: usize,
     complete_with_reference: usize,
     witnessed_rejections: usize,
+    quote_stops: usize,
 }
 
 fn name(family: &str, i: usize) -> String {
@@ -499,10 +500,15 @@ fn order_join_matrix(out: &mut impl Write, path: &Path) -> Result<()> {
             }
         }
     }
+    let quote_stops = outcomes.quote_stops;
     summarize(out, outcomes)?;
     ensure!(
         missing == 0,
         "{missing} orders reference executions could not start"
+    );
+    ensure!(
+        quote_stops == 0,
+        "{quote_stops} order queries stopped at their quoted work limits"
     );
     Ok(())
 }
@@ -583,6 +589,7 @@ fn observe(
         outcomes.reference_feasible += usize::from(reference_feasible);
         outcomes.complete_with_reference += usize::from(reference_feasible && status == "complete");
         outcomes.witnessed_rejections += usize::from(witnessed_admission_rejection);
+        outcomes.quote_stops += usize::from(boundary == "forecast" && status != "complete");
         match status {
             "complete" => outcomes.complete += 1,
             "admission_work" => outcomes.admission_work += 1,

@@ -1,6 +1,6 @@
 //! Bounded, deterministic statistics for the first join and singleton
 //! prefixes. Inspect physical positions and endpoints without walking intervals.
-use super::{Cell, DEFAULT_GRAPH, Program, Task, View, atom_pattern, bind_atom};
+use super::{Cell, DEFAULT_GRAPH, Program, Task, View, atom_pattern, bind_atom, bucket};
 use ontokiln_pack::v4::{Matches, Quad};
 use serde::Serialize;
 
@@ -21,6 +21,12 @@ pub struct Sample {
     pub max_width: u64,
     pub uniform: u64,
     pub fanout: u64,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct JoinObservation {
+    pub sample: Sample,
+    pub hash_visits: Option<u64>,
 }
 
 // K21. For widths < 2^32, 32 strata and at most 32 observed intervals,
@@ -49,6 +55,10 @@ fn overlap_budget(left: u64, right: u64) -> bool {
 
 fn overlap_advance(left: u32, right: u32) -> (bool, bool) {
     (left <= right, right <= left)
+}
+
+fn count_bucket_entry(count: u16) -> u16 {
+    count + 1
 }
 
 // Price endpoint work per lookup, but round expected output once for the
@@ -159,7 +169,8 @@ impl Task<'_> {
         rows: &Matches<'_>,
         size: u64,
         right: &[Cell; 4],
-    ) -> Option<u64> {
+        width: u64,
+    ) -> Option<(u64, Option<u64>)> {
         if self.is_rules()
             || !self.optional_starts.is_empty()
             || self.skip != 0
@@ -204,7 +215,16 @@ impl Task<'_> {
             }
             hits += u64::from(advance_left && advance_right);
         }
-        Some(hits)
+        let hash_visits = if other_size == width && width > 0 {
+            subject_hash_visits(
+                width as usize,
+                (0..size).map(|i| rows.physical_at(i as usize).and_then(subject)),
+                (0..other_size).map(|i| other.physical_at(i as usize).and_then(subject)),
+            )
+        } else {
+            None
+        };
+        Some((hits, hash_visits))
     }
 
     pub(super) fn sample(
@@ -214,7 +234,7 @@ impl Task<'_> {
         middle: Option<usize>,
         next: usize,
         width: u64,
-    ) -> Option<Sample> {
+    ) -> Option<JoinObservation> {
         let left = &p.body[first];
         let right = &p.body[next];
         let shared = |c: &Cell| match c {
@@ -231,16 +251,19 @@ impl Task<'_> {
         let size = rows.size_hint().1? as u64;
         if middle.is_none()
             && size > STRATA
-            && let Some(hits) = self.subject_overlap(left, &rows, size, right)
+            && let Some((hits, hash_visits)) = self.subject_overlap(left, &rows, size, right, width)
         {
             let uniform = width.div_ceil((self.pack.term_count() as u64).max(1));
             let peak = u64::from(hits != 0);
-            return Some(Sample {
-                probes: size,
-                total_width: hits,
-                max_width: peak,
-                uniform,
-                fanout: uniform.max(peak),
+            return Some(JoinObservation {
+                sample: Sample {
+                    probes: size,
+                    total_width: hits,
+                    max_width: peak,
+                    uniform,
+                    fanout: uniform.max(peak),
+                },
+                hash_visits,
             });
         }
         if middle.is_some() && !allows_correlated_prefix(size) {
@@ -283,12 +306,34 @@ impl Task<'_> {
         } else {
             uniform
         };
-        Some(Sample {
-            probes,
-            total_width: sum,
-            max_width: peak,
-            uniform,
-            fanout,
+        Some(JoinObservation {
+            sample: Sample {
+                probes,
+                total_width: sum,
+                max_width: peak,
+                uniform,
+                fanout,
+            },
+            hash_visits: None,
         })
     }
+}
+
+// The checked caller bounds both inputs together to 4,096 physical rows.
+// Use the same bucket function and width as the execution arena.
+fn subject_hash_visits(
+    width: usize,
+    left: impl Iterator<Item = Option<u32>>,
+    right: impl Iterator<Item = Option<u32>>,
+) -> Option<u64> {
+    let mut counts = [0u16; 4096];
+    for subject in right {
+        let count = &mut counts[bucket(subject?, width)];
+        *count = count_bucket_entry(*count);
+    }
+    let mut visits = 0u64;
+    for subject in left {
+        visits += u64::from(counts[bucket(subject?, width)]);
+    }
+    Some(visits)
 }

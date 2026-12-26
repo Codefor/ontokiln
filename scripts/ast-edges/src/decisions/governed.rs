@@ -64,6 +64,10 @@ pub(super) fn extract() {
     assert_eq!(pair.elems.len(),2);
     emit("overlapLeft (left right : Nat) : Bool",&pair.elems[0],&overlap_fields);
     emit("overlapRight (left right : Nat) : Bool",&pair.elems[1],&overlap_fields);
+    emit("countBucketEntry (count : Nat) : Nat",tail(&body(sample,"count_bucket_entry")),
+        &[(parse_quote!(count),"count")]);
+    emit("hashProbeWork (parents visits : Nat) : Nat",tail(&body(plan,"hash_probe_work")),
+        &[(parse_quote!(parents),"parents"),(parse_quote!(visits),"visits")]);
     fixed(sample,"Task::subject_overlap",r"{
         if self.is_rules() || !self.optional_starts.is_empty() || self.skip!=0
             || self.limit!=u64::MAX
@@ -88,8 +92,44 @@ pub(super) fn extract() {
             if advance_right { let _=right.next(); }
             hits+=u64::from(advance_left && advance_right);
         }
-        Some(hits)
+        let hash_visits=if other_size==width && width>0 {
+            subject_hash_visits(
+                width as usize,
+                (0..size).map(|i| rows.physical_at(i as usize).and_then(subject)),
+                (0..other_size).map(|i| other.physical_at(i as usize).and_then(subject)),
+            )
+        } else {None};
+        Some((hits,hash_visits))
     }");
+    fixed(sample,"subject_hash_visits",r"{
+        let mut counts=[0u16;4096];
+        for subject in right {
+            let count=&mut counts[bucket(subject?,width)];
+            *count=count_bucket_entry(*count);
+        }
+        let mut visits=0u64;
+        for subject in left {
+            visits+=u64::from(counts[bucket(subject?,width)]);
+        }
+        Some(visits)
+    }");
+    Sites::new(&body(core,"Execution::build")).sequence(parse_quote!({
+        let index=step.offset+bucket(env[slot].unwrap(),step.physical_width as usize);
+        let cells=this.memory.slots();
+        cells[next]=cells[index];
+    }));
+    Sites::new(&expand).sequence(parse_quote!({
+        self.memory.charge(1)?;
+        let index=step.offset+bucket(probe_key.unwrap(),step.physical_width as usize);
+        let mut next=self.memory.data()[index];
+        while next!=NIL {
+            self.memory.charge(1)?;
+            self.memory.usage.hash_visits+=1;
+            let i=next as usize;
+            next=self.memory.data()[i];
+            if accept(self,self.quad(i))? {return Ok(true);}
+        }
+    }));
     fixed(sample,"Sample::rows","{
         if incoming==0 {return 0;}
         let batch=if self.probes==STRATA {
@@ -153,12 +193,15 @@ pub(super) fn extract() {
     Sites::new(&observe).sequence(parse_quote!({
         let size=rows.size_hint().1? as u64;
         if middle.is_none() && size>STRATA
-            && let Some(hits)=self.subject_overlap(left,&rows,size,right)
+            && let Some((hits,hash_visits))=self.subject_overlap(left,&rows,size,right,width)
         {
             let uniform=width.div_ceil((self.pack.term_count() as u64).max(1));
             let peak=u64::from(hits!=0);
-            return Some(Sample{
-                probes:size,total_width:hits,max_width:peak,uniform,fanout:uniform.max(peak),
+            return Some(JoinObservation{
+                sample:Sample{
+                    probes:size,total_width:hits,max_width:peak,uniform,fanout:uniform.max(peak),
+                },
+                hash_visits,
             });
         }
         if middle.is_some() && !allows_correlated_prefix(size) {return None;}
@@ -185,15 +228,20 @@ pub(super) fn extract() {
         let first=samples[rule][i];
         let sample=first.filter(|_| {
             level>0 && self.same_keys(p,order[0].atom,i,&bound)
-        });
+        }).map(|observation| observation.sample);
         let correlation=correlated.filter(|(prefix,_)| {
             level==2 && !ordered && *prefix==[order[0].atom,order[1].atom,i]
         }).map(|(_,sample)| sample);
         let hash_fanout=first.filter(|_| {
             hashed && correlation.is_some_and(|s| #partial_gate)
                 && self.samples_hash_key(p,order[0].atom,i,&bound)
-        }).map(|sample| sample.fanout);
-        self.step(p,i,(widths[i],sample.or(correlation),hash_fanout),&bound,parents,hashed,)
+        }).map(|observation| observation.sample.fanout);
+        let hash_visits=first.filter(|observation| {
+            hashed && !ordered && level==1 && order[0].access!=Access::Scan
+                && parents==observation.sample.probes
+                && self.samples_hash_key(p,order[0].atom,i,&bound)
+        }).and_then(|observation| observation.hash_visits);
+        self.step(p,i,(widths[i],sample.or(correlation),hash_fanout,hash_visits),&bound,parents,hashed,)
     }));
     let kernel="crates/pack/src/v4/matching_kernel.rs";
     fixed(kernel,"Matches::physical_at","{
@@ -436,8 +484,12 @@ pub(super) fn extract() {
     assert_eq!(*Sites::new(&step).local("slot"), parse_quote!(self.hash_key(&atom,bound)));
     Sites::new(&step).sequence(parse_quote!({
         let hash_fan=hash_fanout.unwrap_or(fan).min(demand);
+        let probes=match hash_visits {
+            Some(visits) if seek=>hash_probe_work(parents,visits),
+            _=>multiply(parents,1+hash_fan),
+        };
         let alternative=hash_words(width).saturating_add(build)
-            .saturating_add(multiply(parents,1+hash_fan));
+            .saturating_add(probes);
     }));
     Sites::new(&step).sequence(parse_quote!({
         let visits=match sample{

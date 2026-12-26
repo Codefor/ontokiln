@@ -96,6 +96,24 @@ fn bounded_subject_overlap_quotes_the_full_correlated_slice() {
             assert_eq!(estimate.probes, width as u64);
             assert_eq!(estimate.total_width, hits as u64);
             assert_eq!(bind.estimated_bytes, hits as u64 * 4);
+            let hash = task.estimate().hash.as_ref().unwrap();
+            let wide = Governor::new(BIG.bytes);
+            let reference = task.execute(&wide, BIG).unwrap();
+            assert_eq!(reference.choice(), Choice::Hash);
+            assert_eq!(reference.usage().work, hash.work);
+            assert_eq!(reference.count(), hits as u64);
+            drop(reference);
+            assert_eq!(wide.live_bytes(), 0);
+            let exact = task
+                .execute(
+                    &wide,
+                    Limits {
+                        work: hash.work,
+                        ..BIG
+                    },
+                )
+                .unwrap();
+            assert_eq!(exact.count(), hits as u64);
             Limits {
                 bytes: bind.estimated_bytes,
                 work: bind.work,

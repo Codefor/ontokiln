@@ -217,4 +217,57 @@ theorem merge_overlap (left right : List Nat)
         exact merge_overlap (a :: as) bs sortedLeft sr
 termination_by left.length + right.length
 
+
+theorem counterbucketentry : Captured.countBucketEntry 3 = 4 := by decide
+
+theorem counterbucketprobe : Captured.hashProbeWork 4 7 = 11 := by decide
+
+/-- One histogram cell, on keys mapped by the shared execution bucket function. -/
+def bucketEntries (key : Nat) (build : List Nat) (initial : Nat) : Nat :=
+  build.foldl (fun n k => if k == key then Captured.countBucketEntry n else n) initial
+
+theorem bucket_entries (key : Nat) (build : List Nat) (initial : Nat) :
+    bucketEntries key build initial = initial + (build.filter (· == key)).length := by
+  induction build generalizing initial with
+  | nil => simp [bucketEntries]
+  | cons k rest ih =>
+    change bucketEntries key rest
+        (if k == key then Captured.countBucketEntry initial else initial) = _
+    rw [ih]
+    by_cases eq : k == key
+    · simp only [eq, ite_true, List.filter_cons, List.length_cons, Captured.countBucketEntry]
+      omega
+    · simp [eq]
+
+/-- The quote adds one head lookup per probe and all physical chain entries,
+including entries for other keys colliding in the same bucket. -/
+theorem hash_probe_quote (build probe : List Nat) :
+    Captured.hashProbeWork probe.length
+      (probe.foldl (fun total key => total + bucketEntries key build 0) 0) =
+        (probe.map (fun key => 1 + (build.filter (· == key)).length)).sum := by
+  have accum (keys : List Nat) (initial : Nat) :
+      keys.foldl (fun total key => total + bucketEntries key build 0) initial =
+        initial + (keys.map (fun key => (build.filter (· == key)).length)).sum := by
+    induction keys generalizing initial with
+    | nil => simp
+    | cons key rest ih =>
+      simp only [List.foldl_cons, List.map_cons, List.sum_cons]
+      rw [ih, bucket_entries, Nat.zero_add]
+      omega
+  rw [accum]
+  induction probe with
+  | nil => rfl
+  | cons key rest ih =>
+    simp only [Captured.hashProbeWork, Nat.zero_add, List.length_cons, List.map_cons,
+      List.sum_cons] at ih ⊢
+    omega
+
+theorem hash_probe_machine (left right visits : Nat)
+    (window : Captured.overlapBudget left right = true) (visits_le : visits ≤ left * right) :
+    right < 2 ^ 16 ∧ Captured.hashProbeWork left visits < 2 ^ 64 := by
+  have cap := (overlap_bound left right).mp window
+  have maxVisits : visits ≤ 4096 * 4096 :=
+    Nat.le_trans visits_le (Nat.mul_le_mul (by omega) (by omega))
+  simp only [Captured.hashProbeWork]
+  omega
 end Cost.Sample

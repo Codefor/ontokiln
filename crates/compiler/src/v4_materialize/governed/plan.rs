@@ -3,6 +3,7 @@ use super::{
     Cell, Program, Reduction, Task, access_cost,
     budget::{Limits, Stop, room},
     hash_words,
+    sample::JoinObservation,
 };
 use serde::Serialize;
 
@@ -74,6 +75,10 @@ pub struct Forecast {
 // once for the batch. Widen before saturating the public u64 forecast.
 pub(super) fn batch_read(depth: u128, lookups: u128, visits: u128) -> u128 {
     lookups * (2 * depth) + visits
+}
+
+fn hash_probe_work(parents: u64, visits: u64) -> u64 {
+    parents + visits
 }
 
 fn keyed(index: u64, scan: u64) -> bool {
@@ -221,7 +226,7 @@ impl Task<'_> {
         &self,
         hashed: bool,
         ordered: bool,
-        samples: &mut [[Option<super::Sample>; 16]],
+        samples: &mut [[Option<JoinObservation>; 16]],
         correlated: &mut Option<([usize; 3], super::Sample)>,
     ) -> Plan {
         let mut steps = Vec::new();
@@ -294,16 +299,18 @@ impl Task<'_> {
                             let prefix = [order[0].atom, order[1].atom, i];
                             *correlated = self
                                 .sample(p, prefix[0], Some(prefix[1]), i, widths[i])
-                                .map(|sample| (prefix, sample));
+                                .map(|observation| (prefix, observation.sample));
                         }
                     }
                     let mut step = (start..end)
                         .filter(|&i| !used[i])
                         .map(|i| {
                             let first = samples[rule][i];
-                            let sample = first.filter(|_| {
-                                level > 0 && self.same_keys(p, order[0].atom, i, &bound)
-                            });
+                            let sample = first
+                                .filter(|_| {
+                                    level > 0 && self.same_keys(p, order[0].atom, i, &bound)
+                                })
+                                .map(|observation| observation.sample);
                             let correlation = correlated
                                 .filter(|(prefix, _)| {
                                     level == 2
@@ -320,11 +327,21 @@ impl Task<'_> {
                                             .is_some_and(|s| s.probes < order[0].physical_width)
                                         && self.samples_hash_key(p, order[0].atom, i, &bound)
                                 })
-                                .map(|sample| sample.fanout);
+                                .map(|observation| observation.sample.fanout);
+                            let hash_visits = first
+                                .filter(|observation| {
+                                    hashed
+                                        && !ordered
+                                        && level == 1
+                                        && order[0].access != Access::Scan
+                                        && parents == observation.sample.probes
+                                        && self.samples_hash_key(p, order[0].atom, i, &bound)
+                                })
+                                .and_then(|observation| observation.hash_visits);
                             self.step(
                                 p,
                                 i,
-                                (widths[i], sample.or(correlation), hash_fanout),
+                                (widths[i], sample.or(correlation), hash_fanout, hash_visits),
                                 &bound,
                                 parents,
                                 hashed,
@@ -412,7 +429,12 @@ impl Task<'_> {
         &self,
         p: &Program,
         i: usize,
-        (width, sample, hash_fanout): (u64, Option<super::Sample>, Option<u64>),
+        (width, sample, hash_fanout, hash_visits): (
+            u64,
+            Option<super::Sample>,
+            Option<u64>,
+            Option<u64>,
+        ),
         bound: &[bool; 64],
         parents: u64,
         hashed: bool,
@@ -499,9 +521,13 @@ impl Task<'_> {
             let seek = static_index != Access::Scan && keyed(cost, n);
             let build = if seek { cost } else { n };
             let hash_fan = hash_fanout.unwrap_or(fan).min(demand);
+            let probes = match hash_visits {
+                Some(visits) if seek => hash_probe_work(parents, visits),
+                _ => multiply(parents, 1 + hash_fan),
+            };
             let alternative = hash_words(width)
                 .saturating_add(build)
-                .saturating_add(multiply(parents, 1 + hash_fan));
+                .saturating_add(probes);
             if alternative < work {
                 step.work = alternative;
                 step.access = if seek { static_index } else { Access::Scan };
