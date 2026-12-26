@@ -40,6 +40,9 @@ pub(super) fn extract() {
         undo(trail,env);
     }));
 
+    let sample_items = syn::parse_file(&std::fs::read_to_string(sample).unwrap()).unwrap();
+    let strata: syn::Item = parse_quote!(const STRATA: u64 = 32;);
+    assert_eq!(sample_items.items.iter().filter(|item| **item == strata).count(), 1);
     emit("stratum (width i : Nat) : Nat",tail(&body(sample,"position")),
         &[(parse_quote!(width),"width"),(parse_quote!(i),"i")]);
     emit("ceilSample (sum : Nat) : Nat",tail(&body(sample,"rounded")),
@@ -50,6 +53,10 @@ pub(super) fn extract() {
         &[(parse_quote!(incoming),"incoming"),(parse_quote!(total),"total")]);
     emit("singletonWitness (physical : Nat) : Bool",tail(&body(sample,"singleton")),
         &[(parse_quote!(physical),"physical")]);
+    emit("correlatedPrefix (width : Nat) : Bool",tail(&body(sample,"allows_correlated_prefix")),
+        &[(parse_quote!(width),"width")]);
+    emit("exactPrefix (correlated : Bool) (width : Nat) : Bool",tail(&body(sample,"exact_prefix")),
+        &[(parse_quote!(correlated),"correlated"),(parse_quote!(width),"width")]);
     fixed(sample,"Sample::rows","{
         if incoming==0 {return 0;}
         let batch=if self.probes==STRATA {
@@ -62,7 +69,7 @@ pub(super) fn extract() {
     let observe=body(sample,"Task::sample");
     let sampler: Block = parse_quote!({
         let mut env=self.conditions.seed;
-        let offset=if middle.is_some(){i}else{position(size,i)};
+        let offset=if exact{i}else{position(size,i)};
         self.bind_sample(left,rows.physical_at(offset as usize)?,&mut env)?;
         if let Some(index)=middle {
             let atom=&p.body[index];
@@ -88,26 +95,63 @@ pub(super) fn extract() {
         }
         bind_atom(atom,q,env).0.then_some(())
     }");
+    fixed(sample,"Task::hash_key",r"{
+        atom[1..].iter().find_map(|c| match *c {
+            Cell::Var(v) if bound[v] && self.conditions.seed[v].is_none() => Some(v),
+            _ => None,
+        })
+    }");
+    fixed(sample,"Task::samples_hash_key",r"{
+        let atom=&p.body[next];
+        let Some(key)=self.hash_key(atom,bound) else {return false;};
+        let fresh=|c: &Cell| match *c {
+            Cell::Var(v) if self.conditions.seed[v].is_none()=>Some(v),
+            _=>None,
+        };
+        let left_binds=|v: usize| {
+            p.body[first].iter().any(|c| matches!(c, Cell::Var(j) if v == *j))
+        };
+        left_binds(key) && atom[1..].iter().filter_map(fresh).all(|v| v==key || !left_binds(v))
+    }");
     Sites::new(&observe).sequence(parse_quote!({
-        let observed=if middle.is_some(){sum.div_ceil(probes)}else{rounded(sum)};
+        let observed=if exact{sum.div_ceil(probes)}else{rounded(sum)};
         let fanout=if raise(uniform,observed){observed}else{uniform};
     }));
     Sites::new(&observe).sequence(parse_quote!({
         let size=rows.size_hint().1? as u64;
-        if middle.is_some() && (size==0 || size>PREFIX_STRATA) {return None;}
-        let probes=if middle.is_some(){size}else{STRATA};
+        if middle.is_some() && !allows_correlated_prefix(size) {return None;}
+        let exact=exact_prefix(middle.is_some(),size);
+        let probes=if exact{size}else{STRATA};
     }));
     let optimizer=body(plan,"Task::cost");
-    Sites::new(&optimizer).sequence(parse_quote!({
-        let sample=samples[rule][i].filter(|_| {
+    let prefix_start: Stmt = parse_quote!(let i=(0..end).find(|&i| !used[i]).unwrap(););
+    let optimizer_sites = Sites::new(&optimizer);
+    let prefix_condition = unique(optimizer_sites.exprs.iter().filter_map(|expr| match expr {
+        Expr::If(guard) if guard.then_branch.stmts.first()==Some(&prefix_start) => Some(&*guard.cond),
+        _ => None,
+    }), "correlated prefix guard");
+    assert_eq!(*prefix_condition, parse_quote!(
+        level==2 && end==3 && group==0 && !self.is_rules() && !hashed && !ordered
+        && parents>=64 && super::sample::allows_correlated_prefix(order[0].physical_width)
+        && order[0].access!=Access::Scan && order[1].access!=Access::Scan
+        && order[1].sample.is_some_and(|s| s.total_width==32 && s.max_width==1)
+    ));
+    let partial_gate = optimizer_sites.lambda(parse_quote!(correlation),"is_some_and");
+    emit("partialPrefix (width probes : Nat) : Bool",partial_gate,
+        &[(parse_quote!(order[0].physical_width),"width"),(parse_quote!(s.probes),"probes")]);
+    optimizer_sites.sequence(parse_quote!({
+        let first=samples[rule][i];
+        let sample=first.filter(|_| {
             level>0 && self.same_keys(p,order[0].atom,i,&bound)
         });
-        let sample=sample.or_else(|| {
-            correlated.filter(|(prefix,_)| {
-                level==2 && !ordered && *prefix==[order[0].atom,order[1].atom,i]
-            }).map(|(_,sample)| sample)
-        });
-        self.step(p,i,(widths[i],sample),&bound,parents,hashed)
+        let correlation=correlated.filter(|(prefix,_)| {
+            level==2 && !ordered && *prefix==[order[0].atom,order[1].atom,i]
+        }).map(|(_,sample)| sample);
+        let hash_fanout=first.filter(|_| {
+            hashed && correlation.is_some_and(|s| #partial_gate)
+                && self.samples_hash_key(p,order[0].atom,i,&bound)
+        }).map(|sample| sample.fanout);
+        self.step(p,i,(widths[i],sample.or(correlation),hash_fanout),&bound,parents,hashed,)
     }));
     let kernel="crates/pack/src/v4/matching_kernel.rs";
     fixed(kernel,"Matches::physical_at","{
@@ -347,6 +391,12 @@ pub(super) fn extract() {
         if !fits_bytes { Err(Stop::AdmissionBytes) } else { Err(Stop::AdmissionWork) }
     }));
     let step=body(plan,"Task::step");
+    assert_eq!(*Sites::new(&step).local("slot"), parse_quote!(self.hash_key(&atom,bound)));
+    Sites::new(&step).sequence(parse_quote!({
+        let hash_fan=hash_fanout.unwrap_or(fan).min(demand);
+        let alternative=hash_words(width).saturating_add(build)
+            .saturating_add(multiply(parents,1+hash_fan));
+    }));
     Sites::new(&step).sequence(parse_quote!({
         let visits=match sample{
             Some(observation)=>observation.rows(parents).min(multiply(parents,fan)),

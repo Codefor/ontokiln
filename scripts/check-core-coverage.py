@@ -265,7 +265,8 @@ def main():
                 "headBitmapPrefix headBitmapWords headBitmapSlot headBitmapMask headBitmapFresh headBitmapClear "
                 "headBitmapCharge headBitmapCutoff headBitmapUpper "
                 "headBucketFactor headBucketKey headBucketPackKey headBucketHalf headBucketSegment headBucketTight "
-                "trueAnd falseAnd evalCharge stratum ceilSample useSample scaleSample singletonWitness batchRead extraWork dropTable reclaimable raisePeak tryBlocks tryRuleBind wholeWordBytes"
+                "trueAnd falseAnd evalCharge stratum ceilSample useSample scaleSample singletonWitness "
+                "correlatedPrefix exactPrefix partialPrefix batchRead extraWork dropTable reclaimable raisePeak tryBlocks tryRuleBind wholeWordBytes"
             ).split()),
             ("rebuild", "rust", "RebuildRust", "Rebuild.extracted"),
             *(("decisions", "rust", "DecisionRust", "Captured." + name) for name in (

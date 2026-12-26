@@ -276,7 +276,7 @@ impl Task<'_> {
                         && !hashed
                         && !ordered
                         && parents >= 64
-                        && order[0].physical_width <= super::sample::PREFIX_STRATA
+                        && super::sample::allows_correlated_prefix(order[0].physical_width)
                         && order[0].access != Access::Scan
                         && order[1].access != Access::Scan
                         && order[1]
@@ -300,19 +300,35 @@ impl Task<'_> {
                     let mut step = (start..end)
                         .filter(|&i| !used[i])
                         .map(|i| {
-                            let sample = samples[rule][i].filter(|_| {
+                            let first = samples[rule][i];
+                            let sample = first.filter(|_| {
                                 level > 0 && self.same_keys(p, order[0].atom, i, &bound)
                             });
-                            let sample = sample.or_else(|| {
-                                correlated
-                                    .filter(|(prefix, _)| {
-                                        level == 2
-                                            && !ordered
-                                            && *prefix == [order[0].atom, order[1].atom, i]
-                                    })
-                                    .map(|(_, sample)| sample)
-                            });
-                            self.step(p, i, (widths[i], sample), &bound, parents, hashed)
+                            let correlation = correlated
+                                .filter(|(prefix, _)| {
+                                    level == 2
+                                        && !ordered
+                                        && *prefix == [order[0].atom, order[1].atom, i]
+                                })
+                                .map(|(_, sample)| sample);
+                            // The two estimates cover the same strata only
+                            // when the correlated lookup uses midpoints.
+                            let hash_fanout = first
+                                .filter(|_| {
+                                    hashed
+                                        && correlation
+                                            .is_some_and(|s| s.probes < order[0].physical_width)
+                                        && self.samples_hash_key(p, order[0].atom, i, &bound)
+                                })
+                                .map(|sample| sample.fanout);
+                            self.step(
+                                p,
+                                i,
+                                (widths[i], sample.or(correlation), hash_fanout),
+                                &bound,
+                                parents,
+                                hashed,
+                            )
                         })
                         .min_by_key(|s| (s.work, s.predicted_matches, s.physical_width, s.atom))
                         .unwrap();
@@ -396,7 +412,7 @@ impl Task<'_> {
         &self,
         p: &Program,
         i: usize,
-        (width, sample): (u64, Option<super::Sample>),
+        (width, sample, hash_fanout): (u64, Option<super::Sample>, Option<u64>),
         bound: &[bool; 64],
         parents: u64,
         hashed: bool,
@@ -413,10 +429,7 @@ impl Task<'_> {
         };
         let mask = |f: &dyn Fn(Cell) -> bool| [f(atom[1]), f(atom[2]), f(atom[3])];
         let index = access(mask(&known));
-        let slot = atom[1..].iter().find_map(|c| match *c {
-            Cell::Var(v) if bound[v] && !fixed(*c) => Some(v),
-            _ => None,
-        });
+        let slot = self.hash_key(&atom, bound);
         // Uniform independent values are only an estimate. The execution
         // guard below the planner checks each real interval and collision.
         let fan = if let Some(observation) = sample {
@@ -485,9 +498,10 @@ impl Task<'_> {
             let cost = access_cost(self.probes, width);
             let seek = static_index != Access::Scan && keyed(cost, n);
             let build = if seek { cost } else { n };
+            let hash_fan = hash_fanout.unwrap_or(fan).min(demand);
             let alternative = hash_words(width)
                 .saturating_add(build)
-                .saturating_add(multiply(parents, 1 + fan));
+                .saturating_add(multiply(parents, 1 + hash_fan));
             if alternative < work {
                 step.work = alternative;
                 step.access = if seek { static_index } else { Access::Scan };

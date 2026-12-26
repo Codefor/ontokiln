@@ -40,6 +40,33 @@ theorem inside (width i : Nat) (hw : 0 < width) (hi : i < 32) :
   unfold Captured.stratum
   omega
 
+theorem counterprefixlimit :
+    Captured.correlatedPrefix 512 = true ∧ Captured.correlatedPrefix 513 = false := by decide
+
+theorem counterprefixstrata :
+    Captured.exactPrefix true 128 = true ∧ Captured.exactPrefix true 129 = false := by decide
+
+theorem counterprefixhash :
+    Captured.partialPrefix 512 32 = true ∧ Captured.partialPrefix 128 128 = false := by decide
+
+theorem prefix_hash_gate (width probes : Nat) :
+    Captured.partialPrefix width probes = true ↔ probes < width := by
+  simp [Captured.partialPrefix]
+
+theorem exact_prefix_gate (correlated : Bool) (width : Nat) :
+    Captured.exactPrefix correlated width = true ↔ correlated ∧ width ≤ 128 := by
+  simp [Captured.exactPrefix]
+
+/-- An extended prefix stays within the fixed midpoint sample. The sampled
+positions are valid. Their measured mean need not be the population mean. -/
+theorem extended_prefix (width : Nat) (larger : 128 < width) (cap : width ≤ 512) :
+    Captured.correlatedPrefix width = true ∧ Captured.exactPrefix true width = false ∧
+      (∀ i, i < 32 → Captured.stratum width i < width) := by
+  have positive : 0 < width := by omega
+  refine ⟨?_, ?_, fun i hi => inside width i positive hi⟩
+  · simp [Captured.correlatedPrefix, positive, cap]
+  · simp [Captured.exactPrefix, Nat.not_le.mpr larger]
+
 theorem separated (width i : Nat) (hw : 32 ≤ width) :
     Captured.stratum width i < Captured.stratum width (i+1) := by
   rw [position, position]

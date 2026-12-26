@@ -60,7 +60,7 @@
 | K18 | OPTIONAL 的回退和解数量 | [源码](../crates/compiler/src/v4_materialize/governed/OptionalProof.lean) 按完整匹配决定是否保留左行，限定右侧宽度时保留重数并约束总行数 |
 | K19 | DISTINCT 工作区与预算选路 | [源码](../crates/compiler/src/v4_materialize/governed/DistinctProof.lean) 检查未绑定值、位图和链接空间、有序去重及三个候选的可行最低报价 |
 | K20 | FILTER 三值判定与计量 | [源码](../crates/compiler/src/v4_materialize/governed/PredicateProof.lean) 核对合取、析取、否定、右分支过滤后的左行回退以及表达式费用。依赖原子比较、后缀指令生成与作用域 |
-| K21 | 连接分布采样 | [源码](../crates/compiler/src/v4_materialize/governed/SampleProof.lean) 核对 32 个分层位置、取整、批量匹配数、字宽及估价上下界。短前缀跟随中间区间前核对单行判断，语法检查覆盖探测上限及样本复用键。最终命中数由原生回归核验 |
+| K21 | 连接分布采样 | [源码](../crates/compiler/src/v4_materialize/governed/SampleProof.lean) 核对 32 个分层位置、取整、批量匹配数、字宽及估价上下界。相关前缀跟随中间区间前核对单行判断。至多 128 行逐条探测，129 至 512 行使用 32 个中点。语法检查覆盖探测上限、哈希报价键以及两份观测的接线。样本命中数由原生回归核验 |
 | K22 | 批量定位费用 | [源码](../crates/compiler/src/v4_materialize/governed/BatchProof.lean) 核对每次定位两端的探测、整批读取数、节省量与 128 位中间值。依赖输入行数及区间宽度 |
 | K23 | 混合连接与预算选择 | [源码](../crates/compiler/src/v4_materialize/governed/HybridProof.lean) 核对换回绑定查找的价差、释放单表空间、任意有限候选中的可行最小估价。依赖候选生成、查找键和哈希布局 |
 | K24 | 结果空间不足时的回退 | [源码](../crates/compiler/src/v4_materialize/governed/RetryProof.lean) 在同一预留内复用空间，两次扣费合并，峰值取较大者。重置执行状态及失败不交付另由结构检查和原生用例核对 |
@@ -112,11 +112,11 @@ E2 的并发结论以标准 Mutex 的互斥性和 OnceLock 的一次初始化语
 | 行为合同 | 70 | 每项的必需定理全部通过才计入。未登记需求和完整调用路径仍须单独评审 |
 | 证明模块 | 168 | 同一合同可能涉及多个模块 |
 | Engine 公开方法 | 13 | 默认构建的固有公开方法，每项绑定合同和入口检查组 |
-| 必需定理 | 811 | 逐条检查编译后的命题和公理依赖 |
+| 必需定理 | 814 | 逐条检查编译后的命题和公理依赖 |
 | 其中入口语法检查 | 6 | 属于必需定理，检查调用位置 |
 | 规格依赖声明 | 3089 | 从命题追溯的本地声明去重计数，含辅助定义、构造器等。只检查已审阅的表达式有没有变 |
 | 错误规格 | 344 | 每项合同都有独立断言。未构造的语义错误仍可能遗漏 |
-| Rust 变体 | 454 | 在隔离的检出目录中更改生产代码，要求对应检查拒绝 |
+| Rust 变体 | 457 | 在隔离的检出目录中更改生产代码，要求对应检查拒绝 |
 | 其中 API 接线变体 | 126 | 同一组变体还在原生测试中复验，计数一次 |
 
 其中 15 个 `decisions` 模块对应 AP15 以外的 15 项产品合同。它们共含 154 条必需定理、22 组独立错误规格和 28 个有原生复验的 Rust 变体。每组的提取范围和组合依据见[逐项证据](core-v4-decisions.md)。CI 单独编译生成的 `DecisionRust.lean`，核对每个变体命中的反例定理。提取器出错、Rust 编译错误、测试被过滤或其他证明失败均不能冒充反例通过。

@@ -2017,6 +2017,21 @@ cases = {
         "physical == 1",
         "physical <= 1",
     ),
+    "cost-prefix-limit": (
+        "crates/compiler/src/v4_materialize/governed/sample.rs",
+        "width > 0 && width <= 512",
+        "width > 0 && width <= 128",
+    ),
+    "cost-prefix-strata": (
+        "crates/compiler/src/v4_materialize/governed/sample.rs",
+        "correlated && width <= 128",
+        "correlated && width <= 512",
+    ),
+    "cost-prefix-hash": (
+        "crates/compiler/src/v4_materialize/governed/plan.rs",
+        "s.probes < order[0].physical_width",
+        "s.probes <= order[0].physical_width",
+    ),
     "cost-raise": (
         "crates/compiler/src/v4_materialize/governed/sample.rs",
         "observed > uniform",
@@ -2305,6 +2320,9 @@ decision_modules = {
     "cost-scale": "crates/compiler/src/v4_materialize/governed/SampleProof",
     "cost-mean": "crates/compiler/src/v4_materialize/governed/SampleProof",
     "cost-singleton": "crates/compiler/src/v4_materialize/governed/SampleProof",
+    "cost-prefix-limit": "crates/compiler/src/v4_materialize/governed/SampleProof",
+    "cost-prefix-strata": "crates/compiler/src/v4_materialize/governed/SampleProof",
+    "cost-prefix-hash": "crates/compiler/src/v4_materialize/governed/SampleProof",
     "cost-raise": "crates/compiler/src/v4_materialize/governed/SampleProof",
     "cost-outer": "crates/compiler/src/v4_materialize/governed/OptionalProof",
     "cost-floor": "crates/compiler/src/v4_materialize/governed/OptionalProof",
@@ -2423,6 +2441,9 @@ decision_modules = {
 }
 
 decision_witnesses = {
+    "cost-prefix-limit": "counterprefixlimit",
+    "cost-prefix-strata": "counterprefixstrata",
+    "cost-prefix-hash": "counterprefixhash",
     "cost-headblock-rank": "counterblockrank",
     "cost-headblock-work": "counterblockwork",
     "cost-headbitmap-address": "counterbitmapaddress",

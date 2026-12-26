@@ -4,7 +4,14 @@ use super::{Cell, DEFAULT_GRAPH, Program, Task, View, atom_pattern, bind_atom};
 use serde::Serialize;
 
 const STRATA: u64 = 32;
-pub(super) const PREFIX_STRATA: u64 = 128;
+
+pub(super) fn allows_correlated_prefix(width: u64) -> bool {
+    width > 0 && width <= 512
+}
+
+fn exact_prefix(correlated: bool, width: u64) -> bool {
+    correlated && width <= 128
+}
 
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct Sample {
@@ -99,6 +106,42 @@ impl Task<'_> {
         })
     }
 
+    pub(super) fn hash_key(&self, atom: &[Cell; 4], bound: &[bool; 64]) -> Option<usize> {
+        atom[1..].iter().find_map(|c| match *c {
+            Cell::Var(v) if bound[v] && self.conditions.seed[v].is_none() => Some(v),
+            _ => None,
+        })
+    }
+
+    // The first observation can price a hash chain only if it bound the
+    // same fresh coordinate used as the table key, with no additional keys.
+    pub(super) fn samples_hash_key(
+        &self,
+        p: &Program,
+        first: usize,
+        next: usize,
+        bound: &[bool; 64],
+    ) -> bool {
+        let atom = &p.body[next];
+        let Some(key) = self.hash_key(atom, bound) else {
+            return false;
+        };
+        let fresh = |c: &Cell| match *c {
+            Cell::Var(v) if self.conditions.seed[v].is_none() => Some(v),
+            _ => None,
+        };
+        let left_binds = |v: usize| {
+            p.body[first]
+                .iter()
+                .any(|c| matches!(c, Cell::Var(j) if v == *j))
+        };
+        left_binds(key)
+            && atom[1..]
+                .iter()
+                .filter_map(fresh)
+                .all(|v| v == key || !left_binds(v))
+    }
+
     pub(super) fn sample(
         &self,
         p: &Program,
@@ -121,19 +164,16 @@ impl Task<'_> {
         let [_, s, pred, o] = atom_pattern(left, &self.conditions.seed);
         let rows = self.pack.matching(s, pred, o, None, View::Closure);
         let size = rows.size_hint().1? as u64;
-        if middle.is_some() && (size == 0 || size > PREFIX_STRATA) {
+        if middle.is_some() && !allows_correlated_prefix(size) {
             return None;
         }
-        let probes = if middle.is_some() { size } else { STRATA };
+        let exact = exact_prefix(middle.is_some(), size);
+        let probes = if exact { size } else { STRATA };
         let mut sum = 0;
         let mut peak = 0;
         for i in 0..probes {
             let mut env = self.conditions.seed;
-            let offset = if middle.is_some() {
-                i
-            } else {
-                position(size, i)
-            };
+            let offset = if exact { i } else { position(size, i) };
             self.bind_sample(left, rows.physical_at(offset as usize)?, &mut env)?;
             if let Some(index) = middle {
                 let atom = &p.body[index];
@@ -154,7 +194,7 @@ impl Task<'_> {
             peak = peak.max(matched);
         }
         let uniform = width.div_ceil((self.pack.term_count() as u64).max(1));
-        let observed = if middle.is_some() {
+        let observed = if exact {
             sum.div_ceil(probes)
         } else {
             rounded(sum)

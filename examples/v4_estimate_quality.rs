@@ -23,6 +23,8 @@ struct Args {
     deep: Option<NodeOrder>,
     #[arg(long, conflicts_with = "deep")]
     wide_head: bool,
+    #[arg(long, conflicts_with_all = ["deep", "wide_head"])]
+    correlation_skew: bool,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -102,6 +104,61 @@ fn dataset(deep: Option<NodeOrder>) -> String {
         }
     }
     graph
+}
+
+fn skew_key(root: usize) -> usize {
+    if root < 384 { 0 } else { 1 + (root - 384) / 19 }
+}
+
+fn correlation_data() -> String {
+    let mut graph = String::from("@prefix : <urn:estimate:> .\n");
+    let entry = |root| {
+        let key = skew_key(root);
+        (key, root % (128 >> key))
+    };
+    for root in 0..512 {
+        let (key, leaf) = entry(root);
+        let (other, shifted) = entry((root + 256) % 512);
+        writeln!(
+            graph,
+            ":r{root:03} :key :k{key:02} ; :aligned :v{key:02}_{leaf:03} ; :shifted :v{other:02}_{shifted:03} ."
+        )
+        .unwrap();
+    }
+    for key in 0..8 {
+        for leaf in 0..(128 >> key) {
+            writeln!(graph, ":k{key:02} :leaf :v{key:02}_{leaf:03} .").unwrap();
+        }
+    }
+    for leaf in 0..512 {
+        writeln!(graph, ":unreachable :leaf :unused{leaf:03} .").unwrap();
+    }
+    graph
+}
+
+fn correlation_skew(out: &mut impl Write, engine: &OntologyEngine) -> Result<()> {
+    let mut outcomes = Outcomes::default();
+    for (predicate, expected) in [("aligned", 512), ("shifted", 256)] {
+        let query = format!(
+            "{PREFIX} SELECT (COUNT(*) AS ?n) WHERE {{
+                ?r :key ?k . ?k :leaf ?v . ?r :{predicate} ?v
+            }}"
+        );
+        let task = governed::query(engine, &query, Closure)?;
+        for bytes in [0, WIDE] {
+            observe(out, &mut outcomes, predicate, &task, bytes, |answer| {
+                check_count(answer, expected)
+            })?;
+        }
+        let terminal_sample = task.estimate().bind.steps[0]
+            .last()
+            .and_then(|step| step.sample);
+        ensure!(
+            terminal_sample.is_some_and(|sample| sample.probes == 32),
+            "correlation skew must price the terminal lookup from 32 probes"
+        );
+    }
+    summarize(out, outcomes)
 }
 
 fn wide_head_data() -> String {
@@ -543,7 +600,9 @@ fn main() -> Result<()> {
     let mut out = io::BufWriter::new(io::stdout().lock());
     let mut outcomes = Outcomes::default();
     let dir = tempfile::tempdir()?;
-    let graph = if args.wide_head {
+    let graph = if args.correlation_skew {
+        correlation_data()
+    } else if args.wide_head {
         wide_head_data()
     } else {
         dataset(args.deep)
@@ -574,6 +633,9 @@ fn main() -> Result<()> {
     )?;
     if args.wide_head {
         return wide_head(&mut out, &engine);
+    }
+    if args.correlation_skew {
+        return correlation_skew(&mut out, &engine);
     }
     if let Some(order) = args.deep {
         return deep_chain(&mut out, &engine, order);
@@ -800,6 +862,10 @@ fn main() -> Result<()> {
         "{}",
         json!({"case":"disjoint_frontiers", "usage":answer.usage()})
     )?;
+    summarize(&mut out, outcomes)
+}
+
+fn summarize(out: &mut impl Write, outcomes: Outcomes) -> Result<()> {
     let trials = outcomes.complete
         + outcomes.admission_work
         + outcomes.admission_bytes
@@ -818,5 +884,9 @@ fn main() -> Result<()> {
         }})
     )?;
     out.flush()?;
+    ensure!(
+        outcomes.complete_with_reference == outcomes.reference_feasible,
+        "a budget with a complete reference did not finish"
+    );
     Ok(())
 }
