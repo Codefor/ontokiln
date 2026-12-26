@@ -1096,6 +1096,25 @@ mod tests {
     }
 
     #[test]
+    fn validation_graph_retains_inferred_facts() {
+        let dir = tempdir().unwrap();
+        let rdf = concat!(
+            "<urn:Sub> <http://www.w3.org/2000/01/rdf-schema#subClassOf> <urn:Base> .\n",
+            "<urn:item> a <urn:Sub> .\n",
+        );
+        let (engine, _) = OntologyEngine::build(
+            &[source(dir.path(), "data.ttl", rdf)],
+            "rdfs-supported-v1",
+            &[],
+        )
+        .unwrap();
+        let graph = engine.data_graph();
+        let rdf_type = iri(&format!("{RDF}type"));
+        assert!(graph.has("<urn:item>", &rdf_type, "<urn:Sub>"));
+        assert!(graph.has("<urn:item>", &rdf_type, "<urn:Base>"));
+    }
+
+    #[test]
     fn embedded_graph_stop_leaves_the_unbuilt_cache_for_retry() {
         use std::fmt::Write as _;
 

@@ -20,6 +20,7 @@ NATIVE_CACHE = "ontokiln", "engine::tests::full_shacl_core_runs_on_memory_pack"
 NATIVE_PUBLICATION = "ontokiln", "shacl::native_cache_tests::cancelled_build_can_be_retried_in_the_same_cache"
 NATIVE_WAIT = "ontokiln", "shacl::native_cache_tests::waiting_for_native_graph_obeys_the_readers_deadline"
 EMBEDDED_STOP = "ontokiln", "engine::tests::embedded_graph_stop_leaves_the_unbuilt_cache_for_retry"
+VALIDATION_GRAPH_CLOSURE = "ontokiln", "engine::tests::validation_graph_retains_inferred_facts"
 PROJECTED_COMPONENTS = ("ontokiln", "shacl::native_cache_tests::projected_native_checks_between_components")
 PROJECTION_STOP = "ontokiln", "shacl::native_cache_tests::value_projection_stops_in_the_second_window_and_before_return"
 CORE_STOP = "ontokiln", "rdf_graph::ordered_shape_tests::core_pack_reads_poll_while_skipping_duplicate_quads"
@@ -253,10 +254,11 @@ EXPECTED = {
     "api-validate-external": ("v4_shacl", "shacl_sparql_constraint_and_sequence_path_consume_closure"),
     **{f"api-prepare-{name}": ("v4_api_composition", "empty_document_keeps_its_slot_across_preparation_and_rule_remapping")
        for name in ("documents", "repeat", "pairing", "local-id")},
+    "api-validate-view": VALIDATION_GRAPH_CLOSURE,
     **{f"api-{name}": CHAIN for name in (
         "prepare-digest", "prepare-rules", "materialize-user", "materialize-output",
         "save-index", "query-local", "query-view", "dataset-bindings", "derived-overlay",
-        "derived-budget", "validate-focus", "validate-view", "validate-count",
+        "derived-budget", "validate-focus", "validate-count",
     )},
     **{f"api-materialize-{name}": ("v4_rdf_reference", "kernel::new_constants_keep_slots_and_graphs_after_delivery")
        for name in ("remap", "filter")},
@@ -284,7 +286,8 @@ EXPECTED = {
 def run(root, env, case, expected):
     suite, name = case
     target = ["-p", suite, "--lib"] if case in (
-        ADAPTER, PULL, DEFERRED, NATIVE_CACHE, NATIVE_PUBLICATION, NATIVE_WAIT, EMBEDDED_STOP, PROJECTION, PROJECTION_STOP, PROJECTED_COMPONENTS,
+        ADAPTER, PULL, DEFERRED, NATIVE_CACHE, NATIVE_PUBLICATION, NATIVE_WAIT, EMBEDDED_STOP,
+        VALIDATION_GRAPH_CLOSURE, PROJECTION, PROJECTION_STOP, PROJECTED_COMPONENTS,
         UNION_WINDOW, NAMED_STOP, CORE_STOP, REPORT_SORT, REPORT_FOCUS_ORDER, REPORT_WIRE_BOUND, REPORT_WIRE_ORDER, REPORT_CHECKPOINTS,
         PREPARE_WINDOW, NORMALIZE_WINDOW, COMPACT_WINDOW, HEAD_BLOCK_CHARGE, HEAD_BUCKET_CEIL,
         EMBEDDED_SHAPE_WINDOW, EMBEDDED_NATIVE, PACK_NATIVE_STOP, CLASS_PROJECTION, CLASS_WINDOW, VISIT_BUDGET,
