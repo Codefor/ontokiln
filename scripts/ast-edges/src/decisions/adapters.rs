@@ -291,14 +291,14 @@ pub(super) fn extract() {
         r##"{
     let schema_configuration = if caches.is_some() {
         let mut hash = Sha256::new();
-        if caches.is_some_and(|cache| cache.embedded) {
-            hash.update(b"embedded");
-        } else {
+        if let Some(shapes) = shapes.external() {
             hash.update((shapes.triples.len() as u64).to_le_bytes());
             for term in shapes.triples.iter().flatten() {
                 hash.update((term.len() as u64).to_le_bytes());
                 hash.update(term.as_bytes());
             }
+        } else {
+            hash.update(b"embedded");
         }
         hash.update((reachable.len() as u64).to_le_bytes());
         for term in reachable {

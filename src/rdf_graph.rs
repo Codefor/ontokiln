@@ -72,7 +72,6 @@ impl Graph {
             graph: self,
             spo: None,
             pos: OnceCell::new(),
-            pack: None,
         }
     }
     pub fn subjects(&self, p: &str, o: &str) -> BTreeSet<String> {
@@ -159,7 +158,6 @@ pub struct IndexedGraph<'a> {
     graph: &'a Graph,
     spo: Option<Vec<&'a [String; 3]>>,
     pos: OnceCell<Vec<&'a [String; 3]>>,
-    pack: Option<&'a ontokiln_pack::v4::PackV4>,
 }
 impl std::ops::Deref for IndexedGraph<'_> {
     type Target = Graph;
@@ -169,10 +167,6 @@ impl std::ops::Deref for IndexedGraph<'_> {
     }
 }
 impl<'a> IndexedGraph<'a> {
-    pub(crate) fn with_pack(mut self, pack: &'a ontokiln_pack::v4::PackV4) -> Self {
-        self.pack = Some(pack);
-        self
-    }
     /// External shape definitions are looked up repeatedly at every focus.
     /// Borrow the canonical SPO order once so misses need no owned range keys.
     /// Do not allocate a row index over the data Pack or embedded shapes.
@@ -215,19 +209,6 @@ impl<'a> IndexedGraph<'a> {
         })
     }
     pub fn subjects(&self, p: &str, o: &str) -> BTreeSet<String> {
-        if let Some(pack) = self.pack {
-            let (Some(p), Some(o)) = (pack.term_id(p), pack.term_id(o)) else {
-                return BTreeSet::new();
-            };
-            return pack
-                .union_triples(None, Some(p), Some(o), crate::shacl::targets::data_view())
-                .map(|triple| {
-                    pack.term(triple[0])
-                        .expect("validated Pack term")
-                        .to_owned()
-                })
-                .collect();
-        }
         let pos = self.pos();
         let start = pos.partition_point(|t| (t[1].as_str(), t[2].as_str()) < (p, o));
         pos[start..]
@@ -259,44 +240,25 @@ impl<'a> IndexedGraph<'a> {
     }
 }
 
-impl crate::shacl::targets::Inventory<BTreeSet<String>> for IndexedGraph<'_> {
-    fn typed(&self, class: &str) -> BTreeSet<String> {
-        self.instances_of(&iri(&format!("{SH}{class}")))
-    }
-
-    fn subjects_of(&self, predicate: &str) -> BTreeSet<String> {
-        let predicate = iri(&format!("{SH}{predicate}"));
-        // Embedded shapes reuse the Pack's POS index, including on hot requests.
-        match self.pack {
-            Some(pack) => ValidationData::Pack {
-                pack,
-                graph: GraphSource::Ready(self.graph),
-            }
-            .predicate_terms(&predicate, None, 0),
-            None => self
-                .with_predicate(&predicate)
-                .map(|t| t[0].clone())
-                .collect(),
-        }
-    }
-
-    fn merge(selected: &mut BTreeSet<String>, more: BTreeSet<String>) {
-        selected.extend(more);
-    }
-}
-
 /// Keep the immutable closure behind the Engine's OnceLock until a consumer
 /// actually requests triples. Planning a SELECT does not require a dataset.
 #[derive(Clone, Copy)]
 pub(crate) enum GraphSource<'a> {
     Ready(&'a Graph),
     Resident(&'a crate::engine::OntologyEngine),
+    Embedded(&'a crate::engine::OntologyEngine),
 }
 impl<'a> GraphSource<'a> {
     fn get(self) -> &'a Graph {
+        self.in_scope(None).expect("validated Pack data graph")
+    }
+
+    pub(crate) fn in_scope(self, scope: Option<&Execution<'_>>) -> Result<&'a Graph> {
         match self {
-            Self::Ready(g) => g,
-            Self::Resident(engine) => engine.data_graph(),
+            Self::Ready(g) => Ok(g),
+            Self::Resident(engine) | Self::Embedded(engine) => {
+                engine.validation_shape_graph(None, scope)
+            }
         }
     }
 }
@@ -311,10 +273,10 @@ pub(crate) enum ValidationData<'a> {
 }
 
 impl ValidationData<'_> {
-    pub(crate) fn graph(&self) -> &Graph {
+    pub(crate) fn graph(&self, scope: Option<&Execution<'_>>) -> Result<&Graph> {
         match self {
-            Self::Memory(graph) => graph.graph,
-            Self::Pack { graph, .. } => graph.get(),
+            Self::Memory(graph) => Ok(graph.graph),
+            Self::Pack { graph, .. } => graph.in_scope(scope),
         }
     }
 

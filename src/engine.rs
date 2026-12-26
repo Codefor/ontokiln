@@ -410,6 +410,18 @@ impl OntologyEngine {
             build_validation_graph(self.pack(), scope.map(|scope| move || scope.check()))
         })
     }
+
+    pub(crate) fn validation_shape_graph<'a>(
+        &'a self,
+        shapes: Option<&'a Graph>,
+        scope: Option<&ontokiln_reasoner::v4::controlled::Execution<'_>>,
+    ) -> Result<&'a Graph> {
+        let shapes = match (shapes, scope) {
+            (None, Some(scope)) => Some(self.data_graph_in_scope(Some(scope))?),
+            (shapes, _) => shapes,
+        };
+        Ok(shapes.unwrap_or_else(|| self.data_graph()))
+    }
     /// Parse and validate the supplied frozen external Shapes source files.
     /// It accepts the same four local RDF source formats as Full. Each source
     /// has its own blank-node scope, and no file bytes are trusted without
@@ -455,35 +467,23 @@ impl OntologyEngine {
         scope: Option<&ontokiln_reasoner::v4::controlled::Execution<'_>>,
     ) -> Result<crate::shacl::Validation<R>> {
         crate::rdf_graph::check_scope(scope)?;
-        let embedded = shapes.is_none();
-        let shapes = match (shapes, scope) {
-            (None, Some(scope)) => Some(self.data_graph_in_scope(Some(scope))?),
-            (shapes, _) => shapes,
+        let (shapes, data) = match shapes {
+            Some(shapes) => (
+                Some(self.validation_shape_graph(Some(shapes), scope)?),
+                crate::rdf_graph::GraphSource::Resident(self),
+            ),
+            None => (None, crate::rdf_graph::GraphSource::Embedded(self)),
         };
-        let shapes = shapes.unwrap_or_else(|| self.data_graph());
-        let selected = selected_shapes.cloned().unwrap_or_else(|| {
-            let indexed = if embedded {
-                shapes.indexed().with_pack(self.pack())
-            } else {
-                shapes.indexed()
-            };
-            crate::shacl::targets::discover(&indexed)
-        });
         let report = crate::shacl::validate_with_native_cache(
-            if embedded {
-                crate::rdf_graph::GraphSource::Ready(shapes)
-            } else {
-                crate::rdf_graph::GraphSource::Resident(self)
-            },
+            data,
             shapes,
-            &selected,
+            selected_shapes,
             focus_node,
             max_depth,
             crate::shacl::ValidationCaches {
                 native: &self.native_graph,
                 schemas: &self.shacl_schemas,
                 pack: self.pack(),
-                embedded,
             },
             scope,
         )?;
@@ -965,7 +965,7 @@ mod tests {
     }
 
     #[test]
-    fn embedded_shapes_materialize_the_data_graph_on_first_validation() {
+    fn embedded_shapes_with_value_local_constraints_keep_the_graph_unbuilt() {
         let dir = tempdir().unwrap();
         let data = format!(
             r#"@prefix sh: <{SH}> .
@@ -978,7 +978,8 @@ mod tests {
         assert!(engine.validation_graph.get().is_none());
         let report = engine.validate(None, None, None, 64).unwrap();
         assert_eq!(report["violations"], 1);
-        assert!(engine.validation_graph.get().is_some());
+        assert!(engine.validation_graph.get().is_none());
+        assert!(engine.native_graph.get().is_none());
         assert_eq!(engine.validate(None, None, None, 64).unwrap(), report);
     }
 
@@ -1031,7 +1032,7 @@ mod tests {
         assert_eq!(retry.report.status, controlled::Status::Complete);
         let report: Value = serde_json::from_slice(&retry.answer.unwrap()).unwrap();
         assert_eq!(report["violations"], 1);
-        assert!(engine.validation_graph.get().is_some());
+        assert!(engine.validation_graph.get().is_none());
         assert_eq!(engine.validate(None, None, None, 64).unwrap(), report);
     }
 

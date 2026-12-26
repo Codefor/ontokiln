@@ -34,6 +34,7 @@ BOUNDARIES = {
     "crates/pack/src/v4.rs", "crates/reasoner/src/v4.rs", "src/artifact.rs",
     "src/rdf_graph.rs", "src/query.rs", "src/shacl.rs",
     "src/shacl/pairs.rs",  # S3 adapter over RDF term sets and external SPARQL comparisons
+    "src/shacl/shapes.rs",  # SHACL term reads through the checked Pack union
 }
 ANNEAL = {"crates/pack/src/v4/index_selection/Proof", "crates/pack/src/v4/matching_bounds/Proof"}
 
@@ -146,6 +147,7 @@ def fresh(output, module, owners, root=ROOT):
         seen.add(name)
         if name == "src/engine/RoutesProof":
             inputs = ["src/engine.rs", "src/engine/isolation.rs", "src/query.rs", "src/artifact.rs", "src/shacl.rs",
+                      "src/shacl/shapes.rs", "src/rdf_graph.rs",
                       "crates/compiler/src/v4.rs", "crates/compiler/src/v4_materialize.rs",
                       "crates/pack/src/v4.rs", "crates/reasoner/src/v4.rs",
                       "scripts/ast-edges/Cargo.toml", "scripts/ast-edges/Cargo.lock",

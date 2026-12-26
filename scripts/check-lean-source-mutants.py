@@ -34,6 +34,21 @@ cases = {
         "for row in shapes.outgoing(subject) {",
         "for row in shapes.outgoing(subject).skip(1) {",
     ),
+    "api-validate-embedded-shape-closure": (
+        "src/shacl/shapes.rs",
+        "let view = targets::data_view();",
+        "let view = ontokiln_pack::v4::View::Asserted;",
+    ),
+    "api-validate-embedded-shape-window": (
+        "src/shacl/shapes.rs",
+        "pack.checked_union_triples(s, p, o, view, move || scope.check())",
+        "pack.checked_union_triples(s, p, o, view, move || { let _ = scope; Ok::<(), std::io::Error>(()) })",
+    ),
+    "api-validate-embedded-shape-cache-bound": (
+        "src/shacl/shapes.rs",
+        ".is_none_or(|upper| upper > OBJECT_WINDOW)",
+        ".is_none_or(|upper| upper < OBJECT_WINDOW)",
+    ),
     "api-validate-native-publication": (
         "src/shacl.rs",
         "crate::rdf_graph::check_scope(scope)?;\n        Self::graph(self.ready.get_or_init",

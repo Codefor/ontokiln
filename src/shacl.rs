@@ -8,6 +8,7 @@ mod pairs;
 mod path;
 mod profile;
 mod report;
+mod shapes;
 pub use profile::measure;
 pub(crate) mod targets;
 mod wire;
@@ -15,8 +16,8 @@ pub(crate) use wire::WireViolation;
 
 use crate::engine::isolation;
 use crate::rdf_graph::{
-    Graph, IndexedGraph, PreparedQueries, RDF, SH, ShaclBudgetExceeded, ValidationData, iri,
-    sh_iri, value,
+    Graph, GraphSource, PreparedQueries, RDF, SH, ShaclBudgetExceeded, ValidationData, iri, sh_iri,
+    value,
 };
 use anyhow::{Result, ensure};
 use constraints::Logical;
@@ -31,6 +32,7 @@ use shacl_ir::compiled::schema_ir::SchemaIR;
 use shacl_validation::focus_nodes::FocusNodes;
 use shacl_validation::shacl_engine::native::NativeEngine;
 use shacl_validation::shape_validation::Validate;
+use shapes::ShapeGraph;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 use std::time::Duration;
@@ -267,7 +269,6 @@ pub(crate) struct ValidationCaches<'a> {
     pub native: &'a NativeCache,
     pub schemas: &'a SchemaCache,
     pub pack: &'a ontokiln_pack::v4::PackV4,
-    pub embedded: bool,
 }
 
 pub fn validate_with_depth(
@@ -279,8 +280,8 @@ pub fn validate_with_depth(
 ) -> Result<Value> {
     let validation = validate_data::<Value>(
         ValidationData::Memory(data.indexed()),
-        shapes,
-        selected,
+        Some(shapes),
+        Some(selected),
         focus,
         max_depth,
         None,
@@ -291,9 +292,9 @@ pub fn validate_with_depth(
 
 /// Reuse the immutable native SHACL graph across validations on one Engine.
 pub(crate) fn validate_with_native_cache<R: ValidationRow>(
-    data: crate::rdf_graph::GraphSource<'_>,
-    shapes: &Graph,
-    selected: &BTreeSet<String>,
+    data: GraphSource<'_>,
+    shapes: Option<&Graph>,
+    selected: Option<&BTreeSet<String>>,
     focus: Option<&str>,
     max_depth: usize,
     caches: ValidationCaches<'_>,
@@ -322,7 +323,7 @@ const TARGETS: [&str; 5] = [
 ];
 
 struct TargetGraph<'a, 's, 'd> {
-    shapes: &'a IndexedGraph<'s>,
+    shapes: &'a ShapeGraph<'s>,
     data: &'a ValidationData<'d>,
     queries: &'a PreparedQueries<'a>,
 }
@@ -418,8 +419,8 @@ impl targets::Graph<String, BTreeSet<String>, anyhow::Error> for TargetGraph<'_,
 
 fn validate_data<R: ValidationRow>(
     data: ValidationData<'_>,
-    shapes: &Graph,
-    selected: &BTreeSet<String>,
+    shapes: Option<&Graph>,
+    selected: Option<&BTreeSet<String>>,
     focus: Option<&str>,
     max_depth: usize,
     caches: Option<ValidationCaches<'_>>,
@@ -427,24 +428,29 @@ fn validate_data<R: ValidationRow>(
 ) -> Result<Validation<R>> {
     let work_budget = usize::MAX;
     ensure!(max_depth > 0, "invalid SHACL validation depth");
-    if let Some(cache) = caches.filter(|cache| cache.embedded) {
-        cache
-            .schemas
-            .embedded_admission
-            .get_or_build(scope, || {
-                Ok(admit_embedded_shapes(cache.pack, shapes, scope).map_err(|e| e.to_string()))
-            })?
-            .as_ref()
-            .map_err(|error| anyhow::anyhow!("{error}"))?;
-    } else {
-        admit_shapes(shapes, scope)?;
-    }
-    let shapes = if let Some(cache) = caches.filter(|cache| cache.embedded) {
-        shapes.indexed().with_pack(cache.pack)
-    } else {
-        shapes.indexed().with_spo()
+    let mut shapes = match (shapes, &data, caches) {
+        (Some(graph), _, _) => {
+            admit_shapes(graph, scope)?;
+            ShapeGraph::Memory(graph.indexed().with_spo())
+        }
+        (None, ValidationData::Pack { pack, graph }, Some(cache)) => {
+            cache
+                .schemas
+                .embedded_admission
+                .get_or_build(scope, || {
+                    Ok(admit_embedded_shapes(pack, *graph, scope).map_err(|e| e.to_string()))
+                })?
+                .as_ref()
+                .map_err(|error| anyhow::anyhow!("{error}"))?;
+            ShapeGraph::pack(pack, scope)
+        }
+        _ => unreachable!("embedded shapes require a Pack"),
     };
     let queries = data.prepare_queries()?.with_scope(scope);
+    let selected = selected
+        .cloned()
+        .unwrap_or_else(|| targets::discover(&shapes));
+    queries.check()?;
     let graph = TargetGraph {
         shapes: &shapes,
         data: &data,
@@ -452,9 +458,10 @@ fn validate_data<R: ValidationRow>(
     };
     let focus = focus.map(str::to_owned);
     let mut foci = Vec::with_capacity(selected.len());
-    for shape in selected {
+    for shape in &selected {
         queries.check()?;
         let nodes = targets::choose(&graph, shape, focus.as_ref())?;
+        queries.check()?;
         ensure!(
             nodes.len() <= work_budget,
             ShaclBudgetExceeded("SHACL focus budget exceeded")
@@ -463,6 +470,9 @@ fn validate_data<R: ValidationRow>(
             shape: shape.clone(),
             nodes: nodes.into_iter().collect(),
         });
+    }
+    if foci.iter().flat_map(|group| &group.nodes).nth(1).is_some() {
+        shapes.reuse_small_objects();
     }
     // Remove unrelated targets while retaining the selected shape dependency
     // closure. Rudof executes Core; published sh:sparql SELECTs execute below.
@@ -505,6 +515,10 @@ fn validate_data<R: ValidationRow>(
         for t in shapes.outgoing(&node) {
             // A selected property may be reachable without its parent. Compile
             // sibling value shapes, without scheduling their parents as roots.
+            #[expect(
+                clippy::needless_borrow,
+                reason = "retain the approved disjoint sibling counterexample"
+            )]
             if t[1] == disjoint && value(&t[2]) == "true" {
                 for parent in shapes.subjects(&property_link, &node) {
                     for prop in shapes.object_terms(&parent, &property_link) {
@@ -519,9 +533,9 @@ fn validate_data<R: ValidationRow>(
             // Discover every member of a valid list, including IRIs and
             // members behind named tails. Invalid lists are diagnosed only
             // when actually evaluated (e.g. skip deactivated constraints).
-            if logical_lists.contains(&t[1])
-                && scanned.insert(t[2].clone())
-                && let Ok(members) = rdf_list(&shapes, &t[2])
+            if logical_lists.iter().any(|p| p == t[1])
+                && scanned.insert(t[2].to_owned())
+                && let Ok(members) = rdf_list(&shapes, t[2])
             {
                 for member in members {
                     if (member.starts_with('<') || member.starts_with("_:"))
@@ -533,9 +547,9 @@ fn validate_data<R: ValidationRow>(
             }
             if (t[2].starts_with("_:") || links.iter().any(|p| t[1] == iri(&format!("{SH}{p}"))))
                 && (t[2].starts_with("_:") || t[2].starts_with('<'))
-                && reachable.insert(t[2].clone())
+                && reachable.insert(t[2].to_owned())
             {
-                pending.push(t[2].clone());
+                pending.push(t[2].to_owned());
             }
         }
     }
@@ -555,7 +569,7 @@ fn validate_data<R: ValidationRow>(
                             t[2].starts_with("_:")
                                 || links.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
                         })
-                        .map(|t| t[2].clone()),
+                        .map(|t| t[2].to_owned()),
                 );
             }
         }
@@ -587,28 +601,30 @@ fn validate_data<R: ValidationRow>(
 }
 
 fn visit_shape_rows(
-    shapes: &Graph,
+    shapes: &ShapeGraph<'_>,
     reachable: &BTreeSet<String>,
     mut check: impl FnMut() -> Result<()>,
-    mut visit: impl FnMut(&[String; 3]) -> Result<()>,
+    mut visit: impl FnMut([&str; 3]) -> Result<()>,
 ) -> Result<()> {
     check()?;
     // Sparse selections can seek directly to their subject ranges. Keep the
     // sequential walk when many distinct subjects could require seeks.
-    if reachable.len().saturating_mul(8) < shapes.triples.len() {
-        for subject in reachable {
-            check()?;
-            for row in shapes.outgoing(subject) {
-                check()?;
-                visit(row)?;
-            }
-        }
-    } else {
-        for row in &shapes.triples {
+    if let Some(graph) = shapes.external()
+        && reachable.len().saturating_mul(8) >= graph.triples.len()
+    {
+        for row in &graph.triples {
             check()?;
             if reachable.contains(&row[0]) {
-                visit(row)?;
+                visit([row[0].as_str(), row[1].as_str(), row[2].as_str()])?;
             }
+        }
+        return check();
+    }
+    for subject in reachable {
+        check()?;
+        for row in shapes.outgoing(subject) {
+            check()?;
+            visit(row)?;
         }
     }
     check()
@@ -625,7 +641,7 @@ fn supported_shapes_predicate(local: &str) -> bool {
 
 fn admit_embedded_shapes(
     pack: &PackV4,
-    shapes: &Graph,
+    shapes: GraphSource<'_>,
     scope: Option<&Execution<'_>>,
 ) -> Result<()> {
     let has_predicate = |predicate| {
@@ -634,7 +650,7 @@ fn admit_embedded_shapes(
             .is_some()
     };
     if pack.term_id(OWL_IMPORTS).is_some_and(has_predicate) {
-        return admit_shapes(shapes, scope);
+        return admit_shapes(shapes.in_scope(scope)?, scope);
     }
     // The canonical dictionary is sorted, so the SHACL IRI prefix is one
     // interval. Only terms used as predicates can fail admission.
@@ -651,7 +667,7 @@ fn admit_embedded_shapes(
         {
             // Bound index probes for unusually wide vocabularies and preserve
             // the first diagnostic in the graph's SPO order.
-            return admit_shapes(shapes, scope);
+            return admit_shapes(shapes.in_scope(scope)?, scope);
         }
     }
     Ok(())
@@ -675,7 +691,7 @@ fn admit_shapes(
     Ok(())
 }
 
-fn prefixed_query(shapes: &IndexedGraph<'_>, constraint: &str, query: &str) -> Result<String> {
+fn prefixed_query(shapes: &ShapeGraph<'_>, constraint: &str, query: &str) -> Result<String> {
     let mut prefixes = BTreeMap::new();
     for source in shapes.objects(constraint, &iri(&format!("{SH}prefixes"))) {
         for declaration in shapes.objects(&source, &iri(&format!("{SH}declare"))) {
@@ -723,7 +739,7 @@ impl evaluation::Parameter<String, anyhow::Error> for BTreeMap<String, String> {
 }
 
 fn parameter_bindings(
-    shapes: &IndexedGraph<'_>,
+    shapes: &ShapeGraph<'_>,
     declaration: &str,
     instance: &str,
     required: bool,
@@ -776,7 +792,7 @@ fn parameter_bindings(
     })
 }
 
-fn rdf_list(shapes: &IndexedGraph<'_>, head: &str) -> Result<Vec<String>> {
+fn rdf_list(shapes: &ShapeGraph<'_>, head: &str) -> Result<Vec<String>> {
     let mut node = head.to_owned();
     let mut result = vec![];
     let mut seen = BTreeSet::new();
@@ -791,7 +807,7 @@ fn rdf_list(shapes: &IndexedGraph<'_>, head: &str) -> Result<Vec<String>> {
     Ok(result)
 }
 
-impl path::Graph<String, anyhow::Error> for IndexedGraph<'_> {
+impl path::Graph<String, anyhow::Error> for ShapeGraph<'_> {
     fn iri(key: &String) -> bool {
         key.starts_with('<')
     }
@@ -826,7 +842,7 @@ impl path::Graph<String, anyhow::Error> for IndexedGraph<'_> {
 // The SELECT evaluator enumerates graph nodes even for a pre-bound
 // variable. SHACL has a fixed focus. A focus absent from the data can
 // still reach itself without consuming an edge (SPARQL 18.5).
-fn allows_empty_path(graph: &IndexedGraph<'_>, key: &String, fuel: usize) -> Result<bool> {
+fn allows_empty_path(graph: &ShapeGraph<'_>, key: &String, fuel: usize) -> Result<bool> {
     use path::{Node, Op};
     ensure!(
         fuel > 0,
@@ -1018,7 +1034,7 @@ impl<F: Fn(&str) -> Value> evaluation::Queries<BTreeMap<String, String>, Value, 
 struct Composed<'a, 'data, 'shapes> {
     data: &'a ValidationData<'data>,
     queries: &'a PreparedQueries<'a>,
-    shapes: &'a IndexedGraph<'shapes>,
+    shapes: &'a ShapeGraph<'shapes>,
     reachable: &'a BTreeSet<String>,
     native: Option<InMemoryGraph>,
     native_cache: Option<&'a NativeCache>,
@@ -1184,7 +1200,7 @@ impl Composed<'_, '_, '_> {
                         if !TARGETS.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
                             && !delegated.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
                         {
-                            rows.push(t.clone());
+                            rows.push(t.map(str::to_owned));
                         }
                         Ok(())
                     },
@@ -1220,14 +1236,17 @@ impl Composed<'_, '_, '_> {
                             .insert([shape.into(), iri(&format!("{SH}property")), child]);
                     }
                 }
-                SchemaIR::from_str(
+                self.queries.check()?;
+                let schema = SchemaIR::from_str(
                     &graph.nt(),
                     &RDFFormat::NTriples,
                     None,
                     &ReaderMode::default(),
                 )
                 .map_err(|e| anyhow::anyhow!("SHACL compilation failed: {e}"))
-                .and_then(native_schema)
+                .and_then(native_schema)?;
+                self.queries.check()?;
+                Ok(schema)
             };
             let schema = if let Some(cache) = self.schema_cache {
                 cache.get_or_compile(&self.schema_configuration, &schema_key, compile)?
@@ -1870,8 +1889,8 @@ fn native_graph(data: &ValidationData<'_>, scope: Option<&Execution<'_>>) -> Res
         return Ok(graph);
     }
 
-    // Embedded shapes already need the shared data graph for discovery.
-    let triples = &data.graph().triples;
+    // Preserve sparse term decoding for embedded Packs and standalone graphs.
+    let triples = &data.graph(scope)?.triples;
     let mut terms = HashMap::new();
     for (index, term) in triples.iter().flatten().enumerate() {
         if index % 256 == 0 {
@@ -2021,7 +2040,7 @@ impl report::Checkpoint<anyhow::Error> for Option<&Execution<'_>> {
 fn validate_composed<R: ValidationRow>(
     data: &ValidationData<'_>,
     queries: &PreparedQueries<'_>,
-    shapes: &IndexedGraph<'_>,
+    shapes: &ShapeGraph<'_>,
     reachable: &BTreeSet<String>,
     foci: &[report::Group<String>],
     limits: ValidationLimits,
@@ -2029,14 +2048,14 @@ fn validate_composed<R: ValidationRow>(
 ) -> Result<Validation<R>> {
     let schema_configuration = if caches.is_some() {
         let mut hash = Sha256::new();
-        if caches.is_some_and(|cache| cache.embedded) {
-            hash.update(b"embedded");
-        } else {
+        if let Some(shapes) = shapes.external() {
             hash.update((shapes.triples.len() as u64).to_le_bytes());
             for term in shapes.triples.iter().flatten() {
                 hash.update((term.len() as u64).to_le_bytes());
                 hash.update(term.as_bytes());
             }
+        } else {
+            hash.update(b"embedded");
         }
         hash.update((reachable.len() as u64).to_le_bytes());
         for term in reachable {

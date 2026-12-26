@@ -458,6 +458,11 @@ fn reachable_schema_projection_keeps_the_first_constraint_in_both_walks() {
         }
         let engine = build(root.path(), &data, "turtle", "no-rules-v1");
         let report = engine.validate(None, None, None, 64).unwrap();
+        let external = source(root.path(), "same-shapes.ttl", "turtle", &data);
+        let external = engine
+            .validate_shape_sources(&[external], None, None, 64)
+            .unwrap();
+        assert_eq!(report, external);
         assert_eq!(report["checked_shapes"], 1, "{report}");
         assert_eq!(report["report"]["target_count"], 1, "{report}");
         let violations = report["report"]["violations"].as_array().unwrap();
@@ -466,6 +471,44 @@ fn reachable_schema_projection_keeps_the_first_constraint_in_both_walks() {
         assert_eq!(
             violations[0]["source_constraint_component"],
             "http://www.w3.org/ns/shacl#MinCountConstraintComponent"
+        );
+    }
+}
+
+#[test]
+fn embedded_shape_lookup_uses_inferred_and_named_constraints() {
+    let root = tempdir().unwrap();
+    let data = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+        <urn:minimum> rdfs:subPropertyOf sh:minCount .
+        <urn:Property> <urn:minimum> 2 .
+        <urn:focus> <urn:p> <urn:value> .
+        <urn:shape-graph> {
+            <urn:Shape> sh:targetNode <urn:focus>; sh:property <urn:Property> .
+            <urn:Property> sh:path <urn:p> .
+        }
+        <urn:duplicate> { <urn:Property> sh:path <urn:p> . }
+    "#;
+    let engine = build(root.path(), data, "trig", "rdfs-supported-v1");
+    let path = root.path().join("embedded.pack");
+    engine.save_pack(&path).unwrap();
+    let loaded = OntologyEngine::load_pack(&path).unwrap();
+    for instance in [&engine, &loaded] {
+        let report = instance.validate(None, None, None, 64).unwrap();
+        assert_eq!(report["checked_shapes"], 1, "{report}");
+        assert_eq!(report["violations"], 1, "{report}");
+        let row = &report["report"]["violations"][0];
+        assert_eq!(row["focus_node"], "urn:focus");
+        assert_eq!(
+            row["source_constraint_component"],
+            "http://www.w3.org/ns/shacl#MinCountConstraintComponent"
+        );
+        let reply = controlled::validate(instance, None, None, None, 64, &Options::default());
+        assert_eq!(reply.report.status, Status::Complete);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&reply.answer.unwrap()).unwrap(),
+            report
         );
     }
 }

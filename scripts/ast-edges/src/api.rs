@@ -1805,14 +1805,18 @@ fn request_visits(s: &Bodies) -> bool {
 // graphs disabled. Standalone Graphs retain their RDF dataset conversion.
 fn validation_graph(g: &Bodies, r: &Bodies) -> bool {
     route!(g, "GraphSource::get", {
+        self.in_scope(None).expect("validated Pack data graph")
+    }) && route!(g, "GraphSource::in_scope", {
         match self {
-            Self::Ready(g) => g,
-            Self::Resident(engine) => engine.data_graph(),
+            Self::Ready(g) => Ok(g),
+            Self::Resident(engine) | Self::Embedded(engine) => {
+                engine.validation_shape_graph(None, scope)
+            }
         }
     }) && route!(g, "ValidationData::graph", {
         match self {
-            Self::Memory(graph) => graph.graph,
-            Self::Pack { graph, .. } => graph.get(),
+            Self::Memory(graph) => Ok(graph.graph),
+            Self::Pack { graph, .. } => graph.in_scope(scope),
         }
     }) && route!(g, "ValidationData::prepare_queries", {
         match self {
@@ -1953,6 +1957,251 @@ fn validation_graph(g: &Bodies, r: &Bodies) -> bool {
         })
 }
 
+fn shape_reads(g: &Bodies) -> bool {
+    method(g, "ShapeGraph", parse_quote! {
+        pub(super) fn pack<'a>(pack: &'a PackV4, scope: Option<&'a Execution<'a>>) -> ShapeGraph<'a> {
+            ShapeGraph::Pack {
+                pack,
+                scope,
+                objects: None,
+            }
+        }
+    }) &&
+    method(g, "ShapeGraph", parse_quote! {
+        pub(super) fn reuse_small_objects(&mut self) {
+            if let Self::Pack { objects, .. } = self {
+                *objects = Some(RefCell::new(ObjectCache::default()));
+            }
+        }
+    }) &&
+    method(g, "ShapeGraph", parse_quote! {
+        pub(super) fn external(&self) -> Option<&Graph> {
+            match self {
+                Self::Memory(graph) => Some(graph),
+                Self::Pack { .. } => None,
+            }
+        }
+    }) &&
+    method(g, "ShapeGraph", parse_quote! {
+        fn pack_rows<'a>(
+            pack: &'a PackV4,
+            scope: Option<&'a Execution<'a>>,
+            [s, p, o]: [Option<u32>; 3],
+        ) -> impl Iterator<Item = [u32; 3]> + 'a {
+            let view = targets::data_view();
+            let mut checked = scope.map(|scope| {
+                pack.checked_union_triples(s, p, o, view, move || scope.check())
+                    .map_while(std::result::Result::ok)
+            });
+            let mut ordinary = scope.is_none().then(|| pack.union_triples(s, p, o, view));
+            std::iter::from_fn(move || match &mut checked {
+                Some(rows) => rows.next(),
+                None => ordinary.as_mut()?.next(),
+            })
+        }
+    }) &&
+    method(g, "ShapeGraph", parse_quote! {
+        fn term(pack: &PackV4, id: u32) -> &str {
+            pack.term(id).expect("validated Pack shape term")
+        }
+    }) &&
+    method(g, "ShapeGraph", parse_quote! {
+        pub(super) fn outgoing<'a>(&'a self, s: &'a str) -> impl Iterator<Item = [&'a str; 3]> {
+            let (mut memory, mut packed) = match self {
+                Self::Memory(graph) => (Some(graph.outgoing(s)), None),
+                Self::Pack { pack, scope, .. } => (
+                    None,
+                    pack.term_id(s).map(|s| {
+                        Self::pack_rows(pack, *scope, [Some(s), None, None])
+                            .map(|ids| ids.map(|id| Self::term(pack, id)))
+                    }),
+                ),
+            };
+            std::iter::from_fn(move || match memory.as_mut() {
+                Some(rows) => rows
+                    .next()
+                    .map(|[s, p, o]| [s.as_str(), p.as_str(), o.as_str()]),
+                None => packed.as_mut()?.next(),
+            })
+        }
+    }) &&
+    method(g, "ShapeGraph", parse_quote! {
+        pub(super) fn object_terms<'a>(
+            &'a self,
+            s: &'a str,
+            p: &'a str,
+        ) -> impl Iterator<Item = &'a str> {
+            let (mut memory, mut packed, mut cached) = match self {
+                Self::Memory(graph) => (Some(graph.object_terms(s, p)), None, None),
+                Self::Pack {
+                    pack,
+                    scope,
+                    objects,
+                } => {
+                    let (values, stream) = Self::pack_objects(pack, *scope, objects.as_ref(), s, p);
+                    (None, stream, values.map(|rows| rows.into_iter().flatten()))
+                }
+            };
+            std::iter::from_fn(move || match memory.as_mut() {
+                Some(rows) => rows.next(),
+                None => match cached.as_mut() {
+                    Some(rows) => rows.next(),
+                    None => packed.as_mut()?.next(),
+                },
+            })
+        }
+    }) &&
+    method(g, "ShapeGraph", parse_quote! {
+        fn pack_objects<'a>(
+            pack: &'a PackV4,
+            scope: Option<&'a Execution<'a>>,
+            objects: Option<&RefCell<ObjectCache<'a>>>,
+            subject: &str,
+            predicate: &str,
+        ) -> (
+            Option<SmallObjects<'a>>,
+            Option<impl Iterator<Item = &'a str>>,
+        ) {
+            let empty = [None; OBJECT_WINDOW];
+            let mut may_cache = false;
+            if let Some(objects) = objects {
+                if scope.is_some_and(|scope| scope.check().is_err()) {
+                    return (Some(empty), None);
+                }
+                let cache = objects.borrow();
+                if let Some(values) = cache
+                    .subjects
+                    .get(subject)
+                    .and_then(|predicates| predicates.get(predicate))
+                {
+                    return (Some(*values), None);
+                }
+                may_cache = cache.count < OBJECT_KEYS
+                    && subject.len() <= OBJECT_KEY_BYTES
+                    && predicate.len() <= OBJECT_KEY_BYTES;
+            }
+            let ids = pack
+                .term_id(predicate)
+                .and_then(|p| pack.term_id(subject).map(|s| [Some(s), Some(p), None]));
+            let mut values = empty;
+            if let Some([s, p, o]) = ids {
+                let rows = Self::pack_rows(pack, scope, [s, p, o]).map(|[_, _, o]| Self::term(pack, o));
+                if !may_cache
+                    || pack
+                        .matching(s, p, o, None, targets::data_view())
+                        .size_hint()
+                        .1
+                        .is_none_or(|upper| upper > OBJECT_WINDOW)
+                {
+                    return (None, Some(rows));
+                }
+                for (slot, value) in values.iter_mut().zip(rows) {
+                    *slot = Some(value);
+                }
+            }
+            if let Some(objects) = objects.filter(|_| may_cache) {
+                if scope.is_some_and(|scope| scope.check().is_err()) {
+                    return (Some(empty), None);
+                }
+                let mut cache = objects.borrow_mut();
+                cache
+                    .subjects
+                    .entry(subject.to_owned())
+                    .or_default()
+                    .insert(predicate.to_owned(), values);
+                cache.count += 1;
+            }
+            (Some(values), None)
+        }
+    }) &&
+    method(g, "ShapeGraph", parse_quote! {
+        pub(super) fn objects(&self, s: &str, p: &str) -> BTreeSet<String> {
+            self.object_terms(s, p).map(str::to_owned).collect()
+        }
+    }) &&
+    method(g, "ShapeGraph", parse_quote! {
+        pub(super) fn one(&self, s: &str, p: &str) -> Result<String> {
+            let mut terms = self.object_terms(s, p);
+            let first = terms.next();
+            ensure!(
+                first.is_some() && terms.next().is_none(),
+                "Expected one value for {p}"
+            );
+            Ok(first.expect("one value").to_owned())
+        }
+    }) &&
+    method(g, "ShapeGraph", parse_quote! {
+        pub(super) fn subjects(&self, p: &str, o: &str) -> BTreeSet<String> {
+            self.subject_terms(p, Some(o))
+        }
+    }) &&
+    method(g, "ShapeGraph", parse_quote! {
+        fn subject_terms(&self, p: &str, o: Option<&str>) -> BTreeSet<String> {
+            match self {
+                Self::Memory(graph) => match o {
+                    Some(o) => graph.subjects(p, o),
+                    None => graph.with_predicate(p).map(|row| row[0].clone()).collect(),
+                },
+                Self::Pack { pack, scope, .. } => {
+                    let Some(p) = pack.term_id(p) else {
+                        return BTreeSet::new();
+                    };
+                    let o = match o {
+                        Some(o) => {
+                            let Some(id) = pack.term_id(o) else {
+                                return BTreeSet::new();
+                            };
+                            Some(id)
+                        }
+                        None => None,
+                    };
+                    Self::pack_rows(pack, *scope, [None, Some(p), o])
+                        .map(|[s, _, _]| Self::term(pack, s).to_owned())
+                        .collect()
+                }
+            }
+        }
+    }) &&
+    method(g, "ShapeGraph", parse_quote! {
+        pub(super) fn has_type(&self, s: &str, class: &str) -> bool {
+            let rdf_type = iri(&format!("{RDF}type"));
+            let subclass = iri(&format!("{RDFS}subClassOf"));
+            let mut pending: Vec<_> = self.object_terms(s, &rdf_type).collect();
+            let mut seen = HashSet::new();
+            while let Some(current) = pending.pop() {
+                if current == class {
+                    return true;
+                }
+                if seen.insert(current) {
+                    pending.extend(self.object_terms(current, &subclass));
+                }
+            }
+            false
+        }
+    }) &&
+    method(g, "ShapeGraph", parse_quote! {
+        fn typed(&self, class: &str) -> BTreeSet<String> {
+            let rdf_type = iri(&format!("{RDF}type"));
+            let subclass = iri(&format!("{RDFS}subClassOf"));
+            let mut pending = vec![iri(&format!("{SH}{class}"))];
+            let mut seen = HashSet::new();
+            let mut instances = BTreeSet::new();
+            while let Some(class) = pending.pop() {
+                if seen.insert(class.clone()) {
+                    instances.extend(self.subjects(&rdf_type, &class));
+                    pending.extend(self.subjects(&subclass, &class));
+                }
+            }
+            instances
+        }
+    }) &&
+    method(g, "ShapeGraph", parse_quote! {
+        fn subjects_of(&self, predicate: &str) -> BTreeSet<String> {
+            self.subject_terms(&iri(&format!("{SH}{predicate}")), None)
+        }
+    })
+}
+
 fn validate(e: &Bodies, s: &Bodies) -> bool {
     route!(e, "OntologyEngine::validate", {
         let report =
@@ -1966,40 +2215,34 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
         Ok(output)
     }) && route!(e, "OntologyEngine::validate_in_scope", {
         crate::rdf_graph::check_scope(scope)?;
-        let embedded = shapes.is_none();
-        let shapes = match (shapes, scope) {
-            (None, Some(scope)) => Some(self.data_graph_in_scope(Some(scope))?),
-            (shapes, _) => shapes,
+        let (shapes, data) = match shapes {
+            Some(shapes) => (
+                Some(self.validation_shape_graph(Some(shapes), scope)?),
+                crate::rdf_graph::GraphSource::Resident(self),
+            ),
+            None => (None, crate::rdf_graph::GraphSource::Embedded(self)),
         };
-        let shapes = shapes.unwrap_or_else(|| self.data_graph());
-        let selected = selected_shapes.cloned().unwrap_or_else(|| {
-            let indexed = if embedded {
-                shapes.indexed().with_pack(self.pack())
-            } else {
-                shapes.indexed()
-            };
-            crate::shacl::targets::discover(&indexed)
-        });
         let report = crate::shacl::validate_with_native_cache(
-            if embedded {
-                crate::rdf_graph::GraphSource::Ready(shapes)
-            } else {
-                crate::rdf_graph::GraphSource::Resident(self)
-            },
+            data,
             shapes,
-            &selected,
+            selected_shapes,
             focus_node,
             max_depth,
             crate::shacl::ValidationCaches {
                 native: &self.native_graph,
                 schemas: &self.shacl_schemas,
                 pack: self.pack(),
-                embedded,
             },
             scope,
         )?;
         crate::rdf_graph::check_scope(scope)?;
         Ok(report)
+    }) && route!(e, "OntologyEngine::validation_shape_graph", {
+        let shapes = match (shapes, scope) {
+            (None, Some(scope)) => Some(self.data_graph_in_scope(Some(scope))?),
+            (shapes, _) => shapes,
+        };
+        Ok(shapes.unwrap_or_else(|| self.data_graph()))
     }) && route!(e, "OntologyEngine::validate_shape_sources", {
         let shapes = read_shape_sources(sources, |_, _| {})?;
         self.validate(Some(&shapes), selected_shapes, focus_node, max_depth)
@@ -2059,7 +2302,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                 .is_some()
         };
         if pack.term_id(OWL_IMPORTS).is_some_and(has_predicate) {
-            return admit_shapes(shapes, scope);
+            return admit_shapes(shapes.in_scope(scope)?, scope);
         }
         let terms = pack.terms();
         let first = terms.partition_point(|term| term.as_str() < SHAPES_IRI_PREFIX);
@@ -2072,7 +2315,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             if offset == MAX_ADMISSION_PROBES
                 || (!supported_shapes_predicate(local) && has_predicate((first + offset) as u32))
             {
-                return admit_shapes(shapes, scope);
+                return admit_shapes(shapes.in_scope(scope)?, scope);
             }
         }
         Ok(())
@@ -2094,44 +2337,51 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
         Ok(())
     }) && route!(s, "visit_shape_rows", {
         check()?;
-        if reachable.len().saturating_mul(8) < shapes.triples.len() {
-            for subject in reachable {
-                check()?;
-                for row in shapes.outgoing(subject) {
-                    check()?;
-                    visit(row)?;
-                }
-            }
-        } else {
-            for row in &shapes.triples {
+        if let Some(graph) = shapes.external()
+            && reachable.len().saturating_mul(8) >= graph.triples.len()
+        {
+            for row in &graph.triples {
                 check()?;
                 if reachable.contains(&row[0]) {
-                    visit(row)?;
+                    visit([row[0].as_str(), row[1].as_str(), row[2].as_str()])?;
                 }
+            }
+            return check();
+        }
+        for subject in reachable {
+            check()?;
+            for row in shapes.outgoing(subject) {
+                check()?;
+                visit(row)?;
             }
         }
         check()
     }) && route!(s, "validate_data", {
         let work_budget = usize::MAX;
         ensure!(max_depth > 0, "invalid SHACL validation depth");
-        if let Some(cache) = caches.filter(|cache| cache.embedded) {
-            cache
-                .schemas
-                .embedded_admission
-                .get_or_build(scope, || {
-                    Ok(admit_embedded_shapes(cache.pack, shapes, scope).map_err(|e| e.to_string()))
-                })?
-                .as_ref()
-                .map_err(|error| anyhow::anyhow!("{error}"))?;
-        } else {
-            admit_shapes(shapes, scope)?;
-        }
-        let shapes = if let Some(cache) = caches.filter(|cache| cache.embedded) {
-            shapes.indexed().with_pack(cache.pack)
-        } else {
-            shapes.indexed().with_spo()
+        let mut shapes = match (shapes, &data, caches) {
+            (Some(graph), _, _) => {
+                admit_shapes(graph, scope)?;
+                ShapeGraph::Memory(graph.indexed().with_spo())
+            }
+            (None, ValidationData::Pack { pack, graph }, Some(cache)) => {
+                cache
+                    .schemas
+                    .embedded_admission
+                    .get_or_build(scope, || {
+                        Ok(admit_embedded_shapes(pack, *graph, scope).map_err(|e| e.to_string()))
+                    })?
+                    .as_ref()
+                    .map_err(|error| anyhow::anyhow!("{error}"))?;
+                ShapeGraph::pack(pack, scope)
+            }
+            _ => unreachable!("embedded shapes require a Pack"),
         };
         let queries = data.prepare_queries()?.with_scope(scope);
+        let selected = selected
+            .cloned()
+            .unwrap_or_else(|| targets::discover(&shapes));
+        queries.check()?;
         let graph = TargetGraph {
             shapes: &shapes,
             data: &data,
@@ -2139,9 +2389,10 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
         };
         let focus = focus.map(str::to_owned);
         let mut foci = Vec::with_capacity(selected.len());
-        for shape in selected {
+        for shape in &selected {
             queries.check()?;
             let nodes = targets::choose(&graph, shape, focus.as_ref())?;
+            queries.check()?;
             ensure!(
                 nodes.len() <= work_budget,
                 ShaclBudgetExceeded("SHACL focus budget exceeded")
@@ -2151,7 +2402,9 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                 nodes: nodes.into_iter().collect(),
             });
         }
-        ..;
+        if foci.iter().flat_map(|group| &group.nodes).nth(1).is_some() {
+            shapes.reuse_small_objects();
+        }
         let mut reachable = selected.clone();
         let mut pending = selected.iter().cloned().collect::<Vec<_>>();
         let links = [
@@ -2187,8 +2440,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
         while let Some(node) = pending.pop() {
             queries.check()?;
             for t in shapes.outgoing(&node) {
-                // A selected property may be reachable without its parent. Compile
-                // sibling value shapes, without scheduling their parents as roots.
+                #[expect(clippy::needless_borrow, reason = "retain the approved disjoint sibling counterexample")]
                 if t[1] == disjoint && value(&t[2]) == "true" {
                     for parent in shapes.subjects(&property_link, &node) {
                         for prop in shapes.object_terms(&parent, &property_link) {
@@ -2200,9 +2452,9 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                         }
                     }
                 }
-                if logical_lists.contains(&t[1])
-                    && scanned.insert(t[2].clone())
-                    && let Ok(members) = rdf_list(&shapes, &t[2])
+                if logical_lists.iter().any(|p| p == t[1])
+                    && scanned.insert(t[2].to_owned())
+                    && let Ok(members) = rdf_list(&shapes, t[2])
                 {
                     for member in members {
                         if (member.starts_with('<') || member.starts_with("_:"))
@@ -2212,16 +2464,34 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                         }
                     }
                 }
-                if (t[2].starts_with("_:")
-                    || links.iter().any(|p| t[1] == iri(&format!("{SH}{p}"))))
+                if (t[2].starts_with("_:") || links.iter().any(|p| t[1] == iri(&format!("{SH}{p}"))))
                     && (t[2].starts_with("_:") || t[2].starts_with('<'))
-                    && reachable.insert(t[2].clone())
+                    && reachable.insert(t[2].to_owned())
                 {
-                    pending.push(t[2].clone());
+                    pending.push(t[2].to_owned());
                 }
             }
         }
-        ..;
+        for component in shapes.subjects(
+            &iri(&format!("{RDF}type")),
+            &iri(&format!("{SH}ConstraintComponent")),
+        ) {
+            let mut pending = vec![component];
+            while let Some(node) = pending.pop() {
+                queries.check()?;
+                if reachable.insert(node.clone()) {
+                    pending.extend(
+                        shapes
+                            .outgoing(&node)
+                            .filter(|t| {
+                                t[2].starts_with("_:")
+                                    || links.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
+                            })
+                            .map(|t| t[2].to_owned()),
+                    );
+                }
+            }
+        }
         visit_shape_rows(
             &shapes,
             &reachable,
@@ -2367,7 +2637,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
         }
 
         // Embedded shapes already need the shared data graph for discovery.
-        let triples = &data.graph().triples;
+        let triples = &data.graph(scope)?.triples;
         let mut terms = HashMap::new();
         for (index, term) in triples.iter().flatten().enumerate() {
             if index % 256 == 0 {
@@ -2550,7 +2820,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                         if !TARGETS.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
                             && !delegated.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
                         {
-                            rows.push(t.clone());
+                            rows.push(t.map(str::to_owned));
                         }
                         Ok(())
                     },
@@ -2585,14 +2855,17 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                             .insert([shape.into(), iri(&format!("{SH}property")), child]);
                     }
                 }
-                SchemaIR::from_str(
+                self.queries.check()?;
+                let schema = SchemaIR::from_str(
                     &graph.nt(),
                     &RDFFormat::NTriples,
                     None,
                     &ReaderMode::default(),
                 )
                 .map_err(|e| anyhow::anyhow!("SHACL compilation failed: {e}"))
-                .and_then(native_schema)
+                .and_then(native_schema)?;
+                self.queries.check()?;
+                Ok(schema)
             };
             let schema = if let Some(cache) = self.schema_cache {
                 cache.get_or_compile(&self.schema_configuration, &schema_key, compile)?
@@ -2826,6 +3099,7 @@ pub fn extract() {
     let query = query(&e, &q, &r);
     let derived = derived_pass() && derived(&e, &q);
     let validate = validate(&e, &s)
+        && shape_reads(&read("src/shacl/shapes.rs"))
         && validation_graph(&read("src/rdf_graph.rs"), &r)
         && request_visits(&s)
         && route!(controlled, "validate", {

@@ -36,6 +36,7 @@ PROJECTION = "ontokiln-compiler", "v4::tests::subject_type_filters_use_late_type
 PREPARE_WINDOW = "ontokiln-compiler", "v4::tests::checked_parser_stops_before_a_late_syntax_error"
 NORMALIZE_WINDOW = "ontokiln-compiler", "v4::tests::checked_normalization_stops_before_remapping_the_next_window"
 COMPACT_WINDOW = "ontokiln-pack", "v4::tests::checked_compaction_discards_the_prefix_before_validating_the_next_window"
+EMBEDDED_SHAPE_WINDOW = "ontokiln", "shacl::shapes::tests::embedded_shape_reads_poll_while_skipping_physical_duplicates"
 EXPECTED = {
     "cost-prepare": PREPARE_WINDOW,
     "cost-normalizebudget": NORMALIZE_WINDOW,
@@ -53,6 +54,11 @@ EXPECTED = {
     "api-validate-shape-row-head": (
         "v4_shacl", "reachable_schema_projection_keeps_the_first_constraint_in_both_walks"
     ),
+    "api-validate-embedded-shape-closure": (
+        "v4_shacl", "embedded_shape_lookup_uses_inferred_and_named_constraints"
+    ),
+    "api-validate-embedded-shape-window": EMBEDDED_SHAPE_WINDOW,
+    "api-validate-embedded-shape-cache-bound": EMBEDDED_SHAPE_WINDOW,
     "api-validate-core-stop": CORE_STOP,
     "decision-09cache": ("v4_shacl", "logical_lists_propagate_late_errors_and_keep_repeated_members"),
     "decision-09report": ("v4_shacl", "direct_select_preserves_each_solution_before_deduplication"),
@@ -233,6 +239,7 @@ def run(root, env, case, expected):
         ADAPTER, PULL, DEFERRED, NATIVE_CACHE, NATIVE_PUBLICATION, NATIVE_WAIT, EMBEDDED_STOP, PROJECTION, PROJECTION_STOP,
         UNION_WINDOW, NAMED_STOP, CORE_STOP, REPORT_SORT, REPORT_FOCUS_ORDER, REPORT_WIRE_BOUND, REPORT_WIRE_ORDER, REPORT_CHECKPOINTS,
         PREPARE_WINDOW, NORMALIZE_WINDOW, COMPACT_WINDOW, HEAD_BLOCK_CHARGE, HEAD_BUCKET_CEIL,
+        EMBEDDED_SHAPE_WINDOW,
     ) else ["--test", suite]
     result = subprocess.run(
         ["cargo", "test", "--locked", *target, "--", "--exact", name],
