@@ -1,6 +1,6 @@
 //! Request budgets for RDF preparation and build, SPARQL, SHACL and Pack delivery.
-use super::{BoundRequest, InitialTerms, OntologyEngine, publication};
-use crate::query::request::{self, Execution};
+use super::{BoundRequest, OntologyEngine, publication};
+use crate::query::request::Execution;
 use anyhow::Result;
 use ontokiln_compiler::v4::{self as compiler, PreparedSources, Source};
 use ontokiln_compiler::v4_materialize::{Materialization, Rule};
@@ -205,8 +205,7 @@ pub fn query(engine: &OntologyEngine, text: &str, view: View, options: &Options)
     // The plain entry point treats all IRIs as data, including IRIs that
     // would be reserved parameter slots in query_bound.
     Scope::run(options, |scope| {
-        crate::query::local_query(text)?;
-        let parsed = spargebra::SparqlParser::new().parse_query(text)?;
+        let parsed = crate::query::parse_local_query(text)?;
         scope.evaluate(&engine.reasoner, &parsed, view, &[])
     })
 }
@@ -229,9 +228,7 @@ pub fn query_bound(
         values,
         overlay: &[],
     };
-    Scope::run(options, |scope| {
-        request::run(&Controlled { request, scope })
-    })
+    Scope::run(options, |scope| Controlled { request, scope }.run())
 }
 
 /// The inputs mirror OntologyEngine::query_with_derived. A single Options
@@ -343,7 +340,7 @@ pub(crate) fn execute_chain(
             }),
         )?;
         final_started = true;
-        request::run(&Controlled {
+        Controlled {
             request: BoundRequest {
                 engine: &engine.reasoner,
                 query: request.query,
@@ -354,7 +351,8 @@ pub(crate) fn execute_chain(
                 overlay: &overlay,
             },
             scope,
-        })
+        }
+        .run()
     });
     if let Some(output) = captured
         && response.report.status == Status::Complete
@@ -376,33 +374,30 @@ struct Controlled<'a> {
     scope: &'a Scope<'a>,
 }
 
-// Delegate admission, binding and projection to the same adapter as query_bound.
-impl Execution<Query, InitialTerms, Vec<String>, Vec<u8>, anyhow::Error> for Controlled<'_> {
-    fn prepare(&self) -> Result<Query> {
-        self.request.prepare()
-    }
-    fn has_bindings(&self) -> bool {
-        self.request.has_bindings()
-    }
-    fn select(query: &Query) -> bool {
-        BoundRequest::select(query)
-    }
-    fn expose(&self, query: Query) -> Result<(Query, Option<Vec<String>>)> {
-        self.request.expose(query)
-    }
-    fn terms(&self) -> Result<InitialTerms> {
-        self.request.terms()
-    }
-    fn execute(&self, query: Query, bindings: InitialTerms) -> Result<Vec<u8>> {
-        self.scope.evaluate_overlay(
+impl Controlled<'_> {
+    fn run(&self) -> Result<Vec<u8>> {
+        let query = self.request.prepare()?;
+        let (query, columns) = if self.request.has_bindings() && BoundRequest::select(&query) {
+            self.request.expose(query)?
+        } else {
+            (query, None)
+        };
+        let bindings = self.request.terms()?;
+        let columns = columns
+            .map(|names| {
+                names
+                    .into_iter()
+                    .map(oxrdf::Variable::new)
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?;
+        self.scope.evaluate_projected_overlay(
             self.request.engine,
             &query,
             self.request.view,
             &bindings,
             self.request.overlay,
+            columns.as_deref(),
         )
-    }
-    fn restrict(bytes: Vec<u8>, columns: Vec<String>) -> Result<Vec<u8>> {
-        BoundRequest::restrict(bytes, columns)
     }
 }

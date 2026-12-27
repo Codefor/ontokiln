@@ -385,6 +385,8 @@ d=$(mktemp -d)
 
 `Options.max_output_bytes` 可限制受控 SELECT、ASK、派生链的最终答案以及 SHACL 报告。额度按实际 JSON 字节计算，含头、标点、转义和闭合符。恰好 N 字节可交付，少一字节返回 `output_budget_exceeded` 和 `answer=None`。即使允许 SELECT 行数截断，最终前缀编码也必须放得下。
 
+初始 RDF 绑定可以扩大内部求值的投影。受控 SDK 写出时按原 SELECT 投影选择表头与逐行绑定，字节预算覆盖公开答案。派生链的最终 SELECT 使用同一写出路径。
+
 JSON 写出在每个 4 KiB 字节窗口边界、申请有界缓冲前及交付前检查取消与期限。该上限约束答案缓冲的容量请求，分配器占用、SHACL 报告对象、SPARQL 诊断、编码回调之间的工作和进程 RSS 需单独测量。CLI 的输出预算见 [Linux 进程入口](budget-policy.md)。
 
 ### 冻结报告对照

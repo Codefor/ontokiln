@@ -15,7 +15,9 @@ use oxrdf::Term;
 use sparesults::{QueryResultsFormat, QueryResultsSerializer};
 use spareval::{InternalQuad, QueryEvaluator, QueryResults, QueryableDataset};
 use spargebra::{Query, SparqlParser};
-use std::collections::{BTreeSet, HashSet};
+#[cfg(test)]
+use std::collections::BTreeSet;
+use std::collections::HashSet;
 use std::io::{self, Write};
 use std::path::Path;
 
@@ -37,9 +39,9 @@ impl overlay::Terms<Term, io::Error> for PackV4 {
     }
 }
 
-impl delivery::Names for BTreeSet<u32> {
+impl delivery::Names for Vec<u32> {
     fn insert_graph(&mut self, graph: u32) {
-        self.insert(graph);
+        self.push(graph);
     }
 }
 
@@ -71,22 +73,22 @@ pub struct EngineV4 {
 }
 impl EngineV4 {
     pub fn new(pack: PackV4) -> Self {
-        let mut asserted = BTreeSet::new();
-        let mut inferred = BTreeSet::new();
-        for (row, quad) in pack.matching(None, None, None, None, View::Closure) {
-            delivery::register(
-                &mut asserted,
-                &mut inferred,
-                quad[0],
-                pack.is_asserted(row),
-                DEFAULT_GRAPH,
-            );
+        let mut asserted = Vec::new();
+        let mut inferred = Vec::new();
+        let mut named_closure = Vec::new();
+        for (graph, has_asserted, has_inferred) in pack.named_graphs() {
+            if has_asserted {
+                delivery::register(&mut asserted, &mut inferred, graph, true, DEFAULT_GRAPH);
+            }
+            if has_inferred {
+                delivery::register(&mut asserted, &mut inferred, graph, false, DEFAULT_GRAPH);
+            }
+            named_closure.push(graph);
         }
-        let named_closure: Vec<_> = asserted.union(&inferred).copied().collect();
         Self {
             pack,
-            named_asserted: asserted.into_iter().collect(),
-            named_inferred: inferred.into_iter().collect(),
+            named_asserted: asserted,
+            named_inferred: inferred,
             named_closure,
         }
     }
@@ -316,7 +318,7 @@ impl<'a> QueryableDataset<'a> for Dataset<'a> {
         self.names.iter().copied().map(|id| Ok(Encoded::Stored(id)))
     }
     fn contains_internal_graph_name(&self, graph: &Encoded) -> io::Result<bool> {
-        Ok(delivery::listed(self.names, graph))
+        Ok(!delivery::matching_graph(self.names, graph).is_empty())
     }
     fn internal_quads_for_pattern(
         &self,
@@ -325,7 +327,10 @@ impl<'a> QueryableDataset<'a> for Dataset<'a> {
         object: Option<&Encoded>,
         graph: Option<Option<&Encoded>>,
     ) -> impl Iterator<Item = io::Result<InternalQuad<Encoded>>> + use<'a> {
-        let scan = delivery::plan(self.names, subject, predicate, object, graph);
+        let names = graph.flatten().map_or(self.names, |name| {
+            delivery::matching_graph(self.names, name)
+        });
+        let scan = delivery::plan(names, subject, predicate, object, graph);
         let pattern = [subject.cloned(), predicate.cloned(), object.cloned()];
         let mut rows = self.overlay.iter();
         let overlay_rows =

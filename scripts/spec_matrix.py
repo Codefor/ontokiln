@@ -87,12 +87,66 @@ def rust_controls(source):
     return entries
 
 
+# Retargeted controls retain the same rejected behavior and native test.
+# Match both ends exactly so changing a historical control still requires review.
+RUST_RETARGETS = {
+    "api-save-width": (
+        (
+            "crates/pack/src/v4.rs",
+            "term_offsets.push(strings.len() as u64);",
+            "term_offsets.push(term_offsets.last().unwrap() + term.chars().count() as u64);",
+        ),
+        (
+            "crates/pack/src/v4.rs",
+            "term_offsets.push(dictionary_bytes as u64);",
+            "term_offsets.push(term_offsets.last().unwrap() + term.chars().count() as u64);",
+        ),
+    ),
+    "api-dataset-register-bit": (
+        (
+            "crates/reasoner/src/v4.rs",
+            "pack.is_asserted(row),",
+            "!pack.is_asserted(row),",
+        ),
+        (
+            "crates/reasoner/src/v4.rs",
+            "for (graph, has_asserted, has_inferred) in pack.named_graphs() {",
+            "for (graph, has_inferred, has_asserted) in pack.named_graphs() {",
+        ),
+    ),
+    "api-query-local": (
+        (
+            "src/engine.rs",
+            "crate::query::local_query(query)?;",
+            "",
+        ),
+        (
+            "src/engine.rs",
+            "let admitted = crate::query::parse_local_query(query)?;",
+            "let admitted = spargebra::SparqlParser::new().parse_query(query)?;",
+        ),
+    ),
+    "api-query-view": (
+        (
+            "src/engine.rs",
+            "self.reasoner.select_or_ask(query, view)",
+            "self.reasoner.select_or_ask(query, View::Closure)",
+        ),
+        (
+            "src/engine.rs",
+            "self.reasoner.execute(&admitted, view)",
+            "self.reasoner.execute(&admitted, View::Closure)",
+        ),
+    ),
+}
+
+
 def validate_rust(source, previous=""):
     entries = rust_controls(source)
     for name, approved in rust_controls(previous).items():
         if name not in entries or entries[name][0] != approved[0]:
             raise ValueError(f"Removed or reassigned Rust control {name}")
-        if entries[name] != approved:
+        if entries[name] != approved and RUST_RETARGETS.get(name) != (approved, entries[name]):
             raise ValueError(f"Changed approved Rust mutation {name}")
     seen = {}
     for name, (owner, old, new) in entries.items():

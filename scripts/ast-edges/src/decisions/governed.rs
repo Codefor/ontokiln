@@ -335,9 +335,30 @@ pub(super) fn extract() {
     }");
     let prepare=body(core,"Prepared::prepare");
     Sites::new(&prepare).sequence(parse_quote!({
+        let mut fixed_heads = HashMap::<u32, Vec<&[Cell; 4]>>::new();
+        let mut variable_heads = Vec::new();
+        if task.is_rules() {
+            for rule in &task.program {
+                match rule.head[2] {
+                    Cell::Fixed(predicate) => { fixed_heads.entry(predicate).or_default().push(&rule.head) }
+                    Cell::Var(_) => variable_heads.push(&rule.head),
+                }
+            }
+        }
+    }));
+    Sites::new(&prepare).sequence(parse_quote!({
         task.dynamic.push(
             p.body.iter().map(|atom| {
-                task.is_rules() && task.program.iter().any(|other| could_feed(&other.head,atom))
+                task.is_rules()
+                    && match atom[2] {
+                        Cell::Fixed(predicate) => fixed_heads
+                            .get(&predicate)
+                            .into_iter()
+                            .flatten()
+                            .chain(&variable_heads)
+                            .any(|head| could_feed(head, atom)),
+                        Cell::Var(_) => { task.program.iter().any(|rule| could_feed(&rule.head, atom)) }
+                    }
             }).collect(),
         );
         task.widths.push(

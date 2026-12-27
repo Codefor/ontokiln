@@ -400,6 +400,33 @@ impl PackV4 {
     pub fn is_asserted(&self, row: usize) -> bool {
         is_asserted(&self.asserted, row)
     }
+    /// Names in physical graph order and their presence in the asserted and
+    /// inferred views. The default graph is sorted last and has no name.
+    #[doc(hidden)]
+    pub fn named_graphs(&self) -> impl Iterator<Item = (u32, bool, bool)> + '_ {
+        let last = self.quads.partition_point(|q| q[0] != DEFAULT_GRAPH);
+        let mut start = 0;
+        self.quads[..last]
+            .chunk_by(|a, b| a[0] == b[0])
+            .map(move |run| {
+                let end = start + run.len();
+                let mut asserted = false;
+                let mut inferred = false;
+                for row in start..end {
+                    if self.is_asserted(row) {
+                        asserted = true;
+                    } else {
+                        inferred = true;
+                    }
+                    if asserted && inferred {
+                        break;
+                    }
+                }
+                start = end;
+                (run[0][0], asserted, inferred)
+            })
+    }
+
     pub fn sources(&self, row: usize) -> Option<&[u32]> {
         let start = *self.source_offsets.get(row)? as usize;
         let end = *self.source_offsets.get(row + 1)? as usize;
@@ -464,22 +491,23 @@ impl PackV4 {
             serde_json::to_vec(&self.metadata)?
         };
         poll_save(check)?;
-        let mut strings = SaveBuffer::new(check);
+        let mut dictionary_bytes = 0usize;
         let mut term_offsets = Vec::with_capacity(self.terms.len() + 1);
         term_offsets.push(0u64);
-        for term in &self.terms {
-            if check.is_some() {
-                strings.write_all(term.as_bytes())?;
-            } else {
-                strings.bytes.extend_from_slice(term.as_bytes());
+        for (index, term) in self.terms.iter().enumerate() {
+            if index != 0 && index.is_multiple_of(4096) {
+                poll_save(check)?;
             }
-            term_offsets.push(strings.len() as u64);
+            dictionary_bytes = dictionary_bytes
+                .checked_add(term.len())
+                .context("Pack v4 dictionary size overflow")?;
+            term_offsets.push(dictionary_bytes as u64);
         }
         let facts = self.fact_columns();
         // Compute the length from validated resident columns, never from wire counts.
         let lengths = [
             std::mem::size_of_val(term_offsets.as_slice()),
-            strings.len(),
+            dictionary_bytes,
             std::mem::size_of_val(facts.quads),
             facts.asserted.len(),
             std::mem::size_of_val(self.spo.as_slice()),
@@ -507,6 +535,13 @@ impl PackV4 {
             check,
             installed,
         };
+        if bytes > stream::WINDOW - HEADER_BYTES {
+            return stream::publish(&mut temp, bytes, self, &term_offsets, &metadata);
+        }
+        let mut strings = SaveBuffer::new(check);
+        for term in &self.terms {
+            strings.write_all(term.as_bytes())?;
+        }
         temp.publish(
             bytes,
             &body::Fields {
@@ -794,10 +829,6 @@ impl<'a> SaveBuffer<'a> {
             check,
         }
     }
-
-    fn len(&self) -> usize {
-        self.bytes.len()
-    }
 }
 
 impl Write for SaveBuffer<'_> {
@@ -827,9 +858,6 @@ struct PendingFile<'a> {
 
 impl PendingFile<'_> {
     fn publish(&mut self, bytes: usize, fields: &body::Fields<'_>) -> Result<()> {
-        if bytes > stream::WINDOW - HEADER_BYTES {
-            return stream::publish(self, bytes, fields);
-        }
         let mut body = Vec::new();
         body.try_reserve_exact(bytes)?;
         body::encode(&mut body, fields);
@@ -881,7 +909,6 @@ mod save_tests {
             let term = format!("\"{}\"", "a".repeat(length));
             let meta = Metadata::new("x".repeat(length), true);
             let meta_bytes = serde_json::to_vec(&meta).unwrap().len();
-            let term_bytes = term.len();
             let pack = PackV4::from_statements(vec![term], vec![], meta).unwrap();
             let dir = tempfile::tempdir().unwrap();
             let original = dir.path().join("original.pack");
@@ -893,8 +920,7 @@ mod save_tests {
             } else {
                 0
             };
-            let total =
-                5 + (meta_bytes - 1) / stream::WINDOW + (term_bytes - 1) / stream::WINDOW + windows;
+            let total = 5 + (meta_bytes - 1) / stream::WINDOW + windows;
             for stop in 1..=total + 1 {
                 let calls = Cell::new(0);
                 let report = pack.save_checked(&output, &|point| {

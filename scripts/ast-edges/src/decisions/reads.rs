@@ -1,6 +1,37 @@
 use super::*;
 
 pub(super) fn extract() {
+    fixed("crates/reasoner/src/v4/delivery.rs", "matching_graph", r##"{
+        let Encoded::Stored(id) = graph else {
+            return &[];
+        };
+        match names.binary_search(id) {
+            Ok(index) => &names[index..index + 1],
+            Err(_) => &[],
+        }
+    }"##);
+    fixed("crates/pack/src/v4.rs", "PackV4::named_graphs", r##"{
+        let last = self.quads.partition_point(|q| q[0] != DEFAULT_GRAPH);
+        let mut start = 0;
+        self.quads[..last].chunk_by(|a, b| a[0] == b[0]).map(move |run| {
+            let end = start + run.len();
+            let mut asserted = false;
+            let mut inferred = false;
+            for row in start..end {
+                if self.is_asserted(row) {
+                    asserted = true;
+                } else {
+                    inferred = true;
+                }
+                if asserted && inferred {
+                    break;
+                }
+            }
+            start = end;
+            (run[0][0], asserted, inferred)
+        })
+    }"##);
+
     let b = body("src/query.rs", "Token::keyword");
     emit(
         "keyword (fromWord serviceWord : Bool)",

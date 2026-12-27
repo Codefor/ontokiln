@@ -880,22 +880,21 @@ fn save(e: &Bodies, r: &Bodies, p: &Bodies, controlled: &Bodies) -> bool {
                 serde_json::to_vec(&self.metadata)?
             };
             poll_save(check)?;
-            let mut strings = SaveBuffer::new(check);
+            let mut dictionary_bytes = 0usize;
             let mut term_offsets = Vec::with_capacity(self.terms.len() + 1);
             term_offsets.push(0u64);
-            for term in &self.terms {
-                if check.is_some() {
-                    strings.write_all(term.as_bytes())?;
-                } else {
-                    strings.bytes.extend_from_slice(term.as_bytes());
+            for (index, term) in self.terms.iter().enumerate() {
+                if index != 0 && index.is_multiple_of(4096) {
+                    poll_save(check)?;
                 }
-                term_offsets.push(strings.len() as u64);
+                dictionary_bytes = dictionary_bytes.checked_add(term.len()).context("Pack v4 dictionary size overflow")?;
+                term_offsets.push(dictionary_bytes as u64);
             }
             let facts = self.fact_columns();
             // Compute the length from validated resident columns, never from wire counts.
             let lengths = [
                 std::mem::size_of_val(term_offsets.as_slice()),
-                strings.len(),
+                dictionary_bytes,
                 std::mem::size_of_val(facts.quads),
                 facts.asserted.len(),
                 std::mem::size_of_val(self.spo.as_slice()),
@@ -923,6 +922,13 @@ fn save(e: &Bodies, r: &Bodies, p: &Bodies, controlled: &Bodies) -> bool {
                 check,
                 installed,
             };
+            if bytes > stream::WINDOW - HEADER_BYTES {
+                return stream::publish(&mut temp, bytes, self, &term_offsets, &metadata);
+            }
+            let mut strings = SaveBuffer::new(check);
+            for term in &self.terms {
+                strings.write_all(term.as_bytes())?;
+            }
             temp.publish(
                 bytes,
                 &body::Fields {
@@ -973,9 +979,6 @@ fn save(e: &Bodies, r: &Bodies, p: &Bodies, controlled: &Bodies) -> bool {
             }
         })
         && route!(p, "PendingFile::publish", {
-            if bytes > stream::WINDOW - HEADER_BYTES {
-                return stream::publish(self, bytes, fields);
-            }
             let mut body = Vec::new();
             body.try_reserve_exact(bytes)?;
             body::encode(&mut body, fields);
@@ -1215,22 +1218,22 @@ fn dataset(e: &Bodies, r: &Bodies) -> bool {
             "EngineV4",
             parse_quote! {
                 pub fn new(pack: PackV4) -> Self {
-                    let mut asserted = BTreeSet::new();
-                    let mut inferred = BTreeSet::new();
-                    for (row, quad) in pack.matching(None, None, None, None, View::Closure) {
-                        delivery::register(
-                            &mut asserted,
-                            &mut inferred,
-                            quad[0],
-                            pack.is_asserted(row),
-                            DEFAULT_GRAPH,
-                        );
+                    let mut asserted = Vec::new();
+                    let mut inferred = Vec::new();
+                    let mut named_closure = Vec::new();
+                    for (graph, has_asserted, has_inferred) in pack.named_graphs() {
+                        if has_asserted {
+                            delivery::register(&mut asserted, &mut inferred, graph, true, DEFAULT_GRAPH);
+                        }
+                        if has_inferred {
+                            delivery::register(&mut asserted, &mut inferred, graph, false, DEFAULT_GRAPH);
+                        }
+                        named_closure.push(graph);
                     }
-                    let named_closure: Vec<_> = asserted.union(&inferred).copied().collect();
                     Self {
                         pack,
-                        named_asserted: asserted.into_iter().collect(),
-                        named_inferred: inferred.into_iter().collect(),
+                        named_asserted: asserted,
+                        named_inferred: inferred,
                         named_closure,
                     }
                 }
@@ -1238,10 +1241,10 @@ fn dataset(e: &Bodies, r: &Bodies) -> bool {
         )
         && method(
             r,
-            "BTreeSet",
+            "Vec",
             parse_quote! {
                 fn insert_graph(&mut self, graph: u32) {
-                    self.insert(graph);
+                    self.push(graph);
                 }
             },
         )
@@ -1307,7 +1310,7 @@ fn dataset(e: &Bodies, r: &Bodies) -> bool {
             "Dataset",
             parse_quote! {
                 fn contains_internal_graph_name(&self, graph: &Encoded) -> io::Result<bool> {
-                    Ok(delivery::listed(self.names, graph))
+                    Ok(!delivery::matching_graph(self.names, graph).is_empty())
                 }
             },
         )
@@ -1358,7 +1361,10 @@ fn dataset(e: &Bodies, r: &Bodies) -> bool {
                     object: Option<&Encoded>,
                     graph: Option<Option<&Encoded>>,
                 ) -> impl Iterator<Item = io::Result<InternalQuad<Encoded>>> + use<'a> {
-                    let scan = delivery::plan(self.names, subject, predicate, object, graph);
+                    let names = graph.flatten().map_or(self.names, |name| {
+                        delivery::matching_graph(self.names, name)
+                    });
+                    let scan = delivery::plan(names, subject, predicate, object, graph);
                     let pattern = [subject.cloned(), predicate.cloned(), object.cloned()];
                     let mut rows = self.overlay.iter();
                     let overlay_rows =
@@ -1461,11 +1467,11 @@ fn dataset(e: &Bodies, r: &Bodies) -> bool {
 
 fn query(e: &Bodies, q: &Bodies, r: &Bodies) -> bool {
     route!(e, "OntologyEngine::query", {
-        crate::query::local_query(query)?;
-        self.reasoner.select_or_ask(query, view)
+        let admitted = crate::query::parse_local_query(query)?;
+        self.reasoner.execute(&admitted, view)
     }) && route!(e, "OntologyEngine::query_bound", {
         self.query_with_overlay(query, view, parameters, rdf_bindings, values, &[])
-    }) && route!(q, "local_query", {
+    }) && route!(q, "parse_local_query", {
         local(
             text,
             request::Mode::Public,
@@ -1477,7 +1483,7 @@ fn query(e: &Bodies, q: &Bodies, r: &Bodies) -> bool {
             request::accepted(mode, kind, parsed.dataset().is_some()),
             "{message}"
         );
-        Ok(())
+        Ok(parsed)
     }) && route!(r, "EngineV4::select_or_ask", {
         let query = SparqlParser::new().parse_query(text)?;
         ensure!(
@@ -1569,9 +1575,8 @@ fn derived(e: &Bodies, q: &Bodies) -> bool {
                 let previous = visited;
                 let known = unique.len();
                 let mut pass = || -> Result<_> {
-                    crate::query::local_derived_query(text)?;
                     let mut prepared = parameters::bind_tables(
-                        spargebra::SparqlParser::new().parse_query(text)?,
+                        crate::query::parse_local_derived_query(text)?,
                         parameters,
                         values,
                     )?;
@@ -1663,9 +1668,8 @@ fn derived(e: &Bodies, q: &Bodies) -> bool {
             overlay,
         })
     }) && route!(e, "BoundRequest::prepare", {
-        crate::query::local_query(self.query)?;
         parameters::bind_tables(
-            spargebra::SparqlParser::new().parse_query(self.query)?,
+            crate::query::parse_local_query(self.query)?,
             self.parameters,
             self.values,
         )
@@ -1673,10 +1677,9 @@ fn derived(e: &Bodies, q: &Bodies) -> bool {
         self.engine
             .execute_bound_overlay(&query, self.view, &bindings, self.overlay)
     }) && route!(e, "OntologyEngine::derived_query", {
-        crate::query::local_derived_query(query)?;
-        let parsed = spargebra::SparqlParser::new().parse_query(query)?;
+        let parsed = crate::query::parse_local_derived_query(query)?;
         self.reasoner.execute(&parsed, view)
-    }) && route!(q, "local_derived_query", {
+    }) && route!(q, "parse_local_derived_query", {
         local(
             text,
             request::Mode::Derived,

@@ -298,8 +298,23 @@ impl<'a> Execution<'a> {
         bindings: &[(Variable, Term)],
         added: &[[Term; 3]],
     ) -> Result<Vec<u8>> {
+        self.evaluate_projected_overlay(engine, query, view, bindings, added, None)
+    }
+
+    /// Serialize the public columns of a SELECT whose evaluation also uses
+    /// internal binding columns. ASK is unchanged.
+    #[doc(hidden)]
+    pub fn evaluate_projected_overlay(
+        &self,
+        engine: &EngineV4,
+        query: &Query,
+        view: View,
+        bindings: &[(Variable, Term)],
+        added: &[[Term; 3]],
+        columns: Option<&[Variable]>,
+    ) -> Result<Vec<u8>> {
         self.with_overlay(engine, query, view, bindings, added, |rows| {
-            self.collect(rows)
+            self.collect(rows, columns)
         })
     }
 
@@ -375,7 +390,7 @@ impl<'a> Execution<'a> {
         output
     }
 
-    fn collect(&self, results: QueryResults<'_>) -> Result<Vec<u8>> {
+    fn collect(&self, results: QueryResults<'_>, columns: Option<&[Variable]>) -> Result<Vec<u8>> {
         self.write_output(|out| {
             let serializer = QueryResultsSerializer::from_format(QueryResultsFormat::Json);
             match results {
@@ -383,8 +398,9 @@ impl<'a> Execution<'a> {
                     serializer.serialize_boolean_to_writer(out, value)?;
                 }
                 QueryResults::Solutions(rows) => {
+                    let variables = columns.unwrap_or_else(|| rows.variables());
                     let mut writer =
-                        serializer.serialize_solutions_to_writer(out, rows.variables().to_vec())?;
+                        serializer.serialize_solutions_to_writer(out, variables.to_vec())?;
                     for row in rows {
                         self.check()?;
                         let row = row?;
@@ -396,7 +412,14 @@ impl<'a> Execution<'a> {
                             self.truncated.set(true);
                             break;
                         }
-                        writer.serialize(&row)?;
+                        if let Some(columns) = columns {
+                            writer.serialize(
+                                row.iter()
+                                    .filter(|(variable, _)| columns.contains(variable)),
+                            )?;
+                        } else {
+                            writer.serialize(&row)?;
+                        }
                         self.solutions.set(n.saturating_add(1));
                     }
                     writer.finish()?;
@@ -846,7 +869,7 @@ mod tests {
                     }
                     ok
                 }));
-                scope.collect(evaluator.prepare(&query).execute(dataset)?)
+                scope.collect(evaluator.prepare(&query).execute(dataset)?, None)
             });
             assert_eq!(
                 reply.report.status,

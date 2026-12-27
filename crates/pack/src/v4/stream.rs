@@ -1,10 +1,11 @@
 //! File adapter for Pack v4. Small files keep the slice codec. A large
 //! file never becomes a second in-memory copy of the fixed-width columns.
 use super::{
-    FORMAT_VERSION, HEADER_BYTES, MAGIC, PackV4, PendingFile, Quad, SaveCheckpoint, body, frame,
-    wire_layout,
+    FORMAT_VERSION, FactColumns, HEADER_BYTES, MAGIC, PackV4, PendingFile, Quad, SaveCheckpoint,
+    body, frame, wire_layout,
 };
 use anyhow::{Context, Result, ensure};
+use body::Writer;
 use frame::Sink;
 use sha2::{Digest, Sha256};
 use std::fs::File;
@@ -88,7 +89,9 @@ impl<W: Write, C: Fn() -> Result<()>> body::Writer for Encoder<'_, W, C> {
 fn write_body<W: Write + Seek>(
     file: &mut W,
     bytes: usize,
-    fields: &body::Fields<'_>,
+    pack: &PackV4,
+    offsets: &[u64],
+    metadata: &[u8],
     check: impl Fn() -> Result<()>,
 ) -> Result<()> {
     file.write_all(&[0; 32])?;
@@ -100,7 +103,28 @@ fn write_body<W: Write + Seek>(
         failure: None,
         check,
     };
-    body::encode(&mut out, fields);
+    let facts = pack.fact_columns();
+    let dictionary_bytes = usize::try_from(offsets.last().copied().unwrap_or(0))?;
+    out.number(pack.terms.len());
+    out.number(facts.quads.len());
+    out.number(facts.source_ids.len());
+    out.number(dictionary_bytes);
+    out.number(metadata.len());
+    out.offsets(offsets);
+    for term in &pack.terms {
+        if out.failure.is_some() {
+            break;
+        }
+        out.bytes(term.as_bytes());
+    }
+    out.quads(facts.quads);
+    out.bytes(facts.asserted);
+    out.ids(&pack.spo);
+    out.ids(&pack.pos);
+    out.ids(&pack.osp);
+    out.offsets(facts.source_offsets);
+    out.ids(facts.source_ids);
+    out.bytes(metadata);
     out.drain();
     if let Some(e) = out.failure {
         return Err(e.into());
@@ -115,18 +139,32 @@ fn write_body<W: Write + Seek>(
 pub(super) fn publish(
     temp: &mut PendingFile<'_>,
     bytes: usize,
-    fields: &body::Fields<'_>,
+    pack: &PackV4,
+    offsets: &[u64],
+    metadata: &[u8],
 ) -> Result<()> {
     use frame::Event;
     temp.send(Event::Magic)?;
     temp.send(Event::Version(FORMAT_VERSION))?;
     temp.send(Event::Length(bytes))?;
     if let Some(check) = temp.check {
-        write_body(temp.temp()?.as_file_mut(), bytes, fields, || {
-            check(SaveCheckpoint::Poll)
-        })?;
+        write_body(
+            temp.temp()?.as_file_mut(),
+            bytes,
+            pack,
+            offsets,
+            metadata,
+            || check(SaveCheckpoint::Poll),
+        )?;
     } else {
-        write_body(temp.temp()?.as_file_mut(), bytes, fields, || Ok(()))?;
+        write_body(
+            temp.temp()?.as_file_mut(),
+            bytes,
+            pack,
+            offsets,
+            metadata,
+            || Ok(()),
+        )?;
     }
     temp.send(Event::SyncFile)?;
     temp.send(Event::InstallNoReplace)?;
@@ -260,15 +298,14 @@ impl<R: Read> Read for HashRead<'_, R> {
     }
 }
 
-struct Decoder<'a, 'f, R> {
+struct Decoder<'f, R> {
     input: BufReader<HashRead<'f, R>>,
-    sections: std::array::IntoIter<&'a mut Vec<u8>, 3>,
     counts: [u8; 40],
     next: usize,
     size: usize,
 }
 
-impl<R: Read> Decoder<'_, '_, R> {
+impl<R: Read> Decoder<'_, R> {
     #[inline]
     fn take<const N: usize>(&mut self) -> Result<[u8; N]> {
         let mut b = [0; N];
@@ -278,9 +315,6 @@ impl<R: Read> Decoder<'_, '_, R> {
     fn word(&mut self) -> Result<u32> {
         Ok(u32::from_le_bytes(self.take()?))
     }
-}
-
-impl<'a, R: Read> body::Reader<'a, anyhow::Error> for Decoder<'a, '_, R> {
     fn number(&mut self) -> Result<usize> {
         let raw = self.take::<8>()?;
         ensure!(
@@ -325,15 +359,30 @@ impl<'a, R: Read> body::Reader<'a, anyhow::Error> for Decoder<'a, '_, R> {
         }
         Ok(out)
     }
-    fn bytes(&mut self, n: usize) -> Result<&'a [u8]> {
-        let section = self
-            .sections
-            .next()
-            .context("unexpected Pack v4 byte section")?;
+    fn bytes(&mut self, n: usize) -> Result<Vec<u8>> {
+        let mut section = Vec::new();
         section.try_reserve_exact(n)?;
         section.resize(n, 0);
-        self.input.read_exact(section)?;
+        self.input.read_exact(&mut section)?;
         Ok(section)
+    }
+
+    fn dictionary(&mut self, count: usize, bytes: usize) -> Result<Vec<String>> {
+        let offsets = self.offsets(count + 1)?;
+        ensure!(
+            offsets.first() == Some(&0) && offsets.last() == Some(&(bytes as u64)),
+            "invalid Pack v4 term offsets"
+        );
+        let mut terms = Vec::new();
+        terms.try_reserve_exact(count)?;
+        for pair in offsets.windows(2) {
+            let start = usize::try_from(pair[0])?;
+            let end = usize::try_from(pair[1])?;
+            ensure!(start < end && end <= bytes, "invalid Pack v4 term boundary");
+            // Move this term's storage into the dictionary without a copy.
+            terms.push(String::from_utf8(self.bytes(end - start)?)?);
+        }
+        Ok(terms)
     }
 }
 
@@ -347,17 +396,29 @@ fn decode(file: &mut (impl Read + Seek), checked: Checked) -> Result<Verified> {
         full,
         read: 0,
     };
-    let (mut strings, mut bitmap, mut metadata) = (Vec::new(), Vec::new(), Vec::new());
     let size = checked.bytes - HEADER_BYTES;
-    let (pack, digest) = {
+    let (pack, metadata, digest) = {
         let mut reader = Decoder {
             input: BufReader::with_capacity(WINDOW, source),
-            sections: [&mut strings, &mut bitmap, &mut metadata].into_iter(),
             counts: checked.counts,
             next: 0,
             size,
         };
-        let fields = body::decode(&mut reader)?;
+        let t = reader.number()?;
+        let q = reader.number()?;
+        let r = reader.number()?;
+        let d = reader.number()?;
+        let m = reader.number()?;
+        reader.check(t, q, r, d, m)?;
+        let terms = reader.dictionary(t, d)?;
+        let quads = reader.quads(q)?;
+        let asserted = reader.bytes(q.div_ceil(8))?;
+        let spo = reader.ids(q)?;
+        let pos = reader.ids(q)?;
+        let osp = reader.ids(q)?;
+        let source_offsets = reader.offsets(q + 1)?;
+        let source_ids = reader.ids(r)?;
+        let metadata = reader.bytes(m)?;
         let exact_end = eof(&mut reader.input)?;
         let observed = reader.input.into_inner();
         let digest = format!("{:x}", observed.full.finalize());
@@ -376,8 +437,21 @@ fn decode(file: &mut (impl Read + Seek), checked: Checked) -> Result<Verified> {
             ),
             "Pack v4 file changed during decode"
         );
-        let (pack, _) = PackV4::finish(fields)?;
-        (pack, digest)
+        let pack = PackV4::assemble(
+            terms,
+            FactColumns {
+                quads,
+                asserted,
+                source_offsets,
+                source_ids,
+            },
+            spo,
+            pos,
+            osp,
+            serde_json::from_slice(&metadata)?,
+        );
+        pack.validate()?;
+        (pack, metadata, digest)
     };
     Ok(Verified {
         pack,

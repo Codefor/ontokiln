@@ -401,3 +401,32 @@ fn file_boundary_preserves_frozen_layout_inventory_and_raw_metadata() {
         assert!(artifact::load_pack(&path, &expected).is_err());
     }
 }
+
+#[test]
+fn wide_dictionary_streams_terms_and_preserves_the_v4_offsets() {
+    use ontokiln_pack::v4::{Metadata, PackV4};
+    let dir = tempdir().unwrap();
+    let terms = vec![format!("\"{}\"", "é".repeat(40_000)), "<urn:z>".into()];
+    let pack = PackV4::from_statements(terms.clone(), vec![], Metadata::new("wide", true)).unwrap();
+    let path = dir.path().join("wide.pack");
+    pack.save(&path).unwrap();
+    let file = fs::read(&path).unwrap();
+    let expected: Vec<_> = terms.iter().flat_map(|term| term.bytes()).collect();
+    let offsets = [0, terms[0].len() as u64, expected.len() as u64];
+    let expected_offsets: Vec<_> = offsets.into_iter().flat_map(u64::to_le_bytes).collect();
+    const OFFSET_START: usize = 52 + 5 * 8;
+    let end = OFFSET_START + expected_offsets.len();
+    assert_eq!(&file[OFFSET_START..end], expected_offsets);
+    assert_eq!(&file[end..end + expected.len()], expected);
+    assert_eq!(PackV4::load(&path).unwrap().terms(), terms);
+    assert_eq!(PackV4::from_bytes(&file).unwrap().terms(), terms);
+
+    // Both readers must reject a checksummed dictionary split inside UTF-8.
+    let mut split = file;
+    split[OFFSET_START + 8..OFFSET_START + 16].copy_from_slice(&2u64.to_le_bytes());
+    let digest = Sha256::digest(&split[52..]);
+    split[20..52].copy_from_slice(&digest);
+    fs::write(&path, &split).unwrap();
+    assert!(PackV4::load(&path).is_err());
+    assert!(PackV4::from_bytes(&split).is_err());
+}

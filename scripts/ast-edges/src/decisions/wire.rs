@@ -56,7 +56,6 @@ pub(super) fn extract() {
         self.left -= size;
         Ok(size)
     }"##);
-    fixed(file, "SaveBuffer::len", "{ self.bytes.len() }");
     // FrameProof and the stream adapter fix the calling sequence. Each Bool
     // is the result of one opaque filesystem step or request checkpoint.
     println!("def saveReceipt (ready live installed durable : Bool) : Bool × Bool :=

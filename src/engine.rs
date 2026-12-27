@@ -113,9 +113,8 @@ impl
     > for BoundRequest<'_>
 {
     fn prepare(&self) -> Result<spargebra::Query> {
-        crate::query::local_query(self.query)?;
         parameters::bind_tables(
-            spargebra::SparqlParser::new().parse_query(self.query)?,
+            crate::query::parse_local_query(self.query)?,
             self.parameters,
             self.values,
         )
@@ -218,8 +217,8 @@ impl OntologyEngine {
     }
     /// Local SELECT/ASK. Output is the standard SPARQL Results JSON.
     pub fn query(&self, query: &str, view: View) -> Result<Vec<u8>> {
-        crate::query::local_query(query)?;
-        self.reasoner.select_or_ask(query, view)
+        let admitted = crate::query::parse_local_query(query)?;
+        self.reasoner.execute(&admitted, view)
     }
     /// Apply typed query parameters, VALUES tables and RDF initial bindings.
     /// Uses the common SPARQL parser/algebra binding machinery.
@@ -304,9 +303,8 @@ impl OntologyEngine {
                 let previous = visited;
                 let known = unique.len();
                 let mut pass = || -> Result<_> {
-                    crate::query::local_derived_query(text)?;
                     let mut prepared = parameters::bind_tables(
-                        spargebra::SparqlParser::new().parse_query(text)?,
+                        crate::query::parse_local_derived_query(text)?,
                         parameters,
                         values,
                     )?;
@@ -392,8 +390,7 @@ impl OntologyEngine {
     /// Execute a local CONSTRUCT or SELECT s/p/o derived-query asset.
     /// Results are request-scoped; this never changes the immutable Pack.
     pub fn derived_query(&self, query: &str, view: View) -> Result<Vec<u8>> {
-        crate::query::local_derived_query(query)?;
-        let parsed = spargebra::SparqlParser::new().parse_query(query)?;
+        let parsed = crate::query::parse_local_derived_query(query)?;
         self.reasoner.execute(&parsed, view)
     }
 

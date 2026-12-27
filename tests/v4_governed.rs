@@ -2110,3 +2110,47 @@ fn projection_blocks() {
         .collect();
     assert_eq!(answer(&a)["results"]["bindings"], json!(expected));
 }
+
+#[test]
+fn rule_dependencies_keep_variable_head_and_body_candidates() {
+    let engine = engine(false);
+    let rule = |name: &str, head: [&str; 4], body: [&str; 4]| Rule {
+        rule_id: name.into(),
+        head: head.map(str::to_owned).into(),
+        body: vec![body.map(str::to_owned).into()],
+        filters: vec![],
+    };
+    let program = [
+        rule(
+            "variable-body",
+            ["DEFAULT", "?s", "<urn:finished>", "<urn:checkpoint>"],
+            ["DEFAULT", "?s", "?predicate", "<urn:checkpoint>"],
+        ),
+        rule(
+            "fixed-body",
+            ["DEFAULT", "?s", "<urn:fixed>", "<urn:checkpoint>"],
+            ["DEFAULT", "?s", "<urn:same>", "<urn:from-variable>"],
+        ),
+        rule(
+            "variable-head",
+            ["DEFAULT", "?s", "?predicate", "<urn:from-variable>"],
+            ["DEFAULT", "?s", "?predicate", "<urn:a>"],
+        ),
+    ];
+    let task = rules(&engine, Closure, &program).unwrap();
+    let pool = Governor::new(BIG.bytes);
+    let derived = task.execute(&pool, BIG).unwrap();
+    let facts: Vec<_> = derived
+        .rows()
+        .map(|row| {
+            (
+                task.term(row[1]).unwrap(),
+                task.term(row[2]).unwrap(),
+                task.term(row[3]).unwrap(),
+            )
+        })
+        .collect();
+    assert!(facts.contains(&("<urn:a>", "<urn:same>", "<urn:from-variable>")));
+    assert!(facts.contains(&("<urn:a>", "<urn:fixed>", "<urn:checkpoint>")));
+    assert!(facts.contains(&("<urn:a>", "<urn:finished>", "<urn:checkpoint>")));
+}

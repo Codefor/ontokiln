@@ -282,6 +282,11 @@ pub(super) fn extract() {
         )
     }"##,
     );
+    fixed(file, "Execution::evaluate_projected_overlay", r##"{
+        self.with_overlay(engine, query, view, bindings, added, |rows| {
+            self.collect(rows, columns)
+        })
+    }"##);
     let query = body(file, "Execution::with_overlay");
     let sites = Sites::new(&query);
     let expected: Expr = parse_quote!(Metered {
@@ -358,8 +363,7 @@ pub(super) fn extract() {
         "query",
         r##"{
     Scope::run(options, |scope| {
-        crate::query::local_query(text)?;
-        let parsed = spargebra::SparqlParser::new().parse_query(text)?;
+        let parsed = crate::query::parse_local_query(text)?;
         scope.evaluate(&engine.reasoner, &parsed, view, &[])
     })
 }"##,
@@ -377,9 +381,7 @@ pub(super) fn extract() {
         values,
         overlay: &[],
     };
-    Scope::run(options, |scope| {
-        request::run(&Controlled { request, scope })
-    })
+    Scope::run(options, |scope| Controlled { request, scope }.run())
 }"##,
     );
     fixed(
@@ -403,7 +405,7 @@ pub(super) fn extract() {
             }),
         )?;
         final_started = true;
-        request::run(&Controlled {
+        Controlled {
             request: BoundRequest {
                 engine: &engine.reasoner,
                 query: request.query,
@@ -414,7 +416,8 @@ pub(super) fn extract() {
                 overlay: &overlay,
             },
             scope,
-        })
+        }
+        .run()
     });
     if let Some(output) = captured
         && response.report.status == Status::Complete
@@ -431,6 +434,31 @@ pub(super) fn extract() {
     }
 }"##,
     );
+    fixed(file, "Controlled::run", r##"{
+        let query = self.request.prepare()?;
+        let (query, columns) = if self.request.has_bindings() && BoundRequest::select(&query) {
+            self.request.expose(query)?
+        } else {
+            (query, None)
+        };
+        let bindings = self.request.terms()?;
+        let columns = columns
+            .map(|names| {
+                names
+                    .into_iter()
+                    .map(oxrdf::Variable::new)
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?;
+        self.scope.evaluate_projected_overlay(
+            self.request.engine,
+            &query,
+            self.request.view,
+            &bindings,
+            self.request.overlay,
+            columns.as_deref(),
+        )
+    }"##);
     fixed(
         file,
         "ScenarioInputs::bind_stage",

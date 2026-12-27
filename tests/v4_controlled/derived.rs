@@ -310,6 +310,33 @@ fn parameters_initial_variables_and_values_keep_the_ordinary_contract() {
     );
     let stage = &r.report.derived_stages[0];
     assert_eq!((stage.intermediate_rows, stage.distinct_facts), (2, 1));
+
+    for (bytes, expected) in [
+        (answer.len(), Status::Complete),
+        (answer.len() - 1, Status::OutputBudgetExceeded),
+    ] {
+        let response = query_with_derived(
+            &engine,
+            DerivedRequest {
+                query,
+                view: View::Asserted,
+                parameters: &parameters,
+                rdf_bindings: &rdf_bindings,
+                values: &values,
+                derived,
+            },
+            &Options {
+                max_output_bytes: Some(bytes),
+                ..Default::default()
+            },
+        );
+        assert!(response.report.final_started && response.report.derived_stages[0].complete);
+        assert_eq!(response.report.total.status, expected);
+        assert_eq!(
+            response.answer.as_deref(),
+            (expected == Status::Complete).then_some(answer.as_slice())
+        );
+    }
 }
 
 #[test]

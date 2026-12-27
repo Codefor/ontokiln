@@ -233,7 +233,7 @@ pub(super) fn extract() {
         request::accepted(mode, kind, parsed.dataset().is_some()),
         "{message}"
     );
-    Ok(())
+    Ok(parsed)
 }"##,
     );
 

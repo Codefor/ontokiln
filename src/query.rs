@@ -135,7 +135,7 @@ impl request::Row<std::collections::BTreeSet<String>, anyhow::Error> for Value {
     }
 }
 
-fn local(text: &str, mode: request::Mode, message: &str) -> Result<()> {
+fn local(text: &str, mode: request::Mode, message: &str) -> Result<spargebra::Query> {
     let parsed = spargebra::SparqlParser::new().parse_query(text)?;
     // A spelling like service:label or ex:derived-from can contain a
     // keyword. Resolve ambiguous tokens with the parser, which expands
@@ -158,10 +158,14 @@ fn local(text: &str, mode: request::Mode, message: &str) -> Result<()> {
         request::accepted(mode, kind, parsed.dataset().is_some()),
         "{message}"
     );
-    Ok(())
+    Ok(parsed)
 }
 
 pub fn local_query(text: &str) -> Result<()> {
+    parse_local_query(text).map(drop)
+}
+
+pub(crate) fn parse_local_query(text: &str) -> Result<spargebra::Query> {
     local(
         text,
         request::Mode::Public,
@@ -203,9 +207,14 @@ pub fn local_select(text: &str) -> Result<()> {
         request::Mode::SelectOnly,
         "profile requires a local SELECT query",
     )
+    .map(drop)
 }
 
 pub fn local_derived_query(text: &str) -> Result<()> {
+    parse_local_derived_query(text).map(drop)
+}
+
+pub(crate) fn parse_local_derived_query(text: &str) -> Result<spargebra::Query> {
     local(
         text,
         request::Mode::Derived,

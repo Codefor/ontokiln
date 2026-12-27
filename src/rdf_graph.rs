@@ -475,8 +475,7 @@ impl PreparedQueries<'_> {
     fn plan(&self, text: &str) -> Result<std::cell::Ref<'_, QueryPlan>> {
         let mut plans = self.queries.borrow_mut();
         if !plans.contains_key(text) {
-            crate::query::local_query(text)?;
-            let query = spargebra::SparqlParser::new().parse_query(text)?;
+            let query = crate::query::parse_local_query(text)?;
             let variables = crate::query::query_variables(&query);
             plans.insert(text.to_owned(), QueryPlan { query, variables });
         }

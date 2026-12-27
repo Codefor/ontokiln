@@ -671,7 +671,7 @@ cases = {
     ),
     "api-save-width": (
         "crates/pack/src/v4.rs",
-        "term_offsets.push(strings.len() as u64);",
+        "term_offsets.push(dictionary_bytes as u64);",
         "term_offsets.push(term_offsets.last().unwrap() + term.chars().count() as u64);",
     ),
     "api-load-term-id": (
@@ -808,8 +808,8 @@ cases = {
     ),
     "api-dataset-register-bit": (
         "crates/reasoner/src/v4.rs",
-        "pack.is_asserted(row),",
-        "!pack.is_asserted(row),",
+        "for (graph, has_asserted, has_inferred) in pack.named_graphs() {",
+        "for (graph, has_inferred, has_asserted) in pack.named_graphs() {",
     ),
     "api-dataset-union-keys": (
         "crates/reasoner/src/v4.rs",
@@ -953,13 +953,13 @@ cases = {
     ),
     "api-query-local": (
         "src/engine.rs",
-        "crate::query::local_query(query)?;",
-        "",
+        "let admitted = crate::query::parse_local_query(query)?;",
+        "let admitted = spargebra::SparqlParser::new().parse_query(query)?;",
     ),
     "api-query-view": (
         "src/engine.rs",
-        "self.reasoner.select_or_ask(query, view)",
-        "self.reasoner.select_or_ask(query, View::Closure)",
+        "self.reasoner.execute(&admitted, view)",
+        "self.reasoner.execute(&admitted, View::Closure)",
     ),
     "api-query-bound-view": (
         "src/engine.rs",

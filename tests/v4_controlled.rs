@@ -122,6 +122,47 @@ fn output_byte_limit_includes_query_envelope_and_closing_delimiters() {
 }
 
 #[test]
+fn bound_output_budget_counts_only_public_columns() {
+    let engine = engine();
+    let text = "SELECT ?s ?o WHERE {
+        VALUES ?s { <urn:b> <urn:b> <urn:d> }
+        OPTIONAL { ?s <urn:name> ?o }
+        FILTER(isIRI(?input))
+    } ORDER BY ?s";
+    let binding = BTreeMap::from([("input".into(), format!("<urn:input:{}>", "x".repeat(256)))]);
+    let run = |bytes| {
+        query_bound(
+            &engine,
+            text,
+            View::Closure,
+            &BTreeMap::new(),
+            &binding,
+            &[],
+            &Options {
+                max_output_bytes: bytes,
+                ..Options::default()
+            },
+        )
+    };
+    let unrestricted = run(None).answer.unwrap();
+    let row = json!({"s":{"type":"uri","value":"urn:b"},
+        "o":{"type":"literal","value":"B","xml:lang":"fr"}});
+    assert_eq!(
+        serde_json::from_slice::<Value>(&unrestricted).unwrap(),
+        json!({"head":{"vars":["s","o"]},"results":{"bindings":[
+            row, row, {"s":{"type":"uri","value":"urn:d"}}
+        ]}})
+    );
+    let exact = run(Some(unrestricted.len()));
+    assert_eq!(exact.report.status, Status::Complete);
+    assert_eq!(exact.report.solution_rows, 3);
+    assert_eq!(exact.answer.unwrap(), unrestricted);
+    let short = run(Some(unrestricted.len() - 1));
+    assert_eq!(short.report.status, Status::OutputBudgetExceeded);
+    assert!(short.answer.is_none());
+}
+
+#[test]
 fn bound_lateral_path_preserves_optional_terms_and_bag_after_delivery() {
     let engine = engine();
     let text = "SELECT ?name WHERE { ?root <urn:p>+ ?to . LATERAL { OPTIONAL { ?to <urn:name> ?name } } } ORDER BY ?to";

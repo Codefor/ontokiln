@@ -128,8 +128,8 @@ pub(super) fn extract() {
                     serializer.serialize_boolean_to_writer(out, value)?;
                 }
                 QueryResults::Solutions(rows) => {
-                    let mut writer = serializer
-                        .serialize_solutions_to_writer(out, rows.variables().to_vec())?;
+                    let variables = columns.unwrap_or_else(|| rows.variables());
+                    let mut writer = serializer.serialize_solutions_to_writer(out, variables.to_vec())?;
                     for row in rows {
                         self.check()?;
                         let row = row?;
@@ -141,7 +141,13 @@ pub(super) fn extract() {
                             self.truncated.set(true);
                             break;
                         }
-                        writer.serialize(&row)?;
+                        if let Some(columns) = columns {
+                            writer.serialize(
+                                row.iter().filter(|(variable, _)| columns.contains(variable)),
+                            )?;
+                        } else {
+                            writer.serialize(&row)?;
+                        }
                         self.solutions.set(n.saturating_add(1));
                     }
                     writer.finish()?;

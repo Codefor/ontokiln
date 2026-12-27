@@ -24,6 +24,17 @@ pub(super) fn register<S: Names>(
     }
 }
 
+/// Narrow a fixed graph probe before the general route checks membership.
+pub(super) fn matching_graph<'a, T>(names: &'a [u32], graph: &Encoded<T>) -> &'a [u32] {
+    let Encoded::Stored(id) = graph else {
+        return &[];
+    };
+    match names.binary_search(id) {
+        Ok(index) => &names[index..index + 1],
+        Err(_) => &[],
+    }
+}
+
 pub(super) fn listed<T>(names: &[u32], graph: &Encoded<T>) -> bool {
     let Encoded::Stored(id) = graph else {
         return false;

@@ -135,6 +135,10 @@ S3 的 `qualifies_state` 把兄弟判断和扫描状态放在一起核对。S4 �
 
 [编号一致性对照](rdf-reference.md#编号不变时事实也可能改变)完整匹配 `PackV4::from_statements` 、`PackV4::decode` 和共享的 `PackV4::finish` 的语句，另核对带元数据的加载入口及词项、编号、文档和四元组的读取。五项变体分别在装配前或加载后反转文档，保存时用字符数作为字节长度，加载时转小写，或按相邻编号取词。每项都须同时触发入口检查和指定的原生测试。语法匹配只约束调用位置与表达式，外部解析器和库函数仍依赖各自约定。
 
+受控绑定 SELECT 的[公开列与字节模型](../crates/reasoner/src/v4/PublicOutput.lean)保留解的顺序和重数，K27 的源码检查固定了公开列先于 JSON 写入和字节扣减的接线。[规则依赖模型](../crates/compiler/src/v4_materialize/governed/Dependencies.lean)证明固定谓词缩小候选集合时，变量规则头与四坐标检查仍给出同一动态标记。
+
+[词典流模型](../crates/pack/src/v4/DictionaryStream.lean)证明非空词项序列经字节拼接与长度切分可逐项恢复。K4 检查两遍校验、字典节顺序和缓冲窗口。[具名图目录模型](../crates/reasoner/src/v4/GraphCatalog.lean)证明按图段查询标记与逐行枚举等价，并证明有序目录二分时可以舍弃的半区。[查询准入模型](../src/query/Admission.lean)证明在解析确定的前提下，复用已通过准入的 AST 保持接受、拒绝和返回的代数。JSON 编码、UTF-8/RDF 解析与标准库二分各自遵循库接口合同。
+
 ## Engine 公开方法如何连接
 
 [AP15](ap15-rebuild.md) 在 E1 下增加独立全量核对的六项定理。使用受限语法投影读取比较字段、行范围和 CLI 错误传播。检查在合法快照上作出决策，不依赖增量候选正确。CLI 只核对保存前的相关调用路径。
