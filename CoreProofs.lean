@@ -1,3 +1,8 @@
+import crates.reasoner.src.v4.PublicOutputCases
+import crates.compiler.src.v4_materialize.governed.DependenciesCases
+import crates.pack.src.v4.DictionaryStreamCases
+import crates.reasoner.src.v4.GraphCatalogCases
+import src.query.AdmissionCases
 import src.engine.CostCases
 import Lean
 import src.engine.ProductCases

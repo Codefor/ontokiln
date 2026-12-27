@@ -6,6 +6,16 @@ moreLeanArgs = ["-DwarningAsError=true"]
 name = "CoreProofs"
 roots = [
   "CoreProofs",
+  "crates.reasoner.src.v4.PublicOutput",
+  "crates.reasoner.src.v4.PublicOutputCases",
+  "crates.compiler.src.v4_materialize.governed.Dependencies",
+  "crates.compiler.src.v4_materialize.governed.DependenciesCases",
+  "crates.pack.src.v4.DictionaryStream",
+  "crates.pack.src.v4.DictionaryStreamCases",
+  "crates.reasoner.src.v4.GraphCatalog",
+  "crates.reasoner.src.v4.GraphCatalogCases",
+  "src.query.Admission",
+  "src.query.AdmissionCases",
   "src.scenario.Contract",
   "src.scenario.Check",
   "src.scenario.Inputs",

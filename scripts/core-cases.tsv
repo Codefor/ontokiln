@@ -343,3 +343,8 @@ K40	src/engine/Cost	CostCases	rule_byte_attempt		"(scratch + 3) / 4 ≤ availabl
 C3	crates/compiler/src/v4/SourceSpelling	SourceSpellingCases	delimited_iri		"\"<\" ++ iri ++ \">\""	"\"<\" ++ iri ++ \"]\""
 C3	crates/compiler/src/v4/SourceSpelling	SourceSpellingCases	raw_literal_gate		"byte ≠ 34 ∧ byte ≠ 92"	"byte ≠ 35 ∧ byte ≠ 92"
 C3	crates/compiler/src/v4/SourceSpelling	SourceSpellingCases	literal_and_iri_keep_distinct_local_ids		" ++ other.map (fun (key, id) => (Sum.inr key, id))"	""
+K27	crates/reasoner/src/v4/PublicOutput	PublicOutputCases	exact_public_bytes	theorem binding_exact	"if bytes ≤ limit then some bytes else none"	"if bytes < limit then some bytes else none"
+K15	crates/compiler/src/v4_materialize/governed/Dependencies	DependenciesCases	wildcard_and_fixed_heads	theorem bucket_live	"heads.filter (fun head => compatible head.predicate body.predicate)"	"heads.filter (fun head => head.predicate == body.predicate)"
+K4	crates/pack/src/v4/DictionaryStream	DictionaryStreamCases	ordered_terms	theorem stream_exact	"terms.flatMap id"	"terms.reverse.flatMap id"
+Q4	crates/reasoner/src/v4/GraphCatalog	GraphCatalogCases	mixed_graph_views	theorem membership	"graph != default && flags.any (visible inferred)"	"flags.any (visible inferred)"
+Q1	src/query/Admission	AdmissionCases	admitted_preserves_gate	theorem identical_admission	"  check text query\n"	"  let _ := check text query\n"
