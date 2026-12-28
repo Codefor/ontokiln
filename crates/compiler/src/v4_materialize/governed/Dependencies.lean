@@ -44,3 +44,26 @@ theorem dynamic_exact (heads : List Atom) (body : Atom) :
       simpa [candidates, hp, hn] using ih
 
 end RuleDependencies
+
+namespace RuleDependencies
+
+def cachedWidth {K : Type} [DecidableEq K] (cache : Option (K × Nat))
+    (measure : K → Nat) (key : K) : Nat :=
+  match cache with
+  | none => measure key
+  | some (previous, width) => if previous = key then width else measure key
+
+theorem cachedWidth_exact {K : Type} [DecidableEq K] (cache : Option (K × Nat))
+    (measure : K → Nat) (key : K)
+    (sound : ∀ k width, cache = some (k, width) → width = measure k) :
+    cachedWidth cache measure key = measure key := by
+  cases cache with
+  | none => rfl
+  | some pair =>
+    rcases pair with ⟨previous, width⟩
+    by_cases same : previous = key
+    · subst previous
+      simp [cachedWidth, sound key width rfl]
+    · simp [cachedWidth, same]
+
+end RuleDependencies
