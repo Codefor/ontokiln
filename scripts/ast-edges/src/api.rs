@@ -2032,7 +2032,7 @@ fn native_report_rows(s: &Bodies) -> bool {
 
 // Pack SHACL queries reuse the verified default-union adapter with named
 // graphs disabled. Standalone Graphs retain their RDF dataset conversion.
-fn validation_graph(g: &Bodies, r: &Bodies) -> bool {
+fn validation_graph(g: &Bodies, r: &Bodies, q: &Bodies) -> bool {
     route!(g, "GraphSource::get", {
         self.in_scope(None).expect("validated Pack data graph")
     }) && route!(g, "GraphSource::in_scope", {
@@ -2145,7 +2145,53 @@ fn validation_graph(g: &Bodies, r: &Bodies) -> bool {
                 scope,
             }
         })
+        && route!(q, "parse_local_select", {
+            local(
+                text,
+                request::Mode::SelectOnly,
+                "profile requires a local SELECT query",
+            )
+        })
+        && route!(g, "PreparedQueries::plan", {
+            let mut plans = self.queries.borrow_mut();
+            if !plans.contains_key(text) {
+                let query = if select_only {
+                    crate::query::parse_local_select(text)?
+                } else {
+                    crate::query::parse_local_query(text)?
+                };
+                let variables = crate::query::query_variables(&query);
+                plans.insert(text.to_owned(), QueryPlan { query, variables });
+            }
+            drop(plans);
+            Ok(std::cell::Ref::map(self.queries.borrow(), |plans| {
+                &plans[text]
+            }))
+        })
+        && route!(g, "PreparedQueries::select_focus", {
+            let plan = self.plan(text, true)?;
+            ensure!(
+                matches!(plan.query, spargebra::Query::Select { .. }),
+                "profile requires a local SELECT query"
+            );
+            self.check()?;
+            Ok(self
+                .query_plan(plan, &BTreeMap::from([("this".into(), focus.into())]))?
+                .1)
+        })
         && route!(g, "PreparedQueries::query_bindings", {
+            self.check()?;
+            self.query_plan(self.plan(text, false)?, bindings)
+        })
+        && route!(g, "PreparedQueries::query_plan", {
+            use oxigraph::{model::Variable, sparql::SparqlEvaluator};
+            let bindings = bindings
+                .iter()
+                .filter(|(name, _)| plan.variables.contains(*name))
+                .map(|(name, term)| (name.clone(), term.clone()))
+                .collect::<BTreeMap<_, _>>();
+            let mut parsed = plan.query.clone();
+            drop(plan);
             ..;
             let mut evaluator = SparqlEvaluator::new().without_optimizations();
             if let Some(scope) = self.scope {
@@ -2974,10 +3020,10 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
         }
     }) && route!(s, "SchemaCache::lock", {
         let locked = match scope {
-            None => self.configuration.lock(),
+            None => mutex.lock(),
             Some(scope) => loop {
                 scope.check()?;
-                match self.configuration.try_lock() {
+                match mutex.try_lock() {
                     Ok(guard) => break Ok(guard),
                     Err(TryLockError::Poisoned(error)) => break Err(error),
                     Err(TryLockError::WouldBlock) => {}
@@ -2986,6 +3032,24 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             },
         };
         locked.map_err(|_| anyhow::anyhow!("SHACL schema cache poisoned"))
+    }) && route!(s, "SchemaCache::get_or_compile", {
+        let slot = {
+            let mut directory = Self::lock(&self.configuration, scope)?;
+            isolation::fetch(&mut *directory, key.to_owned(), shape.to_owned(), || {
+                Ok::<_, anyhow::Error>(SchemaSlot::default())
+            })?
+        };
+        // A configuration change can drop this slot from the directory.
+        // The request still owns it and publishes only to this allocation.
+        let mut cached = Self::lock(&slot, scope)?;
+        if let Some(schema) = &*cached {
+            return Ok(Arc::clone(schema));
+        }
+        let built = compile();
+        crate::rdf_graph::check_scope(scope)?;
+        let schema = Arc::new(built?);
+        *cached = Some(Arc::clone(&schema));
+        Ok(schema)
     }) && route!(s, "NativeCache::get_or_build", {
         crate::rdf_graph::check_scope(scope)?;
         if let Some(ready) = self.get() {
@@ -3722,7 +3786,7 @@ pub fn extract() {
     let derived = derived_pass() && derived(&e, &q, &r);
     let validate = validate(&e, &s)
         && shape_reads(&read("src/shacl/shapes.rs"))
-        && validation_graph(&read("src/rdf_graph.rs"), &r)
+        && validation_graph(&read("src/rdf_graph.rs"), &r, &q)
         && request_visits(&s)
         && native_report_rows(&s)
         && check(&s, "charge_native", parse_quote!({

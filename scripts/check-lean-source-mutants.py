@@ -59,6 +59,22 @@ cases = {
         "Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(1)),",
         "Err(TryLockError::WouldBlock) => return Ok(self.building.lock().unwrap_or_else(PoisonError::into_inner)),",
     ),
+    "api-validate-focus-kind": (
+        "src/rdf_graph.rs",
+        "matches!(plan.query, spargebra::Query::Select { .. }),",
+        "matches!(plan.query, spargebra::Query::Select { .. } | spargebra::Query::Ask { .. }),",
+    ),
+    "api-validate-schema-directory-lock": (
+        "src/shacl.rs",
+        "let slot = {\n            let mut directory = Self::lock(&self.configuration, scope)?;\n"
+        "            isolation::fetch(&mut *directory, key.to_owned(), shape.to_owned(), || {\n"
+        "                Ok::<_, anyhow::Error>(SchemaSlot::default())\n"
+        "            })?\n        };",
+        "let mut directory = Self::lock(&self.configuration, scope)?;\n"
+        "        let slot = isolation::fetch(&mut *directory, key.to_owned(), shape.to_owned(), || {\n"
+        "            Ok::<_, anyhow::Error>(SchemaSlot::default())\n"
+        "        })?;",
+    ),
     "api-validate-core-stop": (
         "src/rdf_graph.rs",
         "pack.checked_union_triples(Some(subject), predicate, None, view, || scope.check())",

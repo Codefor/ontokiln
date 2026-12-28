@@ -19,6 +19,8 @@ UNION_WINDOW = "ontokiln-pack", "v4::tests::checked_union_keeps_its_key_and_can_
 NATIVE_CACHE = "ontokiln", "engine::tests::full_shacl_core_runs_on_memory_pack"
 NATIVE_PUBLICATION = "ontokiln", "shacl::native_cache_tests::cancelled_build_can_be_retried_in_the_same_cache"
 NATIVE_WAIT = "ontokiln", "shacl::native_cache_tests::waiting_for_native_graph_obeys_the_readers_deadline"
+FOCUS_PLAN = "ontokiln", "rdf_graph::ordered_shape_tests::focus_plan_preserves_each_binding_and_rejects_cached_ask"
+SCHEMA_LOCK = "ontokiln", "shacl::native_cache_tests::schema_compilation_only_blocks_the_same_slot"
 EMBEDDED_STOP = "ontokiln", "engine::tests::embedded_graph_stop_leaves_the_unbuilt_cache_for_retry"
 VALIDATION_GRAPH_CLOSURE = "ontokiln", "engine::tests::validation_graph_retains_inferred_facts"
 PROJECTED_COMPONENTS = ("ontokiln", "shacl::native_cache_tests::projected_native_checks_between_components")
@@ -55,6 +57,8 @@ EXPECTED = {
     "cost-compactbudget": COMPACT_WINDOW,
     "api-validate-native-publication": NATIVE_PUBLICATION,
     "api-validate-native-wait": NATIVE_WAIT,
+    "api-validate-focus-kind": FOCUS_PLAN,
+    "api-validate-schema-directory-lock": SCHEMA_LOCK,
     "api-validate-embedded-window": EMBEDDED_STOP,
     "api-validate-embedded-before-set": EMBEDDED_STOP,
     "api-validate-embedded-admission-view": (
@@ -292,7 +296,7 @@ EXPECTED = {
 def run(root, env, case, expected):
     suite, name = case
     target = ["-p", suite, "--lib"] if case in (
-        ADAPTER, PULL, DEFERRED, NATIVE_CACHE, NATIVE_PUBLICATION, NATIVE_WAIT, EMBEDDED_STOP,
+        ADAPTER, PULL, DEFERRED, NATIVE_CACHE, NATIVE_PUBLICATION, NATIVE_WAIT, FOCUS_PLAN, SCHEMA_LOCK, EMBEDDED_STOP,
         VALIDATION_GRAPH_CLOSURE, PROJECTION, PROJECTION_STOP, PROJECTED_COMPONENTS,
         UNION_WINDOW, NAMED_STOP, CORE_STOP, REPORT_SORT, REPORT_FOCUS_ORDER, REPORT_WIRE_BOUND, REPORT_WIRE_ORDER, REPORT_CHECKPOINTS,
         PREPARE_WINDOW, NORMALIZE_WINDOW, COMPACT_WINDOW, HEAD_BLOCK_CHARGE, HEAD_BUCKET_CEIL,

@@ -431,16 +431,6 @@ pub(super) fn extract() {
     })
 }"##,
     );
-    fixed(
-        file,
-        "SchemaCache::get_or_compile",
-        r##"{
-        let mut cached = self.lock(scope)?;
-        isolation::fetch(&mut *cached, key.to_owned(), shape.to_owned(), || {
-            compile().map(Arc::new)
-        })
-    }"##,
-    );
 
     println!("def framed (term : List UInt8) := (term.length, term)");
     let file = "src/scenario.rs";

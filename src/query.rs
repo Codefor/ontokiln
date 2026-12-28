@@ -207,12 +207,15 @@ pub fn contains_variable(text: &str, name: &str) -> bool {
 }
 
 pub fn local_select(text: &str) -> Result<()> {
+    parse_local_select(text).map(drop)
+}
+
+pub(crate) fn parse_local_select(text: &str) -> Result<spargebra::Query> {
     local(
         text,
         request::Mode::SelectOnly,
         "profile requires a local SELECT query",
     )
-    .map(drop)
 }
 
 pub fn local_derived_query(text: &str) -> Result<()> {

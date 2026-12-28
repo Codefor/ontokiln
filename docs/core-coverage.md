@@ -35,7 +35,7 @@
 | Q3 | SPARQL 请求准入、参数绑定与结果契约 | [源码](../src/query/RequestProof.lean) · [参数与表格](../crates/reasoner/src/parameters/PolicyProof.lean) · [AST 遍历](../crates/reasoner/src/parameters/TraversalProof.lean)。检查 IRI 候选终点、注释行尾、词元、查询类型和数据集准入、变量位置、表格校验与替换、访问器入口和逐分支参数访问顺序。派生 SELECT 的原始投影须包含 s、p、o。验证绑定项传递给内部查询，只有带绑定的 SELECT 扩展投影，返回结果按原列逐行过滤，错误中止 |
 | Q4 | Dataset 构造及向外部 SPARQL 求值器提供正确的行 | [源码](../crates/reasoner/src/v4/DeliveryProof.lean)，按视图登记、选择和查询图名，区分未绑定、已存储和外部词项，转交正确的 SPO、视图和图约束。具名行排除物理默认图并保留图 ID。[混合查询](../crates/reasoner/src/v4/GraphProof.lean)核对无绑定的两个行流。[带常量的扫描](../crates/reasoner/src/v4/IndexedProof.lean)在变量匹配前逐项核对候选行和重数。[调度](../crates/reasoner/src/v4/DispatchProof.lean)记录视图、图名和三列约束，[动态联接](../crates/reasoner/src/v4/DynamicProof.lean)按每条左侧解执行相应扫描。[惰性读取](../crates/reasoner/src/v4/CursorProof.lean)逐行连接 Pack 和 Dataset 的生产游标，核对任意暂停点的剩余结果。[实际分派](../crates/reasoner/src/v4/RoutedProof.lean)对每条左侧解把视图、图限制、三列约束、接收对象和临时行迭代器交给正确的分支 |
 | E1 | 可信构建和原字节交付下，构建及加载后只发布完整闭包的 Engine | [源码](../src/engine/LifecycleProof.lean) · [发布检查](../src/engine/PublicationProof.lean)。从 M7 的最小闭包经 C3 合并、P8 正文编解码及 Engine 发布推出原始和加载的十个字段一致，加载后事实集仍为最小闭包。[saved_columns](../src/engine/ApiProof.lean) 将构建时的四元组、位图和来源两列原样交给加载端。[内核组合](../src/engine/RdfKernelProof.lean)把规则常量、排序、物化和[装配与重载](../src/engine/RdfDeliveryProof.lean)连到同一次解码和发布。[词典与来源名](../src/engine/RdfIdentityProof.lean)从解码后的字段重建 Pack，按物理行核对来源名。[索引查询](../src/engine/IndexedDeliveryProof.lean)由原 Pack 的索引验收推出重载端验收，两端的基本图模式答案各自与同一参考解按重数相等。`dynamic_delivery` 允许两端请求事实的次序和重复次数不同，要求事实集合相等。`cursor_delivery` 还给出每条左侧解对应的游标读取过程。`routed_delivery` 还连接了临时集合的构建、实际分派和读取。上游失败或标记未完成均拒绝。外部替换文件的[反例](../src/engine/publication.lean)仍成立 |
-| E2 | 并发缓存正确性和跨请求状态隔离 | [源码](../src/engine/IsolationProof.lean)，配置变化时整表清空，缓存命中等价于本次编译，错误不写入，任意串行化的请求次序保持这一条件。每次校验使用空的运行器表、结果表、活跃集合和零计数。派生查询从空 Overlay 开始，按序只看到之前完成的结果，失败不返回部分 Overlay。[逐条查询](../src/engine/DerivedChainProof.lean)连接已提取的循环、索引查询和计费。[连续构造](../src/engine/ConstructChainProof.lean)允许每一步引用旧节点并创建新节点，比较整条链是否超限及最终解的重数。[混合执行](../src/engine/MixedChainProof.lean)允许 SELECT 在任意两次构造间传递节点，错误行使请求失败。依赖锁、配置指纹与外部执行器约定 |
+| E2 | 并发缓存正确性和跨请求状态隔离 | [源码](../src/engine/IsolationProof.lean)，配置变化时替换槽位目录，已取得的槽位各自发布，只保存成功且未停止的编译结果。缓存命中等价于本次编译。每次校验使用空的运行器表、结果表、活跃集合和零计数。派生查询从空 Overlay 开始，按序只看到之前完成的结果，失败不返回部分 Overlay。[逐条查询](../src/engine/DerivedChainProof.lean)连接已提取的循环、索引查询和计费。[连续构造](../src/engine/ConstructChainProof.lean)允许每一步引用旧节点并创建新节点，比较整条链是否超限及最终解的重数。[混合执行](../src/engine/MixedChainProof.lean)允许 SELECT 在任意两次构造间传递节点，错误行使请求失败。依赖锁、配置指纹与外部执行器约定 |
 | S1 | 组合 SHACL 的深度、工作量与请求内缓存 | [源码](../src/shacl/BudgetProof.lean) · [访问控制](../src/shacl/VisitProof.lean)，检查命中、递归、预算、失败清理与成功发布。[批量调用](../src/shacl/VisitReportProof.lean)把同一份状态传给后续形状和焦点 |
 | S2 | SHACL target/focus 和数据视图的选择 | [源码](../src/shacl/TargetsProof.lean)，自动候选集合为两类显式 Shape 及五种目标声明的主语的并集。逐个已选 Shape 检查可用性，显式 focus 覆盖自动目标，否则取指定节点、指定和隐式类的实例、谓词两端及自定义目标的并集。Pack 数据统一选择 Closure，任何目标错误都中止。依赖图查询、子类遍历、集合操作及 S3 单个自定义目标的求值 |
 | S3 | SHACL 属性路径、Core 约束和 SPARQL 扩展求值 | [源码](../src/shacl/PathProof.lean) · [约束判断](../src/shacl/ConstraintsProof.lean) · [求值与报告](../src/shacl/EvaluationProof.lean)。从 RDF 谓词决定路径并递归渲染，核对逻辑计数、兄弟排除与限定边界。[逻辑列表](../src/shacl/LogicalProof.lean)与[嵌套调用](../src/shacl/NestedProof.lean)检查逐项求值、重复引用、错误传播和请求状态。验证调用原生 Core 的条件和焦点，直接 SELECT 的固定报告及按解映射（任一解失败则整体失败）、参数笛卡尔积、预绑定以及 ASK/SELECT 每值判定、错误与违规装配 |
@@ -117,8 +117,8 @@ E2 的并发结论以标准 Mutex 的互斥性和 OnceLock 的一次初始化语
 | 其中入口语法检查 | 6 | 属于必需定理，检查调用位置 |
 | 规格依赖声明 | 3154 | 从命题追溯的本地声明去重计数，含辅助定义、构造器等。只检查已审阅的表达式有没有变 |
 | 错误规格 | 366 | 每项合同都有独立断言。未构造的语义错误仍可能遗漏 |
-| Rust 变体 | 485 | 在隔离的检出目录中更改生产代码，要求对应检查拒绝 |
-| 其中 API 接线变体 | 144 | 同一组变体还在原生测试中复验，计数一次 |
+| Rust 变体 | 487 | 在隔离的检出目录中更改生产代码，要求对应检查拒绝 |
+| 其中 API 接线变体 | 146 | 同一组变体还在原生测试中复验，计数一次 |
 
 其中 15 个 `decisions` 模块对应 AP15 以外的 15 项产品合同。它们共含 160 条必需定理、22 组独立错误规格和 30 个有原生复验的 Rust 变体。每组的提取范围和组合依据见[逐项证据](core-v4-decisions.md)。CI 单独编译生成的 `DecisionRust.lean`，核对每个变体命中的反例定理。提取器出错、Rust 编译错误、测试被过滤或其他证明失败均不能冒充反例通过。
 
@@ -183,6 +183,8 @@ Dataset 检查覆盖图目录登记和选取、词项读写、图名枚举及存
 校验入口检查外部 Shapes 到 Pack 的连接、嵌入式 Shapes 的取图位置、按需取图的来源及首次执行 SPARQL 时数据集的创建与交付。两项变体分别改成提前构图、把查询数据集换成空集。[原生测试](../src/engine.rs)先通过 Pack 验证推导类型，再让同一类型触发 SPARQL 违规，检查首次使用前后的缓存状态。Rudof 入口检查两种 Shapes 从 Pack 读取去重闭包、SPO 列的位置、物理窗口及构建交付前的停止检查。嵌入式路由使用稀疏词项表。[跨接口测试](../tests/v4_shacl.rs)与缓存测试拦截只读显式事实、交换主谓词、退回先建字符串图、移除物理窗口或移除交付前检查。入口语法检查固定这些调用位置。第三方 RDF 解析、Rudof 执行及其实际代价由独立运行证据核对。
 
 类约束的局部图入口还检查两层关系的谓词、闭包视图、累计物理区间、游标与回退。[类成员证明](../src/engine/ValidateProof.lean)用完整图上的类型和一跳子类见证核对局部图，并容许直接属性路径添加同一闭包中的三元组。原生回归核对字面量、推导类型、一跳子类、两跳关系的物化差别和重复行内取消。锁定的 Rudof 类约束行为由实际报告对照核对。
+
+复合属性路径的焦点查询复用已准入的解析计划，命中时仍检查 SELECT 类型，执行时复制代数并重新绑定当前焦点。[类型规格](../src/query/request.lean)与[槽位规格](../src/engine/isolation.lean)分别约束缓存命中和发布。Schema 目录锁只保护配置切换及槽位取得，单个槽位锁保护编译与发布。切换前取得的槽位只能接收自己的结果。语法接线检查编译前释放目录锁以及焦点查询使用同一份计划。原生并发回归检查异槽位可进展、同槽位等待可超时、切换往返后旧结果与当前槽位隔离。实际互斥、公平性和第三方解析、编译行为由各自运行时与库决定。
 
 校验接线还检查单根、根无路径、属性 Shape 无嵌套引用及焦点去重的条件，并检查这些条件如何控制已完成结果的存储。[访问证明](../src/engine/ValidateProof.lean)说明对每个不同焦点访问不同 Shape 时，当前访问键从未出现在其前缀中。重复逻辑成员的原生反例令多个焦点共享子结果，删去属性 Shape 的嵌套检查后，原来恰好成功的五次访问额度会耗尽。通用访问顺序、计费、循环和深度检查沿用已提取的访问合同。
 

@@ -42,20 +42,21 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 use std::time::Duration;
 
-type Schemas = BTreeMap<String, Arc<SchemaIR>>;
+type SchemaSlot = Arc<Mutex<Option<Arc<SchemaIR>>>>;
+type Schemas = BTreeMap<String, SchemaSlot>;
 type CachedSchemas = isolation::Cache<String, Schemas>;
 
-impl isolation::Map<String, Arc<SchemaIR>> for Schemas {
+impl isolation::Map<String, SchemaSlot> for Schemas {
     fn same(left: &String, right: &String) -> bool {
         left == right
     }
     fn empty() -> Self {
         Self::new()
     }
-    fn get(&self, key: &String) -> Option<Arc<SchemaIR>> {
+    fn get(&self, key: &String) -> Option<SchemaSlot> {
         self.get(key).cloned()
     }
-    fn store(&mut self, key: String, value: &Arc<SchemaIR>) {
+    fn store(&mut self, key: String, value: &SchemaSlot) {
         self.insert(key, Arc::clone(value));
     }
 }
@@ -66,12 +67,15 @@ pub(crate) struct SchemaCache {
     embedded_admission: NativeCache<std::result::Result<(), String>>,
 }
 impl SchemaCache {
-    fn lock(&self, scope: Option<&Execution<'_>>) -> Result<MutexGuard<'_, CachedSchemas>> {
+    fn lock<'a, T>(
+        mutex: &'a Mutex<T>,
+        scope: Option<&Execution<'_>>,
+    ) -> Result<MutexGuard<'a, T>> {
         let locked = match scope {
-            None => self.configuration.lock(),
+            None => mutex.lock(),
             Some(scope) => loop {
                 scope.check()?;
-                match self.configuration.try_lock() {
+                match mutex.try_lock() {
                     Ok(guard) => break Ok(guard),
                     Err(TryLockError::Poisoned(error)) => break Err(error),
                     Err(TryLockError::WouldBlock) => {}
@@ -89,10 +93,23 @@ impl SchemaCache {
         scope: Option<&Execution<'_>>,
         compile: impl FnOnce() -> Result<SchemaIR>,
     ) -> Result<Arc<SchemaIR>> {
-        let mut cached = self.lock(scope)?;
-        isolation::fetch(&mut *cached, key.to_owned(), shape.to_owned(), || {
-            compile().map(Arc::new)
-        })
+        let slot = {
+            let mut directory = Self::lock(&self.configuration, scope)?;
+            isolation::fetch(&mut *directory, key.to_owned(), shape.to_owned(), || {
+                Ok::<_, anyhow::Error>(SchemaSlot::default())
+            })?
+        };
+        // A configuration change can drop this slot from the directory.
+        // The request still owns it and publishes only to this allocation.
+        let mut cached = Self::lock(&slot, scope)?;
+        if let Some(schema) = &*cached {
+            return Ok(Arc::clone(schema));
+        }
+        let built = compile();
+        crate::rdf_graph::check_scope(scope)?;
+        let schema = Arc::new(built?);
+        *cached = Some(Arc::clone(&schema));
+        Ok(schema)
     }
 }
 
@@ -367,6 +384,123 @@ mod native_cache_tests {
         });
         assert_eq!(stopped.report.status, Status::Cancelled);
         assert!(stopped.answer.is_none());
+    }
+
+    fn test_schema() -> Result<SchemaIR> {
+        SchemaIR::from_str(
+            "<urn:S> a <http://www.w3.org/ns/shacl#NodeShape> .",
+            &RDFFormat::Turtle,
+            None,
+            &ReaderMode::default(),
+        )
+        .map_err(|error| anyhow::anyhow!("{error}"))
+    }
+
+    #[test]
+    fn schema_compilation_only_blocks_the_same_slot() {
+        let cache = SchemaCache::default();
+        std::thread::scope(|threads| {
+            let (started, compiling) = std::sync::mpsc::channel();
+            let (done, finish) = std::sync::mpsc::channel();
+            let cache_ref = &cache;
+            let first = threads.spawn(move || {
+                cache_ref.get_or_compile("configuration", "first", None, || {
+                    started.send(()).unwrap();
+                    finish.recv_timeout(Duration::from_secs(3)).unwrap();
+                    test_schema()
+                })
+            });
+            compiling.recv().unwrap();
+            let options = Options {
+                timeout: Some(Duration::from_millis(10)),
+                ..Options::default()
+            };
+            let waiting = Execution::run(&options, |scope| {
+                cache.get_or_compile("configuration", "first", Some(scope), || {
+                    panic!("a competing request started compiling the same shape")
+                })?;
+                Ok(vec![])
+            });
+            let options = Options {
+                timeout: Some(Duration::from_secs(1)),
+                ..Options::default()
+            };
+            let other = Execution::run(&options, |scope| {
+                cache.get_or_compile("configuration", "second", Some(scope), test_schema)?;
+                Ok(vec![])
+            });
+            done.send(()).unwrap();
+            let first = first.join().unwrap().unwrap();
+            assert_eq!(waiting.report.status, Status::TimedOut);
+            assert!(waiting.answer.is_none());
+            assert_eq!(other.report.status, Status::Complete);
+            let hit = cache
+                .get_or_compile("configuration", "first", None, || {
+                    panic!("completed schema rebuilt")
+                })
+                .unwrap();
+            assert!(Arc::ptr_eq(&first, &hit));
+        });
+    }
+
+    #[test]
+    fn stale_schema_completion_cannot_replace_the_current_slot() {
+        let cache = SchemaCache::default();
+        std::thread::scope(|threads| {
+            let (started, compiling) = std::sync::mpsc::channel();
+            let (done, finish) = std::sync::mpsc::channel();
+            let cache_ref = &cache;
+            let old = threads.spawn(move || {
+                cache_ref.get_or_compile("original", "shape", None, || {
+                    started.send(()).unwrap();
+                    finish.recv_timeout(Duration::from_secs(3)).unwrap();
+                    test_schema()
+                })
+            });
+            compiling.recv().unwrap();
+            let other = cache
+                .get_or_compile("other", "shape", None, test_schema)
+                .unwrap();
+            let current = cache
+                .get_or_compile("original", "shape", None, test_schema)
+                .unwrap();
+            done.send(()).unwrap();
+            let old = old.join().unwrap().unwrap();
+            assert!(!Arc::ptr_eq(&old, &current));
+            assert!(!Arc::ptr_eq(&other, &current));
+            let hit = cache
+                .get_or_compile("original", "shape", None, || {
+                    panic!("active schema rebuilt")
+                })
+                .unwrap();
+            assert!(Arc::ptr_eq(&current, &hit));
+        });
+    }
+
+    #[test]
+    fn failed_and_cancelled_schema_builds_are_retried() {
+        let cache = SchemaCache::default();
+        let failed = cache.get_or_compile("cfg", "shape", None, || anyhow::bail!("try again"));
+        assert_eq!(failed.err().unwrap().to_string(), "try again");
+        let options = Options::default();
+        let stopped = Execution::run(&options, |scope| {
+            cache.get_or_compile("cfg", "shape", Some(scope), || {
+                let result = test_schema();
+                options.cancellation.cancel();
+                result
+            })?;
+            Ok(vec![])
+        });
+        assert_eq!(stopped.report.status, Status::Cancelled);
+        assert!(stopped.answer.is_none());
+        let mut retried = false;
+        cache
+            .get_or_compile("cfg", "shape", None, || {
+                retried = true;
+                test_schema()
+            })
+            .unwrap();
+        assert!(retried);
     }
 
     #[test]
