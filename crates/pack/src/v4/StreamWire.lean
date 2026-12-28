@@ -59,3 +59,15 @@ theorem read_fields {B : Type} (sections : List (List B)) :
   | cons field rest ih => simp [read, List.flatten_cons, ih]
 
 end StreamWire
+
+namespace StreamWire
+
+/-- Reading all fixed-width words in one window preserves the exact
+partition, value order and decoder input of byte-at-a-time delivery. -/
+theorem decodeWindow_exact {B W : Type} (decode : List B → W) (words : List (List B)) :
+    (read (words.map List.length) words.flatten).map (List.map decode) =
+      some (words.map decode) := by
+  rw [read_fields]
+  rfl
+
+end StreamWire
