@@ -103,6 +103,12 @@ pub(super) fn extract() {
         _ => None,
     }), "stream window");
     emit("ioWindow : Nat", window, &[]);
+    let batch = unique(parsed.items.iter().filter_map(|item| match item {
+        syn::Item::Const(c) if c.ident == "READ_BATCH" => Some(&*c.expr),
+        _ => None,
+    }), "stream read batch");
+    emit("ioReadBatch : Nat", batch, &[]);
+    println!("def ioDecodeWindow : Nat := ioWindow - ioReadBatch");
     let b = body(file, "accept");
     assert_eq!(b.stmts.len(), 1, "review {file} accept");
     emit("ioAccept (counts digest endOK : Bool)", tail(&b), &[
@@ -373,7 +379,7 @@ pub(super) fn extract() {
     fixed(file, "Decoder::read_words", r##"{
         let mut out = Vec::new();
         out.try_reserve_exact(n)?;
-        let mut buffer = [0; 4096];
+        let mut buffer = [0; READ_BATCH];
         while out.len() < n {
             let count = (n - out.len()).min(buffer.len() / N);
             let bytes = &mut buffer[..count * N];
@@ -456,7 +462,7 @@ def ioTermWidths (start : Nat) : List Nat → List Nat
     let size = checked.bytes - HEADER_BYTES;
     let (pack, metadata, digest) = {
         let mut reader = Decoder {
-            input: BufReader::with_capacity(WINDOW, source),
+            input: BufReader::with_capacity(WINDOW - READ_BATCH, source),
             counts: checked.counts,
             next: 0,
             size,

@@ -72,9 +72,15 @@ theorem streamed_save_bound (t m live : Nat) (fits : live ≤ Captured.ioWindow)
   unfold window
   omega
 
+/-- The two buffers overlap, including while the dictionary offsets are read. -/
+theorem decode_windows_exact :
+    Captured.ioDecodeWindow + Captured.ioReadBatch = Captured.ioWindow :=
+  StreamWire.readWindows_exact Captured.ioWindow Captured.ioReadBatch (by decide)
+
 /-- Decoder::dictionary drops its offsets before reading metadata; bytes
 handed to final term strings and the asserted bitmap are resident columns.
-The preflight window and decode window also have disjoint lifetimes. -/
+The preflight window and the two decode buffers have disjoint lifetimes.
+`decode_windows_exact` accounts for both decode buffers within ioWindow. -/
 theorem streamed_load_bound (t m : Nat) :
     max Captured.ioWindow (max (8*(t+1) + Captured.ioWindow) (m + Captured.ioWindow)) =
       max (8*(t+1)) m + window := by

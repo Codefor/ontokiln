@@ -88,6 +88,26 @@ fn query(engine: &OntologyEngine, text: &str, pairs: &[(&str, &str)]) -> Value {
     .unwrap()
 }
 
+#[test]
+fn one_binding_keeps_the_public_columns_of_a_wide_select() {
+    let names = (0..128)
+        .rev()
+        .map(|i| format!("v{i:03}"))
+        .collect::<Vec<_>>();
+    let projection = names
+        .iter()
+        .map(|name| format!("?{name}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let text = format!("SELECT {projection} WHERE {{ ?anchor <urn:name> ?v000 }}");
+    let actual = query(&engine(), &text, &[("anchor", "<urn:a>")]);
+    assert_eq!(actual["head"]["vars"], json!(names));
+    assert_eq!(
+        actual["results"]["bindings"],
+        json!([{"v000": {"type": "literal", "value": "A"}}])
+    );
+}
+
 // A deliberately unoptimized evaluator is the pre-change reference. Fixed
 // expected answers below protect against both implementations sharing a bug.
 fn reference(text: &str, pairs: &[(&str, &str)]) -> Value {

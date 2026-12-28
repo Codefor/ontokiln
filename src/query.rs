@@ -28,10 +28,12 @@ pub fn expose_bindings(
     };
     let variables = projection(pattern)?;
     let original = is_select.then(|| variables.iter().map(|v| v.as_str().to_owned()).collect());
+    const INDEX_THRESHOLD: usize = 64;
+    let many_names = names.size_hint().0 >= INDEX_THRESHOLD;
     let mut index = None;
     for name in names {
         let variable = oxrdf::Variable::new(name)?;
-        if index.is_none() && variables.len() >= 64 {
+        if many_names && index.is_none() && variables.len() >= INDEX_THRESHOLD {
             index = Some(
                 variables
                     .iter()

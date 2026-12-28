@@ -13,6 +13,7 @@ use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 pub(super) const WINDOW: usize = 65536;
+const READ_BATCH: usize = 4096;
 
 fn chunk_size(left: usize) -> usize {
     left.min(WINDOW)
@@ -352,7 +353,7 @@ impl<R: Read> Decoder<'_, R> {
     ) -> Result<Vec<T>> {
         let mut out = Vec::new();
         out.try_reserve_exact(n)?;
-        let mut buffer = [0; 4096];
+        let mut buffer = [0; READ_BATCH];
         while out.len() < n {
             let count = (n - out.len()).min(buffer.len() / N);
             let bytes = &mut buffer[..count * N];
@@ -413,7 +414,7 @@ fn decode(file: &mut (impl Read + Seek), checked: Checked) -> Result<Verified> {
     let size = checked.bytes - HEADER_BYTES;
     let (pack, metadata, digest) = {
         let mut reader = Decoder {
-            input: BufReader::with_capacity(WINDOW, source),
+            input: BufReader::with_capacity(WINDOW - READ_BATCH, source),
             counts: checked.counts,
             next: 0,
             size,
