@@ -2748,6 +2748,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             "parameter",
             "validator",
         ];
+        let link_iris = links.map(|p| iri(&format!("{SH}{p}")));
         let logical_lists = ["and", "or", "xone"].map(|p| iri(&format!("{SH}{p}")));
         let disjoint = iri(&format!("{SH}qualifiedValueShapesDisjoint"));
         let property_link = iri(&format!("{SH}property"));
@@ -2781,7 +2782,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                         }
                     }
                 }
-                if (t[2].starts_with("_:") || links.iter().any(|p| t[1] == iri(&format!("{SH}{p}"))))
+                if (t[2].starts_with("_:") || link_iris.iter().any(|p| t[1] == p.as_str()))
                     && (t[2].starts_with("_:") || t[2].starts_with('<'))
                     && reachable.insert(t[2].to_owned())
                 {
@@ -2801,8 +2802,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                         shapes
                             .outgoing(&node)
                             .filter(|t| {
-                                t[2].starts_with("_:")
-                                    || links.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
+                                t[2].starts_with("_:") || link_iris.iter().any(|p| t[1] == p.as_str())
                             })
                             .map(|t| t[2].to_owned()),
                     );

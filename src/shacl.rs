@@ -1192,6 +1192,7 @@ fn validate_data<R: ValidationRow>(
         "parameter",
         "validator",
     ];
+    let link_iris = links.map(|p| iri(&format!("{SH}{p}")));
     // Only these lists contain shape references. In particular, named
     // values of sh:in are data, even when they have outgoing triples.
     let logical_lists = ["and", "or", "xone"].map(|p| iri(&format!("{SH}{p}")));
@@ -1235,7 +1236,7 @@ fn validate_data<R: ValidationRow>(
                     }
                 }
             }
-            if (t[2].starts_with("_:") || links.iter().any(|p| t[1] == iri(&format!("{SH}{p}"))))
+            if (t[2].starts_with("_:") || link_iris.iter().any(|p| t[1] == p.as_str()))
                 && (t[2].starts_with("_:") || t[2].starts_with('<'))
                 && reachable.insert(t[2].to_owned())
             {
@@ -1256,8 +1257,7 @@ fn validate_data<R: ValidationRow>(
                     shapes
                         .outgoing(&node)
                         .filter(|t| {
-                            t[2].starts_with("_:")
-                                || links.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
+                            t[2].starts_with("_:") || link_iris.iter().any(|p| t[1] == p.as_str())
                         })
                         .map(|t| t[2].to_owned()),
                 );
