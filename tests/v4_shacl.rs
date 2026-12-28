@@ -876,6 +876,11 @@ fn path_substitution_preserves_data_and_escaped_local_names() {
         );
         assert!(shacl_path(&input, None).is_err());
     }
+    let repeated = format!("{prefix}$PATH ?o . $this ?PATH{suffix}");
+    assert_eq!(
+        shacl_path(&repeated, Some("<urn:p>")).unwrap(),
+        format!("{prefix}<urn:p> ?o . $this <urn:p>{suffix}")
+    );
     let query = format!("{prefix}<urn:p>{suffix}");
     assert_eq!(shacl_path(&query, None).unwrap(), query);
     assert!(!contains_variable(&query, "PATH"));

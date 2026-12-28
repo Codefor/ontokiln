@@ -45,6 +45,34 @@ fn bindings(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
+#[test]
+fn wide_exposure_preserves_first_occurrences_and_public_columns() {
+    let mut query = SparqlParser::new()
+        .parse_query("SELECT ?out WHERE {}")
+        .unwrap();
+    let names = (0..80).map(|i| format!("x{i:03}")).collect::<Vec<_>>();
+    let bindings = names
+        .iter()
+        .rev()
+        .cloned()
+        .chain(["out".into()])
+        .chain(names.iter().cloned());
+    let original = ontokiln::query::expose_bindings(&mut query, bindings).unwrap();
+    assert_eq!(original.unwrap(), ["out"]);
+    let spargebra::Query::Select {
+        pattern: spargebra::algebra::GraphPattern::Project { variables, .. },
+        ..
+    } = query
+    else {
+        panic!("expected projected SELECT");
+    };
+    let actual = variables.iter().map(|var| var.as_str()).collect::<Vec<_>>();
+    let expected = std::iter::once("out")
+        .chain(names.iter().rev().map(String::as_str))
+        .collect::<Vec<_>>();
+    assert_eq!(actual, expected);
+}
+
 fn query(engine: &OntologyEngine, text: &str, pairs: &[(&str, &str)]) -> Value {
     serde_json::from_slice(
         &engine
