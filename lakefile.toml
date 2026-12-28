@@ -111,6 +111,8 @@ roots = [
   "crates.reasoner.src.v4.DeliveryCases",
   "crates.reasoner.src.v4.MergeCases",
   "crates.reasoner.src.v4.RouteCases",
+  "crates.reasoner.src.v4.RuntimeBudget",
+  "crates.reasoner.src.v4.RuntimeBudgetCases",
   "src.artifact.ManifestCases",
   "src.engine.IsolationCases",
   "src.engine.PublicationCases",
