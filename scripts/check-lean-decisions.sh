@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 out=${CORE_PROOF_OUT:-"$PWD/target/source-decisions"}
 export PATH="$PACK_LEAN_BIN:$PATH"
-lake build crates.compiler.src.v4.BuildBudget crates.compiler.src.v4.WordOrderCases crates.compiler.src.v4.SourceSpellingCases crates.pack.src.v4.ValidationBudget crates.compiler.src.v4.frozen_input.Spec src.engine.CostCases src.shacl.budget crates.compiler.src.v4.source_ids crates.pack.src.v4.wire_layout.Spec crates.compiler.src.v4_materialize.Profiles crates.compiler.src.v4_materialize.RuleVocabularyCases src.engine.ReadContract crates.pack.src.v4.RdfWire crates.pack.src.v4.dataset_union src.engine.DecisionCases src.engine.Analysis src.artifact.binding crates.compiler.src.v4_materialize crates.pack.src.v4.DictionaryStream crates.pack.src.v4.StreamWire src.artifact.StreamBinding crates.reasoner.src.v4.RuntimeBudget
+lake build crates.compiler.src.v4.BuildBudget crates.compiler.src.v4.WordOrderCases crates.compiler.src.v4.SourceSpellingCases crates.pack.src.v4.ValidationBudget crates.compiler.src.v4.frozen_input.Spec src.engine.CostCases src.shacl.budget crates.compiler.src.v4.source_ids crates.pack.src.v4.wire_layout.Spec crates.compiler.src.v4_materialize.Profiles crates.compiler.src.v4_materialize.RuleVocabularyCases src.engine.ReadContract crates.pack.src.v4.RdfWire crates.pack.src.v4.dataset_union src.engine.DecisionCases src.engine.Analysis src.artifact.binding crates.compiler.src.v4_materialize crates.pack.src.v4.DictionaryStream crates.pack.src.v4.StreamWire src.artifact.StreamBinding crates.reasoner.src.v4.RuntimeBudget crates.reasoner.src.v4.PublicOutput
 mkdir -p "$out"
 cp -R .lake/build/lib/lean/. "$out/"
 export LEAN_PATH="$out"

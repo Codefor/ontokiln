@@ -1,4 +1,5 @@
 import DecisionRust
+import crates.reasoner.src.v4.PublicOutput
 import src.engine.Cost
 
 /-! The extracted guard sees each serializer write before it changes the
@@ -46,5 +47,27 @@ theorem window_bound (held : Nat) :
   omega
 
 theorem counteroutputedge : writes 17 0 [7, 10] = some 17 := by decide
+
+/-- The source extractor pins the plan outside the row loop and a direct
+slot lookup inside it. Column membership and the solution's indexed access
+use the collection and SPARQL results library contracts. -/
+def projection (keep : Nat → Bool) (columns : List Nat)
+    (values : List (List (Option Nat))) : Nat × Nat × List (List (Nat × Nat)) :=
+  let slots := Captured.publicSlots keep columns
+  (columns.length, slots.length * values.length, values.map (PublicOutput.slotBindings slots))
+
+theorem projection_exact (keep : Nat → Bool) (columns : List Nat)
+    (values : List (List (Option Nat))) :
+    (∀ index, Captured.publicSlotIndex index = index) ∧
+    projection keep columns values =
+      (columns.length, columns.length * values.length,
+        PublicOutput.rows keep (values.map (PublicOutput.slotBindings (columns.map some)))) := by
+  have plan : Captured.publicSlots keep columns = PublicOutput.selectSlots keep columns := rfl
+  refine ⟨fun _ => rfl, ?_⟩
+  unfold projection
+  rw [plan]
+  exact PublicOutput.project_batch_exact keep columns values
+
+theorem counterpublicslot : Captured.publicSlotIndex 2 = 2 := by decide
 
 end Cost.Output

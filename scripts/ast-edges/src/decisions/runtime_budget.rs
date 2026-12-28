@@ -74,6 +74,43 @@ pub(super) fn extract() {
         }"#,
     );
 
+    let class = body("src/shacl.rs", "visit_class_rows");
+    let sites = Sites::new(&class);
+    let charge = unique(
+        sites.exprs.iter().filter_map(|expr| match expr {
+            Expr::Call(call) if *call.func == parse_quote!(charge_native) => Some(&call.args[2]),
+            _ => None,
+        }),
+        "physical class projection charge",
+    );
+    assert_eq!(
+        class,
+        parse_quote!({
+            check()?;
+            let view = targets::data_view();
+            let width = pack
+                .matching(Some(subject), Some(predicate), None, None, view)
+                .size_hint()
+                .1
+                .expect("bounded physical Pack range");
+            let Some(left) = remaining.checked_sub(width) else {
+                return Ok(false);
+            };
+            charge_native(scope, NativeShaclStage::Graph, #charge)?;
+            *remaining = left;
+            for row in pack.checked_union_triples(Some(subject), Some(predicate), None, view, check) {
+                visit(row?)?;
+            }
+            Ok(true)
+        }),
+        "review visit_class_rows before physical scanning"
+    );
+    emit(
+        "classWidth (width : Nat) : Nat",
+        charge,
+        &[(parse_quote!(width), "width")],
+    );
+
     let eval = "vendor/spareval/src/eval.rs";
     let append = body(eval, "GroupConcatAccumulator::accumulate");
     Sites::new(&append).sequence(parse_quote!({

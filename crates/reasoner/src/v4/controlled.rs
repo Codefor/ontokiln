@@ -10,6 +10,7 @@ pub use spareval::CancellationToken;
 use spareval::{InternalQuad, QueryEvaluator, QueryResults, QueryableDataset};
 use spargebra::Query;
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::io;
 use std::time::{Duration, Instant};
 
@@ -562,6 +563,13 @@ impl<'a> Execution<'a> {
                 }
                 QueryResults::Solutions(rows) => {
                     let variables = columns.unwrap_or_else(|| rows.variables());
+                    let slots = columns.map(|columns| {
+                        let keep: BTreeSet<_> = columns.iter().collect();
+                        rows.variables()
+                            .iter()
+                            .map(|variable| keep.contains(variable).then(|| variable.clone()))
+                            .collect::<Vec<_>>()
+                    });
                     let mut writer =
                         serializer.serialize_solutions_to_writer(out, variables.to_vec())?;
                     for row in rows {
@@ -575,11 +583,10 @@ impl<'a> Execution<'a> {
                             self.truncated.set(true);
                             break;
                         }
-                        if let Some(columns) = columns {
-                            writer.serialize(
-                                row.iter()
-                                    .filter(|(variable, _)| columns.contains(variable)),
-                            )?;
+                        if let Some(slots) = &slots {
+                            writer.serialize(slots.iter().enumerate().filter_map(
+                                |(index, variable)| variable.as_ref().zip(row.get(index)),
+                            ))?;
                         } else {
                             writer.serialize(&row)?;
                         }

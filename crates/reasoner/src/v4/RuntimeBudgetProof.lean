@@ -32,4 +32,23 @@ theorem releases_exact (word limit live bytes next : Nat) (representable : limit
 
 theorem counterruntimeceiling : machineReserve 20 11 5 6 = some 11 := by decide
 
+/-- Use the captured pre-scan fee after the local room check. The Pack
+range supplies the physical width, including duplicate named-graph rows. -/
+def machineClassProjection (word room used limit width : Nat) : ClassProjection :=
+  if width ≤ room then
+    match machineReserve word limit used (Captured.classWidth width) with
+    | some next => .scan (room - width) next
+    | none => .stopped
+  else .fallback
+
+theorem class_projection_exact (word room used limit width : Nat) (representable : limit ≤ word) :
+    machineClassProjection word room used limit width = classProjection room used limit width := by
+  unfold machineClassProjection classProjection
+  rw [show Captured.classWidth width = width from rfl, machine_exact _ _ _ _ representable]
+  by_cases fits : width ≤ room
+  · simp [fits] <;> cases reserve limit used width <;> rfl
+  · simp [fits]
+
+theorem counterclasswidth : machineClassProjection 10 7 4 5 2 = .stopped := by decide
+
 end RuntimeBudget

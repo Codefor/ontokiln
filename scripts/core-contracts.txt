@@ -155,7 +155,7 @@ K23 cost crates/compiler/src/v4_materialize/governed/HybridProof crates/compiler
 K24 cost crates/compiler/src/v4_materialize/governed/RetryProof crates/compiler/src/v4_materialize/governed/budget.rs admission remaining peak held restart together
 K25 cost crates/compiler/src/v4_materialize/governed/BlockProof crates/compiler/src/v4_materialize/governed/blocks.rs price choice capacity machine delta words restore storage productive sliced ordered
 K26 cost crates/compiler/src/v4_materialize/governed/AdmissionProof crates/compiler/src/v4_materialize/governed/plan.rs boundary authorized metered
-K27 cost crates/reasoner/src/v4/OutputCostProof crates/reasoner/src/v4/controlled.rs append_exact exact window_bound
+K27 cost crates/reasoner/src/v4/OutputCostProof crates/reasoner/src/v4/controlled.rs append_exact exact window_bound projection_exact
 K28 cost crates/pack/src/v4/SaveControlProof crates/pack/src/v4.rs cap prepare_window publication
 K29 cost crates/compiler/src/v4/frozen_input/PrepareProof crates/compiler/src/v4.rs read_window pull_window publication
 K30 cost crates/compiler/src/v4/BuildBudgetProof crates/compiler/src/v4.rs normalize_window compact_window pack_gate delivery_gate word_reservation
@@ -169,5 +169,5 @@ K37 cost crates/compiler/src/v4_materialize/CheckedFrontierProof crates/compiler
 K38 cost crates/compiler/src/v4_materialize/RuleVocabularyProof crates/compiler/src/v4_materialize.rs correct_id translation_rows full_build
 K39 cost crates/compiler/src/v4/WordOrderProof crates/compiler/src/v4/word_order.rs key_width window_rows merge_cursor merge_rows prefix_order publication merge_alignment
 K40 cost crates/compiler/src/v4_materialize/governed/RuleByteAdmissionProof crates/compiler/src/v4_materialize/governed/plan.rs boundary lease_fits append_fits
-K41 cost crates/reasoner/src/v4/RuntimeBudgetProof crates/reasoner/src/v4/controlled.rs machine_exact separator_exact releases_exact
+K41 cost crates/reasoner/src/v4/RuntimeBudgetProof crates/reasoner/src/v4/controlled.rs machine_exact separator_exact releases_exact class_projection_exact
 K41 cost src/shacl/NativeMeterProof src/shacl/native_meter.rs component_work

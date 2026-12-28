@@ -141,6 +141,24 @@ fn bound_projection_keeps_unbound_positions_and_duplicate_rows() {
         json!(["second", "missing", "first"])
     );
     assert_eq!(result["results"]["bindings"], json!([row, row]));
+
+    let controlled = ontokiln::engine::controlled::query_bound(
+        &engine,
+        text,
+        View::Asserted,
+        &BTreeMap::new(),
+        &bindings(&[("anchor", "<urn:a>")]),
+        &[],
+        &ontokiln::engine::controlled::Options::default(),
+    );
+    assert_eq!(
+        controlled.report.status,
+        ontokiln::engine::controlled::Status::Complete
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&controlled.answer.unwrap()).unwrap(),
+        result
+    );
 }
 
 #[test]

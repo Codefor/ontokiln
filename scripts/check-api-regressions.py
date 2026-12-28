@@ -185,6 +185,10 @@ EXPECTED = {
        for name in ("api-validate-focus-term", "api-validate-value-term")},
     "api-dataset-select-blank": ("v4_api_composition", "mixed_select_keeps_blank_links_and_rejects_bad_rows_atomically"),
     "api-derived-output-slot": ("v4_bindings", "bound_projection_keeps_unbound_positions_and_duplicate_rows"),
+    "cost-public-slot": ("v4_bindings", "bound_projection_keeps_unbound_positions_and_duplicate_rows"),
+    "cost-class-width": (
+        "v4_shacl", "embedded_class_projection_charges_type_and_subclass_candidates_before_reading"
+    ),
     "api-derived-late-prefix": ("v4_api_composition", "fresh_links_keep_all_32_scopes_and_prior_bindings"),
     **{name: ("v4_api_composition", "construct_blank_identity_is_per_occurrence_and_per_query")
        for name in ("api-dataset-blank-collapse", "api-dataset-blank-split")},
@@ -315,7 +319,7 @@ def main():
     )
     entries = {k for k in controls if k.startswith(prefixes) or k in OVERLAY or k in
                ("cost-prepare", "cost-normalizebudget", "cost-compactbudget", "cost-runtime-ceiling", "cost-meter", "cost-bucket", "cost-resume", "cost-fallback", "cost-unionwindow", "cost-outputedge",
-                "cost-shacl-wire-order", "cost-shacl-wire-size", "cost-shacl-list-room",
+                "cost-shacl-wire-order", "cost-shacl-wire-size", "cost-shacl-list-room", "cost-class-width", "cost-public-slot",
                 "cost-headblock-rank", "cost-headblock-work",
                 "cost-headbitmap-address", "cost-headbitmap-charge", "cost-headbucket-ceil",
                 "cost-both", "cost-either", "cost-ops", "cost-position", "cost-mean", "cost-raise", "cost-scale",

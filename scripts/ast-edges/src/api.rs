@@ -2836,7 +2836,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
         };
         if has_class
             && let Some(pack) = embedded
-            && !add_class_context(pack, &mut graph, values, &mut check)?
+            && !add_class_context(pack, &mut graph, values, scope, &mut check)?
         {
             return Ok(None);
         }
@@ -2904,10 +2904,18 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             let Some(subject) = pack.term_id(value) else {
                 continue;
             };
-            if !visit_class_rows(pack, subject, rdf_type, &mut remaining, &mut check, |row| {
-                types.insert(row[2]);
-                insert(row)
-            })? {
+            if !visit_class_rows(
+                pack,
+                subject,
+                rdf_type,
+                &mut remaining,
+                scope,
+                &mut check,
+                |row| {
+                    types.insert(row[2]);
+                    insert(row)
+                },
+            )? {
                 return Ok(false);
             }
         }
@@ -2919,6 +2927,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                     subject,
                     subclass,
                     &mut remaining,
+                    scope,
                     &mut check,
                     &mut insert,
                 )? {
@@ -2938,6 +2947,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
         let Some(left) = remaining.checked_sub(width) else {
             return Ok(false);
         };
+        charge_native(scope, NativeShaclStage::Graph, width)?;
         *remaining = left;
         for row in pack.checked_union_triples(Some(subject), Some(predicate), None, view, check) {
             visit(row?)?;
@@ -3434,9 +3444,15 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                         _ => None,
                     };
                     charge_native(scope, NativeShaclStage::Graph, values.len())?;
-                    value_graph(compiled, &term, path.as_deref(), &values, embedded, || {
-                        crate::rdf_graph::check_scope(scope)
-                    })?
+                    value_graph(
+                        compiled,
+                        &term,
+                        path.as_deref(),
+                        &values,
+                        embedded,
+                        scope,
+                        || crate::rdf_graph::check_scope(scope),
+                    )?
                 } else {
                     None
                 };

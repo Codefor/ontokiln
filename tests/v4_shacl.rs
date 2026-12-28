@@ -2673,6 +2673,61 @@ fn runtime_validation_budget_distinguishes_cold_graph_constraints_and_reports() 
 }
 
 #[test]
+fn embedded_class_projection_charges_type_and_subclass_candidates_before_reading() {
+    use ontokiln::engine::controlled::{RuntimeLimit, RuntimeOptions};
+
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+        <urn:Check> a sh:PropertyShape ; sh:targetNode <urn:root> ;
+            sh:path <urn:link> ; sh:class <urn:Expected> .
+        <urn:root> <urn:link> <urn:child> .
+        <urn:child> a <urn:Actual>, <urn:Other> .
+        <urn:Actual> rdfs:subClassOf <urn:Expected> .
+        <urn:g> {
+            <urn:child> a <urn:Actual> .
+            <urn:Actual> rdfs:subClassOf <urn:Expected> .
+        }
+        "#,
+        "trig",
+        "no-rules-v1",
+    );
+    let run = |limit| {
+        let mut options = RuntimeOptions::default();
+        options.max_native_shacl_work = limit;
+        controlled::validate_with_runtime_limits(&engine, None, None, None, 64, &options)
+    };
+    let cold = run(None);
+    assert_eq!(cold.response.report.status, Status::Complete, "{cold:?}");
+    let answer = cold.response.answer.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&answer).unwrap()["conforms"],
+        true
+    );
+
+    // One projected value and three physical type rows fit. Two subclass
+    // rows would exceed the same request budget before native evaluation.
+    let refused = run(Some(5));
+    assert_eq!(refused.response.report.status, Status::Failed);
+    assert_eq!(
+        refused.runtime.exhausted,
+        Some(RuntimeLimit::NativeShaclWork)
+    );
+    assert_eq!(refused.runtime.shacl_graph_work, 4);
+    assert_eq!(refused.runtime.shacl_constraint_work, 0);
+    assert!(refused.response.answer.is_none());
+
+    let exact = run(Some(7));
+    assert_eq!(exact.response.report.status, Status::Complete, "{exact:?}");
+    assert_eq!(exact.runtime.shacl_graph_work, 6);
+    assert_eq!(exact.runtime.shacl_constraint_work, 1);
+    assert_eq!(exact.response.answer.as_ref(), Some(&answer));
+}
+
+#[test]
 fn native_constraint_admission_charges_the_values_for_each_component() {
     use ontokiln::engine::controlled::{RuntimeLimit, RuntimeOptions};
 

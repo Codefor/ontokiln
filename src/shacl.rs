@@ -310,14 +310,15 @@ mod native_cache_tests {
             let options = Options::default();
             let reply = Execution::run(&options, |scope| {
                 let mut checks = 0;
-                let projected = value_graph(shape, &focus, Some("<urn:p>"), &values, None, || {
-                    checks += 1;
-                    if checks == stop_at {
-                        options.cancellation.cancel();
-                    }
-                    scope.check()?;
-                    Ok(())
-                });
+                let projected =
+                    value_graph(shape, &focus, Some("<urn:p>"), &values, None, None, || {
+                        checks += 1;
+                        if checks == stop_at {
+                            options.cancellation.cancel();
+                        }
+                        scope.check()?;
+                        Ok(())
+                    });
                 assert!(
                     projected.is_err(),
                     "projection returned before check {stop_at}"
@@ -329,9 +330,11 @@ mod native_cache_tests {
             assert!(reply.answer.is_none());
         }
         assert!(
-            value_graph(shape, &focus, Some("<urn:p>"), &values, None, || Ok(()))
-                .unwrap()
-                .is_some()
+            value_graph(shape, &focus, Some("<urn:p>"), &values, None, None, || Ok(
+                ()
+            ))
+            .unwrap()
+            .is_some()
         );
     }
 
@@ -381,9 +384,11 @@ mod native_cache_tests {
         let focus = native_term("<urn:focus>").unwrap();
         let values = BTreeSet::from([r#""a""#.into()]);
         let project = || {
-            value_graph(shape, &focus, Some("<urn:p>"), &values, None, || Ok(()))
-                .unwrap()
-                .unwrap()
+            value_graph(shape, &focus, Some("<urn:p>"), &values, None, None, || {
+                Ok(())
+            })
+            .unwrap()
+            .unwrap()
         };
         let options = Options::default();
         let mut checks = 0;
@@ -744,19 +749,25 @@ mod native_cache_tests {
             .collect();
         let pack =
             PackV4::from_statements(terms, rows, Metadata::new("no-rules-v1", true)).unwrap();
-        let mut left = graphs as usize - 1;
-        assert!(
-            !visit_class_rows(
+        let mut options = ontokiln_reasoner::v4::controlled::RuntimeOptions::default();
+        options.max_native_shacl_work = Some(0);
+        let fallback = Execution::run_with_limits(&options, |scope| {
+            let mut left = graphs as usize - 1;
+            assert!(!visit_class_rows(
                 &pack,
                 1,
                 0,
                 &mut left,
+                Some(scope),
                 || Ok(()),
-                |_| { panic!("over-budget range read") }
-            )
-            .unwrap()
-        );
-        assert_eq!(left, graphs as usize - 1);
+                |_| panic!("overwide range read"),
+            )?);
+            assert_eq!(left, graphs as usize - 1);
+            Ok(Vec::new())
+        });
+        assert_eq!(fallback.response.report.status, Status::Complete);
+        assert_eq!(fallback.runtime.shacl_graph_work, 0);
+        assert!(fallback.runtime.exhausted.is_none());
         let options = Options::default();
         let reply = Execution::run(&options, |scope| {
             let mut checks = 0;
@@ -766,6 +777,7 @@ mod native_cache_tests {
                 1,
                 0,
                 &mut left,
+                Some(scope),
                 || {
                     checks += 1;
                     if checks == 3 {
@@ -783,7 +795,7 @@ mod native_cache_tests {
         });
         assert_eq!(reply.report.status, Status::Cancelled);
         assert!(reply.answer.is_none());
-        left = graphs as usize;
+        let mut left = graphs as usize;
         let mut found = Vec::new();
         assert!(
             visit_class_rows(
@@ -791,6 +803,7 @@ mod native_cache_tests {
                 1,
                 0,
                 &mut left,
+                None,
                 || Ok(()),
                 |row| {
                     found.push(row);
@@ -1873,9 +1886,15 @@ impl Composed<'_, '_, '_> {
                         _ => None,
                     };
                     charge_native(scope, NativeShaclStage::Graph, values.len())?;
-                    value_graph(compiled, &term, path.as_deref(), &values, embedded, || {
-                        crate::rdf_graph::check_scope(scope)
-                    })?
+                    value_graph(
+                        compiled,
+                        &term,
+                        path.as_deref(),
+                        &values,
+                        embedded,
+                        scope,
+                        || crate::rdf_graph::check_scope(scope),
+                    )?
                 } else {
                     None
                 };
@@ -2582,6 +2601,7 @@ fn value_graph(
     path: Option<&str>,
     values: &BTreeSet<String>,
     embedded: Option<&PackV4>,
+    scope: Option<&Execution<'_>>,
     mut check: impl FnMut() -> Result<()>,
 ) -> Result<Option<ValueProjection>> {
     use shacl_ir::compiled::component_ir::ComponentIR;
@@ -2673,7 +2693,7 @@ fn value_graph(
     };
     if has_class
         && let Some(pack) = embedded
-        && !add_class_context(pack, &mut graph, values, &mut check)?
+        && !add_class_context(pack, &mut graph, values, scope, &mut check)?
     {
         return Ok(None);
     }
@@ -2689,6 +2709,7 @@ fn add_class_context(
     pack: &PackV4,
     graph: &mut InMemoryGraph,
     values: &BTreeSet<String>,
+    scope: Option<&Execution<'_>>,
     mut check: impl FnMut() -> Result<()>,
 ) -> Result<bool> {
     let Some(rdf_type) = pack.term_id("<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>") else {
@@ -2704,10 +2725,18 @@ fn add_class_context(
         let Some(subject) = pack.term_id(value) else {
             continue;
         };
-        if !visit_class_rows(pack, subject, rdf_type, &mut remaining, &mut check, |row| {
-            types.insert(row[2]);
-            insert(row)
-        })? {
+        if !visit_class_rows(
+            pack,
+            subject,
+            rdf_type,
+            &mut remaining,
+            scope,
+            &mut check,
+            |row| {
+                types.insert(row[2]);
+                insert(row)
+            },
+        )? {
             return Ok(false);
         }
     }
@@ -2719,6 +2748,7 @@ fn add_class_context(
                 subject,
                 subclass,
                 &mut remaining,
+                scope,
                 &mut check,
                 &mut insert,
             )? {
@@ -2734,6 +2764,7 @@ fn visit_class_rows(
     subject: u32,
     predicate: u32,
     remaining: &mut usize,
+    scope: Option<&Execution<'_>>,
     mut check: impl FnMut() -> Result<()>,
     mut visit: impl FnMut([u32; 3]) -> Result<()>,
 ) -> Result<bool> {
@@ -2747,6 +2778,8 @@ fn visit_class_rows(
     let Some(left) = remaining.checked_sub(width) else {
         return Ok(false);
     };
+    // Charge the physical range before deduplication or any native inserts.
+    charge_native(scope, NativeShaclStage::Graph, width)?;
     *remaining = left;
     for row in pack.checked_union_triples(Some(subject), Some(predicate), None, view, check) {
         visit(row?)?;

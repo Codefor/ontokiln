@@ -118,6 +118,22 @@ pub(super) fn extract() {
         over,
         &[(parse_quote!(n), "used"), (parse_quote!(cap), "limit")],
     );
+    let index = unique(
+        s.exprs.iter().filter_map(|expr| match expr {
+            Expr::MethodCall(call)
+                if call.method == "get" && *call.receiver == parse_quote!(row) =>
+            {
+                Some(&call.args[0])
+            }
+            _ => None,
+        }),
+        "public result slot",
+    );
+    emit(
+        "publicSlotIndex (index : Nat) : Nat",
+        index,
+        &[(parse_quote!(index), "index")],
+    );
     assert_eq!(
         b,
         parse_quote!({
@@ -129,6 +145,13 @@ pub(super) fn extract() {
                 }
                 QueryResults::Solutions(rows) => {
                     let variables = columns.unwrap_or_else(|| rows.variables());
+                    let slots = columns.map(|columns| {
+                        let keep: BTreeSet<_> = columns.iter().collect();
+                        rows.variables()
+                            .iter()
+                            .map(|variable| keep.contains(variable).then(|| variable.clone()))
+                            .collect::<Vec<_>>()
+                    });
                     let mut writer = serializer.serialize_solutions_to_writer(out, variables.to_vec())?;
                     for row in rows {
                         self.check()?;
@@ -141,10 +164,10 @@ pub(super) fn extract() {
                             self.truncated.set(true);
                             break;
                         }
-                        if let Some(columns) = columns {
-                            writer.serialize(
-                                row.iter().filter(|(variable, _)| columns.contains(variable)),
-                            )?;
+                        if let Some(slots) = &slots {
+                            writer.serialize(slots.iter().enumerate().filter_map(
+                                |(index, variable)| variable.as_ref().zip(row.get(#index)),
+                            ))?;
                         } else {
                             writer.serialize(&row)?;
                         }
@@ -158,6 +181,10 @@ pub(super) fn extract() {
             })
         }),
         "review Execution::collect"
+    );
+    println!(
+        "def publicSlots (keep : Nat → Bool) (columns : List Nat) :=
+  columns.map (fun column => if keep column then some column else none)"
     );
     output(file);
     stages(file);
