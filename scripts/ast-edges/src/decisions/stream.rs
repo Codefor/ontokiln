@@ -152,11 +152,24 @@ pub(super) fn extract() {
         panic!("review {file} Encoder::append_column loop");
     };
     let next: Block = parse_quote!({
-        let Some(value) = bytes.next() else {
-            break;
-        };
-        self.append(&value);
-    });
+            let whole = (WINDOW - self.buffer.len()) / N;
+            if whole == 0 {
+                let Some(value) = bytes.next() else {
+                    break;
+                };
+                self.append(&value);
+                continue;
+            }
+            for _ in 0..whole {
+                let Some(value) = bytes.next() else {
+                    return;
+                };
+                self.buffer.extend_from_slice(&value);
+            }
+            if self.buffer.len() == WINDOW {
+                self.drain();
+            }
+        });
     assert!(writer.label.is_none() && writer.body == next,
             "review {file} Encoder::append_column sequence");
     emit("ioColumnOpen (failed : Bool) : Bool", &writer.cond, &[

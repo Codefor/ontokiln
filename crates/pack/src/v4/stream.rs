@@ -60,10 +60,23 @@ impl<W: Write, C: Fn() -> Result<()>> Encoder<'_, W, C> {
 
     fn append_column<const N: usize>(&mut self, mut bytes: impl Iterator<Item = [u8; N]>) {
         while self.failure.is_none() {
-            let Some(value) = bytes.next() else {
-                break;
-            };
-            self.append(&value);
+            let whole = (WINDOW - self.buffer.len()) / N;
+            if whole == 0 {
+                let Some(value) = bytes.next() else {
+                    break;
+                };
+                self.append(&value);
+                continue;
+            }
+            for _ in 0..whole {
+                let Some(value) = bytes.next() else {
+                    return;
+                };
+                self.buffer.extend_from_slice(&value);
+            }
+            if self.buffer.len() == WINDOW {
+                self.drain();
+            }
         }
     }
 }
@@ -525,27 +538,30 @@ mod tests {
 
     #[test]
     fn write_error_stops_pulling_current_and_later_columns() {
-        let mut target = [0; WINDOW + 9];
-        let mut out = Encoder {
-            file: &mut &mut target[..],
-            hash: Sha256::new(),
-            buffer: Vec::with_capacity(WINDOW),
-            written: 0,
-            failure: None,
-            check: || Ok(()),
-        };
-        let mut pulled = 0;
-        let words = (0..(3 * WINDOW / 4) as u32)
-            .inspect(|_| pulled += 1)
-            .map(u32::to_le_bytes);
-        out.append_column(words);
-        assert_eq!(pulled, 2 * WINDOW / 4);
-        assert_eq!(out.written, WINDOW);
+        for prefix in [0, 3] {
+            let mut target = [0; WINDOW + 9];
+            let mut out = Encoder {
+                file: &mut &mut target[..],
+                hash: Sha256::new(),
+                buffer: Vec::with_capacity(WINDOW),
+                written: 0,
+                failure: None,
+                check: || Ok(()),
+            };
+            out.append(&[0; 3][..prefix]);
+            let mut pulled = 0;
+            let words = (0..(3 * WINDOW / 4) as u32)
+                .inspect(|_| pulled += 1)
+                .map(u32::to_le_bytes);
+            out.append_column(words);
+            assert_eq!(pulled, (2 * WINDOW - prefix).div_ceil(4));
+            assert_eq!(out.written, WINDOW);
 
-        out.append_column(std::iter::from_fn(|| -> Option<[u8; 8]> {
-            panic!("a later column was read after the write failed")
-        }));
-        assert_eq!(out.failure.unwrap().kind(), io::ErrorKind::WriteZero);
+            out.append_column(std::iter::from_fn(|| -> Option<[u8; 8]> {
+                panic!("a later column was read after the write failed")
+            }));
+            assert_eq!(out.failure.unwrap().kind(), io::ErrorKind::WriteZero);
+        }
     }
 
     #[test]
