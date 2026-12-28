@@ -2482,6 +2482,42 @@ fn shape_reads(g: &Bodies) -> bool {
     })
 }
 
+pub(super) fn schema_cache(s: &Bodies) -> bool {
+    route!(s, "SchemaCache::lock", {
+        let locked = match scope {
+            None => mutex.lock(),
+            Some(scope) => loop {
+                scope.check()?;
+                match mutex.try_lock() {
+                    Ok(guard) => break Ok(guard),
+                    Err(TryLockError::Poisoned(error)) => break Err(error),
+                    Err(TryLockError::WouldBlock) => {}
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            },
+        };
+        locked.map_err(|_| anyhow::anyhow!("SHACL schema cache poisoned"))
+    }) && route!(s, "SchemaCache::get_or_compile", {
+        let slot = {
+            let mut directory = Self::lock(&self.configuration, scope)?;
+            isolation::fetch(&mut *directory, key.to_owned(), shape.to_owned(), || {
+                Ok::<_, anyhow::Error>(SchemaSlot::default())
+            })?
+        };
+        // A configuration change can drop this slot from the directory.
+        // The request still owns it and publishes only to this allocation.
+        let mut cached = Self::lock(&slot, scope)?;
+        if let Some(schema) = &*cached {
+            return Ok(Arc::clone(schema));
+        }
+        let built = compile();
+        crate::rdf_graph::check_scope(scope)?;
+        let schema = Arc::new(built?);
+        *cached = Some(Arc::clone(&schema));
+        Ok(schema)
+    })
+}
+
 fn validate(e: &Bodies, s: &Bodies) -> bool {
     route!(e, "OntologyEngine::validate", {
         let report =
@@ -3018,39 +3054,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                 Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(1)),
             }
         }
-    }) && route!(s, "SchemaCache::lock", {
-        let locked = match scope {
-            None => mutex.lock(),
-            Some(scope) => loop {
-                scope.check()?;
-                match mutex.try_lock() {
-                    Ok(guard) => break Ok(guard),
-                    Err(TryLockError::Poisoned(error)) => break Err(error),
-                    Err(TryLockError::WouldBlock) => {}
-                }
-                std::thread::sleep(Duration::from_millis(1));
-            },
-        };
-        locked.map_err(|_| anyhow::anyhow!("SHACL schema cache poisoned"))
-    }) && route!(s, "SchemaCache::get_or_compile", {
-        let slot = {
-            let mut directory = Self::lock(&self.configuration, scope)?;
-            isolation::fetch(&mut *directory, key.to_owned(), shape.to_owned(), || {
-                Ok::<_, anyhow::Error>(SchemaSlot::default())
-            })?
-        };
-        // A configuration change can drop this slot from the directory.
-        // The request still owns it and publishes only to this allocation.
-        let mut cached = Self::lock(&slot, scope)?;
-        if let Some(schema) = &*cached {
-            return Ok(Arc::clone(schema));
-        }
-        let built = compile();
-        crate::rdf_graph::check_scope(scope)?;
-        let schema = Arc::new(built?);
-        *cached = Some(Arc::clone(&schema));
-        Ok(schema)
-    }) && route!(s, "NativeCache::get_or_build", {
+    }) && schema_cache(s) && route!(s, "NativeCache::get_or_build", {
         crate::rdf_graph::check_scope(scope)?;
         if let Some(ready) = self.get() {
             return Self::graph(ready);

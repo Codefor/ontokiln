@@ -160,7 +160,7 @@ CASES = [
     (STREAM, f"{STREAM} decode", "let spo = reader.ids(q)?;\n        let pos = reader.ids(q)?;",
      "let pos = reader.ids(q)?;\n        let spo = reader.ids(q)?;"),
     ("src/shacl.rs", "src/shacl.rs SchemaCache::get_or_compile",
-     "let mut cached = self.lock(scope)?;", "let mut cached = self.lock(None)?;"),
+     "let mut cached = Self::lock(&slot, scope)?;", "let mut cached = Self::lock(&slot, None)?;"),
     ("src/shacl/native_meter.rs", "src/shacl/native_meter.rs NativeMeter::evaluate",
      "work.checked_add(values.len().max(1))", "work.checked_add(1)"),
     (STREAM, f"{STREAM} Decoder::dictionary", "self.bytes(end - start)?",

@@ -432,6 +432,11 @@ pub(super) fn extract() {
 }"##,
     );
 
+    assert!(
+        crate::api::schema_cache(&read(file)),
+        "route check failed: review {file} SchemaCache::get_or_compile"
+    );
+
     println!("def framed (term : List UInt8) := (term.length, term)");
     let file = "src/scenario.rs";
     let b = body(file, "worlds");
