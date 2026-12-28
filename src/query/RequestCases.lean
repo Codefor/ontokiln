@@ -34,4 +34,9 @@ theorem compact_filter :
 theorem comment_breaks : commentEnd 13 ∧ commentEnd 10 ∧ ¬commentEnd 32 := by
   simp [commentEnd]
 
+theorem binding_index_boundary :
+    (¬ bindingIndexAllowed 4096 1) ∧ (¬ bindingIndexAllowed 63 80) ∧
+    (¬ bindingIndexAllowed 80 63) ∧ bindingIndexAllowed 64 64 := by
+  simp [bindingIndexAllowed]
+
 end Request.Cases

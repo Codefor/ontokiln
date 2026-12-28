@@ -126,6 +126,15 @@ theorem appendBinding_exact {A : Type} [BEq A] (variables : List A) (value : A)
       (if variables.contains value then variables else variables ++ [value]) := by
   rw [sound]
 
+/-- Build a projection index only when both the existing projection and the
+guaranteed number of names justify it. The list determines output order. -/
+def bindingIndexAllowed (columns minimumNames : Nat) : Prop :=
+  64 ≤ columns ∧ 64 ≤ minimumNames
+
+theorem bindingIndex_sparse (columns minimumNames : Nat) (few : minimumNames < 64) :
+    ¬ bindingIndexAllowed columns minimumNames :=
+  fun indexed => Nat.not_le_of_gt few indexed.2
+
 /-- Resolve a position against the ordered SELECT header before reading
 rows. Missing variables and unbound entries keep their separate checks. -/
 def readSlot {A : Type} (header : List String) (values : List (Option A)) (name : String) :

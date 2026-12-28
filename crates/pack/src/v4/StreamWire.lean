@@ -70,6 +70,14 @@ theorem decodeWindow_exact {B W : Type} (decode : List B → W) (words : List (L
   rw [read_fields]
   rfl
 
+/-- The read-ahead buffer and the column batch are live at the same time. -/
+def readWindows (window batch : Nat) : Nat × Nat :=
+  (window - batch, batch)
+
+theorem readWindows_exact (window batch : Nat) (fits : batch ≤ window) :
+    (readWindows window batch).1 + (readWindows window batch).2 = window :=
+  Nat.sub_add_cancel fits
+
 end StreamWire
 
 namespace StreamWire

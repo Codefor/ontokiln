@@ -10,4 +10,6 @@ theorem widths :
 
 theorem exact_end : read [2] ([1, 2, 3] : List Nat) = none := by decide
 
+theorem decode_budget : readWindows 65536 4096 = (61440, 4096) := by decide
+
 end StreamWire.Cases
