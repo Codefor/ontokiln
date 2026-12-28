@@ -312,9 +312,6 @@ impl<R: Read> Decoder<'_, R> {
         self.input.read_exact(&mut b)?;
         Ok(b)
     }
-    fn word(&mut self) -> Result<u32> {
-        Ok(u32::from_le_bytes(self.take()?))
-    }
     fn number(&mut self) -> Result<usize> {
         let raw = self.take::<8>()?;
         ensure!(
@@ -335,29 +332,33 @@ impl<R: Read> Decoder<'_, R> {
         );
         Ok(())
     }
-    fn offsets(&mut self, n: usize) -> Result<Vec<u64>> {
+    fn read_words<const N: usize, T>(
+        &mut self,
+        n: usize,
+        mut decode: impl FnMut([u8; N]) -> T,
+    ) -> Result<Vec<T>> {
         let mut out = Vec::new();
         out.try_reserve_exact(n)?;
-        for _ in 0..n {
-            out.push(u64::from_le_bytes(self.take()?));
+        let mut buffer = [0; 4096];
+        while out.len() < n {
+            let count = (n - out.len()).min(buffer.len() / N);
+            let bytes = &mut buffer[..count * N];
+            self.input.read_exact(bytes)?;
+            out.extend(bytes.as_chunks::<N>().0.iter().copied().map(&mut decode));
         }
         Ok(out)
+    }
+    fn offsets(&mut self, n: usize) -> Result<Vec<u64>> {
+        self.read_words(n, u64::from_le_bytes)
     }
     fn ids(&mut self, n: usize) -> Result<Vec<u32>> {
-        let mut out = Vec::new();
-        out.try_reserve_exact(n)?;
-        for _ in 0..n {
-            out.push(self.word()?);
-        }
-        Ok(out)
+        self.read_words(n, u32::from_le_bytes)
     }
     fn quads(&mut self, n: usize) -> Result<Vec<Quad>> {
-        let mut out = Vec::new();
-        out.try_reserve_exact(n)?;
-        for _ in 0..n {
-            out.push([self.word()?, self.word()?, self.word()?, self.word()?]);
-        }
-        Ok(out)
+        self.read_words(n, |raw: [u8; 16]| {
+            let (words, _) = raw.as_chunks::<4>();
+            std::array::from_fn(|i| u32::from_le_bytes(words[i]))
+        })
     }
     fn bytes(&mut self, n: usize) -> Result<Vec<u8>> {
         let mut section = Vec::new();

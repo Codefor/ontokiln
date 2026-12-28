@@ -337,9 +337,6 @@ pub(super) fn extract() {
         self.input.read_exact(&mut b)?;
         Ok(b)
     }"##);
-    fixed(file, "Decoder::word", r##"{
-        Ok(u32::from_le_bytes(self.take()?))
-    }"##);
     fixed(file, "Decoder::number", r##"{
         let raw = self.take::<8>()?;
         ensure!(
@@ -360,29 +357,29 @@ pub(super) fn extract() {
         );
         Ok(())
     }"##);
-    fixed(file, "Decoder::offsets", r##"{
+    fixed(file, "Decoder::read_words", r##"{
         let mut out = Vec::new();
         out.try_reserve_exact(n)?;
-        for _ in 0..n {
-            out.push(u64::from_le_bytes(self.take()?));
+        let mut buffer = [0; 4096];
+        while out.len() < n {
+            let count = (n - out.len()).min(buffer.len() / N);
+            let bytes = &mut buffer[..count * N];
+            self.input.read_exact(bytes)?;
+            out.extend(bytes.as_chunks::<N>().0.iter().copied().map(&mut decode));
         }
         Ok(out)
+    }"##);
+    fixed(file, "Decoder::offsets", r##"{
+        self.read_words(n, u64::from_le_bytes)
     }"##);
     fixed(file, "Decoder::ids", r##"{
-        let mut out = Vec::new();
-        out.try_reserve_exact(n)?;
-        for _ in 0..n {
-            out.push(self.word()?);
-        }
-        Ok(out)
+        self.read_words(n, u32::from_le_bytes)
     }"##);
     fixed(file, "Decoder::quads", r##"{
-        let mut out = Vec::new();
-        out.try_reserve_exact(n)?;
-        for _ in 0..n {
-            out.push([self.word()?, self.word()?, self.word()?, self.word()?]);
-        }
-        Ok(out)
+        self.read_words(n, |raw: [u8; 16]| {
+            let (words, _) = raw.as_chunks::<4>();
+            std::array::from_fn(|i| u32::from_le_bytes(words[i]))
+        })
     }"##);
     fixed(file, "Decoder::bytes", r##"{
         let mut section = Vec::new();
