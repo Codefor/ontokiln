@@ -56,3 +56,22 @@ theorem read_saved_offsets {B : Type} (terms : List (List B))
   rw [widths_ends, read_exact terms nonempty]
 
 end DictionaryStream
+
+namespace DictionaryStream
+
+/-- The parser stops at the first closing delimiter. For an unescaped
+body without an interior delimiter, a borrowed view consumes the same
+identifier and quoting it reconstructs the original lexeme. -/
+theorem unescapedIriView_exact (iri : List Char) (noClose : '>' ∉ iri) :
+    (iri ++ ['>']).takeWhile (· != '>') = iri := by
+  induction iri with
+  | nil => rfl
+  | cons c tail ih =>
+    have different : c ≠ '>' := by
+      intro same
+      subst c
+      exact noClose List.mem_cons_self
+    have rest : '>' ∉ tail := fun pos => noClose (List.mem_cons_of_mem c pos)
+    simp [different, ih rest]
+
+end DictionaryStream
