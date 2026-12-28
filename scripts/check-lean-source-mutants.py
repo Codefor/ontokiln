@@ -737,8 +737,8 @@ cases = {
     ),
     "api-dataset-select-columns": (
         "crates/reasoner/src/v4.rs",
-        'let [s, p, o] = ["s", "p", "o"].map',
-        'let [s, p, o] = ["s", "o", "p"].map',
+        'slots.iter_mut().zip(["s", "p", "o"])',
+        'slots.iter_mut().zip(["s", "o", "p"])',
     ),
     "api-dataset-select-direction": (
         "crates/reasoner/src/v4.rs",

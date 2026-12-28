@@ -90,6 +90,18 @@ def rust_controls(source):
 # Retargeted controls retain the same rejected behavior and native test.
 # Match both ends exactly so changing a historical control still requires review.
 RUST_RETARGETS = {
+    "api-dataset-select-columns": (
+        (
+            "crates/reasoner/src/v4.rs",
+            'let [s, p, o] = ["s", "p", "o"].map',
+            'let [s, p, o] = ["s", "o", "p"].map',
+        ),
+        (
+            "crates/reasoner/src/v4.rs",
+            'slots.iter_mut().zip(["s", "p", "o"])',
+            'slots.iter_mut().zip(["s", "o", "p"])',
+        ),
+    ),
     "api-save-width": (
         (
             "crates/pack/src/v4.rs",
