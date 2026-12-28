@@ -42,6 +42,27 @@ end ShapePath
 
 namespace ShapePath
 
+/-- The cache belongs to one immutable Shapes graph. An entry can say
+that the shape has no path. A miss still prepares the shape at its first
+visit and can return the original error. -/
+def readPlan {P E : Type} (entry : Option (Option P))
+    (prepare : Unit → Except E (Option P)) : Except E (Option P) :=
+  match entry with
+  | some plan => .ok plan
+  | none => prepare ()
+
+theorem readPlan_exact {P E : Type} (entry : Option (Option P))
+    (prepare : Unit → Except E (Option P))
+    (sound : ∀ plan, entry = some plan → prepare () = .ok plan) :
+    readPlan entry prepare = prepare () := by
+  cases entry with
+  | none => rfl
+  | some plan => exact (sound plan rfl).symm
+
+end ShapePath
+
+namespace ShapePath
+
 /-- Prefer a direct predicate, then a unary path in RDF vocabulary order,
 then an alternative list, otherwise the sequence rooted at the path. -/
 def resolve {T E : Type} (iri : T → Bool) (first : T → String → Option T)

@@ -138,6 +138,7 @@ roots = [
   "src.query.MixedCases",
   "crates.pack.src.v4.WireCases",
   "src.shacl.PathValueCases",
+  "src.shacl.PathPlanCases",
   "src.shacl.ValidationCases",
   "crates.reasoner.src.v4.AlgebraCases",
   "crates.reasoner.src.v4.Probes",

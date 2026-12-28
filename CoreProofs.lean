@@ -87,6 +87,7 @@ import src.query.MixedCases
 import crates.pack.src.v4.IdentityCases
 import crates.pack.src.v4.WireCases
 import src.shacl.PathValueCases
+import src.shacl.PathPlanCases
 import src.shacl.ValidationCases
 import src.shacl.BatchCases
 import src.shacl.RdfNested
@@ -217,6 +218,7 @@ run_cmd do
       (`src.shacl.ComposedCases, [`src.shacl.RdfComposed]),
       (`src.shacl.NestedCases, [`src.shacl.RdfNested]),
       (`src.shacl.PathValueCases, [`src.shacl.RdfPath]),
+      (`src.shacl.PathPlanCases, [`src.shacl.path]),
       (`crates.pack.src.v4.RdfIdentity, [`crates.pack.src.v4.RdfWire]),
       (`crates.pack.src.v4.IdentityCases, [`crates.pack.src.v4.RdfIdentity]),
       (`crates.pack.src.v4.WireCases, [`crates.pack.src.v4.RdfWire]),
@@ -344,6 +346,7 @@ run_cmd do
       ``RDF.BatchCases.separate, ``RDF.BatchCases.late_error, ``RDF.BatchCases.scheduled,
       ``RDF.PathValueCases.absent_focus, ``RDF.PathValueCases.composite,
       ``RDF.PathValueCases.inverse_order,
+      ``ShapePath.readPlan_exact, ``ShapePath.PlanCases.memoized,
       ``RDF.WireCases.byte_boundary,
       ``RDF.Identity.agrees_iff, ``RDF.Identity.replay_exact, ``RDF.Identity.wire_offsets,
       ``RDF.Identity.unpack_exact, ``RDF.IdentityCases.term_identity, ``RDF.IdentityCases.document_order,

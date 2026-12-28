@@ -62,6 +62,8 @@ Q4	crates/reasoner/src/v4/Algebra	AlgebraCases	bag_count	theorem compatible_iff	
 S3	src/shacl/RdfValidation	ValidationCases	child_identity	theorem siblings_exact	"(allChildren.filter (· != child))"	"allChildren"
 S3	src/shacl/RdfPath	PathValueCases	absent_focus	theorem compose_exact	"distinct (s :: nodes graph)"	"distinct (nodes graph)"
 S3	src/shacl/RdfPath	PathValueCases	composite	theorem compose_exact	"nullable p && nullable q"	"nullable p || nullable q"
+S3	src/shacl/path	PathPlanCases	memoized	theorem readPlan_exact	"| some plan => .ok plan"	"| some _ => prepare ()"
+S3	src/shacl/path	PathPlanCases	memoized	theorem readPlan_exact	"| some plan => .ok plan"	"| some plan => if plan.isNone then prepare () else .ok plan"
 P6	crates/pack/src/v4/RdfWire	WireCases	byte_boundary	theorem le_length	"then 2 ^ i else 0"	"then 2 ^ (7 - i) else 0"
 Q2	src/query/Derived	DerivedCases	two_limits	theorem request_exact	"rows.length ≤ cap.rows"	"(distinct rows).length ≤ cap.rows"
 S3	src/shacl/RdfPath	PathValueCases	inverse_order	theorem compose_exact	".seq (orient q true) (orient p true)"	".seq (orient p true) (orient q true)"
