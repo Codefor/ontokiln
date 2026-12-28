@@ -38,13 +38,13 @@ pub fn expose_bindings(
 }
 
 #[derive(Clone)]
-struct Token {
-    word: String,
+struct Token<'a> {
+    word: &'a str,
     start: usize,
     end: usize,
 }
 
-fn tokens(text: &str) -> Vec<Token> {
+fn tokens(text: &str) -> Vec<Token<'_>> {
     let b = text.as_bytes();
     let mut i = 0;
     let mut result = vec![];
@@ -109,7 +109,7 @@ fn tokens(text: &str) -> Vec<Token> {
             continue;
         }
         result.push(Token {
-            word: text[start..i].into(),
+            word: &text[start..i],
             start,
             end: i,
         });
@@ -117,7 +117,7 @@ fn tokens(text: &str) -> Vec<Token> {
     result
 }
 
-impl request::Lexeme<str> for Token {
+impl request::Lexeme<str> for Token<'_> {
     fn keyword(&self) -> bool {
         self.word.eq_ignore_ascii_case("FROM") || self.word.eq_ignore_ascii_case("SERVICE")
     }

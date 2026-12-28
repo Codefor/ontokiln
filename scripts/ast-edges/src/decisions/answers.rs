@@ -154,7 +154,7 @@ pub(super) fn extract() {
             continue;
         }
         result.push(Token {
-            word: text[start..i].into(),
+            word: &text[start..i],
             start,
             end: i,
         });
