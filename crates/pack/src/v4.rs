@@ -808,6 +808,15 @@ fn parse_dictionary(terms: &[String]) -> Result<Vec<TermKind>> {
     let mut parsed = Vec::with_capacity(terms.len());
     let mut canonical = String::new();
     for stored in terms {
+        if let Some(iri) = stored
+            .strip_prefix('<')
+            .and_then(|text| text.strip_suffix('>'))
+            && !iri.contains(['>', '\\'])
+            && oxrdf::NamedNodeRef::new(iri).is_ok()
+        {
+            parsed.push(TermKind::Iri);
+            continue;
+        }
         let term: oxrdf::Term = stored.parse().context("invalid Pack v4 RDF dictionary")?;
         canonical.clear();
         write!(&mut canonical, "{term}")?;
@@ -1126,6 +1135,38 @@ mod matching_verification;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn borrowed_iris_keep_the_existing_dictionary_admission() {
+        let check = |text: String| {
+            let expected = text
+                .parse::<oxrdf::Term>()
+                .ok()
+                .filter(|term| term.to_string() == text)
+                .map(|term| TermKind::from_term(&term));
+            let actual = parse_dictionary(std::slice::from_ref(&text))
+                .ok()
+                .map(|terms| terms[0]);
+            assert!(actual == expected, "{text:?}");
+        };
+        for ascii in 0..=127 {
+            check(format!("<urn:x{}y>", char::from(ascii)));
+        }
+        for text in [
+            "<urn:雪>",
+            "<https://example.org/%20>",
+            "<relative>",
+            r"<urn:\u0061>",
+            r"<urn:\U00000061>",
+            "<urn:a>>",
+            "<urn:a> <urn:b>",
+            " <urn:a>",
+            "_:blank",
+            r#""quoted""#,
+        ] {
+            check(text.to_owned());
+        }
+    }
+
     #[test]
     fn checked_compaction_discards_the_prefix_before_validating_the_next_window() {
         use std::cell::Cell;

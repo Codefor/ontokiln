@@ -34,21 +34,30 @@ pub(super) fn extract() {
     println!("def dictionaryResource (kind : Nat) : Bool := decide (kind = 0 ∨ kind = 1)");
     println!("def dictionaryIri (kind : Nat) : Bool := decide (kind = 0)");
     fixed(pack, "parse_dictionary", r#"{
-        use std::fmt::Write as _;
-        let mut parsed = Vec::with_capacity(terms.len());
-        let mut canonical = String::new();
-        for stored in terms {
-            let term: oxrdf::Term = stored.parse().context("invalid Pack v4 RDF dictionary")?;
-            canonical.clear();
-            write!(&mut canonical, "{term}")?;
-            ensure!(
-                dictionary::canonical_spelling(stored.as_bytes(), canonical.as_bytes()),
-                "noncanonical Pack v4 RDF term spelling"
-            );
-            parsed.push(TermKind::from_term(&term));
+    use std::fmt::Write as _;
+    let mut parsed = Vec::with_capacity(terms.len());
+    let mut canonical = String::new();
+    for stored in terms {
+        if let Some(iri) = stored
+            .strip_prefix('<')
+            .and_then(|text| text.strip_suffix('>'))
+            && !iri.contains(['>', '\\'])
+            && oxrdf::NamedNodeRef::new(iri).is_ok()
+        {
+            parsed.push(TermKind::Iri);
+            continue;
         }
-        Ok(parsed)
-    }"#);
+        let term: oxrdf::Term = stored.parse().context("invalid Pack v4 RDF dictionary")?;
+        canonical.clear();
+        write!(&mut canonical, "{term}")?;
+        ensure!(
+            dictionary::canonical_spelling(stored.as_bytes(), canonical.as_bytes()),
+            "noncanonical Pack v4 RDF term spelling"
+        );
+        parsed.push(TermKind::from_term(&term));
+    }
+    Ok(parsed)
+}"#);
     fixed(pack, "PackV4::validate_with_terms", r#"{
         ensure!(
             self.metadata.semantics == "rdf-dataset-union/v1"
