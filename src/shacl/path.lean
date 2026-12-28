@@ -51,6 +51,16 @@ def readPlan {P E : Type} (entry : Option (Option P))
   | some plan => .ok plan
   | none => prepare ()
 
+-- The first empty complex result checks the path. Nonempty results
+-- must not evaluate the fallback, even when the check could fail.
+def readNullable {E : Type} (empty : Bool) (entry : Option Bool)
+    (resolve : Unit → Except E Bool) : Except E Bool :=
+  if empty then
+    match entry with
+    | some nullable => .ok nullable
+    | none => resolve ()
+  else .ok false
+
 theorem readPlan_exact {P E : Type} (entry : Option (Option P))
     (prepare : Unit → Except E (Option P))
     (sound : ∀ plan, entry = some plan → prepare () = .ok plan) :
@@ -58,6 +68,17 @@ theorem readPlan_exact {P E : Type} (entry : Option (Option P))
   cases entry with
   | none => rfl
   | some plan => exact (sound plan rfl).symm
+
+theorem readNullable_exact {E : Type} (empty : Bool) (entry : Option Bool)
+    (resolve : Unit → Except E Bool)
+    (sound : ∀ nullable, entry = some nullable → resolve () = .ok nullable) :
+    readNullable empty entry resolve = (if empty then resolve () else .ok false) := by
+  cases empty with
+  | false => rfl
+  | true =>
+    cases entry with
+    | none => rfl
+    | some nullable => exact (sound nullable rfl).symm
 
 end ShapePath
 

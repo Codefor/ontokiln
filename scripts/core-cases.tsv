@@ -64,6 +64,8 @@ S3	src/shacl/RdfPath	PathValueCases	absent_focus	theorem compose_exact	"distinct
 S3	src/shacl/RdfPath	PathValueCases	composite	theorem compose_exact	"nullable p && nullable q"	"nullable p || nullable q"
 S3	src/shacl/path	PathPlanCases	memoized	theorem readPlan_exact	"| some plan => .ok plan"	"| some _ => prepare ()"
 S3	src/shacl/path	PathPlanCases	memoized	theorem readPlan_exact	"| some plan => .ok plan"	"| some plan => if plan.isNone then prepare () else .ok plan"
+S3	src/shacl/path	PathPlanCases	nullable	theorem readPlan_exact	"| some nullable => .ok nullable"	"| some nullable => if nullable then .ok true else resolve ()"
+S3	src/shacl/path	PathPlanCases	nullable	theorem readPlan_exact	"else .ok false"	"else resolve ()"
 P6	crates/pack/src/v4/RdfWire	WireCases	byte_boundary	theorem le_length	"then 2 ^ i else 0"	"then 2 ^ (7 - i) else 0"
 Q2	src/query/Derived	DerivedCases	two_limits	theorem request_exact	"rows.length ≤ cap.rows"	"(distinct rows).length ≤ cap.rows"
 S3	src/shacl/RdfPath	PathValueCases	inverse_order	theorem compose_exact	".seq (orient q true) (orient p true)"	".seq (orient p true) (orient q true)"

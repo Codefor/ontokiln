@@ -347,6 +347,7 @@ run_cmd do
       ``RDF.PathValueCases.absent_focus, ``RDF.PathValueCases.composite,
       ``RDF.PathValueCases.inverse_order,
       ``ShapePath.readPlan_exact, ``ShapePath.PlanCases.memoized,
+      ``ShapePath.readNullable_exact, ``ShapePath.PlanCases.nullable,
       ``RDF.WireCases.byte_boundary,
       ``RDF.Identity.agrees_iff, ``RDF.Identity.replay_exact, ``RDF.Identity.wire_offsets,
       ``RDF.Identity.unpack_exact, ``RDF.IdentityCases.term_identity, ``RDF.IdentityCases.document_order,
