@@ -399,15 +399,21 @@ pub(super) fn extract() {
             overlay: &[],
         }
     }"##);
-    fixed(
-        file,
-        "execute_chain",
-        r##"{
-    let mut overlay = Vec::new();
-    let mut stages = Vec::new();
-    let mut final_started = false;
-    let response = Scope::run(options, |scope| {
-        overlay = engine.derive_overlay(
+    fixed(file, "query_with_derived_with_runtime_limits", r##"{
+    let mut chain = Chain::default();
+    let output = Scope::run_with_limits(options, |scope| chain.run(engine, request, None, scope));
+    RuntimeDerivedResponse {
+        response: chain.finish(output.response, None),
+        runtime: output.runtime,
+    }
+}"##);
+    fixed(file, "execute_chain", r##"{
+    let mut chain = Chain::default();
+    let response = Scope::run(options, |scope| chain.run(engine, request, scenario, scope));
+    chain.finish(response, captured)
+}"##);
+    fixed(file, "Chain::run", r##"{
+        self.overlay = engine.derive_overlay(
             request.view,
             request.parameters,
             request.rdf_bindings,
@@ -415,11 +421,11 @@ pub(super) fn extract() {
             request.derived,
             Some(Trace {
                 scope,
-                stages: &mut stages,
+                stages: &mut self.stages,
                 scenario,
             }),
         )?;
-        final_started = true;
+        self.final_started = true;
         Controlled {
             request: BoundRequest {
                 engine: &engine.reasoner,
@@ -428,27 +434,27 @@ pub(super) fn extract() {
                 parameters: request.parameters,
                 rdf_bindings: request.rdf_bindings,
                 values: request.values,
-                overlay: &overlay,
+                overlay: &self.overlay,
             },
             scope,
         }
         .run()
-    });
-    if let Some(output) = captured
-        && response.report.status == Status::Complete
-    {
-        *output = overlay;
-    }
-    DerivedResponse {
-        answer: response.answer,
-        report: DerivedReport {
-            total: response.report,
-            derived_stages: stages,
-            final_started,
-        },
-    }
-}"##,
-    );
+    }"##);
+    fixed(file, "Chain::finish", r##"{
+        if let Some(output) = captured
+            && response.report.status == Status::Complete
+        {
+            *output = self.overlay;
+        }
+        DerivedResponse {
+            answer: response.answer,
+            report: DerivedReport {
+                total: response.report,
+                derived_stages: self.stages,
+                final_started: self.final_started,
+            },
+        }
+    }"##);
     fixed(file, "Controlled::run", r##"{
         let query = self.request.prepare()?;
         let (query, columns) = if self.request.has_bindings() && BoundRequest::select(&query) {

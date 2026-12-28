@@ -22,4 +22,8 @@ theorem cold_charge_boundary :
       reserve 6 charged 1) = none ∧ reserve 1 0 1 = some 1 := by
   decide
 
+theorem component_input :
+    reserve 8 2 (nativeWork [0, 5]) = some 8 ∧
+    reserve 7 2 (nativeWork [0, 5]) = none ∧ nativeWork [] = 1 := by decide
+
 end RuntimeBudget

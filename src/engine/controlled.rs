@@ -395,9 +395,30 @@ pub fn query_with_derived(
     execute_chain(engine, request, options, None, None)
 }
 
+/// The derived chain result and its one request-wide runtime receipt.
+#[derive(Debug)]
+pub struct RuntimeDerivedResponse {
+    pub response: DerivedResponse,
+    pub runtime: RuntimeReport,
+}
+
+/// Cap live aggregate bytes in the derived stages and in the final query.
+pub fn query_with_derived_with_runtime_limits(
+    engine: &OntologyEngine,
+    request: DerivedRequest<'_>,
+    options: &RuntimeOptions,
+) -> RuntimeDerivedResponse {
+    let mut chain = Chain::default();
+    let output = Scope::run_with_limits(options, |scope| chain.run(engine, request, None, scope));
+    RuntimeDerivedResponse {
+        response: chain.finish(output.response, None),
+        runtime: output.runtime,
+    }
+}
+
 /// Capture the ordered, distinct request facts only for analysis callers.
-/// Stage boundaries follow DerivedStage::distinct_facts. Never publish an
-/// overlay from a failed, cancelled or truncated execution.
+/// Stage boundaries follow DerivedStage::distinct_facts. Publish the overlay
+/// only after successful completion.
 pub(crate) fn execute_chain(
     engine: &OntologyEngine,
     request: DerivedRequest<'_>,
@@ -405,11 +426,27 @@ pub(crate) fn execute_chain(
     scenario: Option<ScenarioInputs<'_>>,
     captured: Option<&mut Vec<[oxrdf::Term; 3]>>,
 ) -> DerivedResponse {
-    let mut overlay = Vec::new();
-    let mut stages = Vec::new();
-    let mut final_started = false;
-    let response = Scope::run(options, |scope| {
-        overlay = engine.derive_overlay(
+    let mut chain = Chain::default();
+    let response = Scope::run(options, |scope| chain.run(engine, request, scenario, scope));
+    chain.finish(response, captured)
+}
+
+#[derive(Default)]
+struct Chain {
+    overlay: Vec<[oxrdf::Term; 3]>,
+    stages: Vec<DerivedStage>,
+    final_started: bool,
+}
+
+impl Chain {
+    fn run(
+        &mut self,
+        engine: &OntologyEngine,
+        request: DerivedRequest<'_>,
+        scenario: Option<ScenarioInputs<'_>>,
+        scope: &Scope<'_>,
+    ) -> Result<Vec<u8>> {
+        self.overlay = engine.derive_overlay(
             request.view,
             request.parameters,
             request.rdf_bindings,
@@ -417,11 +454,11 @@ pub(crate) fn execute_chain(
             request.derived,
             Some(Trace {
                 scope,
-                stages: &mut stages,
+                stages: &mut self.stages,
                 scenario,
             }),
         )?;
-        final_started = true;
+        self.final_started = true;
         Controlled {
             request: BoundRequest {
                 engine: &engine.reasoner,
@@ -430,24 +467,31 @@ pub(crate) fn execute_chain(
                 parameters: request.parameters,
                 rdf_bindings: request.rdf_bindings,
                 values: request.values,
-                overlay: &overlay,
+                overlay: &self.overlay,
             },
             scope,
         }
         .run()
-    });
-    if let Some(output) = captured
-        && response.report.status == Status::Complete
-    {
-        *output = overlay;
     }
-    DerivedResponse {
-        answer: response.answer,
-        report: DerivedReport {
-            total: response.report,
-            derived_stages: stages,
-            final_started,
-        },
+
+    fn finish(
+        self,
+        response: Response,
+        captured: Option<&mut Vec<[oxrdf::Term; 3]>>,
+    ) -> DerivedResponse {
+        if let Some(output) = captured
+            && response.report.status == Status::Complete
+        {
+            *output = self.overlay;
+        }
+        DerivedResponse {
+            answer: response.answer,
+            report: DerivedReport {
+                total: response.report,
+                derived_stages: self.stages,
+                final_started: self.final_started,
+            },
+        }
     }
 }
 

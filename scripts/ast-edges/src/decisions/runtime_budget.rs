@@ -124,4 +124,46 @@ pub(super) fn extract() {
         "GroupConcatAccumulator::drop",
         "{ drop(self.take_concat()); }",
     );
+    fixed("src/shacl/native_meter.rs", "NativeMeter::evaluate", r##"{
+        let work = value_nodes
+            .iter()
+            .try_fold(0usize, |work, (_, values)| {
+                self.scope.check()?;
+                work.checked_add(values.len().max(1))
+                    .ok_or_else(|| std::io::Error::other("native SHACL input size overflow"))
+            })
+            .map_err(ValidateError::IO)?;
+        self.scope
+            .charge_native_shacl(NativeShaclStage::Constraint, work.max(1))
+            .map_err(ValidateError::IO)?;
+        let validator = ShaclComponent::new(component);
+        let rows = validator
+            .deref()
+            .validate_native(
+                component,
+                shape,
+                store,
+                self,
+                value_nodes,
+                source_shape,
+                path,
+                schema,
+            )
+            .map_err(|source| ValidateError::ConstraintError {
+                component: component.to_string(),
+                source,
+            })?;
+        self.scope.check().map_err(ValidateError::IO)?;
+        Ok(rows)
+    }"##);
+    println!("def nativeWork (sizes : List Nat) : Nat :=
+  max (sizes.foldl (fun used size => used + max size 1) 0) 1");
+    fixed("src/shacl/native_meter.rs", "NativeMeter::path", r##"{
+        self.scope
+            .charge_native_shacl(NativeShaclStage::Graph, 1)
+            .map_err(ValidateError::IO)?;
+        let nodes = self.runner.path(store, shape, focus)?;
+        self.scope.check().map_err(ValidateError::IO)?;
+        Ok(nodes)
+    }"##);
 }

@@ -435,9 +435,7 @@ pub(super) fn extract() {
         file,
         "SchemaCache::get_or_compile",
         r##"{
-        let mut cached = self
-            .configuration
-            .lock()
+        let mut cached = lock_for_request(&self.configuration, scope)?
             .map_err(|_| anyhow::anyhow!("SHACL schema cache poisoned"))?;
         isolation::fetch(&mut *cached, key.to_owned(), shape.to_owned(), || {
             compile().map(Arc::new)

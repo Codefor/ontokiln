@@ -253,7 +253,7 @@ def main():
         required = {
             *(("cost", "rust", "DecisionRust", "Captured." + name) for name in (
                 "cut stride unionWindow rejectOutput outputOffset outputWindow "
-                "ioTermEnds ioTermWidths ioManifestDelivery "
+                "ioTermEnds ioTermWidths ioManifestDelivery nativeWork "
                 "bodySize pageSize newPage overBudget peak release fixedPivot variablePivot "
                 "bucketRoute bucketTick bucketEnd ospColumn posColumn indexWidth indexWindowEnd continueIndex iriEligible iriHit "
                 "radixByte radixVariation radixInOutput radixCompactSpan spoGraphRuns spoTakeHead spoObject spoPredicate spoSubject spoCountFits "
@@ -273,7 +273,7 @@ def main():
             *(("decisions", "rust", "DecisionRust", "Captured." + name) for name in (
                 "profiles directGuard preparedGuard seed document slot selected "
                 "projectLimit0 projectLimit1 projectLimit2 projectLimit3 projectLimit4 projectLimit5 "
-                "inspect termRange endOfPack inventory metadata compiler version doc publish "
+                "inspect termRange endOfPack inventory metadata compiler version doc publish ioWriteLayout ioReadLayout ioManifestDelivery "
                 "rejectToken localRead add subtract multiply columns badHeader badRow allowDerived assetLimit "
                 "followSibling shaclViolationRows cachedShaclConforms "
                 "sameEdge subject object compared shapeTag packTag annotate "

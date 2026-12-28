@@ -3,6 +3,97 @@
 //! slice-based proof: seeking, hashing and OS semantics are assumptions.
 use super::*;
 
+fn extract_layout(file: &str) {
+    let write = body(file, "write_body");
+    let args: [(&str, Expr); 15] = [
+        ("terms", parse_quote!(out.number(pack.terms.len()))),
+        ("facts", parse_quote!(out.number(facts.quads.len()))),
+        ("sources", parse_quote!(out.number(facts.source_ids.len()))),
+        (
+            "dictionaryBytes",
+            parse_quote!(out.number(dictionary_bytes)),
+        ),
+        ("metadataBytes", parse_quote!(out.number(metadata.len()))),
+        ("termOffsets", parse_quote!(out.offsets(offsets))),
+        ("dictionary", parse_quote!(out.bytes(term.as_bytes()))),
+        ("quads", parse_quote!(out.quads(facts.quads))),
+        ("bitmap", parse_quote!(out.bytes(facts.asserted))),
+        ("spo", parse_quote!(out.ids(&pack.spo))),
+        ("pos", parse_quote!(out.ids(&pack.pos))),
+        ("osp", parse_quote!(out.ids(&pack.osp))),
+        (
+            "sourceOffsets",
+            parse_quote!(out.offsets(facts.source_offsets)),
+        ),
+        ("sourceIds", parse_quote!(out.ids(facts.source_ids))),
+        ("metadata", parse_quote!(out.bytes(metadata))),
+    ];
+    let sites = Sites::new(&write);
+    let written = sites.exprs.into_iter().filter_map(|expr| {
+        args.iter()
+            .find(|(_, call)| call == expr)
+            .map(|(tag, _)| *tag)
+    });
+    let read = body(file, "decode");
+    let reads: [(&[&str], Stmt); 14] = [
+        (&["terms"], parse_quote!(let t = reader.number()?;)),
+        (&["facts"], parse_quote!(let q = reader.number()?;)),
+        (&["sources"], parse_quote!(let r = reader.number()?;)),
+        (
+            &["dictionaryBytes"],
+            parse_quote!(let d = reader.number()?;),
+        ),
+        (&["metadataBytes"], parse_quote!(let m = reader.number()?;)),
+        (
+            &["termOffsets", "dictionary"],
+            parse_quote!(let terms = reader.dictionary(t, d)?;),
+        ),
+        (&["quads"], parse_quote!(let quads = reader.quads(q)?;)),
+        (
+            &["bitmap"],
+            parse_quote!(let asserted = reader.bytes(q.div_ceil(8))?;),
+        ),
+        (&["spo"], parse_quote!(let spo = reader.ids(q)?;)),
+        (&["pos"], parse_quote!(let pos = reader.ids(q)?;)),
+        (&["osp"], parse_quote!(let osp = reader.ids(q)?;)),
+        (
+            &["sourceOffsets"],
+            parse_quote!(let source_offsets = reader.offsets(q + 1)?;),
+        ),
+        (
+            &["sourceIds"],
+            parse_quote!(let source_ids = reader.ids(r)?;),
+        ),
+        (
+            &["metadata"],
+            parse_quote!(let metadata = reader.bytes(m)?;),
+        ),
+    ];
+    let sites = Sites::new(&read);
+    let decoded = sites
+        .blocks
+        .into_iter()
+        .flat_map(|block| &block.stmts)
+        .filter_map(|stmt| {
+            reads
+                .iter()
+                .find(|(_, candidate)| candidate == stmt)
+                .map(|(tags, _)| tags.iter().copied())
+        })
+        .flatten();
+    for (name, fields) in [
+        ("ioWriteLayout", written.collect::<Vec<_>>()),
+        ("ioReadLayout", decoded.collect()),
+    ] {
+        let fields = fields
+            .iter()
+            .map(|tag| format!(".{tag}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        println!("def {name} : List StreamWire.Field := [{fields}]");
+    }
+}
+
 #[rustfmt::skip]
 pub(super) fn extract() {
     let file = "crates/pack/src/v4/stream.rs";
@@ -472,6 +563,7 @@ def ioTermWidths (start : Nat) : List Nat → List Nat
         }
     }"##);
     fixed("src/artifact.rs", "PackFormat::same_metadata", "{ actual == expected }");
+    extract_layout(file);
     println!("def ioManifestDelivery (inventory counts fileOK exactEnd packOK metadataOK : Bool) :=
   inventory && ioAccept counts (bindInput true false fileOK) exactEnd && packOK && metadataOK");
 }

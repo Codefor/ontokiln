@@ -2671,3 +2671,66 @@ fn runtime_validation_budget_distinguishes_cold_graph_constraints_and_reports() 
     assert_eq!(warm.runtime.shacl_graph_work, 0);
     assert_eq!(warm.response.answer.as_ref(), Some(&cold_answer));
 }
+
+#[test]
+fn native_constraint_admission_charges_the_values_for_each_component() {
+    use ontokiln::engine::controlled::{RuntimeLimit, RuntimeOptions};
+
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        r#"<urn:s> <urn:p> "a", "ab", "abc" ."#,
+        "turtle",
+        "no-rules-v1",
+    );
+    let shapes = Graph {
+        triples: [
+            ("targetNode", "<urn:s>"),
+            ("path", "<urn:p>"),
+            ("datatype", "<http://www.w3.org/2001/XMLSchema#integer>"),
+            ("nodeKind", "<http://www.w3.org/ns/shacl#IRI>"),
+        ]
+        .map(|(local, object)| {
+            [
+                "<urn:Shape>".into(),
+                format!("<http://www.w3.org/ns/shacl#{local}>"),
+                object.into(),
+            ]
+        })
+        .into_iter()
+        .collect(),
+    };
+    let run = |limit| {
+        let mut options = RuntimeOptions::default();
+        options.max_native_shacl_work = limit;
+        controlled::validate_with_runtime_limits(&engine, Some(&shapes), None, None, 64, &options)
+    };
+    let warmup = run(None);
+    assert_eq!(
+        warmup.response.report.status,
+        Status::Complete,
+        "{warmup:?}"
+    );
+    let warm = run(None);
+    assert_eq!(warm.response.report.status, Status::Complete, "{warm:?}");
+    assert_eq!(warm.runtime.shacl_constraint_work, 6);
+    let expected = warm.response.answer.unwrap();
+    let report: Value = serde_json::from_slice(&expected).unwrap();
+    assert_eq!(report["violations"], 6);
+
+    let gate = warm.runtime.shacl_graph_work + 3;
+    let refused = run(Some(gate));
+    assert_eq!(
+        refused.runtime.exhausted,
+        Some(RuntimeLimit::NativeShaclWork)
+    );
+    assert_eq!(refused.runtime.shacl_constraint_work, 3);
+    assert_eq!(refused.runtime.shacl_report_work, 0);
+    assert!(refused.response.answer.is_none());
+
+    let exact = run(Some(
+        warm.runtime.shacl_graph_work + 6 + warm.runtime.shacl_report_work,
+    ));
+    assert_eq!(exact.response.report.status, Status::Complete, "{exact:?}");
+    assert_eq!(exact.response.answer.as_ref(), Some(&expected));
+}

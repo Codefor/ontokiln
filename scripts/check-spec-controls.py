@@ -38,6 +38,8 @@ REFERENCE_IMPORTS = {
     "src/shacl/RdfValidation": [RDF, RULES, PATH, ALGEBRA],
     "crates/pack/src/v4/RdfWire": [RDF, RDF + "Image"],
     "crates/pack/src/v4/ValidationBudget": [RDF],
+    "crates/pack/src/v4/StreamWire": ["crates/pack/src/v4/body"],
+    "src/artifact/StreamBinding": ["src/artifact/binding"],
 }
 
 

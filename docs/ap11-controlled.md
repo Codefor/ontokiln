@@ -14,7 +14,7 @@
 | `crates/reasoner/src/v4/StageCostProof#boundary`、`crates/reasoner/src/v4/StageCostProof#marginal`、`crates/reasoner/src/v4/StageCostProof#total` | 六类不重叠阶段增量与请求总量一致。 |
 | `crates/reasoner/src/v4/HashJoinCostProof#prefix_exact`、`crates/reasoner/src/v4/HashJoinCostProof#minimal` | 内连接和无条件左连接按需读取同一哈希桶，保留既有输出前缀，只计实际尝试的候选。 |
 | `crates/reasoner/src/v4/RequestCostProof#delivery`、`crates/reasoner/src/v4/RequestCostProof#reserved`、`crates/reasoner/src/v4/RequestCostProof#work`、`crates/reasoner/src/v4/RequestCostProof#resident` | 超额释放和未清余额阻止发布。给定访问与占用轨迹时，工作量和共享空间可组合。 |
-| `crates/reasoner/src/v4/RuntimeBudgetProof#machine_exact`、`crates/reasoner/src/v4/RuntimeBudgetProof#separator_exact`、`crates/reasoner/src/v4/RuntimeBudgetProof#releases_exact` | 常驻请求共享聚合的实时 UTF-8 额度，包含分隔符，归还后恢复原占用。原生 SHACL 的准备、校验器调用和报告按同一加法边界准入，Rudof 求值前提归 AP09。 |
+| `crates/reasoner/src/v4/RuntimeBudgetProof#machine_exact`、`crates/reasoner/src/v4/RuntimeBudgetProof#separator_exact`、`crates/reasoner/src/v4/RuntimeBudgetProof#releases_exact` | 常驻请求共享聚合的实时 UTF-8 额度，包含分隔符，归还后恢复原占用。派生阶段和最终查询共用这一作用域。原生 SHACL 的准备、组件输入和报告按同一加法边界准入。[原生计算单位](../src/shacl/NativeMeterProof.lean)核对每个焦点的输入数和空输入最低费用。Rudof 求值前提归 AP09。 |
 | `crates/reasoner/src/v4/OutputCostProof#append_exact`、`crates/reasoner/src/v4/OutputCostProof#exact`、`crates/reasoner/src/v4/OutputCostProof#window_bound` | 逐片写入的接受边界等于最终 JSON 字节上限，窗口余量为 1 到 4096 字节。由原生回归核对序列化器的完整结果和取消后丢弃。 |
 | `crates/compiler/src/v4_materialize/governed/ForecastProof#batch`、`crates/compiler/src/v4_materialize/governed/ForecastProof#rounds` | 给定扇出和容量后，预算入口按区间价格计算批量查找并约束成功的闭包轮次。 |
 | `crates/compiler/src/v4_materialize/governed/GovernorProof#trace`、`crates/compiler/src/v4_materialize/governed/GovernorProof#pool` | 所有收费事件都通过时累计值不超过上限。归还一份预留保留其他持有者的份额。 |

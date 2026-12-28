@@ -13,6 +13,7 @@
 | `src/artifact/InventoryProof#metadata` | 要求允许的字段、指定语义、非空 profile、完成标记和两个合法摘要 |
 | `src/artifact/InventoryProof#document` | 对每一行核对非空且不重复的文档 ID、格式、文档摘要与键集合 |
 | `src/artifact/BindingProof#bound_iff` | 切片路径的 P9 在 Aeneas 生成的绑定函数上给出原字节长度、摘要、解码结果与原始元数据同时相符的充要条件 |
+| `src/artifact/InventoryProof#stream_bound` | 预检、计数和结束条件通过时，流式交付等价于对保留的文件头与实际解码正文作 P9 绑定。错误的二次读取摘要或原始元数据都拒绝交付 |
 | `src/artifact/InventoryProof#deliver` | 适配器在任何给定的解码函数下交付指定 Pack，当且仅当上述同一份 `ManifestBinding.Binds` 成立且 Pack 已完成 |
 | `src/engine/PublicationProof#publish_correct` | 发布拒绝错误和未完成快照，保留成功且已完成的 Pack |
 

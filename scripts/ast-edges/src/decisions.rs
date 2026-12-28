@@ -221,7 +221,9 @@ fn emit(signature: &str, expr: &Expr, fields: &[(Expr, &str)]) {
 
 pub fn extract() {
     // Field parameters stay positional when a mutation drops a reference.
-    println!("import Std\nnamespace Captured\nset_option linter.unusedVariables false");
+    println!(
+        "import Std\nimport crates.pack.src.v4.StreamWire\nnamespace Captured\nset_option linter.unusedVariables false"
+    );
     build::extract();
     manifest::extract();
     prefix::extract();

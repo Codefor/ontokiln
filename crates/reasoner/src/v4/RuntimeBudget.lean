@@ -6,6 +6,10 @@ def reserve (limit live bytes : Nat) : Option Nat :=
 def appendBytes (hasPrevious : Bool) (separator value : Nat) : Nat :=
   (if hasPrevious then separator else 0) + value
 
+/-- A native component needs a visit even with an empty value set. -/
+def nativeWork (valuesPerFocus : List Nat) : Nat :=
+  max 1 ((valuesPerFocus.map (max 1)).sum)
+
 theorem reserve_exact (limit live bytes next : Nat) :
     reserve limit live bytes = some next ↔ live + bytes ≤ limit ∧ next = live + bytes := by
   unfold reserve

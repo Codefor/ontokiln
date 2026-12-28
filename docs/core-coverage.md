@@ -28,8 +28,8 @@
 | P5 | Pack 字典存储拼写与 RDF 编解码器生成的查找键逐字节一致 | [源码](../crates/pack/src/v4/dictionary/Proof.lean) |
 | P6 | 断言位图构造与填充位校验 | [源码](../crates/pack/src/v4/matching_kernel/BitmapProof.lean)，按合并后的断言标志逐位编码、读回并验证字节长度和零填充。[位图交付](../crates/pack/src/v4/matching_kernel/StoredProof.lean)将读回的断言与同一行的四列、来源和查询观察对应起来 |
 | P7 | 来源表区间与文档 ID 的合法性 | [源码](../crates/pack/src/v4/matching_kernel/ProvenanceProof.lean)，验收等价于合法区间、每行来源严格递增、文档序号在范围内且推导行不带来源 |
-| P8 | 字节格式编解码、文件摘要和原子保存 | [源码](../crates/pack/src/v4/BodyProof.lean) · [文件头与发布](../crates/pack/src/v4/FrameProof.lean) · [读区间](../crates/pack/src/v4/wire_layout/Proof.lean)，文件帧定理针对切片路径，流式路径另见 K4。按小端布局证明合法正文的十个字段往返、长度门槛拒绝、摘要范围和无覆盖发布顺序。依赖数值块读写、切片、SHA-256、文件系统单步语义和足够的容量，字典 UTF-8、metadata JSON 与系统崩溃恢复不在定理内 |
-| P9 | Manifest 字段与同一 Pack 字节的绑定 | [源码](../src/artifact/BindingProof.lean)，针对切片入口，流式入口另见 K4。生成描述观察同一字节切片，载入返回 Pack 当且仅当长度、摘要及同一切片解析出的元数据一致且解码成功。依赖 SHA-256、Pack 解码和字段相等的适配器；不验证 JSON Schema 或证明编译器身份真实性 |
+| P8 | 字节格式编解码、文件摘要和原子保存 | [源码](../crates/pack/src/v4/BodyProof.lean) · [文件头与发布](../crates/pack/src/v4/FrameProof.lean) · [读区间](../crates/pack/src/v4/wire_layout/Proof.lean)。切片定理核对十个正文字段和文件帧。流式[字段证明](../src/identity/InspectProof.lean)把实际写入、读取、装配顺序接到同一正文布局，核对五个计数、十个数据区间及精确读完。K4 另验字典切分和窗口。拒绝错误长度，核对摘要范围和无覆盖发布顺序。依赖数值块读写、切片、SHA-256、文件系统单步语义和足够的容量，字典 UTF-8、metadata JSON 与系统崩溃恢复不在定理内 |
+| P9 | Manifest 字段与同一 Pack 字节的绑定 | [源码](../src/artifact/BindingProof.lean)覆盖切片入口。[流式绑定](../src/artifact/InventoryProof.lean)核对放行条件与同一字节绑定规格等价。预检通过、计数前缀一致且精确读完时，载入还要求 Manifest 长度和摘要匹配原头加上实际解码的正文，原始 metadata 由这份正文读取。依赖 SHA-256、Pack 解码和字段相等的适配器；不验证 JSON Schema 或证明编译器身份真实性 |
 | Q1 | Dataset 图作用域和来源路径的路由决策 | [源码](../crates/reasoner/src/v4/DatasetRouteProof.lean) |
 | Q2 | 词项转换、请求 Overlay 合并与去重 | [源码](../crates/reasoner/src/v4/OverlayProof.lean)，已知词项查 ID 并回读，未知词项保留原值。请求集合由当前输入构建，按 SPO 约束匹配，默认图重合行只保留一份。[按行回读](../crates/reasoner/src/v4/RequestOverlayProof.lean)把实际 Pack 坐标和词典外的请求词项带入筛选，比较合并后的 RDF 三元组。[集合构建](../crates/reasoner/src/v4/InputProof.lean)从三列 RDF 词项调用 Rust 构建器，证明枚举结果恰为去重后的输入事实，允许任意顺序。[派生预算](../src/engine/ChargeProof.lean)按每次访问消耗一行，只有新三元组消耗一条事实，拒绝单行时集合不变。[逐批读取](../src/engine/DerivedReadProof.lean)核对当前可见事实上的投影与结果转换。[模板空白节点](../src/engine/TemplateProof.lean)允许在同一已接受前缀后追加一次带新节点的构造。给定独立作用域，重命名保持两项预算和后续基本图查询的解重数。模板展开由 Lean 提供。依赖规范词典读写、相等、集合及迭代语义 |
 | Q3 | SPARQL 请求准入、参数绑定与结果契约 | [源码](../src/query/RequestProof.lean) · [参数与表格](../crates/reasoner/src/parameters/PolicyProof.lean) · [AST 遍历](../crates/reasoner/src/parameters/TraversalProof.lean)。检查 IRI 候选终点、注释行尾、词元、查询类型和数据集准入、变量位置、表格校验与替换、访问器入口和逐分支参数访问顺序。派生 SELECT 的原始投影须包含 s、p、o。验证绑定项传递给内部查询，只有带绑定的 SELECT 扩展投影，返回结果按原列逐行过滤，错误中止 |
@@ -80,7 +80,7 @@
 | K38 | 全量规则编译的词项查找 | [源码](../crates/compiler/src/v4_materialize/RuleVocabularyProof.lean) 核对有序词项的 ID 与独立按词项查找一致，无基底快照时没有词项转换表。依赖字典有序、唯一及 Rust 切片查找合同。 |
 | K39 | 受控词典排序与词项编号 | [源码](../crates/compiler/src/v4/WordOrderProof.lean) 核对分段上界、前缀键排序、归并读取、原地写入游标与行保全，以及停止时拒绝部分词典。切片、整数转换和段内比较排序依赖 Rust 标准库。 |
 | K40 | 规则绑定计划的字节准入 | [源码](../crates/compiler/src/v4_materialize/governed/RuleByteAdmissionProof.lean) 核对无常规候选时允许的计划、整字预留与首轮工作报价，以及新增行的空间边界。共享池、逐步扣费和拒绝后的清理由 K16、源码接线与原生回归核对。 |
-| K41 | 常驻请求的聚合字节及原生 SHACL 工作额度 | [源码](../crates/reasoner/src/v4/RuntimeBudgetProof.lean) 核对追加前的溢出与等额边界、分隔符成本和释放。源码接线核对聚合追加、释放、首次停止和校验各阶段的扣费位置。运行时分配、Rudof 单次调用及实际返回延迟另验。 |
+| K41 | 常驻请求的聚合字节及原生 SHACL 工作额度 | [源码](../crates/reasoner/src/v4/RuntimeBudgetProof.lean) 核对追加前的溢出与等额边界、分隔符成本和释放。源码接线核对聚合追加、释放、首次停止和校验各阶段的扣费位置。[原生组件](../src/shacl/NativeMeterProof.lean)核对按焦点值数计量、递归路由及原生路径的检查。运行时分配、Rudof 单次调用及实际返回延迟另验。 |
 
 [四十一项成本合同](cost-model.md)中，K1 至 K7、K9 至 K41 共用 DecisionRust 的受限语法提取，单独作为 cost 组核对。K7 还在 M6、M7 中直接检查提取的 Rust 控制流。K8 在 rule 组从 MIR 提取计划和写入逻辑。运行时间、RSS、实际分配量和容量须独立测量。
 
@@ -111,16 +111,16 @@ E2 的并发结论以标准 Mutex 的互斥性和 OnceLock 的一次初始化语
 | 指标 | 数量 | 登记范围与限制 |
 |---|---:|---|
 | 行为合同 | 71 | 每项的必需定理全部通过才计入。未登记需求和完整调用路径仍须单独评审 |
-| 证明模块 | 169 | 同一合同可能涉及多个模块 |
+| 证明模块 | 170 | 同一合同可能涉及多个模块 |
 | Engine 公开方法 | 13 | 默认构建的固有公开方法，每项绑定合同和入口检查组 |
-| 必需定理 | 841 | 逐条检查编译后的命题和公理依赖 |
+| 必需定理 | 846 | 逐条检查编译后的命题和公理依赖 |
 | 其中入口语法检查 | 6 | 属于必需定理，检查调用位置 |
-| 规格依赖声明 | 3109 | 从命题追溯的本地声明去重计数，含辅助定义、构造器等。只检查已审阅的表达式有没有变 |
-| 错误规格 | 352 | 每项合同都有独立断言。未构造的语义错误仍可能遗漏 |
+| 规格依赖声明 | 3139 | 从命题追溯的本地声明去重计数，含辅助定义、构造器等。只检查已审阅的表达式有没有变 |
+| 错误规格 | 359 | 每项合同都有独立断言。未构造的语义错误仍可能遗漏 |
 | Rust 变体 | 483 | 在隔离的检出目录中更改生产代码，要求对应检查拒绝 |
 | 其中 API 接线变体 | 144 | 同一组变体还在原生测试中复验，计数一次 |
 
-其中 15 个 `decisions` 模块对应 AP15 以外的 15 项产品合同。它们共含 156 条必需定理、22 组独立错误规格和 30 个有原生复验的 Rust 变体。每组的提取范围和组合依据见[逐项证据](core-v4-decisions.md)。CI 单独编译生成的 `DecisionRust.lean`，核对每个变体命中的反例定理。提取器出错、Rust 编译错误、测试被过滤或其他证明失败均不能冒充反例通过。
+其中 15 个 `decisions` 模块对应 AP15 以外的 15 项产品合同。它们共含 160 条必需定理、22 组独立错误规格和 30 个有原生复验的 Rust 变体。每组的提取范围和组合依据见[逐项证据](core-v4-decisions.md)。CI 单独编译生成的 `DecisionRust.lean`，核对每个变体命中的反例定理。提取器出错、Rust 编译错误、测试被过滤或其他证明失败均不能冒充反例通过。
 
 CI 从登记清单计算上表的每个数字，再核对编译证据和反例结果。这几项没有共同的分母。比如 C2 的 `label_correct` 约束标签编码，`scoped_at_both_entries` 约束两条解析路径的宾语遍历。二者都通过，也仍依赖文档映射确实对同一节点返回同一标签。跨文档原生回归继续检查实际解析结果。
 

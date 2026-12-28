@@ -39,6 +39,7 @@ walkdir = "2"
 shacl_validation = { version = "=0.2.12", default-features = false }
 shacl_ir = "=0.2.9"
 rudof_rdf = { version = "=0.2.12", default-features = false }
+iri_s = "=0.2.9"
 
 [build-dependencies]
 sha2 = "0.10"

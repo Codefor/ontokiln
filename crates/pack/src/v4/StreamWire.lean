@@ -1,0 +1,61 @@
+import crates.pack.src.v4.body
+
+/-! Pack v4's stream consumes the same fifteen consecutive wire fields as
+the slice codec. A field may span any number of I/O windows. -/
+namespace StreamWire
+
+inductive Field where
+  | terms | facts | sources | dictionaryBytes | metadataBytes
+  | termOffsets | dictionary | quads | bitmap | spo | pos | osp
+  | sourceOffsets | sourceIds | metadata
+  deriving DecidableEq
+
+def layout : List Field :=
+  [.terms, .facts, .sources, .dictionaryBytes, .metadataBytes,
+   .termOffsets, .dictionary, .quads, .bitmap, .spo, .pos, .osp,
+   .sourceOffsets, .sourceIds, .metadata]
+
+def width (c : PackBody.Counts) : Field → Nat
+  | .terms | .facts | .sources | .dictionaryBytes | .metadataBytes => 8
+  | .termOffsets => 8 * (c.terms + 1)
+  | .dictionary => c.strings
+  | .quads => 16 * c.quads
+  | .bitmap => (c.quads + 7) / 8
+  | .spo | .pos | .osp => 4 * c.quads
+  | .sourceOffsets => 8 * (c.quads + 1)
+  | .sourceIds => 4 * c.sources
+  | .metadata => c.metadata
+
+def payload {B I L Q : Type} (fmt : PackBody.Format B I L Q)
+    (f : PackBody.Fields B I L Q) : Field → List B
+  | .terms => fmt.count (PackBody.counts f).terms
+  | .facts => fmt.count (PackBody.counts f).quads
+  | .sources => fmt.count (PackBody.counts f).sources
+  | .dictionaryBytes => fmt.count (PackBody.counts f).strings
+  | .metadataBytes => fmt.count (PackBody.counts f).metadata
+  | .termOffsets => fmt.offsets f.offsets
+  | .dictionary => f.strings
+  | .quads => fmt.quads f.quads
+  | .bitmap => f.bitmap
+  | .spo => fmt.ids f.spo
+  | .pos => fmt.ids f.pos
+  | .osp => fmt.ids f.osp
+  | .sourceOffsets => fmt.offsets f.sourceOffsets
+  | .sourceIds => fmt.ids f.sourceIds
+  | .metadata => f.metadata
+
+def read {B : Type} : List Nat → List B → Option (List (List B))
+  | [], bytes => if bytes.isEmpty then some [] else none
+  | bytes :: remaining, input => do
+    if input.length < bytes then none
+    else
+      let fields ← read remaining (input.drop bytes)
+      return input.take bytes :: fields
+
+theorem read_fields {B : Type} (sections : List (List B)) :
+    read (sections.map List.length) sections.flatten = some sections := by
+  induction sections with
+  | nil => rfl
+  | cons field rest ih => simp [read, List.flatten_cons, ih]
+
+end StreamWire

@@ -1,6 +1,7 @@
 import DecisionRust
 import src.artifact.binding
 import src.engine.ContractDecisions
+import src.artifact.StreamBinding
 
 namespace CoreV4.AP05
 
@@ -48,5 +49,38 @@ theorem deliver {B M H P : Type} [DecidableEq M] [DecidableEq H]
       · simp_all <;> grind
 
 theorem counter05 : Captured.inventory 0 64 true = false := by decide
+
+open ManifestBinding ManifestBinding.Stream
+
+/-- The decoder itself supplies the body bytes used for the full digest and
+the raw metadata. Preflight, exact EOF and an unchanged prefix are separate
+requirements. The header is retained from preflight. No hash injectivity
+or guarantee that the path stays bound to one file is required. -/
+theorem stream_bound {B H M P : Type} [DecidableEq H] [DecidableEq M]
+    (hash : List B → H) (parse : List B → Option (P × M))
+    (header body : List B) (expected : Descriptor H M) (pack : P)
+    (preflight counts exactEnd : Bool) :
+    (if Captured.ioManifestDelivery
+          (preflight && decide (expected.byteCount = (header ++ body).length))
+          counts (decide (expected.digest = hash (header ++ body))) exactEnd
+          (parse body).isSome (decide ((parse body).map Prod.snd = some expected.metadata))
+      then (parse body).map Prod.fst else none) = some pack ↔
+    preflight = true ∧ counts = true ∧ exactEnd = true ∧
+      load hash parse header body expected = some pack := by
+  rw [load_binds]
+  cases parsed : parse body with
+  | none =>
+    simp [Captured.ioManifestDelivery, Captured.ioAccept, Captured.bindInput, Binds, parsed]
+  | some pair =>
+    rcases pair with ⟨p, m⟩
+    simp only [Captured.ioManifestDelivery, Captured.ioAccept, Captured.bindInput,
+      Bool.true_and, Bool.not_true, Bool.false_and, Bool.or_false, Binds,
+      List.drop_left, parsed, Option.isSome_some, Option.map_some]
+    by_cases good : preflight = true ∧ counts = true ∧ exactEnd = true ∧
+        expected.byteCount = (header ++ body).length ∧ expected.digest = hash (header ++ body) ∧
+        m = expected.metadata
+    · rcases good with ⟨a, b, c, d, e, f⟩
+      simp [a, b, c, d, e, f]
+    · simp [Bool.and_eq_true, and_assoc, and_left_comm, and_comm] at good ⊢
 
 end CoreV4.AP05

@@ -4,6 +4,7 @@
 mod budget;
 mod constraints;
 mod evaluation;
+mod native_meter;
 mod pairs;
 mod path;
 mod profile;
@@ -21,6 +22,7 @@ use crate::rdf_graph::{
 };
 use anyhow::{Result, ensure};
 use constraints::Logical;
+use native_meter::NativeMeter;
 use ontokiln_pack::v4::PackV4;
 use ontokiln_reasoner::v4::controlled::{Execution, NativeShaclStage};
 use rudof_rdf::rdf_core::SHACLPath;
@@ -68,15 +70,33 @@ impl SchemaCache {
         &self,
         key: &str,
         shape: &str,
+        scope: Option<&Execution<'_>>,
         compile: impl FnOnce() -> Result<SchemaIR>,
     ) -> Result<Arc<SchemaIR>> {
-        let mut cached = self
-            .configuration
-            .lock()
+        let mut cached = lock_for_request(&self.configuration, scope)?
             .map_err(|_| anyhow::anyhow!("SHACL schema cache poisoned"))?;
         isolation::fetch(&mut *cached, key.to_owned(), shape.to_owned(), || {
             compile().map(Arc::new)
         })
+    }
+}
+
+// An ordinary request can wait. A controlled request must also see its
+// own deadline while another request is preparing immutable inputs.
+fn lock_for_request<'m, T>(
+    mutex: &'m Mutex<T>,
+    scope: Option<&Execution<'_>>,
+) -> Result<std::sync::LockResult<MutexGuard<'m, T>>> {
+    let Some(scope) = scope else {
+        return Ok(mutex.lock());
+    };
+    loop {
+        scope.check()?;
+        match mutex.try_lock() {
+            Ok(guard) => return Ok(Ok(guard)),
+            Err(TryLockError::Poisoned(error)) => return Ok(Err(error)),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(1)),
+        }
     }
 }
 
@@ -101,17 +121,7 @@ impl<T> NativeCache<T> {
     }
 
     fn lock(&self, scope: Option<&Execution<'_>>) -> Result<MutexGuard<'_, ()>> {
-        let Some(scope) = scope else {
-            return Ok(self.building.lock().unwrap_or_else(PoisonError::into_inner));
-        };
-        loop {
-            scope.check()?;
-            match self.building.try_lock() {
-                Ok(guard) => return Ok(guard),
-                Err(TryLockError::Poisoned(error)) => return Ok(error.into_inner()),
-                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(1)),
-            }
-        }
+        Ok(lock_for_request(&self.building, scope)?.unwrap_or_else(PoisonError::into_inner))
     }
 
     pub(crate) fn get_or_build(
@@ -320,6 +330,37 @@ mod native_cache_tests {
     }
 
     #[test]
+    fn cancelled_schema_wait_does_not_compile_or_wait_for_unlock() {
+        let cache = SchemaCache::default();
+        let options = Options::default();
+        let stopped = std::thread::scope(|threads| {
+            let (locked, ready) = std::sync::mpsc::channel();
+            let (done, release) = std::sync::mpsc::channel();
+            let cache_ref = &cache;
+            threads.spawn(move || {
+                let _guard = cache_ref.configuration.lock().unwrap();
+                locked.send(()).unwrap();
+                let _ = release.recv_timeout(Duration::from_secs(1));
+            });
+            ready.recv().unwrap();
+            let response = Execution::run(&options, |scope| {
+                options.cancellation.cancel();
+                let result =
+                    cache.get_or_compile("shape input", "<urn:Shape>", Some(scope), || {
+                        panic!("cancelled request ran compilation")
+                    });
+                assert!(result.is_err());
+                result?;
+                Ok(vec![])
+            });
+            let _ = done.send(());
+            response
+        });
+        assert_eq!(stopped.report.status, Status::Cancelled);
+        assert!(stopped.answer.is_none());
+    }
+
+    #[test]
     fn projected_native_checks_between_components() {
         let schema = SchemaIR::from_str(
             r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
@@ -341,14 +382,21 @@ mod native_cache_tests {
         let options = Options::default();
         let mut checks = 0;
         let stopped = Execution::run(&options, |scope| {
-            let report = validate_projected(shape, project(), focus.clone(), &schema, || {
-                checks += 1;
-                if checks == 2 {
-                    options.cancellation.cancel();
-                }
-                scope.check()?;
-                Ok(())
-            });
+            let report = validate_projected(
+                shape,
+                project(),
+                focus.clone(),
+                &schema,
+                Some(scope),
+                || {
+                    checks += 1;
+                    if checks == 2 {
+                        options.cancellation.cancel();
+                    }
+                    scope.check()?;
+                    Ok(())
+                },
+            );
             assert!(report.is_err(), "projected evaluation returned a report");
             report?;
             Ok(vec![])
@@ -356,7 +404,7 @@ mod native_cache_tests {
         assert_eq!(checks, 2);
         assert_eq!(stopped.report.status, Status::Cancelled);
         assert!(stopped.answer.is_none());
-        let report = validate_projected(shape, project(), focus, &schema, || Ok(())).unwrap();
+        let report = validate_projected(shape, project(), focus, &schema, None, || Ok(())).unwrap();
         assert_eq!(report.len(), 2);
     }
 
@@ -1774,7 +1822,12 @@ impl Composed<'_, '_, '_> {
                 Ok(schema)
             };
             let schema = if let Some(cache) = self.schema_cache {
-                cache.get_or_compile(&self.schema_configuration, shape, compile)?
+                cache.get_or_compile(
+                    &self.schema_configuration,
+                    shape,
+                    self.queries.scope(),
+                    compile,
+                )?
             } else {
                 Arc::new(compile()?)
             };
@@ -1821,9 +1874,8 @@ impl Composed<'_, '_, '_> {
                     None
                 };
                 let report = if let Some(projection) = local {
-                    validate_projected(compiled, projection, term, schema, || {
-                        crate::rdf_graph::check_scope(scope)?;
-                        charge_native(scope, NativeShaclStage::Constraint, 1)
+                    validate_projected(compiled, projection, term, schema, scope, || {
+                        crate::rdf_graph::check_scope(scope)
                     })?
                 } else {
                     let native = if let Some(cache) = self.native_cache {
@@ -1835,11 +1887,23 @@ impl Composed<'_, '_, '_> {
                         self.native.as_ref().expect("prepared native graph")
                     };
                     let targets = FocusNodes::single(term);
-                    charge_native(scope, NativeShaclStage::Constraint, 1)?;
                     let runner = runner.get_or_insert_with(NativeEngine::new);
-                    compiled
-                        .validate(native, runner, Some(&targets), Some(compiled), schema)
-                        .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?
+                    if let Some(scope) = scope {
+                        if compiled.closed() {
+                            charge_native(Some(scope), NativeShaclStage::Constraint, 1)?;
+                        }
+                        let mut metered = NativeMeter { runner, scope };
+                        compiled.validate(
+                            native,
+                            &mut metered,
+                            Some(&targets),
+                            Some(compiled),
+                            schema,
+                        )
+                    } else {
+                        compiled.validate(native, runner, Some(&targets), Some(compiled), schema)
+                    }
+                    .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?
                 };
                 native_rows(
                     shape,
@@ -2452,19 +2516,31 @@ fn validate_projected(
     projection: ValueProjection,
     focus: oxrdf::Term,
     schema: &SchemaIR,
+    scope: Option<&Execution<'_>>,
     mut check: impl FnMut() -> Result<()>,
 ) -> Result<Vec<ValidationResult>> {
     if shape.deactivated() {
         return Ok(Vec::new());
     }
     let ValueProjection { graph, values } = projection;
-    let mut runner = NativeEngine::new();
+    let mut native = NativeEngine::new();
+    let mut metered;
+    let runner: &mut dyn Engine<InMemoryGraph> = match scope {
+        Some(scope) => {
+            metered = NativeMeter {
+                runner: &mut native,
+                scope,
+            };
+            &mut metered
+        }
+        None => &mut native,
+    };
     let values = match values {
         Some(values) => values,
         None => {
             check()?;
             shape
-                .value_nodes(&graph, &FocusNodes::single(focus), &runner)
+                .value_nodes(&graph, &FocusNodes::single(focus), runner)
                 .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?
         }
     };

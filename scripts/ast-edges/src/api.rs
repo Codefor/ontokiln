@@ -2851,13 +2851,24 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             return Ok(Vec::new());
         }
         let ValueProjection { graph, values } = projection;
-        let mut runner = NativeEngine::new();
+        let mut native = NativeEngine::new();
+        let mut metered;
+        let runner: &mut dyn Engine<InMemoryGraph> = match scope {
+            Some(scope) => {
+                metered = NativeMeter {
+                    runner: &mut native,
+                    scope,
+                };
+                &mut metered
+            }
+            None => &mut native,
+        };
         let values = match values {
             Some(values) => values,
             None => {
                 check()?;
                 shape
-                    .value_nodes(&graph, &FocusNodes::single(focus), &runner)
+                    .value_nodes(&graph, &FocusNodes::single(focus), runner)
                     .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?
             }
         };
@@ -2940,14 +2951,16 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
     }) && route!(s, "NativeCache::get", {
         self.ready.get()
     }) && route!(s, "NativeCache::lock", {
+        Ok(lock_for_request(&self.building, scope)?.unwrap_or_else(PoisonError::into_inner))
+    }) && route!(s, "lock_for_request", {
         let Some(scope) = scope else {
-            return Ok(self.building.lock().unwrap_or_else(PoisonError::into_inner));
+            return Ok(mutex.lock());
         };
         loop {
             scope.check()?;
-            match self.building.try_lock() {
-                Ok(guard) => return Ok(guard),
-                Err(TryLockError::Poisoned(error)) => return Ok(error.into_inner()),
+            match mutex.try_lock() {
+                Ok(guard) => return Ok(Ok(guard)),
+                Err(TryLockError::Poisoned(error)) => return Ok(Err(error)),
                 Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(1)),
             }
         }
@@ -3368,7 +3381,12 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                 Ok(schema)
             };
             let schema = if let Some(cache) = self.schema_cache {
-                cache.get_or_compile(&self.schema_configuration, shape, compile)?
+                cache.get_or_compile(
+                    &self.schema_configuration,
+                    shape,
+                    self.queries.scope(),
+                    compile,
+                )?
             } else {
                 Arc::new(compile()?)
             };
@@ -3411,9 +3429,8 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                     None
                 };
                 let report = if let Some(projection) = local {
-                    validate_projected(compiled, projection, term, schema, || {
-                        crate::rdf_graph::check_scope(scope)?;
-                        charge_native(scope, NativeShaclStage::Constraint, 1)
+                    validate_projected(compiled, projection, term, schema, scope, || {
+                        crate::rdf_graph::check_scope(scope)
                     })?
                 } else {
                     let native = if let Some(cache) = self.native_cache {
@@ -3425,10 +3442,23 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                         self.native.as_ref().expect("prepared native graph")
                     };
                     let targets = FocusNodes::single(term);
-                    charge_native(scope, NativeShaclStage::Constraint, 1)?;
                     let runner = runner.get_or_insert_with(NativeEngine::new);
-                    compiled.validate(native, runner, Some(&targets), Some(compiled), schema)
-                        .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?
+                    if let Some(scope) = scope {
+                        if compiled.closed() {
+                            charge_native(Some(scope), NativeShaclStage::Constraint, 1)?;
+                        }
+                        let mut metered = NativeMeter { runner, scope };
+                        compiled.validate(
+                            native,
+                            &mut metered,
+                            Some(&targets),
+                            Some(compiled),
+                            schema,
+                        )
+                    } else {
+                        compiled.validate(native, runner, Some(&targets), Some(compiled), schema)
+                    }
+                    .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?
                 };
                 native_rows(
                     shape,
