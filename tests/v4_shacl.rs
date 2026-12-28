@@ -66,6 +66,58 @@ fn shacl_sparql_constraint_and_sequence_path_consume_closure() {
 }
 
 #[test]
+fn prepared_paths_are_scoped_to_shape_and_validation() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        r#"
+        <urn:a> <urn:edge> <urn:node>; <urn:direct> "good" .
+        <urn:b> <urn:edge> <urn:missing>; <urn:direct> "bad" .
+        <urn:node> <urn:label> "good" .
+        "#,
+        "turtle",
+        "no-rules-v1",
+    );
+    let shapes = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:A> a sh:PropertyShape; sh:targetNode <urn:a>, <urn:b>;
+            sh:path (<urn:edge> <urn:label>); sh:hasValue "good" .
+        <urn:B> a sh:PropertyShape; sh:targetNode <urn:a>, <urn:b>;
+            sh:path <urn:direct>; sh:hasValue "bad" .
+    "#;
+    let check = |shapes: &str, expected: &[(&str, &str, &str)]| {
+        let report = validate(root.path(), &engine, shapes);
+        let rows = report["report"]["violations"].as_array().unwrap();
+        let mut actual: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row["source_shape"].as_str().unwrap(),
+                    row["focus_node"].as_str().unwrap(),
+                    row["path"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        actual.sort_unstable();
+        assert_eq!(actual, expected);
+    };
+    let original = [
+        ("urn:A", "urn:b", "(<urn:edge>/<urn:label>)"),
+        ("urn:B", "urn:a", "<urn:direct>"),
+    ];
+    check(shapes, &original);
+    check(
+        &shapes.replace("<urn:direct>", "<urn:absent>"),
+        &[
+            original[0],
+            ("urn:B", "urn:a", "<urn:absent>"),
+            ("urn:B", "urn:b", "<urn:absent>"),
+        ],
+    );
+    check(shapes, &original);
+}
+
+#[test]
 fn shacl_sparql_uses_deduplicated_closure_without_named_graphs() {
     let root = tempdir().unwrap();
     let engine = build(

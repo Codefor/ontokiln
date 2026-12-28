@@ -394,6 +394,7 @@ pub(super) fn extract() {
         schema_cache: caches.map(|c| c.schemas),
         schema_configuration,
         schemas,
+        paths: BTreeMap::new(),
         cache,
         unique_visits,
         active,

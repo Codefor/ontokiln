@@ -39,6 +39,7 @@ use shacl_validation::validation_report::result::ValidationResult;
 use shacl_validation::value_nodes::ValueNodes;
 use shapes::ShapeGraph;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 use std::time::Duration;
 
@@ -1739,6 +1740,7 @@ struct Composed<'a, 'data, 'shapes> {
     schemas: BTreeMap<String, (Arc<SchemaIR>, ShapeLabelIdx, Option<NativeEngine>)>,
     schema_cache: Option<&'a SchemaCache>,
     schema_configuration: String,
+    paths: BTreeMap<String, Option<Rc<PreparedPath>>>,
     cache: BTreeMap<String, FocusCache>,
     unique_visits: bool,
     active: BTreeSet<VisitKey>,
@@ -1747,6 +1749,12 @@ struct Composed<'a, 'data, 'shapes> {
     work_budget: usize,
 }
 type VisitKey = (String, String);
+
+struct PreparedPath {
+    key: String,
+    rendered: String,
+    query: Option<String>,
+}
 
 impl budget::Session<VisitKey, Vec<Value>, anyhow::Error> for Composed<'_, '_, '_> {
     fn cached(&self, key: &VisitKey) -> Option<Vec<Value>> {
@@ -1831,6 +1839,32 @@ impl Composed<'_, '_, '_> {
         budget::evaluate(self, key, self.max_depth, self.visits, self.work_budget)
     }
 
+    fn prepare_path(&mut self, shape: &str) -> Result<Option<Rc<PreparedPath>>> {
+        if let Some(path) = self.paths.get(shape) {
+            return Ok(path.clone());
+        }
+        let key = self
+            .shapes
+            .objects(shape, sh_iri!("path"))
+            .into_iter()
+            .next();
+        let plan = if let Some(key) = key {
+            let rendered = path::render(self.shapes, &key, 32)?;
+            let query = (!rendered.starts_with('<'))
+                .then(|| format!("SELECT ?this ?v WHERE {{ ?this {rendered} ?v }}"));
+            Some(Rc::new(PreparedPath {
+                key,
+                rendered,
+                query,
+            }))
+        } else {
+            None
+        };
+        self.queries.check()?;
+        self.paths.insert(shape.to_owned(), plan.clone());
+        Ok(plan)
+    }
+
     fn evaluate_inner(&mut self, shape: &str, focus: &str) -> Result<Vec<Value>> {
         if self
             .shapes
@@ -1840,23 +1874,22 @@ impl Composed<'_, '_, '_> {
         {
             return Ok(vec![]);
         }
-        let path_key = self
-            .shapes
-            .objects(shape, sh_iri!("path"))
-            .into_iter()
-            .next();
-        let path = path_key
-            .as_ref()
-            .map(|p| path::render(self.shapes, p, 32))
-            .transpose()?;
-        let mut values = if let Some(path) = &path {
-            if path.starts_with('<') {
+        let prepared_path = self.prepare_path(shape)?;
+        let path = prepared_path.as_ref().map(|plan| plan.rendered.as_str());
+        let mut values = if let Some(plan) = &prepared_path {
+            if let Some(query) = &plan.query {
+                self.queries
+                    .select_focus(query, focus)?
+                    .into_iter()
+                    .filter_map(|row| row.get("v").map(ToString::to_string))
+                    .collect::<BTreeSet<_>>()
+            } else {
                 // Preserve the SELECT ?this ?v budget of the general path
                 // evaluator when taking this indexed IRI-path fast path.
                 let mut values = BTreeSet::new();
                 let mut bytes = 0usize;
                 self.data
-                    .visit_objects(focus, path, self.queries.scope(), |value| {
+                    .visit_objects(focus, &plan.rendered, self.queries.scope(), |value| {
                         bytes = bytes.saturating_add(focus.len().saturating_add(value.len()));
                         ensure!(
                             values.len() < 4096 && bytes <= 1024 * 1024,
@@ -1866,23 +1899,14 @@ impl Composed<'_, '_, '_> {
                         Ok(())
                     })?;
                 values
-            } else {
-                self.queries
-                    .select_focus(
-                        &format!("SELECT ?this ?v WHERE {{ ?this {path} ?v }}"),
-                        focus,
-                    )?
-                    .into_iter()
-                    .filter_map(|row| row.get("v").map(ToString::to_string))
-                    .collect::<BTreeSet<_>>()
             }
         } else {
             BTreeSet::from([focus.to_owned()])
         };
         if values.is_empty()
-            && let Some(key) = &path_key
-            && !key.starts_with('<')
-            && allows_empty_path(self.shapes, key, 32)?
+            && let Some(plan) = &prepared_path
+            && !plan.key.starts_with('<')
+            && allows_empty_path(self.shapes, &plan.key, 32)?
         {
             ensure!(
                 focus.len().saturating_mul(2) <= 1024 * 1024,
@@ -2020,15 +2044,9 @@ impl Composed<'_, '_, '_> {
                         _ => None,
                     };
                     charge_native(scope, NativeShaclStage::Graph, values.len())?;
-                    value_graph(
-                        compiled,
-                        &term,
-                        path.as_deref(),
-                        &values,
-                        embedded,
-                        scope,
-                        || crate::rdf_graph::check_scope(scope),
-                    )?
+                    value_graph(compiled, &term, path, &values, embedded, scope, || {
+                        crate::rdf_graph::check_scope(scope)
+                    })?
                 } else {
                     None
                 };
@@ -2064,15 +2082,9 @@ impl Composed<'_, '_, '_> {
                     }
                     .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?
                 };
-                native_rows(
-                    shape,
-                    focus,
-                    path.as_deref(),
-                    &values,
-                    &report,
-                    scope,
-                    || crate::rdf_graph::check_scope(scope),
-                )
+                native_rows(shape, focus, path, &values, &report, scope, || {
+                    crate::rdf_graph::check_scope(scope)
+                })
             },
         )?;
         let message = self
@@ -2131,7 +2143,7 @@ impl Composed<'_, '_, '_> {
             }
             let query = value(&self.shapes.one(&constraint, sh_iri!("select"))?);
             let query = prefixed_query(self.shapes, &constraint, &query)?;
-            let query = crate::query::shacl_path(&query, path.as_deref())?;
+            let query = crate::query::shacl_path(&query, path)?;
             let declared = self
                 .shapes
                 .object_terms(&constraint, sh_iri!("message"))
@@ -2177,7 +2189,7 @@ impl Composed<'_, '_, '_> {
                         })?;
                     let text = value(ask.iter().chain(select.iter()).next().expect("one query"));
                     let text = prefixed_query(self.shapes, validator, &text)?;
-                    let text = crate::query::shacl_path(&text, path.as_deref())?;
+                    let text = crate::query::shacl_path(&text, path)?;
                     for node in &values {
                         if let Some(report) =
                             evaluation::check(&api, &mut bindings, form, &text, &component, node)?
@@ -3236,6 +3248,7 @@ fn validate_composed<R: ValidationRow>(
         schema_cache: caches.map(|c| c.schemas),
         schema_configuration,
         schemas,
+        paths: BTreeMap::new(),
         cache,
         unique_visits,
         active,

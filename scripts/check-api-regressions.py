@@ -59,6 +59,7 @@ EXPECTED = {
     "api-validate-native-wait": NATIVE_WAIT,
     "api-validate-focus-kind": FOCUS_PLAN,
     "api-validate-schema-directory-lock": SCHEMA_LOCK,
+    "api-validate-prepared-path-shape": ("v4_shacl", "prepared_paths_are_scoped_to_shape_and_validation"),
     "api-validate-embedded-window": EMBEDDED_STOP,
     "api-validate-embedded-before-set": EMBEDDED_STOP,
     "api-validate-embedded-admission-view": (

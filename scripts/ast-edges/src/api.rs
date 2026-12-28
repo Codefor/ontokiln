@@ -3347,39 +3347,72 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             crate::rdf_graph::check_scope(scope)?;
         }
         Ok(rows)
+    }) && route!(s, "Composed::prepare_path", {
+        if let Some(path) = self.paths.get(shape) {
+            return Ok(path.clone());
+        }
+        let key = self
+            .shapes
+            .objects(shape, sh_iri!("path"))
+            .into_iter()
+            .next();
+        let plan = if let Some(key) = key {
+            let rendered = path::render(self.shapes, &key, 32)?;
+            let query = (!rendered.starts_with('<'))
+                .then(|| format!("SELECT ?this ?v WHERE {{ ?this {rendered} ?v }}"));
+            Some(Rc::new(PreparedPath {
+                key,
+                rendered,
+                query,
+            }))
+        } else {
+            None
+        };
+        self.queries.check()?;
+        self.paths.insert(shape.to_owned(), plan.clone());
+        Ok(plan)
     }) && route!(s, "Composed::evaluate_inner", {
-        ..;
-        let mut values = if let Some(path) = &path {
-            if path.starts_with('<') {
-                let mut values = BTreeSet::new();
-                let mut bytes = 0usize;
-                self.data.visit_objects(focus, path, self.queries.scope(), |value| {
-                    bytes = bytes.saturating_add(focus.len().saturating_add(value.len()));
-                    ensure!(
-                        values.len() < 4096 && bytes <= 1024 * 1024,
-                        ShaclBudgetExceeded("SHACL SELECT result budget exceeded")
-                    );
-                    values.insert(value.to_owned());
-                    Ok(())
-                })?;
-                values
-            } else {
+        if self
+            .shapes
+            .objects(shape, sh_iri!("deactivated"))
+            .iter()
+            .any(|t| value(t) == "true")
+        {
+            return Ok(vec![]);
+        }
+        let prepared_path = self.prepare_path(shape)?;
+        let path = prepared_path.as_ref().map(|plan| plan.rendered.as_str());
+        let mut values = if let Some(plan) = &prepared_path {
+            if let Some(query) = &plan.query {
                 self.queries
-                    .select_focus(
-                        &format!("SELECT ?this ?v WHERE {{ ?this {path} ?v }}"),
-                        focus,
-                    )?
+                    .select_focus(query, focus)?
                     .into_iter()
                     .filter_map(|row| row.get("v").map(ToString::to_string))
                     .collect::<BTreeSet<_>>()
+            } else {
+                // Preserve the SELECT ?this ?v budget of the general path
+                // evaluator when taking this indexed IRI-path fast path.
+                let mut values = BTreeSet::new();
+                let mut bytes = 0usize;
+                self.data
+                    .visit_objects(focus, &plan.rendered, self.queries.scope(), |value| {
+                        bytes = bytes.saturating_add(focus.len().saturating_add(value.len()));
+                        ensure!(
+                            values.len() < 4096 && bytes <= 1024 * 1024,
+                            ShaclBudgetExceeded("SHACL SELECT result budget exceeded")
+                        );
+                        values.insert(value.to_owned());
+                        Ok(())
+                    })?;
+                values
             }
         } else {
             BTreeSet::from([focus.to_owned()])
         };
         if values.is_empty()
-            && let Some(key) = &path_key
-            && !key.starts_with('<')
-            && allows_empty_path(self.shapes, key, 32)?
+            && let Some(plan) = &prepared_path
+            && !plan.key.starts_with('<')
+            && allows_empty_path(self.shapes, &plan.key, 32)?
         {
             ensure!(
                 focus.len().saturating_mul(2) <= 1024 * 1024,
@@ -3512,15 +3545,9 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                         _ => None,
                     };
                     charge_native(scope, NativeShaclStage::Graph, values.len())?;
-                    value_graph(
-                        compiled,
-                        &term,
-                        path.as_deref(),
-                        &values,
-                        embedded,
-                        scope,
-                        || crate::rdf_graph::check_scope(scope),
-                    )?
+                    value_graph(compiled, &term, path, &values, embedded, scope, || {
+                        crate::rdf_graph::check_scope(scope)
+                    })?
                 } else {
                     None
                 };
@@ -3556,15 +3583,9 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                     }
                     .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?
                 };
-                native_rows(
-                    shape,
-                    focus,
-                    path.as_deref(),
-                    &values,
-                    &report,
-                    scope,
-                    || crate::rdf_graph::check_scope(scope),
-                )
+                native_rows(shape, focus, path, &values, &report, scope, || {
+                    crate::rdf_graph::check_scope(scope)
+                })
             },
         )?;
         ..;
@@ -3750,6 +3771,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             schema_cache: caches.map(|c| c.schemas),
             schema_configuration,
             schemas,
+            paths: BTreeMap::new(),
             cache,
             unique_visits,
             active,

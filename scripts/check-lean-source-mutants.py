@@ -85,6 +85,11 @@ cases = {
         "violations.extend(self.evaluate(&child, node)?);",
         "violations.extend(self.evaluate(&child, focus)?);",
     ),
+    "api-validate-prepared-path-shape": (
+        "src/shacl.rs",
+        "if let Some(path) = self.paths.get(shape) {",
+        "if let Some(path) = self.paths.values().next() {",
+    ),
     "api-validate-composed-forward": (
         "src/shacl.rs",
         "violations.extend(self.evaluate(&child, node)?);",
