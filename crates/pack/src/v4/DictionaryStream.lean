@@ -7,6 +7,15 @@ namespace DictionaryStream
 
 def stream {B : Type} (terms : List (List B)) : List B := terms.flatMap id
 
+/-- Store cumulative byte ends after the leading zero. -/
+def ends (start : Nat) : List Nat → List Nat
+  | [] => []
+  | width :: rest => (start + width) :: ends (start + width) rest
+
+def widths (start : Nat) : List Nat → List Nat
+  | [] => []
+  | stop :: rest => (stop - start) :: widths stop rest
+
 def read {B : Type} : List Nat → List B → Option (List (List B))
   | [], bytes => if bytes.isEmpty then some [] else none
   | n :: ns, bytes => do
@@ -14,6 +23,12 @@ def read {B : Type} : List Nat → List B → Option (List (List B))
       else
         let rest ← read ns (bytes.drop n)
         return bytes.take n :: rest
+
+theorem widths_ends (start : Nat) (sizes : List Nat) :
+    widths start (ends start sizes) = sizes := by
+  induction sizes generalizing start with
+  | nil => rfl
+  | cons size rest ih => simp [widths, ends, ih]
 
 theorem stream_exact {B : Type} (terms : List (List B)) :
     stream terms = terms.flatten := by
@@ -34,5 +49,10 @@ theorem read_exact {B : Type} (terms : List (List B))
       | cons => simp
     have htail : ∀ t ∈ tail, t ≠ [] := fun t h => nonempty t (by simp [h])
     simp [read, Nat.ne_of_gt hlen, ih htail]
+
+theorem read_saved_offsets {B : Type} (terms : List (List B))
+    (nonempty : ∀ term ∈ terms, term ≠ []) :
+    read (widths 0 (ends 0 (terms.map List.length))) (stream terms) = some terms := by
+  rw [widths_ends, read_exact terms nonempty]
 
 end DictionaryStream

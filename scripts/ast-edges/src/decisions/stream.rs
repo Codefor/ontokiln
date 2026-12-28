@@ -317,6 +317,31 @@ pub(super) fn extract() {
         }
         Ok(terms)
     }"##);
+    let pack = body("crates/pack/src/v4.rs", "PackV4::write_pack");
+    let offsets: Block = parse_quote!({
+        let mut dictionary_bytes = 0usize;
+        let mut term_offsets = Vec::with_capacity(self.terms.len() + 1);
+        term_offsets.push(0u64);
+        for (index, term) in self.terms.iter().enumerate() {
+            if index != 0 && index.is_multiple_of(4096) {
+                poll_save(check)?;
+            }
+            dictionary_bytes = dictionary_bytes
+                .checked_add(term.len())
+                .context("Pack v4 dictionary size overflow")?;
+            term_offsets.push(dictionary_bytes as u64);
+        }
+    });
+    assert!(pack.stmts.windows(offsets.stmts.len()).any(|block| block == offsets.stmts),
+            "verify the streaming dictionary offset pass");
+    // On the successful path, checked addition is exact and each validated
+    // adjacent pair selects its encoded byte span.
+    println!("def ioTermEnds (start : Nat) : List Nat → List Nat
+  | [] => []
+  | width :: rest => (start + width) :: ioTermEnds (start + width) rest
+def ioTermWidths (start : Nat) : List Nat → List Nat
+  | [] => []
+  | stop :: rest => (stop - start) :: ioTermWidths stop rest");
     fixed(file, "decode", r##"{
     file.seek(SeekFrom::Start(HEADER_BYTES as u64))?;
     let mut full = Sha256::new();
@@ -403,4 +428,50 @@ pub(super) fn extract() {
             }
         }
     }"##);
+    fixed(file, "Stream::decode", r##"{
+        let checked = verify(&mut self.file, self.size, expected)?;
+        decode(&mut self.file, checked)
+    }"##);
+    fixed("src/artifact.rs", "load_pack", r##"{
+        let manifest = validate_manifest(manifest)?;
+        let input = stream::open(path)
+            .with_context(|| format!("PACK_MANIFEST_MISMATCH|read {}", path.display()))?;
+        let expected = usize::try_from(manifest.pack.bytes)
+            .context("PACK_MANIFEST_MISMATCH|Pack bytes or digest differ")?;
+        let bytes = match input {
+            stream::Source::Inline(bytes) => bytes,
+            stream::Source::Large(file) => {
+                let data = file
+                    .decode(Some((expected, &manifest.pack.sha256)))
+                    .map_err(|err| anyhow::anyhow!("PACK_MANIFEST_MISMATCH|{err:#}"))?;
+                let actual: Value =
+                    serde_json::from_slice(&data.metadata).context("PACK_MANIFEST_MISMATCH")?;
+                ensure!(
+                    PackFormat::same_metadata(&actual, &manifest.metadata),
+                    "PACK_MANIFEST_MISMATCH|Pack metadata differ"
+                );
+                return Ok(data.pack);
+            }
+        };
+        match binding::bind::<_, _, _, _, PackFormat>(
+            &bytes,
+            expected,
+            &manifest.pack.sha256,
+            &manifest.metadata,
+        ) {
+            binding::ArtifactBinding::InventoryMismatch => {
+                anyhow::bail!("PACK_MANIFEST_MISMATCH|Pack bytes or digest differ")
+            }
+            binding::ArtifactBinding::DecodeFailed(error) => {
+                Err(error.context("PACK_MANIFEST_MISMATCH"))
+            }
+            binding::ArtifactBinding::MetadataMismatch => {
+                anyhow::bail!("PACK_MANIFEST_MISMATCH|Pack metadata differ")
+            }
+            binding::ArtifactBinding::Bound(pack) => Ok(pack),
+        }
+    }"##);
+    fixed("src/artifact.rs", "PackFormat::same_metadata", "{ actual == expected }");
+    println!("def ioManifestDelivery (inventory counts fileOK exactEnd packOK metadataOK : Bool) :=
+  inventory && ioAccept counts (bindInput true false fileOK) exactEnd && packOK && metadataOK");
 }

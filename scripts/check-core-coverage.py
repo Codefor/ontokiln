@@ -253,6 +253,7 @@ def main():
         required = {
             *(("cost", "rust", "DecisionRust", "Captured." + name) for name in (
                 "cut stride unionWindow rejectOutput outputOffset outputWindow "
+                "ioTermEnds ioTermWidths ioManifestDelivery "
                 "bodySize pageSize newPage overBudget peak release fixedPivot variablePivot "
                 "bucketRoute bucketTick bucketEnd ospColumn posColumn indexWidth indexWindowEnd continueIndex iriEligible iriHit "
                 "radixByte radixVariation radixInOutput radixCompactSpan spoGraphRuns spoTakeHead spoObject spoPredicate spoSubject spoCountFits "
