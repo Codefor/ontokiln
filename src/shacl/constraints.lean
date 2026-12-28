@@ -100,3 +100,20 @@ def solutions {T R E : Type} (failed : T → Bool) (render : T → R) (error : E
   if rows.any failed then .error error else .ok (rows.map render)
 
 end Constraints
+
+namespace Constraints
+
+/-- A native schema receives the original RDF predicate unless its exact
+IRI is handled by target discovery or delegated validation. -/
+def nativePredicate (iri : String → String) (targets delegated : List String)
+    (predicate : String) : Bool :=
+  !(((targets.map iri) ++ (delegated.map iri)).any (predicate == ·))
+
+theorem nativePredicate_exact (iri : String → String) (targets delegated : List String)
+    (predicate : String) :
+    nativePredicate iri targets delegated predicate =
+      (!(targets.any (fun name => predicate == iri name) ||
+        delegated.any (fun name => predicate == iri name))) := by
+  simp [nativePredicate, List.any_map, Function.comp_def]
+
+end Constraints
