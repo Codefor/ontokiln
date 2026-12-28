@@ -3347,6 +3347,14 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             crate::rdf_graph::check_scope(scope)?;
         }
         Ok(rows)
+    }) && route!(s, "PreparedPath::allows_empty", {
+        if let Some(nullable) = self.nullable.get() {
+            return Ok(nullable);
+        }
+        let nullable = allows_empty_path(shapes, &self.key, 32)?;
+        queries.check()?;
+        self.nullable.set(Some(nullable));
+        Ok(nullable)
     }) && route!(s, "Composed::prepare_path", {
         if let Some(path) = self.paths.get(shape) {
             return Ok(path.clone());
@@ -3364,6 +3372,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                 key,
                 rendered,
                 query,
+                nullable: Cell::new(None),
             }))
         } else {
             None
@@ -3412,7 +3421,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
         if values.is_empty()
             && let Some(plan) = &prepared_path
             && !plan.key.starts_with('<')
-            && allows_empty_path(self.shapes, &plan.key, 32)?
+            && plan.allows_empty(self.shapes, self.queries)?
         {
             ensure!(
                 focus.len().saturating_mul(2) <= 1024 * 1024,

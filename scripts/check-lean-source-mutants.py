@@ -998,6 +998,11 @@ cases = {
         "self.reasoner.execute(&parsed, view)",
         "self.reasoner.execute(&parsed, View::Closure)",
     ),
+    "api-validate-nullable-cache": (
+        "src/shacl.rs",
+        "if let Some(nullable) = self.nullable.get() {\n            return Ok(nullable);",
+        "if let Some(nullable) = self.nullable.get() {\n            return Ok(!nullable);",
+    ),
     "api-validate-nullable": (
         "src/shacl.rs",
         "Op::Star | Op::Optional => Ok(true)",

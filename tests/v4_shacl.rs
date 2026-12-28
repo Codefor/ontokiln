@@ -1084,14 +1084,22 @@ fn explicit_focus_can_take_zero_steps_outside_the_graph() {
         ] {
             let shapes = format!(
                 "@prefix sh: <http://www.w3.org/ns/shacl#> .
-                <urn:S> a sh:PropertyShape; sh:targetNode <urn:a>;
+                <urn:S> a sh:PropertyShape; sh:targetNode <urn:a>, <urn:z>;
                     sh:path {path}; sh:hasValue <urn:a> ."
             );
             let report = validate(root.path(), &engine, &shapes);
-            assert_eq!(report["conforms"], expected, "{path} {report}");
+            assert_eq!(
+                report["violations"],
+                if expected { 1 } else { 2 },
+                "{path} {report}"
+            );
+            if expected {
+                assert_eq!(report["report"]["violations"][0]["focus_term"], "<urn:z>");
+            }
             let count = shapes.replace("sh:hasValue <urn:a>", "sh:minCount 1");
             let report = validate(root.path(), &engine, &count);
             assert_eq!(report["conforms"], expected, "{path} count {report}");
+            assert_eq!(report["violations"], if expected { 0 } else { 2 });
         }
     }
 }

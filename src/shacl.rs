@@ -38,6 +38,7 @@ use shacl_validation::shape_validation::{Validate, ValueNodesOps};
 use shacl_validation::validation_report::result::ValidationResult;
 use shacl_validation::value_nodes::ValueNodes;
 use shapes::ShapeGraph;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
@@ -1754,6 +1755,19 @@ struct PreparedPath {
     key: String,
     rendered: String,
     query: Option<String>,
+    nullable: Cell<Option<bool>>,
+}
+
+impl PreparedPath {
+    fn allows_empty(&self, shapes: &ShapeGraph<'_>, queries: &PreparedQueries<'_>) -> Result<bool> {
+        if let Some(nullable) = self.nullable.get() {
+            return Ok(nullable);
+        }
+        let nullable = allows_empty_path(shapes, &self.key, 32)?;
+        queries.check()?;
+        self.nullable.set(Some(nullable));
+        Ok(nullable)
+    }
 }
 
 impl budget::Session<VisitKey, Vec<Value>, anyhow::Error> for Composed<'_, '_, '_> {
@@ -1856,6 +1870,7 @@ impl Composed<'_, '_, '_> {
                 key,
                 rendered,
                 query,
+                nullable: Cell::new(None),
             }))
         } else {
             None
@@ -1906,7 +1921,7 @@ impl Composed<'_, '_, '_> {
         if values.is_empty()
             && let Some(plan) = &prepared_path
             && !plan.key.starts_with('<')
-            && allows_empty_path(self.shapes, &plan.key, 32)?
+            && plan.allows_empty(self.shapes, self.queries)?
         {
             ensure!(
                 focus.len().saturating_mul(2) <= 1024 * 1024,
