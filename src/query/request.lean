@@ -70,6 +70,11 @@ def iriEnd (i : Nat) : List Nat → Option Nat
 
 def commentEnd (c : Nat) : Prop := c = 10 ∨ c = 13
 
+/-- Build a projection index only when both the existing projection and the
+guaranteed number of names justify it. The list determines output order. -/
+def bindingIndexAllowed (columns minimumNames : Nat) : Prop :=
+  64 ≤ columns ∧ 64 ≤ minimumNames
+
 /-- A cached query has already passed local admission. A focus evaluation
 only accepts SELECT, even when a general query previously cached an ASK. -/
 def focusPlan (cached : Option Kind) (parse : Unit → Option Kind) : Option Kind :=
@@ -125,11 +130,6 @@ theorem appendBinding_exact {A : Type} [BEq A] (variables : List A) (value : A)
     (if present then variables else variables ++ [value]) =
       (if variables.contains value then variables else variables ++ [value]) := by
   rw [sound]
-
-/-- Build a projection index only when both the existing projection and the
-guaranteed number of names justify it. The list determines output order. -/
-def bindingIndexAllowed (columns minimumNames : Nat) : Prop :=
-  64 ≤ columns ∧ 64 ≤ minimumNames
 
 theorem bindingIndex_sparse (columns minimumNames : Nat) (few : minimumNames < 64) :
     ¬ bindingIndexAllowed columns minimumNames :=
