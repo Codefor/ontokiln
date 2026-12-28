@@ -25,6 +25,13 @@ def deliver (limit header trailer : Nat) (encode : List (Nat × Nat) → Nat)
   let bytes := header + ((rows keep bindings).map encode).sum + trailer
   if bytes ≤ limit then some bytes else none
 
+/-- Plan membership once, then visit each internal slot once per emitted
+row. The counters measure logical probes, independent of the JSON codec. -/
+def projectBatch (keep : Nat → Bool) (columns : List Nat)
+    (values : List (List (Option Nat))) : Nat × Nat × List (List (Nat × Nat)) :=
+  let slots := selectSlots keep columns
+  (columns.length, slots.length * values.length, values.map (slotBindings slots))
+
 theorem selected_before_encoding (keep : Nat → Bool) (columns : List Nat)
     (values : List (Option Nat)) :
     slotBindings (selectSlots keep columns) values =
@@ -55,5 +62,18 @@ theorem budget_exact (header trailer : Nat) (encode : List (Nat × Nat) → Nat)
     deliver limit header trailer encode keep bindings = some bytes ↔ bytes ≤ limit := by
   dsimp
   simp [deliver]
+
+theorem project_batch_exact (keep : Nat → Bool) (columns : List Nat)
+    (values : List (List (Option Nat))) :
+    projectBatch keep columns values =
+      (columns.length, columns.length * values.length,
+        rows keep (values.map (slotBindings (columns.map some)))) := by
+  simp only [projectBatch, rows, List.map_map]
+  have same : slotBindings (selectSlots keep columns) =
+      row keep ∘ slotBindings (columns.map some) := by
+    funext value
+    exact selected_before_encoding keep columns value
+  rw [same]
+  simp [selectSlots]
 
 end PublicOutput

@@ -10,6 +10,21 @@ def appendBytes (hasPrevious : Bool) (separator value : Nat) : Nat :=
 def nativeWork (valuesPerFocus : List Nat) : Nat :=
   max 1 ((valuesPerFocus.map (max 1)).sum)
 
+inductive ClassProjection where
+  | fallback
+  | stopped
+  | scan (room charged : Nat)
+  deriving DecidableEq
+
+/-- The local cap selects the graph route. Only accepted ranges request
+a charge for their entire physical width before reading any candidate. -/
+def classProjection (room used limit width : Nat) : ClassProjection :=
+  if width ≤ room then
+    match reserve limit used width with
+    | some next => .scan (room - width) next
+    | none => .stopped
+  else .fallback
+
 theorem reserve_exact (limit live bytes next : Nat) :
     reserve limit live bytes = some next ↔ live + bytes ≤ limit ∧ next = live + bytes := by
   unfold reserve
@@ -25,5 +40,22 @@ theorem append_bound (limit live separator value next : Nat) (previous : Bool)
     next ≤ limit := by
   have ⟨fits, assigned⟩ := (reserve_exact _ _ _ _).mp h
   simpa [assigned] using fits
+
+theorem class_projection_scan (room used limit width left charged : Nat) :
+    classProjection room used limit width = .scan left charged ↔
+      width ≤ room ∧ used + width ≤ limit ∧ left = room - width ∧ charged = used + width := by
+  by_cases roomOK : width ≤ room <;> by_cases budgetOK : used + width ≤ limit <;>
+    simp [classProjection, reserve, roomOK, budgetOK, eq_comm]
+
+theorem class_projection_fallback (room used limit width : Nat) :
+    classProjection room used limit width = .fallback ↔ room < width := by
+  by_cases roomOK : width ≤ room <;> by_cases budgetOK : used + width ≤ limit <;>
+    simp [classProjection, reserve, roomOK, budgetOK] <;> omega
+
+theorem class_projection_stop (room used limit width : Nat) :
+    classProjection room used limit width = .stopped ↔
+      width ≤ room ∧ limit < used + width := by
+  by_cases roomOK : width ≤ room <;> by_cases budgetOK : used + width ≤ limit <;>
+    simp [classProjection, reserve, roomOK, budgetOK] <;> omega
 
 end RuntimeBudget

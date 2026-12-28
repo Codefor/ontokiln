@@ -26,4 +26,16 @@ theorem component_input :
     reserve 8 2 (nativeWork [0, 5]) = some 8 ∧
     reserve 7 2 (nativeWork [0, 5]) = none ∧ nativeWork [] = 1 := by decide
 
+-- The asserted type range includes a duplicate from another named graph.
+-- The subclass range then spends the remainder of the same request budget.
+theorem class_projection_physical :
+    classProjection 10 1 6 3 = .scan 7 4 ∧
+    classProjection 7 4 6 2 = .scan 5 6 ∧
+    classProjection 7 4 5 2 = .stopped := by decide
+
+-- An overwide range selects the fallback without a reservation or a read.
+theorem class_projection_route :
+    classProjection 2 1 1 3 = .fallback ∧
+    classProjection 2 1 3 2 = .scan 0 3 := by decide
+
 end RuntimeBudget
