@@ -214,16 +214,22 @@ impl EngineV4 {
     ) -> Result<()> {
         match results {
             QueryResults::Solutions(rows) => {
-                for name in ["s", "p", "o"] {
-                    ensure!(
-                        rows.variables().iter().any(|v| v.as_str() == name),
-                        "INVALID_QUERY|derived SELECT requires s, p and o columns"
-                    );
+                let mut slots = [0; 3];
+                for (slot, name) in slots.iter_mut().zip(["s", "p", "o"]) {
+                    *slot = rows
+                        .variables()
+                        .iter()
+                        .position(|v| v.as_str() == name)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "INVALID_QUERY|derived SELECT requires s, p and o columns"
+                            )
+                        })?;
                 }
                 for row in rows {
                     let row = row?;
-                    let [s, p, o] = ["s", "p", "o"].map(|name| {
-                        row.get(name).cloned().ok_or_else(|| {
+                    let [s, p, o] = slots.map(|slot| {
+                        row.get(slot).cloned().ok_or_else(|| {
                             anyhow::anyhow!(
                                 "INVALID_QUERY|derived query returned an unbound RDF term"
                             )
