@@ -70,4 +70,20 @@ def iriEnd (i : Nat) : List Nat → Option Nat
 
 def commentEnd (c : Nat) : Prop := c = 10 ∨ c = 13
 
+/-- A cached query has already passed local admission. A focus evaluation
+only accepts SELECT, even when a general query previously cached an ASK. -/
+def focusPlan (cached : Option Kind) (parse : Unit → Option Kind) : Option Kind :=
+  (cached.orElse parse).filter (fun k => decide (k = .select))
+
+theorem focusPlan_hit (kind : Kind) (parse : Unit → Option Kind) :
+    focusPlan (some kind) parse = if kind = .select then some kind else none := by
+  by_cases h : kind = .select <;> simp [focusPlan, h]
+
+theorem focusPlan_local (kind : Kind) (dataset : Bool)
+    (admitted : accepted .publicQuery kind dataset) :
+    focusPlan (some kind) (fun _ => none) = some kind ↔ accepted .selectOnly kind dataset := by
+  rw [focusPlan_hit]
+  have noDataset := admitted.1
+  cases kind <;> simp [accepted, noDataset]
+
 end Request
