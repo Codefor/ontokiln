@@ -660,6 +660,37 @@ fn custom_validators_bind_the_current_shape_focus_parameter_and_each_value() {
 }
 
 #[test]
+fn inactive_custom_constraints_are_scoped_to_the_shape() {
+    let root = tempdir().unwrap();
+    let engine = build(root.path(), "", "turtle", "no-rules-v1");
+    let shapes = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/> .
+        ex:Inactive a sh:NodeShape; sh:targetNode ex:A, ex:B .
+        ex:UsesValidator a sh:NodeShape; sh:targetNode ex:A, ex:B; ex:allowed ex:A .
+        ex:Check a sh:ConstraintComponent; sh:parameter [ sh:path ex:allowed ];
+          sh:validator [ sh:ask "ASK { FILTER ($this = $allowed && $value = $this) }" ] .
+    "#;
+    let report = validate(root.path(), &engine, shapes);
+    let rows = report["report"]["violations"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{report}");
+    assert_eq!(rows[0]["source_shape"], "https://example.org/UsesValidator");
+    assert_eq!(rows[0]["focus_node"], "https://example.org/B");
+
+    let malformed = shapes.replace("sh:parameter [ sh:path ex:allowed ];", "");
+    let external = source(root.path(), "invalid.ttl", "turtle", &malformed);
+    let error = engine
+        .validate_shape_sources(&[external], None, None, 64)
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("declaration requires parameters"),
+        "{error}"
+    );
+}
+
+#[test]
 fn custom_constraint_visits_the_last_pair_of_rdf_parameters() {
     let root = tempdir().unwrap();
     let engine = build(

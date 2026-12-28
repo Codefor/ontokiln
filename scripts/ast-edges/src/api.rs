@@ -3625,6 +3625,51 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             violation,
         )?);
         ..;
+        if !self.without_custom_constraints.contains(shape) {
+            let mut applies = false;
+            for component in self
+                .shapes
+                .subjects(&iri(&format!("{RDF}type")), sh_iri!("ConstraintComponent"))
+            {
+                for mut bindings in parameter_bindings(self.shapes, &component, shape, false)? {
+                    applies = true;
+                    evaluation::scope(&mut bindings, focus, shape);
+                    let validators = self.shapes.objects(&component, sh_iri!("validator"));
+                    ensure!(
+                        !validators.is_empty(),
+                        "SHACL custom constraint validator is missing"
+                    );
+                    for validator in &validators {
+                        let ask = self.shapes.objects(validator, sh_iri!("ask"));
+                        let select = self.shapes.objects(validator, sh_iri!("select"));
+                        let form =
+                            constraints::declaration(ask.len(), select.len()).ok_or_else(|| {
+                                anyhow::anyhow!("SHACL validator must declare one ASK or SELECT")
+                            })?;
+                        let text =
+                            value(ask.iter().chain(select.iter()).next().expect("one query"));
+                        let text = prefixed_query(self.shapes, validator, &text)?;
+                        let text = crate::query::shacl_path(&text, path)?;
+                        for node in &values {
+                            if let Some(report) = evaluation::check(
+                                &api,
+                                &mut bindings,
+                                form,
+                                &text,
+                                &component,
+                                node,
+                            )? {
+                                violations.push(report);
+                            }
+                        }
+                    }
+                }
+            }
+            if !applies {
+                self.queries.check()?;
+                self.without_custom_constraints.insert(shape.to_owned());
+            }
+        }
         for child in self.shapes.objects(shape, sh_iri!("property")) {
             for node in &values {
                 let start = violations.len();
@@ -3781,6 +3826,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             schema_configuration,
             schemas,
             paths: BTreeMap::new(),
+            without_custom_constraints: BTreeSet::new(),
             cache,
             unique_visits,
             active,

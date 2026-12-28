@@ -998,6 +998,11 @@ cases = {
         "self.reasoner.execute(&parsed, view)",
         "self.reasoner.execute(&parsed, View::Closure)",
     ),
+    "api-validate-inactive-custom-shape": (
+        "src/shacl.rs",
+        "if !self.without_custom_constraints.contains(shape) {",
+        "if self.without_custom_constraints.is_empty() {",
+    ),
     "api-validate-nullable-cache": (
         "src/shacl.rs",
         "if let Some(nullable) = self.nullable.get() {\n            return Ok(nullable);",

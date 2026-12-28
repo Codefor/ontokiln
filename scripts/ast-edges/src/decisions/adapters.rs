@@ -395,6 +395,7 @@ pub(super) fn extract() {
         schema_configuration,
         schemas,
         paths: BTreeMap::new(),
+        without_custom_constraints: BTreeSet::new(),
         cache,
         unique_visits,
         active,
