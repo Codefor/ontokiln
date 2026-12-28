@@ -196,11 +196,11 @@ pub(super) fn extract() {
     );
     fixed(
         file,
-        "Value::restrict",
+        "Option::restrict",
         r##"{
-        self.as_object_mut()
-            .context("invalid SELECT result row")?
-            .retain(|name, _| keep.contains(name));
+        if self.as_ref().is_some_and(|variable| !keep.contains(variable)) {
+            *self = None;
+        }
         Ok(())
     }"##,
     );

@@ -1152,7 +1152,7 @@ cases = {
         "&self.named_inferred,",
         "&self.named_asserted,",
     ),
-    "api-bound-output-slot": (
+    "api-derived-output-slot": (
         "crates/reasoner/src/v4.rs",
         "var.as_ref().zip(row.get(index))",
         "var.as_ref().zip(row.get(index + 1))",
