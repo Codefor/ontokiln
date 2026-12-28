@@ -310,6 +310,33 @@ fn parameters_initial_variables_and_values_keep_the_ordinary_contract() {
     );
     let stage = &r.report.derived_stages[0];
     assert_eq!((stage.intermediate_rows, stage.distinct_facts), (2, 1));
+
+    for (bytes, expected) in [
+        (answer.len(), Status::Complete),
+        (answer.len() - 1, Status::OutputBudgetExceeded),
+    ] {
+        let response = query_with_derived(
+            &engine,
+            DerivedRequest {
+                query,
+                view: View::Asserted,
+                parameters: &parameters,
+                rdf_bindings: &rdf_bindings,
+                values: &values,
+                derived,
+            },
+            &Options {
+                max_output_bytes: Some(bytes),
+                ..Default::default()
+            },
+        );
+        assert!(response.report.final_started && response.report.derived_stages[0].complete);
+        assert_eq!(response.report.total.status, expected);
+        assert_eq!(
+            response.answer.as_deref(),
+            (expected == Status::Complete).then_some(answer.as_slice())
+        );
+    }
 }
 
 #[test]
@@ -441,5 +468,64 @@ fn per_stage_join_counts_accumulate_but_peak_buffers_are_not_summed() {
             assert_eq!(r.report.total.status, Status::JoinBudgetExceeded);
             assert!(!r.report.final_started && r.answer.is_none());
         }
+    }
+}
+
+#[test]
+fn derived_runtime_limit_stops_either_stage_and_retries_without_publishing() {
+    use ontokiln::engine::controlled::{
+        RuntimeLimit, RuntimeOptions, query_with_derived_with_runtime_limits,
+    };
+    let engine = engine();
+    let stages = [r#"SELECT (<urn:a> AS ?s) (<urn:joined> AS ?p)
+        (GROUP_CONCAT(?v; SEPARATOR="") AS ?o) WHERE { VALUES ?v { "ab" "cd" } }"#
+        .to_owned()];
+    let text = r#"SELECT (STRLEN(GROUP_CONCAT(?o; SEPARATOR=":")) AS ?n)
+        WHERE { <urn:a> <urn:joined> ?o VALUES ?repeat { 0 1 } }"#;
+    let mut options = RuntimeOptions::default();
+    for (cap, final_started, peak) in [(3, false, 2), (8, true, 4), (9, true, 9)] {
+        options.max_group_concat_bytes = Some(cap);
+        let output = query_with_derived_with_runtime_limits(
+            &engine,
+            DerivedRequest {
+                query: text,
+                view: View::Closure,
+                parameters: &BTreeMap::new(),
+                rdf_bindings: &BTreeMap::new(),
+                values: &[],
+                derived: DerivedOptions {
+                    queries: &stages,
+                    max_derived_facts: 1,
+                    max_intermediate_rows: 1,
+                },
+            },
+            &options,
+        );
+        assert_eq!(
+            output.response.report.final_started, final_started,
+            "{output:?}"
+        );
+        assert_eq!(output.runtime.peak_group_concat_bytes, peak, "{output:?}");
+        if cap == 9 {
+            let answer: Value = serde_json::from_slice(&output.response.answer.unwrap()).unwrap();
+            assert_eq!(answer["results"]["bindings"][0]["n"]["value"], "9");
+            assert_eq!(output.response.report.total.status, Status::Complete);
+            assert_eq!(output.runtime.exhausted, None);
+        } else {
+            assert_eq!(
+                output.response.report.total.status,
+                Status::BufferBudgetExceeded
+            );
+            assert_eq!(
+                output.runtime.exhausted,
+                Some(RuntimeLimit::GroupConcatBytes)
+            );
+            assert!(output.response.answer.is_none());
+        }
+        let retained = engine
+            .query("ASK { <urn:a> <urn:joined> ?o }", View::Closure)
+            .unwrap();
+        let answer: Value = serde_json::from_slice(&retained).unwrap();
+        assert_eq!(answer["boolean"], false);
     }
 }

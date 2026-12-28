@@ -455,16 +455,36 @@ impl<'a> Prepared<'a> {
             probes,
             head_bitmap_words,
         };
+        let mut fixed_heads = HashMap::<u32, Vec<&[Cell; 4]>>::new();
+        let mut variable_heads = Vec::new();
+        if task.is_rules() {
+            for rule in &task.program {
+                match rule.head[2] {
+                    Cell::Fixed(predicate) => {
+                        fixed_heads.entry(predicate).or_default().push(&rule.head)
+                    }
+                    Cell::Var(_) => variable_heads.push(&rule.head),
+                }
+            }
+        }
+        let mut previous_width = None;
         for p in &task.program {
             task.dynamic.push(
                 p.body
                     .iter()
                     .map(|atom| {
                         task.is_rules()
-                            && task
-                                .program
-                                .iter()
-                                .any(|other| could_feed(&other.head, atom))
+                            && match atom[2] {
+                                Cell::Fixed(predicate) => fixed_heads
+                                    .get(&predicate)
+                                    .into_iter()
+                                    .flatten()
+                                    .chain(&variable_heads)
+                                    .any(|head| could_feed(head, atom)),
+                                Cell::Var(_) => {
+                                    task.program.iter().any(|rule| could_feed(&rule.head, atom))
+                                }
+                            }
                     })
                     .collect(),
             );
@@ -473,10 +493,19 @@ impl<'a> Prepared<'a> {
                     .iter()
                     .map(|atom| {
                         let [_, s, p, o] = atom_pattern(atom, &task.conditions.seed);
-                        pack.matching(s, p, o, None, View::Closure)
+                        let key = [s, p, o];
+                        if let Some((previous, width)) = previous_width
+                            && previous == key
+                        {
+                            return width;
+                        }
+                        let width = pack
+                            .matching(s, p, o, None, View::Closure)
                             .size_hint()
                             .1
-                            .expect("Pack interval") as u64
+                            .expect("Pack interval") as u64;
+                        previous_width = Some((key, width));
+                        width
                     })
                     .collect(),
             );

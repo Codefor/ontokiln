@@ -100,3 +100,58 @@ def solutions {T R E : Type} (failed : T → Bool) (render : T → R) (error : E
   if rows.any failed then .error error else .ok (rows.map render)
 
 end Constraints
+
+namespace Constraints
+
+/-- A native schema receives the original RDF predicate unless its exact
+IRI is handled by target discovery or delegated validation. -/
+def nativePredicate (iri : String → String) (targets delegated : List String)
+    (predicate : String) : Bool :=
+  !(((targets.map iri) ++ (delegated.map iri)).any (predicate == ·))
+
+theorem nativePredicate_exact (iri : String → String) (targets delegated : List String)
+    (predicate : String) :
+    nativePredicate iri targets delegated predicate =
+      (!(targets.any (fun name => predicate == iri name) ||
+        delegated.any (fun name => predicate == iri name))) := by
+  simp [nativePredicate, List.any_map, Function.comp_def]
+
+end Constraints
+
+namespace Constraints
+
+def customRows {C R E : Type} (bindings : C → Except E Bool)
+    (validate : C → Except E (List R)) : List C → Except E (List R)
+  | [] => .ok []
+  | component :: remaining =>
+    match bindings component with
+    | .error error => .error error
+    | .ok false => customRows bindings validate remaining
+    | .ok true =>
+      match validate component with
+      | .error error => .error error
+      | .ok rows => (customRows bindings validate remaining).map (rows ++ ·)
+
+/-- A shape is inactive only after every declaration returns no bindings.
+The scan and its first error still occur when that fact is unavailable. -/
+def replayCustom {C R E : Type} (inactive : Bool) (bindings : C → Except E Bool)
+    (validate : C → Except E (List R)) (components : List C) : Except E (List R) :=
+  if inactive then .ok [] else customRows bindings validate components
+
+theorem replayCustom_exact {C R E : Type} (inactive : Bool) (bindings : C → Except E Bool)
+    (validate : C → Except E (List R)) (components : List C)
+    (sound : inactive = true → ∀ c ∈ components, bindings c = .ok false) :
+    replayCustom inactive bindings validate components = customRows bindings validate components := by
+  cases inactive with
+  | false => rfl
+  | true =>
+    have skip (cs : List C) (absent : ∀ c ∈ cs, bindings c = .ok false) :
+        customRows bindings validate cs = .ok [] := by
+      induction cs with
+      | nil => rfl
+      | cons head tail ih =>
+        rw [customRows, absent head List.mem_cons_self]
+        exact ih (fun c hc => absent c (List.mem_cons_of_mem _ hc))
+    exact (skip components (sound rfl)).symm
+
+end Constraints

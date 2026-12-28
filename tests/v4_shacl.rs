@@ -66,6 +66,58 @@ fn shacl_sparql_constraint_and_sequence_path_consume_closure() {
 }
 
 #[test]
+fn prepared_paths_are_scoped_to_shape_and_validation() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        r#"
+        <urn:a> <urn:edge> <urn:node>; <urn:direct> "good" .
+        <urn:b> <urn:edge> <urn:missing>; <urn:direct> "bad" .
+        <urn:node> <urn:label> "good" .
+        "#,
+        "turtle",
+        "no-rules-v1",
+    );
+    let shapes = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:A> a sh:PropertyShape; sh:targetNode <urn:a>, <urn:b>;
+            sh:path (<urn:edge> <urn:label>); sh:hasValue "good" .
+        <urn:B> a sh:PropertyShape; sh:targetNode <urn:a>, <urn:b>;
+            sh:path <urn:direct>; sh:hasValue "bad" .
+    "#;
+    let check = |shapes: &str, expected: &[(&str, &str, &str)]| {
+        let report = validate(root.path(), &engine, shapes);
+        let rows = report["report"]["violations"].as_array().unwrap();
+        let mut actual: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row["source_shape"].as_str().unwrap(),
+                    row["focus_node"].as_str().unwrap(),
+                    row["path"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        actual.sort_unstable();
+        assert_eq!(actual, expected);
+    };
+    let original = [
+        ("urn:A", "urn:b", "(<urn:edge>/<urn:label>)"),
+        ("urn:B", "urn:a", "<urn:direct>"),
+    ];
+    check(shapes, &original);
+    check(
+        &shapes.replace("<urn:direct>", "<urn:absent>"),
+        &[
+            original[0],
+            ("urn:B", "urn:a", "<urn:absent>"),
+            ("urn:B", "urn:b", "<urn:absent>"),
+        ],
+    );
+    check(shapes, &original);
+}
+
+#[test]
 fn shacl_sparql_uses_deduplicated_closure_without_named_graphs() {
     let root = tempdir().unwrap();
     let engine = build(
@@ -608,6 +660,37 @@ fn custom_validators_bind_the_current_shape_focus_parameter_and_each_value() {
 }
 
 #[test]
+fn inactive_custom_constraints_are_scoped_to_the_shape() {
+    let root = tempdir().unwrap();
+    let engine = build(root.path(), "", "turtle", "no-rules-v1");
+    let shapes = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/> .
+        ex:Inactive a sh:NodeShape; sh:targetNode ex:A, ex:B .
+        ex:UsesValidator a sh:NodeShape; sh:targetNode ex:A, ex:B; ex:allowed ex:A .
+        ex:Check a sh:ConstraintComponent; sh:parameter [ sh:path ex:allowed ];
+          sh:validator [ sh:ask "ASK { FILTER ($this = $allowed && $value = $this) }" ] .
+    "#;
+    let report = validate(root.path(), &engine, shapes);
+    let rows = report["report"]["violations"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{report}");
+    assert_eq!(rows[0]["source_shape"], "https://example.org/UsesValidator");
+    assert_eq!(rows[0]["focus_node"], "https://example.org/B");
+
+    let malformed = shapes.replace("sh:parameter [ sh:path ex:allowed ];", "");
+    let external = source(root.path(), "invalid.ttl", "turtle", &malformed);
+    let error = engine
+        .validate_shape_sources(&[external], None, None, 64)
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("declaration requires parameters"),
+        "{error}"
+    );
+}
+
+#[test]
 fn custom_constraint_visits_the_last_pair_of_rdf_parameters() {
     let root = tempdir().unwrap();
     let engine = build(
@@ -793,6 +876,11 @@ fn path_substitution_preserves_data_and_escaped_local_names() {
         );
         assert!(shacl_path(&input, None).is_err());
     }
+    let repeated = format!("{prefix}$PATH ?o . $this ?PATH{suffix}");
+    assert_eq!(
+        shacl_path(&repeated, Some("<urn:p>")).unwrap(),
+        format!("{prefix}<urn:p> ?o . $this <urn:p>{suffix}")
+    );
     let query = format!("{prefix}<urn:p>{suffix}");
     assert_eq!(shacl_path(&query, None).unwrap(), query);
     assert!(!contains_variable(&query, "PATH"));
@@ -1032,14 +1120,22 @@ fn explicit_focus_can_take_zero_steps_outside_the_graph() {
         ] {
             let shapes = format!(
                 "@prefix sh: <http://www.w3.org/ns/shacl#> .
-                <urn:S> a sh:PropertyShape; sh:targetNode <urn:a>;
-                    sh:path {path}; sh:hasValue <urn:a> ."
+                <urn:S> a sh:PropertyShape; sh:targetNode <urn:a>, <urn:z>;
+                    sh:path {path}; sh:hasValue <urn:z> ."
             );
             let report = validate(root.path(), &engine, &shapes);
-            assert_eq!(report["conforms"], expected, "{path} {report}");
-            let count = shapes.replace("sh:hasValue <urn:a>", "sh:minCount 1");
+            assert_eq!(
+                report["violations"],
+                if expected { 1 } else { 2 },
+                "{path} {report}"
+            );
+            if expected {
+                assert_eq!(report["report"]["violations"][0]["focus_term"], "<urn:a>");
+            }
+            let count = shapes.replace("sh:hasValue <urn:z>", "sh:minCount 1");
             let report = validate(root.path(), &engine, &count);
             assert_eq!(report["conforms"], expected, "{path} count {report}");
+            assert_eq!(report["violations"], if expected { 0 } else { 2 });
         }
     }
 }
@@ -2582,4 +2678,210 @@ fn logical_datatype_branches_preserve_full_reports_and_provenance() {
             assert_eq!(row["provenance"]["data"]["status"], "matched");
         }
     }
+}
+
+#[test]
+fn runtime_validation_budget_distinguishes_cold_graph_constraints_and_reports() {
+    use ontokiln::engine::controlled::{RuntimeLimit, RuntimeOptions};
+
+    let root = tempdir().unwrap();
+    let build_engine = || {
+        build(
+            root.path(),
+            "<urn:s> <urn:p> <urn:o> .",
+            "turtle",
+            "no-rules-v1",
+        )
+    };
+    let shapes = Graph {
+        triples: [("targetNode", "<urn:s>"), ("class", "<urn:Expected>")]
+            .map(|(local, object)| {
+                [
+                    "<urn:Shape>".into(),
+                    format!("<http://www.w3.org/ns/shacl#{local}>"),
+                    object.into(),
+                ]
+            })
+            .into_iter()
+            .collect(),
+    };
+    let run = |engine: &OntologyEngine, limit| {
+        let mut options = RuntimeOptions::default();
+        options.max_native_shacl_work = limit;
+        options.execution.max_scan_rows = Some(0);
+        options.execution.max_buffered_rows = Some(0);
+        options.execution.allow_truncation = true;
+        controlled::validate_with_runtime_limits(engine, Some(&shapes), None, None, 64, &options)
+    };
+    let engine = build_engine();
+    let cold = run(&engine, None);
+    assert_eq!(cold.response.report.status, Status::Complete, "{cold:?}");
+    assert!(
+        cold.runtime.shacl_graph_work >= engine.pack().quad_count() + engine.pack().term_count()
+    );
+    assert_eq!(cold.runtime.shacl_constraint_work, 1);
+    assert!(cold.runtime.shacl_report_work > 0);
+    assert_eq!(cold.response.report.scan_rows, 0);
+    let cold_answer = cold.response.answer.unwrap();
+    let report: Value = serde_json::from_slice(&cold_answer).unwrap();
+    assert_eq!(report["violations"], 1);
+    assert_eq!(
+        report["report"]["violations"][0]["source_constraint_component"],
+        "http://www.w3.org/ns/shacl#ClassConstraintComponent"
+    );
+
+    let cold_total = cold.runtime.shacl_graph_work
+        + cold.runtime.shacl_constraint_work
+        + cold.runtime.shacl_report_work;
+    let exact = run(&build_engine(), Some(cold_total));
+    assert_eq!(exact.response.report.status, Status::Complete, "{exact:?}");
+    assert_eq!(exact.response.answer.as_ref(), Some(&cold_answer));
+
+    let fresh = build_engine();
+    let refused = run(&fresh, Some(cold.runtime.shacl_graph_work - 1));
+    assert_eq!(refused.response.report.status, Status::Failed);
+    assert_eq!(
+        refused.runtime.exhausted,
+        Some(RuntimeLimit::NativeShaclWork)
+    );
+    assert_eq!(refused.runtime.shacl_constraint_work, 0);
+    assert!(refused.response.answer.is_none());
+    let retried = run(&fresh, Some(cold_total));
+    assert_eq!(
+        retried.response.report.status,
+        Status::Complete,
+        "{retried:?}"
+    );
+    assert_eq!(retried.response.answer.as_ref(), Some(&cold_answer));
+
+    let warm_total = cold.runtime.shacl_constraint_work + cold.runtime.shacl_report_work;
+    let refused = run(&engine, Some(warm_total - 1));
+    assert_eq!(refused.runtime.shacl_graph_work, 0);
+    assert_eq!(refused.runtime.shacl_constraint_work, 1);
+    assert_eq!(
+        refused.runtime.exhausted,
+        Some(RuntimeLimit::NativeShaclWork)
+    );
+    assert!(refused.response.answer.is_none());
+    let warm = run(&engine, Some(warm_total));
+    assert_eq!(warm.runtime.shacl_graph_work, 0);
+    assert_eq!(warm.response.answer.as_ref(), Some(&cold_answer));
+}
+
+#[test]
+fn embedded_class_projection_charges_type_and_subclass_candidates_before_reading() {
+    use ontokiln::engine::controlled::{RuntimeLimit, RuntimeOptions};
+
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+        <urn:Check> a sh:PropertyShape ; sh:targetNode <urn:root> ;
+            sh:path <urn:link> ; sh:class <urn:Expected> .
+        <urn:root> <urn:link> <urn:child> .
+        <urn:child> a <urn:Actual>, <urn:Other> .
+        <urn:Actual> rdfs:subClassOf <urn:Expected> .
+        <urn:g> {
+            <urn:child> a <urn:Actual> .
+            <urn:Actual> rdfs:subClassOf <urn:Expected> .
+        }
+        "#,
+        "trig",
+        "no-rules-v1",
+    );
+    let run = |limit| {
+        let mut options = RuntimeOptions::default();
+        options.max_native_shacl_work = limit;
+        controlled::validate_with_runtime_limits(&engine, None, None, None, 64, &options)
+    };
+    let cold = run(None);
+    assert_eq!(cold.response.report.status, Status::Complete, "{cold:?}");
+    let answer = cold.response.answer.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&answer).unwrap()["conforms"],
+        true
+    );
+
+    // One projected value and three physical type rows fit. Two subclass
+    // rows would exceed the same request budget before native evaluation.
+    let refused = run(Some(5));
+    assert_eq!(refused.response.report.status, Status::Failed);
+    assert_eq!(
+        refused.runtime.exhausted,
+        Some(RuntimeLimit::NativeShaclWork)
+    );
+    assert_eq!(refused.runtime.shacl_graph_work, 4);
+    assert_eq!(refused.runtime.shacl_constraint_work, 0);
+    assert!(refused.response.answer.is_none());
+
+    let exact = run(Some(7));
+    assert_eq!(exact.response.report.status, Status::Complete, "{exact:?}");
+    assert_eq!(exact.runtime.shacl_graph_work, 6);
+    assert_eq!(exact.runtime.shacl_constraint_work, 1);
+    assert_eq!(exact.response.answer.as_ref(), Some(&answer));
+}
+
+#[test]
+fn native_constraint_admission_charges_the_values_for_each_component() {
+    use ontokiln::engine::controlled::{RuntimeLimit, RuntimeOptions};
+
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        r#"<urn:s> <urn:p> "a", "ab", "abc" ."#,
+        "turtle",
+        "no-rules-v1",
+    );
+    let shapes = Graph {
+        triples: [
+            ("targetNode", "<urn:s>"),
+            ("path", "<urn:p>"),
+            ("datatype", "<http://www.w3.org/2001/XMLSchema#integer>"),
+            ("nodeKind", "<http://www.w3.org/ns/shacl#IRI>"),
+        ]
+        .map(|(local, object)| {
+            [
+                "<urn:Shape>".into(),
+                format!("<http://www.w3.org/ns/shacl#{local}>"),
+                object.into(),
+            ]
+        })
+        .into_iter()
+        .collect(),
+    };
+    let run = |limit| {
+        let mut options = RuntimeOptions::default();
+        options.max_native_shacl_work = limit;
+        controlled::validate_with_runtime_limits(&engine, Some(&shapes), None, None, 64, &options)
+    };
+    let warmup = run(None);
+    assert_eq!(
+        warmup.response.report.status,
+        Status::Complete,
+        "{warmup:?}"
+    );
+    let warm = run(None);
+    assert_eq!(warm.response.report.status, Status::Complete, "{warm:?}");
+    assert_eq!(warm.runtime.shacl_constraint_work, 6);
+    let expected = warm.response.answer.unwrap();
+    let report: Value = serde_json::from_slice(&expected).unwrap();
+    assert_eq!(report["violations"], 6);
+
+    let gate = warm.runtime.shacl_graph_work + 3;
+    let refused = run(Some(gate));
+    assert_eq!(
+        refused.runtime.exhausted,
+        Some(RuntimeLimit::NativeShaclWork)
+    );
+    assert_eq!(refused.runtime.shacl_constraint_work, 3);
+    assert_eq!(refused.runtime.shacl_report_work, 0);
+    assert!(refused.response.answer.is_none());
+
+    let exact = run(Some(
+        warm.runtime.shacl_graph_work + 6 + warm.runtime.shacl_report_work,
+    ));
+    assert_eq!(exact.response.report.status, Status::Complete, "{exact:?}");
+    assert_eq!(exact.response.answer.as_ref(), Some(&expected));
 }

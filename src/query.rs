@@ -28,9 +28,24 @@ pub fn expose_bindings(
     };
     let variables = projection(pattern)?;
     let original = is_select.then(|| variables.iter().map(|v| v.as_str().to_owned()).collect());
+    const INDEX_THRESHOLD: usize = 64;
+    let many_names = names.size_hint().0 >= INDEX_THRESHOLD;
+    let mut index = None;
     for name in names {
         let variable = oxrdf::Variable::new(name)?;
-        if !variables.contains(&variable) {
+        if many_names && index.is_none() && variables.len() >= INDEX_THRESHOLD {
+            index = Some(
+                variables
+                    .iter()
+                    .cloned()
+                    .collect::<std::collections::HashSet<_>>(),
+            );
+        }
+        let added = match &mut index {
+            Some(index) => index.insert(variable.clone()),
+            None => !variables.contains(&variable),
+        };
+        if added {
             variables.push(variable);
         }
     }
@@ -38,13 +53,13 @@ pub fn expose_bindings(
 }
 
 #[derive(Clone)]
-struct Token {
-    word: String,
+struct Token<'a> {
+    word: &'a str,
     start: usize,
     end: usize,
 }
 
-fn tokens(text: &str) -> Vec<Token> {
+fn tokens(text: &str) -> Vec<Token<'_>> {
     let b = text.as_bytes();
     let mut i = 0;
     let mut result = vec![];
@@ -109,7 +124,7 @@ fn tokens(text: &str) -> Vec<Token> {
             continue;
         }
         result.push(Token {
-            word: text[start..i].into(),
+            word: &text[start..i],
             start,
             end: i,
         });
@@ -117,7 +132,7 @@ fn tokens(text: &str) -> Vec<Token> {
     result
 }
 
-impl request::Lexeme<str> for Token {
+impl request::Lexeme<str> for Token<'_> {
     fn keyword(&self) -> bool {
         self.word.eq_ignore_ascii_case("FROM") || self.word.eq_ignore_ascii_case("SERVICE")
     }
@@ -126,16 +141,21 @@ impl request::Lexeme<str> for Token {
     }
 }
 
-impl request::Row<std::collections::BTreeSet<String>, anyhow::Error> for Value {
-    fn restrict(&mut self, keep: &std::collections::BTreeSet<String>) -> Result<()> {
-        self.as_object_mut()
-            .context("invalid SELECT result row")?
-            .retain(|name, _| keep.contains(name));
+impl request::Row<std::collections::BTreeSet<&oxrdf::Variable>, anyhow::Error>
+    for Option<oxrdf::Variable>
+{
+    fn restrict(&mut self, keep: &std::collections::BTreeSet<&oxrdf::Variable>) -> Result<()> {
+        if self
+            .as_ref()
+            .is_some_and(|variable| !keep.contains(variable))
+        {
+            *self = None;
+        }
         Ok(())
     }
 }
 
-fn local(text: &str, mode: request::Mode, message: &str) -> Result<()> {
+fn local(text: &str, mode: request::Mode, message: &str) -> Result<spargebra::Query> {
     let parsed = spargebra::SparqlParser::new().parse_query(text)?;
     // A spelling like service:label or ex:derived-from can contain a
     // keyword. Resolve ambiguous tokens with the parser, which expands
@@ -158,10 +178,14 @@ fn local(text: &str, mode: request::Mode, message: &str) -> Result<()> {
         request::accepted(mode, kind, parsed.dataset().is_some()),
         "{message}"
     );
-    Ok(())
+    Ok(parsed)
 }
 
 pub fn local_query(text: &str) -> Result<()> {
+    parse_local_query(text).map(drop)
+}
+
+pub(crate) fn parse_local_query(text: &str) -> Result<spargebra::Query> {
     local(
         text,
         request::Mode::Public,
@@ -198,6 +222,10 @@ pub fn contains_variable(text: &str, name: &str) -> bool {
 }
 
 pub fn local_select(text: &str) -> Result<()> {
+    parse_local_select(text).map(drop)
+}
+
+pub(crate) fn parse_local_select(text: &str) -> Result<spargebra::Query> {
     local(
         text,
         request::Mode::SelectOnly,
@@ -206,6 +234,10 @@ pub fn local_select(text: &str) -> Result<()> {
 }
 
 pub fn local_derived_query(text: &str) -> Result<()> {
+    parse_local_derived_query(text).map(drop)
+}
+
+pub(crate) fn parse_local_derived_query(text: &str) -> Result<spargebra::Query> {
     local(
         text,
         request::Mode::Derived,
@@ -214,17 +246,21 @@ pub fn local_derived_query(text: &str) -> Result<()> {
 }
 
 pub fn shacl_path(text: &str, path: Option<&str>) -> Result<String> {
-    let mut output = text.to_owned();
-    for token in tokens(text)
+    let mut matches = tokens(text)
         .into_iter()
-        .rev()
-        .filter(|t| t.word == "$PATH" || t.word == "?PATH")
-    {
-        output.replace_range(
-            token.start..token.end,
-            path.context("SHACL PATH requires a PropertyShape path")?,
-        );
+        .filter(|t| t.word == "$PATH" || t.word == "?PATH");
+    let Some(first) = matches.next() else {
+        return Ok(text.to_owned());
+    };
+    let path = path.context("SHACL PATH requires a PropertyShape path")?;
+    let mut output = String::with_capacity(text.len());
+    let mut copied = 0;
+    for token in std::iter::once(first).chain(matches) {
+        output.push_str(&text[copied..token.start]);
+        output.push_str(path);
+        copied = token.end;
     }
+    output.push_str(&text[copied..]);
     Ok(output)
 }
 

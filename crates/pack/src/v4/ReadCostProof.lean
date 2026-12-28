@@ -26,6 +26,14 @@ theorem admission (manifest bodyOK fileOK counts exactEnd : Bool) :
     counts ∧ sameInput manifest bodyOK fileOK ∧ exactEnd := by
   cases manifest <;> simp [domain, binding, Captured.ioAccept, sameInput, and_assoc]
 
+/-- The large-file manifest loader releases the decoded Pack only after
+both passes and comparison of the original metadata from the second pass.
+The digest check and Pack validator are observed at their interfaces. -/
+theorem manifest_delivery (inventory counts fileOK exactEnd packOK metadataOK : Bool) :
+    Captured.ioManifestDelivery inventory counts fileOK exactEnd packOK metadataOK = true ↔
+      inventory ∧ counts ∧ fileOK ∧ exactEnd ∧ packOK ∧ metadataOK := by
+  simp [Captured.ioManifestDelivery, Captured.ioAccept, Captured.bindInput, and_assoc]
+
 /-- Count each domain's header once per full-file hash. No second copy
 of the entire file is charged. -/
 theorem work_exact (manifest : Bool) (bytes : Nat) :

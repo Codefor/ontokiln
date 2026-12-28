@@ -70,4 +70,80 @@ def iriEnd (i : Nat) : List Nat → Option Nat
 
 def commentEnd (c : Nat) : Prop := c = 10 ∨ c = 13
 
+/-- Build a projection index only when both the existing projection and the
+guaranteed number of names justify it. The list determines output order. -/
+def bindingIndexAllowed (columns minimumNames : Nat) : Prop :=
+  64 ≤ columns ∧ 64 ≤ minimumNames
+
+/-- A cached query has already passed local admission. A focus evaluation
+only accepts SELECT, even when a general query previously cached an ASK. -/
+def focusPlan (cached : Option Kind) (parse : Unit → Option Kind) : Option Kind :=
+  (cached.orElse parse).filter (fun k => decide (k = .select))
+
+theorem focusPlan_hit (kind : Kind) (parse : Unit → Option Kind) :
+    focusPlan (some kind) parse = if kind = .select then some kind else none := by
+  by_cases h : kind = .select <;> simp [focusPlan, h]
+
+theorem focusPlan_local (kind : Kind) (dataset : Bool)
+    (admitted : accepted .publicQuery kind dataset) :
+    focusPlan (some kind) (fun _ => none) = some kind ↔ accepted .selectOnly kind dataset := by
+  rw [focusPlan_hit]
+  have noDataset := admitted.1
+  cases kind <;> simp [accepted, noDataset]
+
+end Request
+
+namespace Request
+
+/-- A token view carries the same range and character sequence as the
+materialized token. Comparisons see the sequence; replacement sees the range. -/
+def tokenView (source : List Char) (range : Nat × Nat) : Nat × Nat × List Char :=
+  (range.1, range.2, (source.drop range.1).take (range.2 - range.1))
+
+theorem tokenView_exact (source : List Char) (range : Nat × Nat) :
+    tokenView source range =
+      (range.1, range.2, String.ofList ((source.drop range.1).take (range.2 - range.1)) |>.toList) := by
+  simp [tokenView]
+
+/-- The edits arrive in source order. Unchanged spans and replacements
+concatenate in that order and the original suffix is still emitted. -/
+def pathEdits {A : Type} (edits : List (List A × List A)) (suffix : List A) : List A :=
+  match edits with
+  | [] => suffix
+  | (before, replacement) :: rest => before ++ replacement ++ pathEdits rest suffix
+
+theorem pathEdits_acc {A : Type} (edits : List (List A × List A)) (initial suffix : List A) :
+    edits.foldl (fun acc (before, replacement) => acc ++ before ++ replacement) initial ++ suffix =
+      initial ++ pathEdits edits suffix := by
+  induction edits generalizing initial with
+  | nil => rfl
+  | cons edit rest induction =>
+    rcases edit with ⟨before, replacement⟩
+    simp only [List.foldl_cons]
+    rw [induction]
+    simp [pathEdits, List.append_assoc]
+
+/-- A membership cache is sound when it represents the variables already
+emitted. The ordered projection itself remains a list. -/
+theorem appendBinding_exact {A : Type} [BEq A] (variables : List A) (value : A)
+    (present : Bool) (sound : present = variables.contains value) :
+    (if present then variables else variables ++ [value]) =
+      (if variables.contains value then variables else variables ++ [value]) := by
+  rw [sound]
+
+theorem bindingIndex_sparse (columns minimumNames : Nat) (few : minimumNames < 64) :
+    ¬ bindingIndexAllowed columns minimumNames :=
+  fun indexed => Nat.not_le_of_gt few indexed.2
+
+/-- Resolve a position against the ordered SELECT header before reading
+rows. Missing variables and unbound entries keep their separate checks. -/
+def readSlot {A : Type} (header : List String) (values : List (Option A)) (name : String) :
+    Option A :=
+  (header.idxOf? name).bind (fun i => values[i]?.join)
+
+theorem readSlot_exact {A : Type} (header : List String) (values : List (Option A))
+    (name : String) (slot : Nat) (resolved : header.idxOf? name = some slot) :
+    readSlot header values name = values[slot]?.join := by
+  simp [readSlot, resolved]
+
 end Request

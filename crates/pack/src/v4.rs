@@ -400,6 +400,63 @@ impl PackV4 {
     pub fn is_asserted(&self, row: usize) -> bool {
         is_asserted(&self.asserted, row)
     }
+    /// Names in physical graph order and their presence in the asserted and
+    /// inferred views. The default graph is sorted last and has no name.
+    #[doc(hidden)]
+    pub fn named_graphs(&self) -> impl Iterator<Item = (u32, bool, bool)> + '_ {
+        let last = self.quads.partition_point(|q| q[0] != DEFAULT_GRAPH);
+        let mut start = 0;
+        self.quads[..last]
+            .chunk_by(|a, b| a[0] == b[0])
+            .map(move |run| {
+                let end = start + run.len();
+                let mut asserted = false;
+                let mut inferred = false;
+                if end - start >= 128 {
+                    (asserted, inferred) = self.large_graph_flags(start, end);
+                } else {
+                    for row in start..end {
+                        if self.is_asserted(row) {
+                            asserted = true;
+                        } else {
+                            inferred = true;
+                        }
+                        if asserted && inferred {
+                            break;
+                        }
+                    }
+                }
+                start = end;
+                (run[0][0], asserted, inferred)
+            })
+    }
+
+    #[cold]
+    fn large_graph_flags(&self, start: usize, end: usize) -> (bool, bool) {
+        let mut asserted = false;
+        let mut inferred = false;
+        let first = start.div_ceil(8);
+        let last = end / 8;
+        for &byte in &self.asserted[first..last] {
+            asserted |= byte != 0;
+            inferred |= byte != u8::MAX;
+            if asserted && inferred {
+                return (true, true);
+            }
+        }
+        for row in (start..first * 8).chain(last * 8..end) {
+            if self.is_asserted(row) {
+                asserted = true;
+            } else {
+                inferred = true;
+            }
+            if asserted && inferred {
+                break;
+            }
+        }
+        (asserted, inferred)
+    }
+
     pub fn sources(&self, row: usize) -> Option<&[u32]> {
         let start = *self.source_offsets.get(row)? as usize;
         let end = *self.source_offsets.get(row + 1)? as usize;
@@ -464,22 +521,23 @@ impl PackV4 {
             serde_json::to_vec(&self.metadata)?
         };
         poll_save(check)?;
-        let mut strings = SaveBuffer::new(check);
+        let mut dictionary_bytes = 0usize;
         let mut term_offsets = Vec::with_capacity(self.terms.len() + 1);
         term_offsets.push(0u64);
-        for term in &self.terms {
-            if check.is_some() {
-                strings.write_all(term.as_bytes())?;
-            } else {
-                strings.bytes.extend_from_slice(term.as_bytes());
+        for (index, term) in self.terms.iter().enumerate() {
+            if index != 0 && index.is_multiple_of(4096) {
+                poll_save(check)?;
             }
-            term_offsets.push(strings.len() as u64);
+            dictionary_bytes = dictionary_bytes
+                .checked_add(term.len())
+                .context("Pack v4 dictionary size overflow")?;
+            term_offsets.push(dictionary_bytes as u64);
         }
         let facts = self.fact_columns();
         // Compute the length from validated resident columns, never from wire counts.
         let lengths = [
             std::mem::size_of_val(term_offsets.as_slice()),
-            strings.len(),
+            dictionary_bytes,
             std::mem::size_of_val(facts.quads),
             facts.asserted.len(),
             std::mem::size_of_val(self.spo.as_slice()),
@@ -507,6 +565,13 @@ impl PackV4 {
             check,
             installed,
         };
+        if bytes > stream::WINDOW - HEADER_BYTES {
+            return stream::publish(&mut temp, bytes, self, &term_offsets, &metadata);
+        }
+        let mut strings = SaveBuffer::new(check);
+        for term in &self.terms {
+            strings.write_all(term.as_bytes())?;
+        }
         temp.publish(
             bytes,
             &body::Fields {
@@ -743,6 +808,15 @@ fn parse_dictionary(terms: &[String]) -> Result<Vec<TermKind>> {
     let mut parsed = Vec::with_capacity(terms.len());
     let mut canonical = String::new();
     for stored in terms {
+        if let Some(iri) = stored
+            .strip_prefix('<')
+            .and_then(|text| text.strip_suffix('>'))
+            && !iri.contains(['>', '\\'])
+            && oxrdf::NamedNodeRef::new(iri).is_ok()
+        {
+            parsed.push(TermKind::Iri);
+            continue;
+        }
         let term: oxrdf::Term = stored.parse().context("invalid Pack v4 RDF dictionary")?;
         canonical.clear();
         write!(&mut canonical, "{term}")?;
@@ -794,10 +868,6 @@ impl<'a> SaveBuffer<'a> {
             check,
         }
     }
-
-    fn len(&self) -> usize {
-        self.bytes.len()
-    }
 }
 
 impl Write for SaveBuffer<'_> {
@@ -827,9 +897,6 @@ struct PendingFile<'a> {
 
 impl PendingFile<'_> {
     fn publish(&mut self, bytes: usize, fields: &body::Fields<'_>) -> Result<()> {
-        if bytes > stream::WINDOW - HEADER_BYTES {
-            return stream::publish(self, bytes, fields);
-        }
         let mut body = Vec::new();
         body.try_reserve_exact(bytes)?;
         body::encode(&mut body, fields);
@@ -881,7 +948,6 @@ mod save_tests {
             let term = format!("\"{}\"", "a".repeat(length));
             let meta = Metadata::new("x".repeat(length), true);
             let meta_bytes = serde_json::to_vec(&meta).unwrap().len();
-            let term_bytes = term.len();
             let pack = PackV4::from_statements(vec![term], vec![], meta).unwrap();
             let dir = tempfile::tempdir().unwrap();
             let original = dir.path().join("original.pack");
@@ -893,8 +959,7 @@ mod save_tests {
             } else {
                 0
             };
-            let total =
-                5 + (meta_bytes - 1) / stream::WINDOW + (term_bytes - 1) / stream::WINDOW + windows;
+            let total = 5 + (meta_bytes - 1) / stream::WINDOW + windows;
             for stop in 1..=total + 1 {
                 let calls = Cell::new(0);
                 let report = pack.save_checked(&output, &|point| {
@@ -1071,6 +1136,38 @@ mod matching_verification;
 #[cfg(test)]
 mod tests {
     #[test]
+    fn borrowed_iris_keep_the_existing_dictionary_admission() {
+        let check = |text: String| {
+            let expected = text
+                .parse::<oxrdf::Term>()
+                .ok()
+                .filter(|term| term.to_string() == text)
+                .map(|term| TermKind::from_term(&term));
+            let actual = parse_dictionary(std::slice::from_ref(&text))
+                .ok()
+                .map(|terms| terms[0]);
+            assert!(actual == expected, "{text:?}");
+        };
+        for ascii in 0..=127 {
+            check(format!("<urn:x{}y>", char::from(ascii)));
+        }
+        for text in [
+            "<urn:雪>",
+            "<https://example.org/%20>",
+            "<relative>",
+            r"<urn:\u0061>",
+            r"<urn:\U00000061>",
+            "<urn:a>>",
+            "<urn:a> <urn:b>",
+            " <urn:a>",
+            "_:blank",
+            r#""quoted""#,
+        ] {
+            check(text.to_owned());
+        }
+    }
+
+    #[test]
     fn checked_compaction_discards_the_prefix_before_validating_the_next_window() {
         use std::cell::Cell;
         let rows = (0..257).map(|i| Statement {
@@ -1095,6 +1192,47 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn named_graph_flags_exclude_partial_bytes_from_adjacent_graphs() {
+        for prefix in 1..8 {
+            let end = prefix + 130;
+            for inside in [false, true] {
+                let words = ["<urn:g0>", "<urn:g1>", "<urn:g2>", "<urn:o>", "<urn:p>"]
+                    .map(str::to_owned)
+                    .into_iter()
+                    .chain((0..end + 7).map(|i| format!("<urn:s{i:03}>")))
+                    .collect();
+                let facts = (0..end + 7)
+                    .map(|i| {
+                        let (graph, asserted) = if i < prefix {
+                            (0, !inside)
+                        } else if i < end {
+                            (1, inside)
+                        } else {
+                            (2, !inside)
+                        };
+                        Statement {
+                            quad: [graph, (5 + i) as u32, 4, 3],
+                            asserted,
+                            sources: vec![],
+                        }
+                    })
+                    .collect();
+                let pack =
+                    PackV4::from_statements(words, facts, Metadata::new("no-rules-v1", true))
+                        .unwrap();
+                assert_eq!(
+                    pack.named_graphs().collect::<Vec<_>>(),
+                    [
+                        (0, !inside, inside),
+                        (1, inside, !inside),
+                        (2, !inside, inside)
+                    ]
+                );
+            }
+        }
+    }
 
     #[test]
     fn checked_union_keeps_its_key_and_can_stop_inside_hidden_rows() {

@@ -111,8 +111,8 @@ E1 rebuild src/delivery/RebuildProof src/delivery.rs comparison required_iff acc
 M1 decisions crates/compiler/src/v4_materialize/ProfileSeedProof crates/compiler/src/v4_materialize.rs profiles user_rules seed templates extensions list_edges step list_guard variable_and_fixed no_invalid_head list_spec published
 C1 decisions crates/compiler/src/v4/PrefixProof crates/compiler/src/v4.rs admission position ordered append prepared
 C2 decisions crates/compiler/src/v4/ProjectionProof crates/compiler/src/v4_projection.rs selection budgets metadata type_projection one_per_document first_relation selected_relations no_partial pair_spec
-P8 decisions src/identity/InspectProof src/identity.rs same_image bounds identifiers lengths dictionary span immutable publication
-P9 decisions src/artifact/InventoryProof src/artifact.rs inventory metadata producer document deliver
+P8 decisions src/identity/InspectProof src/identity.rs same_image bounds identifiers lengths dictionary span immutable publication stream_order stream_field_width stream_roundtrip
+P9 decisions src/artifact/InventoryProof src/artifact.rs inventory metadata producer document deliver stream_bound
 Q1 decisions src/query/LocalProof src/query.rs admission operators integer_operations facets serialize delivered default_once
 Q2 decisions crates/reasoner/src/parameters/TablesProof crates/reasoner/src/parameters.rs table columns external_table correlated_bag public_only optional_fallback
 E2 decisions src/engine/ReservationProof src/engine.rs reservation chain_length stages valid_triple fresh_scope matches_request isolated
@@ -127,10 +127,10 @@ Q4 decisions src/diff/DeltaProof src/diff.rs multiplicity samples complete_only 
 K1 cost crates/pack/src/v4/matching_kernel/SearchCostProof crates/pack/src/v4/matching_kernel.rs halves exact_probes scan_bound lookup repeated checked_union_window checked_union_progress checked_union_resume
 K2 cost crates/pack/src/v4/SpaceCostProof crates/pack/src/v4/wire_layout.rs wire_exact rows page_bound sort_bound
 K3 cost crates/reasoner/src/v4/MeterCostProof crates/reasoner/src/v4/controlled.rs no_wrap event trace bounded cleanup payload
-K4 cost crates/pack/src/v4/StreamCostProof crates/pack/src/v4/stream.rs progress append save_bound load_bound acceptance column_visits
+K4 cost crates/pack/src/v4/StreamCostProof crates/pack/src/v4/stream.rs progress append save_bound load_bound acceptance column_visits streamed_save_bound streamed_load_bound dictionary_round_trip decode_windows_exact
 K5 cost crates/compiler/src/v4_materialize/SeedCostProof crates/compiler/src/v4_materialize.rs selected copy_bound seed_work
 K5 cost crates/compiler/src/v4/BuildCostProof crates/compiler/src/v4.rs pop_order schedule at_most_two compact_bound indexed
-K6 cost crates/pack/src/v4/ReadCostProof crates/pack/src/v4/stream.rs domain binding admission work_exact saved
+K6 cost crates/pack/src/v4/ReadCostProof crates/pack/src/v4/stream.rs domain binding admission work_exact saved manifest_delivery
 K7 cost crates/compiler/src/v4_materialize/WorkCostProof crates/compiler/src/v4_materialize/join.rs active_exact level_bound round_bound frontier_count
 K8 rule crates/compiler/src/v4_materialize/IndexProof crates/compiler/src/v4_materialize/index_plan.rs marker_correct plan_exact planned_lookup index_cost
 K9 cost crates/pack/src/v4/IndexCostProof crates/pack/src/v4/index_build.rs budget exclusive permutation counters placement cursor_step scatter_exact secondary
@@ -146,16 +146,16 @@ K15 cost crates/compiler/src/v4_materialize/governed/HeadBitmapProof crates/comp
 K15 cost crates/compiler/src/v4_materialize/governed/HeadBucketProof crates/compiler/src/v4_materialize/governed.rs factor_inverse low_bits segment ordered_object endpoints covers_split combine tightened unpaid_capped
 K16 cost crates/compiler/src/v4_materialize/governed/GovernorProof crates/compiler/src/v4_materialize/governed/budget.rs boundary exact representable sequence_eq trace pool
 K17 cost crates/compiler/src/v4_materialize/governed/StrategyProof crates/compiler/src/v4_materialize/governed/plan.rs access cheapest_access equivalent optimal
-K18 cost crates/compiler/src/v4_materialize/governed/OptionalProof crates/compiler/src/v4_materialize/governed.rs complete fallback nonempty envelope bagBound
+K18 cost crates/compiler/src/v4_materialize/governed/OptionalProof crates/compiler/src/v4_materialize/governed.rs complete fallback nonempty envelope bagBound observed_terminal_count observation_degree_fits
 K19 cost crates/compiler/src/v4_materialize/governed/DistinctProof crates/compiler/src/v4_materialize/governed/reduction.rs accept bitmap minimal address width machine choice runs compare_min portfolio
 K20 cost crates/compiler/src/v4_materialize/governed/PredicateProof crates/compiler/src/v4_materialize/governed/predicate.rs invert conjunction disjunction accepts scope charge bounded
-K21 cost crates/compiler/src/v4_materialize/governed/SampleProof crates/compiler/src/v4_materialize/governed/sample.rs position inside separated machine rounded ceiling calibrated_eq bounded constant batch_eq sparse batch_machine dense middle_gate middle_witness exact_prefix_gate extended_prefix prefix_hash_gate overlap_bound overlap_progress merge_overlap bucket_entries hash_probe_quote hash_probe_machine split_probe_prefix
+K21 cost crates/compiler/src/v4_materialize/governed/SampleProof crates/compiler/src/v4_materialize/governed/sample.rs position inside separated machine rounded ceiling calibrated_eq bounded constant batch_eq sparse batch_machine dense middle_gate middle_witness exact_prefix_gate extended_prefix prefix_hash_gate overlap_bound overlap_progress merge_overlap bucket_entries hash_probe_quote hash_probe_machine split_probe_prefix transposed_window_bound captured_transposed_window transposed_hash_machine transposed_preserves_window bucket_weight_transpose
 K22 cost crates/compiler/src/v4_materialize/governed/BatchProof crates/compiler/src/v4_materialize/governed/plan.rs price exact empty saving widened within_budget
 K23 cost crates/compiler/src/v4_materialize/governed/HybridProof crates/compiler/src/v4_materialize/governed/hybrid.rs reprice bytes payload smaller pick combine portfolio minimum
 K24 cost crates/compiler/src/v4_materialize/governed/RetryProof crates/compiler/src/v4_materialize/governed/budget.rs admission remaining peak held restart together
 K25 cost crates/compiler/src/v4_materialize/governed/BlockProof crates/compiler/src/v4_materialize/governed/blocks.rs price choice capacity machine delta words restore storage productive sliced ordered
 K26 cost crates/compiler/src/v4_materialize/governed/AdmissionProof crates/compiler/src/v4_materialize/governed/plan.rs boundary authorized metered
-K27 cost crates/reasoner/src/v4/OutputCostProof crates/reasoner/src/v4/controlled.rs append_exact exact window_bound
+K27 cost crates/reasoner/src/v4/OutputCostProof crates/reasoner/src/v4/controlled.rs append_exact exact window_bound projection_exact
 K28 cost crates/pack/src/v4/SaveControlProof crates/pack/src/v4.rs cap prepare_window publication
 K29 cost crates/compiler/src/v4/frozen_input/PrepareProof crates/compiler/src/v4.rs read_window pull_window publication
 K30 cost crates/compiler/src/v4/BuildBudgetProof crates/compiler/src/v4.rs normalize_window compact_window pack_gate delivery_gate word_reservation
@@ -169,3 +169,5 @@ K37 cost crates/compiler/src/v4_materialize/CheckedFrontierProof crates/compiler
 K38 cost crates/compiler/src/v4_materialize/RuleVocabularyProof crates/compiler/src/v4_materialize.rs correct_id translation_rows full_build
 K39 cost crates/compiler/src/v4/WordOrderProof crates/compiler/src/v4/word_order.rs key_width window_rows merge_cursor merge_rows prefix_order publication merge_alignment
 K40 cost crates/compiler/src/v4_materialize/governed/RuleByteAdmissionProof crates/compiler/src/v4_materialize/governed/plan.rs boundary lease_fits append_fits
+K41 cost crates/reasoner/src/v4/RuntimeBudgetProof crates/reasoner/src/v4/controlled.rs machine_exact separator_exact releases_exact class_projection_exact
+K41 cost src/shacl/NativeMeterProof src/shacl/native_meter.rs component_work

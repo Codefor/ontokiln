@@ -3,7 +3,7 @@ members = ["crates/pack", "crates/compiler", "crates/reasoner"]
 resolver = "2"
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -39,6 +39,7 @@ walkdir = "2"
 shacl_validation = { version = "=0.2.12", default-features = false }
 shacl_ir = "=0.2.9"
 rudof_rdf = { version = "=0.2.12", default-features = false }
+iri_s = "=0.2.9"
 
 [build-dependencies]
 sha2 = "0.10"

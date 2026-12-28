@@ -89,4 +89,36 @@ def chain (step : Action T F S E) (s : S) (acc : List F) : List T → Except E (
     | (.error e, _) => .error e
     | (.ok more, next) => chain step next (acc ++ more) qs
 
+/-- After acquiring a slot, a compiler completes that slot's identity, even
+if the directory has since switched configuration. A failed or stopped
+build publishes nothing. Slot identity includes the allocation, so a new
+slot for a previously used configuration and shape still has a different key. -/
+def completeSlot [DecidableEq K] (slots : K → Option V) (held : K) (built : Except E V) :
+    K → Option V :=
+  match built with
+  | .error _ => slots
+  | .ok v => fun key => if key = held then some v else slots key
+
+theorem completeSlot_same [DecidableEq K] (slots : K → Option V) (held : K) (v : V) :
+    completeSlot (E := E) slots held (.ok v) held = some v := by
+  simp [completeSlot]
+
+theorem completeSlot_retry [DecidableEq K] (slots : K → Option V) (held : K) (e : E) :
+    completeSlot slots held (.error e) = slots := rfl
+
+theorem completeSlot_other [DecidableEq K] (slots : K → Option V) {held current : K}
+    (different : current ≠ held) (built : Except E V) :
+    completeSlot slots held built current = slots current := by
+  cases built <;> simp [completeSlot, different]
+
+theorem completeSlot_commutes [DecidableEq K] (slots : K → Option V) {left right : K}
+    (different : left ≠ right) (l r : Except E V) :
+    completeSlot (completeSlot slots left l) right r =
+      completeSlot (completeSlot slots right r) left l := by
+  funext key
+  cases l <;> cases r <;> simp only [completeSlot]
+  by_cases leftKey : key = left
+  · simp [leftKey, different]
+  · simp [leftKey]
+
 end Isolation

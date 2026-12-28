@@ -3,6 +3,97 @@
 //! slice-based proof: seeking, hashing and OS semantics are assumptions.
 use super::*;
 
+fn extract_layout(file: &str) {
+    let write = body(file, "write_body");
+    let args: [(&str, Expr); 15] = [
+        ("terms", parse_quote!(out.number(pack.terms.len()))),
+        ("facts", parse_quote!(out.number(facts.quads.len()))),
+        ("sources", parse_quote!(out.number(facts.source_ids.len()))),
+        (
+            "dictionaryBytes",
+            parse_quote!(out.number(dictionary_bytes)),
+        ),
+        ("metadataBytes", parse_quote!(out.number(metadata.len()))),
+        ("termOffsets", parse_quote!(out.offsets(offsets))),
+        ("dictionary", parse_quote!(out.bytes(term.as_bytes()))),
+        ("quads", parse_quote!(out.quads(facts.quads))),
+        ("bitmap", parse_quote!(out.bytes(facts.asserted))),
+        ("spo", parse_quote!(out.ids(&pack.spo))),
+        ("pos", parse_quote!(out.ids(&pack.pos))),
+        ("osp", parse_quote!(out.ids(&pack.osp))),
+        (
+            "sourceOffsets",
+            parse_quote!(out.offsets(facts.source_offsets)),
+        ),
+        ("sourceIds", parse_quote!(out.ids(facts.source_ids))),
+        ("metadata", parse_quote!(out.bytes(metadata))),
+    ];
+    let sites = Sites::new(&write);
+    let written = sites.exprs.into_iter().filter_map(|expr| {
+        args.iter()
+            .find(|(_, call)| call == expr)
+            .map(|(tag, _)| *tag)
+    });
+    let read = body(file, "decode");
+    let reads: [(&[&str], Stmt); 14] = [
+        (&["terms"], parse_quote!(let t = reader.number()?;)),
+        (&["facts"], parse_quote!(let q = reader.number()?;)),
+        (&["sources"], parse_quote!(let r = reader.number()?;)),
+        (
+            &["dictionaryBytes"],
+            parse_quote!(let d = reader.number()?;),
+        ),
+        (&["metadataBytes"], parse_quote!(let m = reader.number()?;)),
+        (
+            &["termOffsets", "dictionary"],
+            parse_quote!(let terms = reader.dictionary(t, d)?;),
+        ),
+        (&["quads"], parse_quote!(let quads = reader.quads(q)?;)),
+        (
+            &["bitmap"],
+            parse_quote!(let asserted = reader.bytes(q.div_ceil(8))?;),
+        ),
+        (&["spo"], parse_quote!(let spo = reader.ids(q)?;)),
+        (&["pos"], parse_quote!(let pos = reader.ids(q)?;)),
+        (&["osp"], parse_quote!(let osp = reader.ids(q)?;)),
+        (
+            &["sourceOffsets"],
+            parse_quote!(let source_offsets = reader.offsets(q + 1)?;),
+        ),
+        (
+            &["sourceIds"],
+            parse_quote!(let source_ids = reader.ids(r)?;),
+        ),
+        (
+            &["metadata"],
+            parse_quote!(let metadata = reader.bytes(m)?;),
+        ),
+    ];
+    let sites = Sites::new(&read);
+    let decoded = sites
+        .blocks
+        .into_iter()
+        .flat_map(|block| &block.stmts)
+        .filter_map(|stmt| {
+            reads
+                .iter()
+                .find(|(_, candidate)| candidate == stmt)
+                .map(|(tags, _)| tags.iter().copied())
+        })
+        .flatten();
+    for (name, fields) in [
+        ("ioWriteLayout", written.collect::<Vec<_>>()),
+        ("ioReadLayout", decoded.collect()),
+    ] {
+        let fields = fields
+            .iter()
+            .map(|tag| format!(".{tag}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        println!("def {name} : List StreamWire.Field := [{fields}]");
+    }
+}
+
 #[rustfmt::skip]
 pub(super) fn extract() {
     let file = "crates/pack/src/v4/stream.rs";
@@ -12,6 +103,12 @@ pub(super) fn extract() {
         _ => None,
     }), "stream window");
     emit("ioWindow : Nat", window, &[]);
+    let batch = unique(parsed.items.iter().filter_map(|item| match item {
+        syn::Item::Const(c) if c.ident == "READ_BATCH" => Some(&*c.expr),
+        _ => None,
+    }), "stream read batch");
+    emit("ioReadBatch : Nat", batch, &[]);
+    println!("def ioDecodeWindow : Nat := ioWindow - ioReadBatch");
     let b = body(file, "accept");
     assert_eq!(b.stmts.len(), 1, "review {file} accept");
     emit("ioAccept (counts digest endOK : Bool)", tail(&b), &[
@@ -61,11 +158,24 @@ pub(super) fn extract() {
         panic!("review {file} Encoder::append_column loop");
     };
     let next: Block = parse_quote!({
-        let Some(value) = bytes.next() else {
-            break;
-        };
-        self.append(&value);
-    });
+            let whole = (WINDOW - self.buffer.len()) / N;
+            if whole == 0 {
+                let Some(value) = bytes.next() else {
+                    break;
+                };
+                self.append(&value);
+                continue;
+            }
+            for _ in 0..whole {
+                let Some(value) = bytes.next() else {
+                    return;
+                };
+                self.buffer.extend_from_slice(&value);
+            }
+            if self.buffer.len() == WINDOW {
+                self.drain();
+            }
+        });
     assert!(writer.label.is_none() && writer.body == next,
             "review {file} Encoder::append_column sequence");
     emit("ioColumnOpen (failed : Bool) : Bool", &writer.cond, &[
@@ -100,7 +210,28 @@ pub(super) fn extract() {
         failure: None,
         check,
     };
-    body::encode(&mut out, fields);
+    let facts = pack.fact_columns();
+    let dictionary_bytes = usize::try_from(offsets.last().copied().unwrap_or(0))?;
+    out.number(pack.terms.len());
+    out.number(facts.quads.len());
+    out.number(facts.source_ids.len());
+    out.number(dictionary_bytes);
+    out.number(metadata.len());
+    out.offsets(offsets);
+    for term in &pack.terms {
+        if out.failure.is_some() {
+            break;
+        }
+        out.bytes(term.as_bytes());
+    }
+    out.quads(facts.quads);
+    out.bytes(facts.asserted);
+    out.ids(&pack.spo);
+    out.ids(&pack.pos);
+    out.ids(&pack.osp);
+    out.offsets(facts.source_offsets);
+    out.ids(facts.source_ids);
+    out.bytes(metadata);
     out.drain();
     if let Some(e) = out.failure {
         return Err(e.into());
@@ -117,11 +248,23 @@ pub(super) fn extract() {
     temp.send(Event::Version(FORMAT_VERSION))?;
     temp.send(Event::Length(bytes))?;
     if let Some(check) = temp.check {
-        write_body(temp.temp()?.as_file_mut(), bytes, fields, || {
-            check(SaveCheckpoint::Poll)
-        })?;
+        write_body(
+            temp.temp()?.as_file_mut(),
+            bytes,
+            pack,
+            offsets,
+            metadata,
+            || check(SaveCheckpoint::Poll),
+        )?;
     } else {
-        write_body(temp.temp()?.as_file_mut(), bytes, fields, || Ok(()))?;
+        write_body(
+            temp.temp()?.as_file_mut(),
+            bytes,
+            pack,
+            offsets,
+            metadata,
+            || Ok(()),
+        )?;
     }
     temp.send(Event::SyncFile)?;
     temp.send(Event::InstallNoReplace)?;
@@ -213,9 +356,6 @@ pub(super) fn extract() {
         self.input.read_exact(&mut b)?;
         Ok(b)
     }"##);
-    fixed(file, "Decoder::word", r##"{
-        Ok(u32::from_le_bytes(self.take()?))
-    }"##);
     fixed(file, "Decoder::number", r##"{
         let raw = self.take::<8>()?;
         ensure!(
@@ -236,40 +376,79 @@ pub(super) fn extract() {
         );
         Ok(())
     }"##);
-    fixed(file, "Decoder::offsets", r##"{
+    fixed(file, "Decoder::read_words", r##"{
         let mut out = Vec::new();
         out.try_reserve_exact(n)?;
-        for _ in 0..n {
-            out.push(u64::from_le_bytes(self.take()?));
+        let mut buffer = [0; READ_BATCH];
+        while out.len() < n {
+            let count = (n - out.len()).min(buffer.len() / N);
+            let bytes = &mut buffer[..count * N];
+            self.input.read_exact(bytes)?;
+            out.extend(bytes.as_chunks::<N>().0.iter().copied().map(&mut decode));
         }
         Ok(out)
+    }"##);
+    fixed(file, "Decoder::offsets", r##"{
+        self.read_words(n, u64::from_le_bytes)
     }"##);
     fixed(file, "Decoder::ids", r##"{
-        let mut out = Vec::new();
-        out.try_reserve_exact(n)?;
-        for _ in 0..n {
-            out.push(self.word()?);
-        }
-        Ok(out)
+        self.read_words(n, u32::from_le_bytes)
     }"##);
     fixed(file, "Decoder::quads", r##"{
-        let mut out = Vec::new();
-        out.try_reserve_exact(n)?;
-        for _ in 0..n {
-            out.push([self.word()?, self.word()?, self.word()?, self.word()?]);
-        }
-        Ok(out)
+        self.read_words(n, |raw: [u8; 16]| {
+            let (words, _) = raw.as_chunks::<4>();
+            std::array::from_fn(|i| u32::from_le_bytes(words[i]))
+        })
     }"##);
     fixed(file, "Decoder::bytes", r##"{
-        let section = self
-            .sections
-            .next()
-            .context("unexpected Pack v4 byte section")?;
+        let mut section = Vec::new();
         section.try_reserve_exact(n)?;
         section.resize(n, 0);
-        self.input.read_exact(section)?;
+        self.input.read_exact(&mut section)?;
         Ok(section)
     }"##);
+    fixed(file, "Decoder::dictionary", r##"{
+        let offsets = self.offsets(count + 1)?;
+        ensure!(
+            offsets.first() == Some(&0) && offsets.last() == Some(&(bytes as u64)),
+            "invalid Pack v4 term offsets"
+        );
+        let mut terms = Vec::new();
+        terms.try_reserve_exact(count)?;
+        for pair in offsets.windows(2) {
+            let start = usize::try_from(pair[0])?;
+            let end = usize::try_from(pair[1])?;
+            ensure!(start < end && end <= bytes, "invalid Pack v4 term boundary");
+            // Move this term's storage into the dictionary without a copy.
+            terms.push(String::from_utf8(self.bytes(end - start)?)?);
+        }
+        Ok(terms)
+    }"##);
+    let pack = body("crates/pack/src/v4.rs", "PackV4::write_pack");
+    let offsets: Block = parse_quote!({
+        let mut dictionary_bytes = 0usize;
+        let mut term_offsets = Vec::with_capacity(self.terms.len() + 1);
+        term_offsets.push(0u64);
+        for (index, term) in self.terms.iter().enumerate() {
+            if index != 0 && index.is_multiple_of(4096) {
+                poll_save(check)?;
+            }
+            dictionary_bytes = dictionary_bytes
+                .checked_add(term.len())
+                .context("Pack v4 dictionary size overflow")?;
+            term_offsets.push(dictionary_bytes as u64);
+        }
+    });
+    assert!(pack.stmts.windows(offsets.stmts.len()).any(|block| block == offsets.stmts),
+            "verify the streaming dictionary offset pass");
+    // On the successful path, checked addition is exact and each validated
+    // adjacent pair selects its encoded byte span.
+    println!("def ioTermEnds (start : Nat) : List Nat → List Nat
+  | [] => []
+  | width :: rest => (start + width) :: ioTermEnds (start + width) rest
+def ioTermWidths (start : Nat) : List Nat → List Nat
+  | [] => []
+  | stop :: rest => (stop - start) :: ioTermWidths stop rest");
     fixed(file, "decode", r##"{
     file.seek(SeekFrom::Start(HEADER_BYTES as u64))?;
     let mut full = Sha256::new();
@@ -280,23 +459,37 @@ pub(super) fn extract() {
         full,
         read: 0,
     };
-    let (mut strings, mut bitmap, mut metadata) = (Vec::new(), Vec::new(), Vec::new());
     let size = checked.bytes - HEADER_BYTES;
-    let (pack, digest) = {
+    let (pack, metadata, digest) = {
         let mut reader = Decoder {
-            input: BufReader::with_capacity(WINDOW, source),
-            sections: [&mut strings, &mut bitmap, &mut metadata].into_iter(),
+            input: BufReader::with_capacity(WINDOW - READ_BATCH, source),
             counts: checked.counts,
             next: 0,
             size,
         };
-        let fields = body::decode(&mut reader)?;
+        let t = reader.number()?;
+        let q = reader.number()?;
+        let r = reader.number()?;
+        let d = reader.number()?;
+        let m = reader.number()?;
+        reader.check(t, q, r, d, m)?;
+        let terms = reader.dictionary(t, d)?;
+        let quads = reader.quads(q)?;
+        let asserted = reader.bytes(q.div_ceil(8))?;
+        let spo = reader.ids(q)?;
+        let pos = reader.ids(q)?;
+        let osp = reader.ids(q)?;
+        let source_offsets = reader.offsets(q + 1)?;
+        let source_ids = reader.ids(r)?;
+        let metadata = reader.bytes(m)?;
         let exact_end = eof(&mut reader.input)?;
         let observed = reader.input.into_inner();
         let digest = format!("{:x}", observed.full.finalize());
         let same_body = bind_input(
             checked.digest.is_some(),
-            observed.body.is_some_and(|h| h.finalize()[..] == checked.header[20..]),
+            observed
+                .body
+                .is_some_and(|h| h.finalize()[..] == checked.header[20..]),
             checked.digest.as_ref() == Some(&digest),
         );
         ensure!(
@@ -307,8 +500,21 @@ pub(super) fn extract() {
             ),
             "Pack v4 file changed during decode"
         );
-        let (pack, _) = PackV4::finish(fields)?;
-        (pack, digest)
+        let pack = PackV4::assemble(
+            terms,
+            FactColumns {
+                quads,
+                asserted,
+                source_offsets,
+                source_ids,
+            },
+            spo,
+            pos,
+            osp,
+            serde_json::from_slice(&metadata)?,
+        );
+        pack.validate()?;
+        (pack, metadata, digest)
     };
     Ok(Verified {
         pack,
@@ -329,4 +535,51 @@ pub(super) fn extract() {
             }
         }
     }"##);
+    fixed(file, "Stream::decode", r##"{
+        let checked = verify(&mut self.file, self.size, expected)?;
+        decode(&mut self.file, checked)
+    }"##);
+    fixed("src/artifact.rs", "load_pack", r##"{
+        let manifest = validate_manifest(manifest)?;
+        let input = stream::open(path)
+            .with_context(|| format!("PACK_MANIFEST_MISMATCH|read {}", path.display()))?;
+        let expected = usize::try_from(manifest.pack.bytes)
+            .context("PACK_MANIFEST_MISMATCH|Pack bytes or digest differ")?;
+        let bytes = match input {
+            stream::Source::Inline(bytes) => bytes,
+            stream::Source::Large(file) => {
+                let data = file
+                    .decode(Some((expected, &manifest.pack.sha256)))
+                    .map_err(|err| anyhow::anyhow!("PACK_MANIFEST_MISMATCH|{err:#}"))?;
+                let actual: Value =
+                    serde_json::from_slice(&data.metadata).context("PACK_MANIFEST_MISMATCH")?;
+                ensure!(
+                    PackFormat::same_metadata(&actual, &manifest.metadata),
+                    "PACK_MANIFEST_MISMATCH|Pack metadata differ"
+                );
+                return Ok(data.pack);
+            }
+        };
+        match binding::bind::<_, _, _, _, PackFormat>(
+            &bytes,
+            expected,
+            &manifest.pack.sha256,
+            &manifest.metadata,
+        ) {
+            binding::ArtifactBinding::InventoryMismatch => {
+                anyhow::bail!("PACK_MANIFEST_MISMATCH|Pack bytes or digest differ")
+            }
+            binding::ArtifactBinding::DecodeFailed(error) => {
+                Err(error.context("PACK_MANIFEST_MISMATCH"))
+            }
+            binding::ArtifactBinding::MetadataMismatch => {
+                anyhow::bail!("PACK_MANIFEST_MISMATCH|Pack metadata differ")
+            }
+            binding::ArtifactBinding::Bound(pack) => Ok(pack),
+        }
+    }"##);
+    fixed("src/artifact.rs", "PackFormat::same_metadata", "{ actual == expected }");
+    extract_layout(file);
+    println!("def ioManifestDelivery (inventory counts fileOK exactEnd packOK metadataOK : Bool) :=
+  inventory && ioAccept counts (bindInput true false fileOK) exactEnd && packOK && metadataOK");
 }

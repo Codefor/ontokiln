@@ -28,6 +28,7 @@ mod program;
 mod projection;
 mod reads;
 mod recent;
+mod runtime_budget;
 mod saturation_control;
 mod shacl_wire;
 mod stream;
@@ -220,7 +221,9 @@ fn emit(signature: &str, expr: &Expr, fields: &[(Expr, &str)]) {
 
 pub fn extract() {
     // Field parameters stay positional when a mutation drops a reference.
-    println!("import Std\nnamespace Captured\nset_option linter.unusedVariables false");
+    println!(
+        "import Std\nimport crates.pack.src.v4.StreamWire\nnamespace Captured\nset_option linter.unusedVariables false"
+    );
     build::extract();
     manifest::extract();
     prefix::extract();
@@ -232,6 +235,7 @@ pub fn extract() {
     witness::extract();
     answers::extract();
     meter::extract();
+    runtime_budget::extract();
     program::extract();
     projection::extract();
     wire::extract();

@@ -19,6 +19,8 @@ UNION_WINDOW = "ontokiln-pack", "v4::tests::checked_union_keeps_its_key_and_can_
 NATIVE_CACHE = "ontokiln", "engine::tests::full_shacl_core_runs_on_memory_pack"
 NATIVE_PUBLICATION = "ontokiln", "shacl::native_cache_tests::cancelled_build_can_be_retried_in_the_same_cache"
 NATIVE_WAIT = "ontokiln", "shacl::native_cache_tests::waiting_for_native_graph_obeys_the_readers_deadline"
+FOCUS_PLAN = "ontokiln", "rdf_graph::ordered_shape_tests::focus_plan_preserves_each_binding_and_rejects_cached_ask"
+SCHEMA_LOCK = "ontokiln", "shacl::native_cache_tests::schema_compilation_only_blocks_the_same_slot"
 EMBEDDED_STOP = "ontokiln", "engine::tests::embedded_graph_stop_leaves_the_unbuilt_cache_for_retry"
 VALIDATION_GRAPH_CLOSURE = "ontokiln", "engine::tests::validation_graph_retains_inferred_facts"
 PROJECTED_COMPONENTS = ("ontokiln", "shacl::native_cache_tests::projected_native_checks_between_components")
@@ -55,6 +57,9 @@ EXPECTED = {
     "cost-compactbudget": COMPACT_WINDOW,
     "api-validate-native-publication": NATIVE_PUBLICATION,
     "api-validate-native-wait": NATIVE_WAIT,
+    "api-validate-focus-kind": FOCUS_PLAN,
+    "api-validate-schema-directory-lock": SCHEMA_LOCK,
+    "api-validate-prepared-path-shape": ("v4_shacl", "prepared_paths_are_scoped_to_shape_and_validation"),
     "api-validate-embedded-window": EMBEDDED_STOP,
     "api-validate-embedded-before-set": EMBEDDED_STOP,
     "api-validate-embedded-admission-view": (
@@ -114,6 +119,7 @@ EXPECTED = {
     "cost-bucket": ("v4_controlled", "streaming_hash_bucket_keeps_multiplicity_order_and_optional_fallback"),
     "cost-resume": ("v4_controlled", "streaming_hash_bucket_keeps_multiplicity_order_and_optional_fallback"),
     "cost-fallback": ("v4_controlled", "streaming_hash_bucket_keeps_multiplicity_order_and_optional_fallback"),
+    "cost-runtime-ceiling": ("v4_controlled", "group_concat_byte_limit_counts_live_utf8_and_separators"),
     "cost-meter": ("v4_controlled", "buffered_rows_are_live_across_nested_operators_and_released_on_early_drop"),
     "decision-01list": ("v4_build_compatibility", "property_chain_lists_across_documents_retain_full_recursive_closure"),
     "decision-03pair": PROJECTION,
@@ -183,6 +189,11 @@ EXPECTED = {
     **{name: ("v4_shacl", "composed_reports_keep_focus_and_custom_value_identity")
        for name in ("api-validate-focus-term", "api-validate-value-term")},
     "api-dataset-select-blank": ("v4_api_composition", "mixed_select_keeps_blank_links_and_rejects_bad_rows_atomically"),
+    "api-derived-output-slot": ("v4_bindings", "bound_projection_keeps_unbound_positions_and_duplicate_rows"),
+    "cost-public-slot": ("v4_bindings", "bound_projection_keeps_unbound_positions_and_duplicate_rows"),
+    "cost-class-width": (
+        "v4_shacl", "embedded_class_projection_charges_type_and_subclass_candidates_before_reading"
+    ),
     "api-derived-late-prefix": ("v4_api_composition", "fresh_links_keep_all_32_scopes_and_prior_bindings"),
     **{name: ("v4_api_composition", "construct_blank_identity_is_per_occurrence_and_per_query")
        for name in ("api-dataset-blank-collapse", "api-dataset-blank-split")},
@@ -216,6 +227,8 @@ EXPECTED = {
     "api-query-bound-input": VIEWS,
     "api-derived-standalone": VIEWS,
     "api-validate-nullable": ("v4_shacl", "explicit_focus_can_take_zero_steps_outside_the_graph"),
+    "api-validate-inactive-custom-shape": ("v4_shacl", "inactive_custom_constraints_are_scoped_to_the_shape"),
+    "api-validate-nullable-cache": ("v4_shacl", "explicit_focus_can_take_zero_steps_outside_the_graph"),
     "api-validate-inverse": ("v4_shacl", "native_inverse_sequences_reverse_every_step"),
     "constraint-sibling-stop": ("v4_shacl", "qualified_sibling_failure_survives_an_earlier_match"),
     "api-validate-qualified-prefix": ("v4_shacl", "qualified_count_propagates_failure_after_a_valid_value"),
@@ -286,7 +299,7 @@ EXPECTED = {
 def run(root, env, case, expected):
     suite, name = case
     target = ["-p", suite, "--lib"] if case in (
-        ADAPTER, PULL, DEFERRED, NATIVE_CACHE, NATIVE_PUBLICATION, NATIVE_WAIT, EMBEDDED_STOP,
+        ADAPTER, PULL, DEFERRED, NATIVE_CACHE, NATIVE_PUBLICATION, NATIVE_WAIT, FOCUS_PLAN, SCHEMA_LOCK, EMBEDDED_STOP,
         VALIDATION_GRAPH_CLOSURE, PROJECTION, PROJECTION_STOP, PROJECTED_COMPONENTS,
         UNION_WINDOW, NAMED_STOP, CORE_STOP, REPORT_SORT, REPORT_FOCUS_ORDER, REPORT_WIRE_BOUND, REPORT_WIRE_ORDER, REPORT_CHECKPOINTS,
         PREPARE_WINDOW, NORMALIZE_WINDOW, COMPACT_WINDOW, HEAD_BLOCK_CHARGE, HEAD_BUCKET_CEIL,
@@ -312,8 +325,8 @@ def main():
         "eval-scope", "union-", "constraint-logic-", "constraint-sibling-", "constraint-visit-save", "constraint-visit-cycle",
     )
     entries = {k for k in controls if k.startswith(prefixes) or k in OVERLAY or k in
-               ("cost-prepare", "cost-normalizebudget", "cost-compactbudget", "cost-meter", "cost-bucket", "cost-resume", "cost-fallback", "cost-unionwindow", "cost-outputedge",
-                "cost-shacl-wire-order", "cost-shacl-wire-size", "cost-shacl-list-room",
+               ("cost-prepare", "cost-normalizebudget", "cost-compactbudget", "cost-runtime-ceiling", "cost-meter", "cost-bucket", "cost-resume", "cost-fallback", "cost-unionwindow", "cost-outputedge",
+                "cost-shacl-wire-order", "cost-shacl-wire-size", "cost-shacl-list-room", "cost-class-width", "cost-public-slot",
                 "cost-headblock-rank", "cost-headblock-work",
                 "cost-headbitmap-address", "cost-headbitmap-charge", "cost-headbucket-ceil",
                 "cost-both", "cost-either", "cost-ops", "cost-position", "cost-mean", "cost-raise", "cost-scale",

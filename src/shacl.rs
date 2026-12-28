@@ -4,6 +4,7 @@
 mod budget;
 mod constraints;
 mod evaluation;
+mod native_meter;
 mod pairs;
 mod path;
 mod profile;
@@ -21,8 +22,9 @@ use crate::rdf_graph::{
 };
 use anyhow::{Result, ensure};
 use constraints::Logical;
+use native_meter::NativeMeter;
 use ontokiln_pack::v4::PackV4;
-use ontokiln_reasoner::v4::controlled::Execution;
+use ontokiln_reasoner::v4::controlled::{Execution, NativeShaclStage};
 use rudof_rdf::rdf_core::SHACLPath;
 use rudof_rdf::rdf_impl::InMemoryGraph;
 use rudof_rdf::{rdf_core::RDFFormat, rdf_impl::ReaderMode};
@@ -36,24 +38,27 @@ use shacl_validation::shape_validation::{Validate, ValueNodesOps};
 use shacl_validation::validation_report::result::ValidationResult;
 use shacl_validation::value_nodes::ValueNodes;
 use shapes::ShapeGraph;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 use std::time::Duration;
 
-type Schemas = BTreeMap<String, Arc<SchemaIR>>;
+type SchemaSlot = Arc<Mutex<Option<Arc<SchemaIR>>>>;
+type Schemas = BTreeMap<String, SchemaSlot>;
 type CachedSchemas = isolation::Cache<String, Schemas>;
 
-impl isolation::Map<String, Arc<SchemaIR>> for Schemas {
+impl isolation::Map<String, SchemaSlot> for Schemas {
     fn same(left: &String, right: &String) -> bool {
         left == right
     }
     fn empty() -> Self {
         Self::new()
     }
-    fn get(&self, key: &String) -> Option<Arc<SchemaIR>> {
+    fn get(&self, key: &String) -> Option<SchemaSlot> {
         self.get(key).cloned()
     }
-    fn store(&mut self, key: String, value: &Arc<SchemaIR>) {
+    fn store(&mut self, key: String, value: &SchemaSlot) {
         self.insert(key, Arc::clone(value));
     }
 }
@@ -64,19 +69,49 @@ pub(crate) struct SchemaCache {
     embedded_admission: NativeCache<std::result::Result<(), String>>,
 }
 impl SchemaCache {
+    fn lock<'a, T>(
+        mutex: &'a Mutex<T>,
+        scope: Option<&Execution<'_>>,
+    ) -> Result<MutexGuard<'a, T>> {
+        let locked = match scope {
+            None => mutex.lock(),
+            Some(scope) => loop {
+                scope.check()?;
+                match mutex.try_lock() {
+                    Ok(guard) => break Ok(guard),
+                    Err(TryLockError::Poisoned(error)) => break Err(error),
+                    Err(TryLockError::WouldBlock) => {}
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            },
+        };
+        locked.map_err(|_| anyhow::anyhow!("SHACL schema cache poisoned"))
+    }
+
     fn get_or_compile(
         &self,
         key: &str,
         shape: &str,
+        scope: Option<&Execution<'_>>,
         compile: impl FnOnce() -> Result<SchemaIR>,
     ) -> Result<Arc<SchemaIR>> {
-        let mut cached = self
-            .configuration
-            .lock()
-            .map_err(|_| anyhow::anyhow!("SHACL schema cache poisoned"))?;
-        isolation::fetch(&mut *cached, key.to_owned(), shape.to_owned(), || {
-            compile().map(Arc::new)
-        })
+        let slot = {
+            let mut directory = Self::lock(&self.configuration, scope)?;
+            isolation::fetch(&mut *directory, key.to_owned(), shape.to_owned(), || {
+                Ok::<_, anyhow::Error>(SchemaSlot::default())
+            })?
+        };
+        // A configuration change can drop this slot from the directory.
+        // The request still owns it and publishes only to this allocation.
+        let mut cached = Self::lock(&slot, scope)?;
+        if let Some(schema) = &*cached {
+            return Ok(Arc::clone(schema));
+        }
+        let built = compile();
+        crate::rdf_graph::check_scope(scope)?;
+        let schema = Arc::new(built?);
+        *cached = Some(Arc::clone(&schema));
+        Ok(schema)
     }
 }
 
@@ -294,14 +329,15 @@ mod native_cache_tests {
             let options = Options::default();
             let reply = Execution::run(&options, |scope| {
                 let mut checks = 0;
-                let projected = value_graph(shape, &focus, Some("<urn:p>"), &values, None, || {
-                    checks += 1;
-                    if checks == stop_at {
-                        options.cancellation.cancel();
-                    }
-                    scope.check()?;
-                    Ok(())
-                });
+                let projected =
+                    value_graph(shape, &focus, Some("<urn:p>"), &values, None, None, || {
+                        checks += 1;
+                        if checks == stop_at {
+                            options.cancellation.cancel();
+                        }
+                        scope.check()?;
+                        Ok(())
+                    });
                 assert!(
                     projected.is_err(),
                     "projection returned before check {stop_at}"
@@ -313,10 +349,160 @@ mod native_cache_tests {
             assert!(reply.answer.is_none());
         }
         assert!(
-            value_graph(shape, &focus, Some("<urn:p>"), &values, None, || Ok(()))
-                .unwrap()
-                .is_some()
+            value_graph(shape, &focus, Some("<urn:p>"), &values, None, None, || Ok(
+                ()
+            ))
+            .unwrap()
+            .is_some()
         );
+    }
+
+    #[test]
+    fn cancelled_schema_wait_does_not_compile_or_wait_for_unlock() {
+        let cache = SchemaCache::default();
+        let options = Options::default();
+        let stopped = std::thread::scope(|threads| {
+            let (locked, ready) = std::sync::mpsc::channel();
+            let (done, release) = std::sync::mpsc::channel();
+            let cache_ref = &cache;
+            threads.spawn(move || {
+                let _guard = cache_ref.configuration.lock().unwrap();
+                locked.send(()).unwrap();
+                let _ = release.recv_timeout(Duration::from_secs(1));
+            });
+            ready.recv().unwrap();
+            let response = Execution::run(&options, |scope| {
+                options.cancellation.cancel();
+                let result =
+                    cache.get_or_compile("shape input", "<urn:Shape>", Some(scope), || {
+                        panic!("cancelled request ran compilation")
+                    });
+                assert!(result.is_err());
+                result?;
+                Ok(vec![])
+            });
+            let _ = done.send(());
+            response
+        });
+        assert_eq!(stopped.report.status, Status::Cancelled);
+        assert!(stopped.answer.is_none());
+    }
+
+    fn test_schema() -> Result<SchemaIR> {
+        SchemaIR::from_str(
+            "<urn:S> a <http://www.w3.org/ns/shacl#NodeShape> .",
+            &RDFFormat::Turtle,
+            None,
+            &ReaderMode::default(),
+        )
+        .map_err(|error| anyhow::anyhow!("{error}"))
+    }
+
+    #[test]
+    fn schema_compilation_only_blocks_the_same_slot() {
+        let cache = SchemaCache::default();
+        std::thread::scope(|threads| {
+            let (started, compiling) = std::sync::mpsc::channel();
+            let (done, finish) = std::sync::mpsc::channel();
+            let cache_ref = &cache;
+            let first = threads.spawn(move || {
+                cache_ref.get_or_compile("configuration", "first", None, || {
+                    started.send(()).unwrap();
+                    finish.recv_timeout(Duration::from_secs(3)).unwrap();
+                    test_schema()
+                })
+            });
+            compiling.recv().unwrap();
+            let options = Options {
+                timeout: Some(Duration::from_millis(10)),
+                ..Options::default()
+            };
+            let waiting = Execution::run(&options, |scope| {
+                cache.get_or_compile("configuration", "first", Some(scope), || {
+                    panic!("a competing request started compiling the same shape")
+                })?;
+                Ok(vec![])
+            });
+            let options = Options {
+                timeout: Some(Duration::from_secs(1)),
+                ..Options::default()
+            };
+            let other = Execution::run(&options, |scope| {
+                cache.get_or_compile("configuration", "second", Some(scope), test_schema)?;
+                Ok(vec![])
+            });
+            done.send(()).unwrap();
+            let first = first.join().unwrap().unwrap();
+            assert_eq!(waiting.report.status, Status::TimedOut);
+            assert!(waiting.answer.is_none());
+            assert_eq!(other.report.status, Status::Complete);
+            let hit = cache
+                .get_or_compile("configuration", "first", None, || {
+                    panic!("completed schema rebuilt")
+                })
+                .unwrap();
+            assert!(Arc::ptr_eq(&first, &hit));
+        });
+    }
+
+    #[test]
+    fn stale_schema_completion_cannot_replace_the_current_slot() {
+        let cache = SchemaCache::default();
+        std::thread::scope(|threads| {
+            let (started, compiling) = std::sync::mpsc::channel();
+            let (done, finish) = std::sync::mpsc::channel();
+            let cache_ref = &cache;
+            let old = threads.spawn(move || {
+                cache_ref.get_or_compile("original", "shape", None, || {
+                    started.send(()).unwrap();
+                    finish.recv_timeout(Duration::from_secs(3)).unwrap();
+                    test_schema()
+                })
+            });
+            compiling.recv().unwrap();
+            let other = cache
+                .get_or_compile("other", "shape", None, test_schema)
+                .unwrap();
+            let current = cache
+                .get_or_compile("original", "shape", None, test_schema)
+                .unwrap();
+            done.send(()).unwrap();
+            let old = old.join().unwrap().unwrap();
+            assert!(!Arc::ptr_eq(&old, &current));
+            assert!(!Arc::ptr_eq(&other, &current));
+            let hit = cache
+                .get_or_compile("original", "shape", None, || {
+                    panic!("active schema rebuilt")
+                })
+                .unwrap();
+            assert!(Arc::ptr_eq(&current, &hit));
+        });
+    }
+
+    #[test]
+    fn failed_and_cancelled_schema_builds_are_retried() {
+        let cache = SchemaCache::default();
+        let failed = cache.get_or_compile("cfg", "shape", None, || anyhow::bail!("try again"));
+        assert_eq!(failed.err().unwrap().to_string(), "try again");
+        let options = Options::default();
+        let stopped = Execution::run(&options, |scope| {
+            cache.get_or_compile("cfg", "shape", Some(scope), || {
+                let result = test_schema();
+                options.cancellation.cancel();
+                result
+            })?;
+            Ok(vec![])
+        });
+        assert_eq!(stopped.report.status, Status::Cancelled);
+        assert!(stopped.answer.is_none());
+        let mut retried = false;
+        cache
+            .get_or_compile("cfg", "shape", None, || {
+                retried = true;
+                test_schema()
+            })
+            .unwrap();
+        assert!(retried);
     }
 
     #[test]
@@ -334,21 +520,30 @@ mod native_cache_tests {
         let focus = native_term("<urn:focus>").unwrap();
         let values = BTreeSet::from([r#""a""#.into()]);
         let project = || {
-            value_graph(shape, &focus, Some("<urn:p>"), &values, None, || Ok(()))
-                .unwrap()
-                .unwrap()
+            value_graph(shape, &focus, Some("<urn:p>"), &values, None, None, || {
+                Ok(())
+            })
+            .unwrap()
+            .unwrap()
         };
         let options = Options::default();
         let mut checks = 0;
         let stopped = Execution::run(&options, |scope| {
-            let report = validate_projected(shape, project(), focus.clone(), &schema, || {
-                checks += 1;
-                if checks == 2 {
-                    options.cancellation.cancel();
-                }
-                scope.check()?;
-                Ok(())
-            });
+            let report = validate_projected(
+                shape,
+                project(),
+                focus.clone(),
+                &schema,
+                Some(scope),
+                || {
+                    checks += 1;
+                    if checks == 2 {
+                        options.cancellation.cancel();
+                    }
+                    scope.check()?;
+                    Ok(())
+                },
+            );
             assert!(report.is_err(), "projected evaluation returned a report");
             report?;
             Ok(vec![])
@@ -356,7 +551,7 @@ mod native_cache_tests {
         assert_eq!(checks, 2);
         assert_eq!(stopped.report.status, Status::Cancelled);
         assert!(stopped.answer.is_none());
-        let report = validate_projected(shape, project(), focus, &schema, || Ok(())).unwrap();
+        let report = validate_projected(shape, project(), focus, &schema, None, || Ok(())).unwrap();
         assert_eq!(report.len(), 2);
     }
 
@@ -397,6 +592,7 @@ mod native_cache_tests {
                     Some("<urn:p>"),
                     &values,
                     std::slice::from_ref(&result),
+                    None,
                     || {
                         checks.set(checks.get() + 1);
                         if checks.get() == stop_at {
@@ -421,6 +617,7 @@ mod native_cache_tests {
                     Some("<urn:p>"),
                     &values,
                     std::slice::from_ref(&result),
+                    None,
                     || Ok(()),
                 )
                 .unwrap();
@@ -452,7 +649,7 @@ mod native_cache_tests {
             let values = (0..value_count).map(|i| format!("<urn:o:{i}>")).collect();
             let report = vec![result.clone(); result_count];
             let checks = Cell::new(0);
-            let rows = native_rows("<urn:S>", "<urn:s>", None, &values, &report, || {
+            let rows = native_rows("<urn:S>", "<urn:s>", None, &values, &report, None, || {
                 checks.set(checks.get() + 1);
                 Ok(())
             })
@@ -475,6 +672,7 @@ mod native_cache_tests {
                     None,
                     &values,
                     std::slice::from_ref(&result),
+                    None,
                     || {
                         checks.set(checks.get() + 1);
                         if checks.get() == stop_at {
@@ -687,19 +885,25 @@ mod native_cache_tests {
             .collect();
         let pack =
             PackV4::from_statements(terms, rows, Metadata::new("no-rules-v1", true)).unwrap();
-        let mut left = graphs as usize - 1;
-        assert!(
-            !visit_class_rows(
+        let mut options = ontokiln_reasoner::v4::controlled::RuntimeOptions::default();
+        options.max_native_shacl_work = Some(0);
+        let fallback = Execution::run_with_limits(&options, |scope| {
+            let mut left = graphs as usize - 1;
+            assert!(!visit_class_rows(
                 &pack,
                 1,
                 0,
                 &mut left,
+                Some(scope),
                 || Ok(()),
-                |_| { panic!("over-budget range read") }
-            )
-            .unwrap()
-        );
-        assert_eq!(left, graphs as usize - 1);
+                |_| panic!("overwide range read"),
+            )?);
+            assert_eq!(left, graphs as usize - 1);
+            Ok(Vec::new())
+        });
+        assert_eq!(fallback.response.report.status, Status::Complete);
+        assert_eq!(fallback.runtime.shacl_graph_work, 0);
+        assert!(fallback.runtime.exhausted.is_none());
         let options = Options::default();
         let reply = Execution::run(&options, |scope| {
             let mut checks = 0;
@@ -709,6 +913,7 @@ mod native_cache_tests {
                 1,
                 0,
                 &mut left,
+                Some(scope),
                 || {
                     checks += 1;
                     if checks == 3 {
@@ -726,7 +931,7 @@ mod native_cache_tests {
         });
         assert_eq!(reply.report.status, Status::Cancelled);
         assert!(reply.answer.is_none());
-        left = graphs as usize;
+        let mut left = graphs as usize;
         let mut found = Vec::new();
         assert!(
             visit_class_rows(
@@ -734,6 +939,7 @@ mod native_cache_tests {
                 1,
                 0,
                 &mut left,
+                None,
                 || Ok(()),
                 |row| {
                     found.push(row);
@@ -986,6 +1192,7 @@ fn validate_data<R: ValidationRow>(
         "parameter",
         "validator",
     ];
+    let link_iris = links.map(|p| iri(&format!("{SH}{p}")));
     // Only these lists contain shape references. In particular, named
     // values of sh:in are data, even when they have outgoing triples.
     let logical_lists = ["and", "or", "xone"].map(|p| iri(&format!("{SH}{p}")));
@@ -1029,7 +1236,7 @@ fn validate_data<R: ValidationRow>(
                     }
                 }
             }
-            if (t[2].starts_with("_:") || links.iter().any(|p| t[1] == iri(&format!("{SH}{p}"))))
+            if (t[2].starts_with("_:") || link_iris.iter().any(|p| t[1] == p.as_str()))
                 && (t[2].starts_with("_:") || t[2].starts_with('<'))
                 && reachable.insert(t[2].to_owned())
             {
@@ -1050,8 +1257,7 @@ fn validate_data<R: ValidationRow>(
                     shapes
                         .outgoing(&node)
                         .filter(|t| {
-                            t[2].starts_with("_:")
-                                || links.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
+                            t[2].starts_with("_:") || link_iris.iter().any(|p| t[1] == p.as_str())
                         })
                         .map(|t| t[2].to_owned()),
                 );
@@ -1535,6 +1741,8 @@ struct Composed<'a, 'data, 'shapes> {
     schemas: BTreeMap<String, (Arc<SchemaIR>, ShapeLabelIdx, Option<NativeEngine>)>,
     schema_cache: Option<&'a SchemaCache>,
     schema_configuration: String,
+    paths: BTreeMap<String, Option<Rc<PreparedPath>>>,
+    without_custom_constraints: BTreeSet<String>,
     cache: BTreeMap<String, FocusCache>,
     unique_visits: bool,
     active: BTreeSet<VisitKey>,
@@ -1543,6 +1751,25 @@ struct Composed<'a, 'data, 'shapes> {
     work_budget: usize,
 }
 type VisitKey = (String, String);
+
+struct PreparedPath {
+    key: String,
+    rendered: String,
+    query: Option<String>,
+    nullable: Cell<Option<bool>>,
+}
+
+impl PreparedPath {
+    fn allows_empty(&self, shapes: &ShapeGraph<'_>, queries: &PreparedQueries<'_>) -> Result<bool> {
+        if let Some(nullable) = self.nullable.get() {
+            return Ok(nullable);
+        }
+        let nullable = allows_empty_path(shapes, &self.key, 32)?;
+        queries.check()?;
+        self.nullable.set(Some(nullable));
+        Ok(nullable)
+    }
+}
 
 impl budget::Session<VisitKey, Vec<Value>, anyhow::Error> for Composed<'_, '_, '_> {
     fn cached(&self, key: &VisitKey) -> Option<Vec<Value>> {
@@ -1627,6 +1854,33 @@ impl Composed<'_, '_, '_> {
         budget::evaluate(self, key, self.max_depth, self.visits, self.work_budget)
     }
 
+    fn prepare_path(&mut self, shape: &str) -> Result<Option<Rc<PreparedPath>>> {
+        if let Some(path) = self.paths.get(shape) {
+            return Ok(path.clone());
+        }
+        let key = self
+            .shapes
+            .objects(shape, sh_iri!("path"))
+            .into_iter()
+            .next();
+        let plan = if let Some(key) = key {
+            let rendered = path::render(self.shapes, &key, 32)?;
+            let query = (!rendered.starts_with('<'))
+                .then(|| format!("SELECT ?this ?v WHERE {{ ?this {rendered} ?v }}"));
+            Some(Rc::new(PreparedPath {
+                key,
+                rendered,
+                query,
+                nullable: Cell::new(None),
+            }))
+        } else {
+            None
+        };
+        self.queries.check()?;
+        self.paths.insert(shape.to_owned(), plan.clone());
+        Ok(plan)
+    }
+
     fn evaluate_inner(&mut self, shape: &str, focus: &str) -> Result<Vec<Value>> {
         if self
             .shapes
@@ -1636,23 +1890,22 @@ impl Composed<'_, '_, '_> {
         {
             return Ok(vec![]);
         }
-        let path_key = self
-            .shapes
-            .objects(shape, sh_iri!("path"))
-            .into_iter()
-            .next();
-        let path = path_key
-            .as_ref()
-            .map(|p| path::render(self.shapes, p, 32))
-            .transpose()?;
-        let mut values = if let Some(path) = &path {
-            if path.starts_with('<') {
+        let prepared_path = self.prepare_path(shape)?;
+        let path = prepared_path.as_ref().map(|plan| plan.rendered.as_str());
+        let mut values = if let Some(plan) = &prepared_path {
+            if let Some(query) = &plan.query {
+                self.queries
+                    .select_focus(query, focus)?
+                    .into_iter()
+                    .filter_map(|row| row.get("v").map(ToString::to_string))
+                    .collect::<BTreeSet<_>>()
+            } else {
                 // Preserve the SELECT ?this ?v budget of the general path
                 // evaluator when taking this indexed IRI-path fast path.
                 let mut values = BTreeSet::new();
                 let mut bytes = 0usize;
                 self.data
-                    .visit_objects(focus, path, self.queries.scope(), |value| {
+                    .visit_objects(focus, &plan.rendered, self.queries.scope(), |value| {
                         bytes = bytes.saturating_add(focus.len().saturating_add(value.len()));
                         ensure!(
                             values.len() < 4096 && bytes <= 1024 * 1024,
@@ -1662,23 +1915,14 @@ impl Composed<'_, '_, '_> {
                         Ok(())
                     })?;
                 values
-            } else {
-                self.queries
-                    .select_focus(
-                        &format!("SELECT ?this ?v WHERE {{ ?this {path} ?v }}"),
-                        focus,
-                    )?
-                    .into_iter()
-                    .filter_map(|row| row.get("v").map(ToString::to_string))
-                    .collect::<BTreeSet<_>>()
             }
         } else {
             BTreeSet::from([focus.to_owned()])
         };
         if values.is_empty()
-            && let Some(key) = &path_key
-            && !key.starts_with('<')
-            && allows_empty_path(self.shapes, key, 32)?
+            && let Some(plan) = &prepared_path
+            && !plan.key.starts_with('<')
+            && plan.allows_empty(self.shapes, self.queries)?
         {
             ensure!(
                 focus.len().saturating_mul(2) <= 1024 * 1024,
@@ -1707,15 +1951,16 @@ impl Composed<'_, '_, '_> {
                 "qualifiedValueShapesDisjoint",
             ];
             let compile = || {
+                let targets = TARGETS.map(|p| iri(&format!("{SH}{p}")));
+                let delegated = delegated.map(|p| iri(&format!("{SH}{p}")));
                 let mut rows = Vec::new();
                 visit_shape_rows(
                     self.shapes,
                     self.reachable,
                     || self.queries.check(),
                     |t| {
-                        if !TARGETS.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
-                            && !delegated.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
-                        {
+                        if !targets.iter().chain(&delegated).any(|p| t[1] == p.as_str()) {
+                            charge_native(self.queries.scope(), NativeShaclStage::Graph, 1)?;
                             rows.push(t.map(str::to_owned));
                         }
                         Ok(())
@@ -1753,6 +1998,11 @@ impl Composed<'_, '_, '_> {
                     }
                 }
                 self.queries.check()?;
+                charge_native(
+                    self.queries.scope(),
+                    NativeShaclStage::Graph,
+                    graph.triples.len(),
+                )?;
                 let schema = SchemaIR::from_str(
                     &graph.nt(),
                     &RDFFormat::NTriples,
@@ -1765,7 +2015,12 @@ impl Composed<'_, '_, '_> {
                 Ok(schema)
             };
             let schema = if let Some(cache) = self.schema_cache {
-                cache.get_or_compile(&self.schema_configuration, shape, compile)?
+                cache.get_or_compile(
+                    &self.schema_configuration,
+                    shape,
+                    self.queries.scope(),
+                    compile,
+                )?
             } else {
                 Arc::new(compile()?)
             };
@@ -1804,14 +2059,15 @@ impl Composed<'_, '_, '_> {
                         } => Some(*pack),
                         _ => None,
                     };
-                    value_graph(compiled, &term, path.as_deref(), &values, embedded, || {
+                    charge_native(scope, NativeShaclStage::Graph, values.len())?;
+                    value_graph(compiled, &term, path, &values, embedded, scope, || {
                         crate::rdf_graph::check_scope(scope)
                     })?
                 } else {
                     None
                 };
                 let report = if let Some(projection) = local {
-                    validate_projected(compiled, projection, term, schema, || {
+                    validate_projected(compiled, projection, term, schema, scope, || {
                         crate::rdf_graph::check_scope(scope)
                     })?
                 } else {
@@ -1825,11 +2081,24 @@ impl Composed<'_, '_, '_> {
                     };
                     let targets = FocusNodes::single(term);
                     let runner = runner.get_or_insert_with(NativeEngine::new);
-                    compiled
-                        .validate(native, runner, Some(&targets), Some(compiled), schema)
-                        .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?
+                    if let Some(scope) = scope {
+                        if compiled.closed() {
+                            charge_native(Some(scope), NativeShaclStage::Constraint, 1)?;
+                        }
+                        let mut metered = NativeMeter { runner, scope };
+                        compiled.validate(
+                            native,
+                            &mut metered,
+                            Some(&targets),
+                            Some(compiled),
+                            schema,
+                        )
+                    } else {
+                        compiled.validate(native, runner, Some(&targets), Some(compiled), schema)
+                    }
+                    .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?
                 };
-                native_rows(shape, focus, path.as_deref(), &values, &report, || {
+                native_rows(shape, focus, path, &values, &report, scope, || {
                     crate::rdf_graph::check_scope(scope)
                 })
             },
@@ -1890,7 +2159,7 @@ impl Composed<'_, '_, '_> {
             }
             let query = value(&self.shapes.one(&constraint, sh_iri!("select"))?);
             let query = prefixed_query(self.shapes, &constraint, &query)?;
-            let query = crate::query::shacl_path(&query, path.as_deref())?;
+            let query = crate::query::shacl_path(&query, path)?;
             let declared = self
                 .shapes
                 .object_terms(&constraint, sh_iri!("message"))
@@ -1916,35 +2185,49 @@ impl Composed<'_, '_, '_> {
                 violations.extend(evaluation::direct(&direct, &query, focus)?);
             }
         }
-        for component in self
-            .shapes
-            .subjects(&iri(&format!("{RDF}type")), sh_iri!("ConstraintComponent"))
-        {
-            for mut bindings in parameter_bindings(self.shapes, &component, shape, false)? {
-                evaluation::scope(&mut bindings, focus, shape);
-                let validators = self.shapes.objects(&component, sh_iri!("validator"));
-                ensure!(
-                    !validators.is_empty(),
-                    "SHACL custom constraint validator is missing"
-                );
-                for validator in &validators {
-                    let ask = self.shapes.objects(validator, sh_iri!("ask"));
-                    let select = self.shapes.objects(validator, sh_iri!("select"));
-                    let form =
-                        constraints::declaration(ask.len(), select.len()).ok_or_else(|| {
-                            anyhow::anyhow!("SHACL validator must declare one ASK or SELECT")
-                        })?;
-                    let text = value(ask.iter().chain(select.iter()).next().expect("one query"));
-                    let text = prefixed_query(self.shapes, validator, &text)?;
-                    let text = crate::query::shacl_path(&text, path.as_deref())?;
-                    for node in &values {
-                        if let Some(report) =
-                            evaluation::check(&api, &mut bindings, form, &text, &component, node)?
-                        {
-                            violations.push(report);
+        if !self.without_custom_constraints.contains(shape) {
+            let mut applies = false;
+            for component in self
+                .shapes
+                .subjects(&iri(&format!("{RDF}type")), sh_iri!("ConstraintComponent"))
+            {
+                for mut bindings in parameter_bindings(self.shapes, &component, shape, false)? {
+                    applies = true;
+                    evaluation::scope(&mut bindings, focus, shape);
+                    let validators = self.shapes.objects(&component, sh_iri!("validator"));
+                    ensure!(
+                        !validators.is_empty(),
+                        "SHACL custom constraint validator is missing"
+                    );
+                    for validator in &validators {
+                        let ask = self.shapes.objects(validator, sh_iri!("ask"));
+                        let select = self.shapes.objects(validator, sh_iri!("select"));
+                        let form =
+                            constraints::declaration(ask.len(), select.len()).ok_or_else(|| {
+                                anyhow::anyhow!("SHACL validator must declare one ASK or SELECT")
+                            })?;
+                        let text =
+                            value(ask.iter().chain(select.iter()).next().expect("one query"));
+                        let text = prefixed_query(self.shapes, validator, &text)?;
+                        let text = crate::query::shacl_path(&text, path)?;
+                        for node in &values {
+                            if let Some(report) = evaluation::check(
+                                &api,
+                                &mut bindings,
+                                form,
+                                &text,
+                                &component,
+                                node,
+                            )? {
+                                violations.push(report);
+                            }
                         }
                     }
                 }
+            }
+            if !applies {
+                self.queries.check()?;
+                self.without_custom_constraints.insert(shape.to_owned());
             }
         }
         for child in self.shapes.objects(shape, sh_iri!("property")) {
@@ -2055,6 +2338,17 @@ impl Composed<'_, '_, '_> {
     }
 }
 
+fn charge_native(
+    scope: Option<&Execution<'_>>,
+    stage: NativeShaclStage,
+    amount: usize,
+) -> Result<()> {
+    if let Some(scope) = scope {
+        scope.charge_native_shacl(stage, amount)?;
+    }
+    Ok(())
+}
+
 /// Each native invocation has exactly one explicitly supplied focus. Rudof
 /// 0.2.12 sometimes puts the shape there and omits the source (e.g. closed,
 /// uniqueLang). Keep the invocation keys and original path spelling instead.
@@ -2064,6 +2358,7 @@ fn native_rows(
     path: Option<&str>,
     values: &BTreeSet<String>,
     report: &[shacl_validation::validation_report::result::ValidationResult],
+    scope: Option<&Execution<'_>>,
     check: impl Fn() -> Result<()>,
 ) -> Result<Vec<Value>> {
     use rudof_rdf::rdf_core::term::Object;
@@ -2075,10 +2370,12 @@ fn native_rows(
         check()?;
     }
     let periodic = || if short { Ok(()) } else { check() };
+    let charge = |amount| charge_native(scope, NativeShaclStage::Report, amount);
     let mut literal_results = false;
     let mut language_results = false;
     for candidates in report.chunks(window) {
         periodic()?;
+        charge(candidates.len())?;
         literal_results = literal_results
             || candidates
                 .iter()
@@ -2100,6 +2397,7 @@ fn native_rows(
         for (lexical_index, spelling) in values.iter().enumerate() {
             if lexical_index.is_multiple_of(window) {
                 periodic()?;
+                charge((values.len() - lexical_index).min(window))?;
             }
             if !spelling.starts_with('"') {
                 continue;
@@ -2129,6 +2427,7 @@ fn native_rows(
         if rows.len().is_multiple_of(window) {
             periodic()?;
         }
+        charge(1)?;
         let row = row(component, message);
         rows.push(match spelling {
             Some(spelling) => with_value(row, spelling),
@@ -2144,6 +2443,7 @@ fn native_rows(
         for (language_index, text) in values.iter().enumerate() {
             if language_index.is_multiple_of(window) {
                 periodic()?;
+                charge((values.len() - language_index).min(window))?;
             }
             if text.starts_with('"')
                 && let oxrdf::Term::Literal(lit) = native_term(text)?
@@ -2159,6 +2459,7 @@ fn native_rows(
     for (result_index, result) in report.iter().enumerate() {
         if result_index.is_multiple_of(window) {
             periodic()?;
+            charge((report.len() - result_index).min(window))?;
         }
         let Object::Iri(component) = result.component() else {
             anyhow::bail!("SHACL component must be an IRI")
@@ -2193,6 +2494,7 @@ fn native_rows(
             && let Some(terms) = languages.get(&tag.to_ascii_lowercase())
             && terms.len() > 1
         {
+            charge(terms.len())?;
             rendered = format!(
                 "Unique lang failed for lang {tag} with values: {}",
                 terms.join(", ")
@@ -2248,11 +2550,13 @@ fn original_values(
             .collect();
         for node in values {
             data.visit_outgoing(node, scope, |predicate, object| {
+                charge_native(scope, NativeShaclStage::Constraint, 1)?;
                 if !allowed.contains(predicate) {
                     ensure!(
                         rows.len() < 4096,
                         ShaclBudgetExceeded("SHACL closed report budget exceeded")
                     );
+                    charge_native(scope, NativeShaclStage::Report, 1)?;
                     let mut row = with_value(violation("ClosedConstraintComponent"), object);
                     row["path"] = json!(predicate);
                     row["subject_term"] = json!(node);
@@ -2271,6 +2575,7 @@ fn original_values(
             ComponentIR::MaxLength(_) => "MaxLengthConstraintComponent",
             _ => continue,
         };
+        charge_native(scope, NativeShaclStage::Constraint, values.len())?;
         for node in values {
             if lexical_offset == 0 {
                 crate::rdf_graph::check_scope(scope)?;
@@ -2290,6 +2595,7 @@ fn original_values(
                     _ => unreachable!(),
                 };
             if !pass {
+                charge_native(scope, NativeShaclStage::Report, 1)?;
                 let mut result = violation(component);
                 result["value"] = Value::String(text);
                 result["value_term"] = json!(node);
@@ -2411,18 +2717,33 @@ fn validate_projected(
     projection: ValueProjection,
     focus: oxrdf::Term,
     schema: &SchemaIR,
+    scope: Option<&Execution<'_>>,
     mut check: impl FnMut() -> Result<()>,
 ) -> Result<Vec<ValidationResult>> {
     if shape.deactivated() {
         return Ok(Vec::new());
     }
     let ValueProjection { graph, values } = projection;
-    let mut runner = NativeEngine::new();
+    let mut native = NativeEngine::new();
+    let mut metered;
+    let runner: &mut dyn Engine<InMemoryGraph> = match scope {
+        Some(scope) => {
+            metered = NativeMeter {
+                runner: &mut native,
+                scope,
+            };
+            &mut metered
+        }
+        None => &mut native,
+    };
     let values = match values {
         Some(values) => values,
-        None => shape
-            .value_nodes(&graph, &FocusNodes::single(focus), &runner)
-            .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?,
+        None => {
+            check()?;
+            shape
+                .value_nodes(&graph, &FocusNodes::single(focus), runner)
+                .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?
+        }
     };
     let mut rows = Vec::new();
     for component in shape.components() {
@@ -2456,6 +2777,7 @@ fn value_graph(
     path: Option<&str>,
     values: &BTreeSet<String>,
     embedded: Option<&PackV4>,
+    scope: Option<&Execution<'_>>,
     mut check: impl FnMut() -> Result<()>,
 ) -> Result<Option<ValueProjection>> {
     use shacl_ir::compiled::component_ir::ComponentIR;
@@ -2547,7 +2869,7 @@ fn value_graph(
     };
     if has_class
         && let Some(pack) = embedded
-        && !add_class_context(pack, &mut graph, values, &mut check)?
+        && !add_class_context(pack, &mut graph, values, scope, &mut check)?
     {
         return Ok(None);
     }
@@ -2563,6 +2885,7 @@ fn add_class_context(
     pack: &PackV4,
     graph: &mut InMemoryGraph,
     values: &BTreeSet<String>,
+    scope: Option<&Execution<'_>>,
     mut check: impl FnMut() -> Result<()>,
 ) -> Result<bool> {
     let Some(rdf_type) = pack.term_id("<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>") else {
@@ -2578,10 +2901,18 @@ fn add_class_context(
         let Some(subject) = pack.term_id(value) else {
             continue;
         };
-        if !visit_class_rows(pack, subject, rdf_type, &mut remaining, &mut check, |row| {
-            types.insert(row[2]);
-            insert(row)
-        })? {
+        if !visit_class_rows(
+            pack,
+            subject,
+            rdf_type,
+            &mut remaining,
+            scope,
+            &mut check,
+            |row| {
+                types.insert(row[2]);
+                insert(row)
+            },
+        )? {
             return Ok(false);
         }
     }
@@ -2593,6 +2924,7 @@ fn add_class_context(
                 subject,
                 subclass,
                 &mut remaining,
+                scope,
                 &mut check,
                 &mut insert,
             )? {
@@ -2608,6 +2940,7 @@ fn visit_class_rows(
     subject: u32,
     predicate: u32,
     remaining: &mut usize,
+    scope: Option<&Execution<'_>>,
     mut check: impl FnMut() -> Result<()>,
     mut visit: impl FnMut([u32; 3]) -> Result<()>,
 ) -> Result<bool> {
@@ -2621,6 +2954,8 @@ fn visit_class_rows(
     let Some(left) = remaining.checked_sub(width) else {
         return Ok(false);
     };
+    // Charge the physical range before deduplication or any native inserts.
+    charge_native(scope, NativeShaclStage::Graph, width)?;
     *remaining = left;
     for row in pack.checked_union_triples(Some(subject), Some(predicate), None, view, check) {
         visit(row?)?;
@@ -2683,13 +3018,20 @@ fn native_graph(data: &ValidationData<'_>, scope: Option<&Execution<'_>>) -> Res
         ValidationData::Pack {
             pack,
             graph: crate::rdf_graph::GraphSource::Resident(_),
-        } => Some((*pack, PackNativeTerms::Dense(vec![None; pack.term_count()]))),
+        } => {
+            charge_native(scope, NativeShaclStage::Graph, pack.quad_count())?;
+            charge_native(scope, NativeShaclStage::Graph, pack.term_count())?;
+            Some((*pack, PackNativeTerms::Dense(vec![None; pack.term_count()])))
+        }
         // Graph names can occupy most of the dictionary while contributing no
         // terms to the native union. Allocate sparse entries only for used IDs.
         ValidationData::Pack {
             pack,
             graph: crate::rdf_graph::GraphSource::Embedded(_),
-        } => Some((*pack, PackNativeTerms::Sparse(HashMap::new()))),
+        } => {
+            charge_native(scope, NativeShaclStage::Graph, pack.quad_count())?;
+            Some((*pack, PackNativeTerms::Sparse(HashMap::new())))
+        }
         _ => None,
     };
     if let Some((pack, terms)) = packed {
@@ -2698,6 +3040,7 @@ fn native_graph(data: &ValidationData<'_>, scope: Option<&Execution<'_>>) -> Res
 
     let mut graph = InMemoryGraph::new();
     let triples = &data.graph(scope)?.triples;
+    charge_native(scope, NativeShaclStage::Graph, triples.len())?;
     let mut terms = HashMap::new();
     for (index, term) in triples.iter().flatten().enumerate() {
         if index % 256 == 0 {
@@ -2830,7 +3173,10 @@ impl report::Row for Value {
 
 impl<R: ValidationRow> report::Evaluation<String, R, anyhow::Error> for Composed<'_, '_, '_> {
     fn visit(&mut self, shape: &String, node: &String) -> Result<Vec<R>> {
-        R::prepare(self.evaluate(shape, node)?, self.queries.scope())
+        let rows = self.evaluate(shape, node)?;
+        let scope = self.queries.scope();
+        charge_native(scope, NativeShaclStage::Report, rows.len())?;
+        R::prepare(rows, scope)
     }
     fn check(&self) -> Result<()> {
         self.queries.check()?;
@@ -2932,6 +3278,8 @@ fn validate_composed<R: ValidationRow>(
         schema_cache: caches.map(|c| c.schemas),
         schema_configuration,
         schemas,
+        paths: BTreeMap::new(),
+        without_custom_constraints: BTreeSet::new(),
         cache,
         unique_visits,
         active,

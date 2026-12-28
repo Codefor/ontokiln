@@ -394,6 +394,8 @@ pub(super) fn extract() {
         schema_cache: caches.map(|c| c.schemas),
         schema_configuration,
         schemas,
+        paths: BTreeMap::new(),
+        without_custom_constraints: BTreeSet::new(),
         cache,
         unique_visits,
         active,
@@ -431,18 +433,10 @@ pub(super) fn extract() {
     })
 }"##,
     );
-    fixed(
-        file,
-        "SchemaCache::get_or_compile",
-        r##"{
-        let mut cached = self
-            .configuration
-            .lock()
-            .map_err(|_| anyhow::anyhow!("SHACL schema cache poisoned"))?;
-        isolation::fetch(&mut *cached, key.to_owned(), shape.to_owned(), || {
-            compile().map(Arc::new)
-        })
-    }"##,
+
+    assert!(
+        crate::api::schema_cache(&read(file)),
+        "route check failed: review {file} SchemaCache::get_or_compile"
     );
 
     println!("def framed (term : List UInt8) := (term.length, term)");

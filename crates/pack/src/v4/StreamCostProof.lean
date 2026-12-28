@@ -1,5 +1,6 @@
 import DecisionRust
 import src.engine.Cost
+import crates.pack.src.v4.DictionaryStream
 
 /-! Cost of the Pack file adapter. The extracted Rust calls fix the field
 order, WINDOW, chunk loop and terminal checks. Read/write, digest updates,
@@ -62,8 +63,52 @@ theorem save_bound (t d m live : Nat) (fits : live ≤ Captured.ioWindow) :
   unfold saveScratch window
   omega
 
-/-- The two passes are sequential. The three raw byte sections on decode
-are the dictionary, bitmap and metadata. No second quad or index array. -/
+/-- On the large-file path the encoder borrows the terms from the Pack. Only
+the offset table, encoded metadata and the live output window are charged to
+logical scratch. This bound excludes the allocator's actual capacity. -/
+theorem streamed_save_bound (t m live : Nat) (fits : live ≤ Captured.ioWindow) :
+    8*(t+1) + m + live ≤ 8*(t+1) + m + window := by
+  unfold Captured.ioWindow at fits
+  unfold window
+  omega
+
+/-- The two buffers overlap, including while the dictionary offsets are read. -/
+theorem decode_windows_exact :
+    Captured.ioDecodeWindow + Captured.ioReadBatch = Captured.ioWindow :=
+  StreamWire.readWindows_exact Captured.ioWindow Captured.ioReadBatch (by decide)
+
+/-- Decoder::dictionary drops its offsets before reading metadata; bytes
+handed to final term strings and the asserted bitmap are resident columns.
+The preflight window and the two decode buffers have disjoint lifetimes.
+`decode_windows_exact` accounts for both decode buffers within ioWindow. -/
+theorem streamed_load_bound (t m : Nat) :
+    max Captured.ioWindow (max (8*(t+1) + Captured.ioWindow) (m + Captured.ioWindow)) =
+      max (8*(t+1)) m + window := by
+  unfold Captured.ioWindow window
+  omega
+
+/-- The source checks pin widths to adjacent saved offsets and terms to
+the same flat byte section. Successful decoding recovers the byte spans
+independently of where the I/O window cuts them. -/
+theorem dictionary_round_trip {B : Type} (terms : List (List B))
+    (nonempty : ∀ term ∈ terms, term ≠ []) :
+    DictionaryStream.read
+      (Captured.ioTermWidths 0 (Captured.ioTermEnds 0 (terms.map List.length)))
+      (DictionaryStream.stream terms) = some terms :=
+  have ends_exact (start : Nat) (sizes : List Nat) :
+      Captured.ioTermEnds start sizes = DictionaryStream.ends start sizes := by
+    induction sizes generalizing start with
+    | nil => rfl
+    | cons size rest ih => simp [Captured.ioTermEnds, DictionaryStream.ends, ih]
+  have widths_exact (start : Nat) (stops : List Nat) :
+      Captured.ioTermWidths start stops = DictionaryStream.widths start stops := by
+    induction stops generalizing start with
+    | nil => rfl
+    | cons stop rest ih => simp [Captured.ioTermWidths, DictionaryStream.widths, ih]
+  by rw [ends_exact, widths_exact, DictionaryStream.read_saved_offsets terms nonempty]
+
+/-- The conservative bound also charges the raw dictionary and bitmap.
+It remains valid for decoders that copy both sections. -/
 theorem load_bound (t q d m : Nat) :
     max Captured.ioWindow ((t+1)*8 + d + (q + 7)/8 + m + Captured.ioWindow) =
       loadScratch t q d m := by

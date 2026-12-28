@@ -253,26 +253,27 @@ def main():
         required = {
             *(("cost", "rust", "DecisionRust", "Captured." + name) for name in (
                 "cut stride unionWindow rejectOutput outputOffset outputWindow "
+                "ioTermEnds ioTermWidths ioManifestDelivery nativeWork classWidth publicSlots publicSlotIndex "
                 "bodySize pageSize newPage overBudget peak release fixedPivot variablePivot "
                 "bucketRoute bucketTick bucketEnd ospColumn posColumn indexWidth indexWindowEnd continueIndex iriEligible iriHit "
                 "radixByte radixVariation radixInOutput radixCompactSpan spoGraphRuns spoTakeHead spoObject spoPredicate spoSubject spoCountFits "
-                "firstWidth growth mergeMore span increment requestsDelta scansDelta planDelta "
+                "firstWidth growth mergeMore span increment requestsDelta scansDelta planDelta runtimeFits "
                 "joinsDelta pathsDelta sortsDelta badRelease outstanding deliver hashSlot hashResume hashFallback "
                 "frontierLimit ruleSeedRows wordOutputAdvance localTermCount localTermLookup sourceLiteralByte sourceLiteralUse sourceLiteral accessCost probePackHead probeHeadBucket sameFixed emptyBodyInterval repeatCost repeatPrefix usePivotKey headMinimum headProbeUpper ruleHeadLookup hashWords room useKey preferHash "
-                "leftFallback needsFloor bitmapWords entryWords preferBits keepKey "
+                "leftFallback needsFloor optionalTerminalRows bitmapWords entryWords preferBits keepKey "
                 "shaclWireCharge shaclWireStringBytes shaclWireOrder shaclWireSame shaclWireMixedOrder "
                 "headBlockRanks headBlockBuildWork headBlockProbePrice headBlockProbeUpper "
                 "headBitmapPrefix headBitmapWords headBitmapSlot headBitmapMask headBitmapFresh headBitmapClear "
                 "headBitmapCharge headBitmapCutoff headBitmapUpper "
                 "headBucketFactor headBucketKey headBucketPackKey headBucketHalf headBucketSegment headBucketTight "
                 "trueAnd falseAnd evalCharge stratum ceilSample useSample scaleSample singletonWitness "
-                "correlatedPrefix exactPrefix partialPrefix overlapBudget overlapLeft overlapRight countBucketEntry hashProbeWork batchRead extraWork dropTable reclaimable raisePeak tryBlocks tryRuleBind wholeWordBytes"
+                "correlatedPrefix exactPrefix partialPrefix overlapBudget transposedOverlapBudget overlapLeft overlapRight countBucketEntry hashProbeWork batchRead extraWork dropTable reclaimable raisePeak tryBlocks tryRuleBind wholeWordBytes"
             ).split()),
             ("rebuild", "rust", "RebuildRust", "Rebuild.extracted"),
             *(("decisions", "rust", "DecisionRust", "Captured." + name) for name in (
                 "profiles directGuard preparedGuard seed document slot selected "
                 "projectLimit0 projectLimit1 projectLimit2 projectLimit3 projectLimit4 projectLimit5 "
-                "inspect termRange endOfPack inventory metadata compiler version doc publish "
+                "inspect termRange endOfPack inventory metadata compiler version doc publish ioWriteLayout ioReadLayout ioManifestDelivery "
                 "rejectToken localRead add subtract multiply columns badHeader badRow allowDerived assetLimit "
                 "followSibling shaclViolationRows cachedShaclConforms "
                 "sameEdge subject object compared shapeTag packTag annotate "

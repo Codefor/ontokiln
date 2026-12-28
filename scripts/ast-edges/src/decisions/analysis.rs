@@ -118,6 +118,22 @@ pub(super) fn extract() {
         over,
         &[(parse_quote!(n), "used"), (parse_quote!(cap), "limit")],
     );
+    let index = unique(
+        s.exprs.iter().filter_map(|expr| match expr {
+            Expr::MethodCall(call)
+                if call.method == "get" && *call.receiver == parse_quote!(row) =>
+            {
+                Some(&call.args[0])
+            }
+            _ => None,
+        }),
+        "public result slot",
+    );
+    emit(
+        "publicSlotIndex (index : Nat) : Nat",
+        index,
+        &[(parse_quote!(index), "index")],
+    );
     assert_eq!(
         b,
         parse_quote!({
@@ -128,8 +144,15 @@ pub(super) fn extract() {
                     serializer.serialize_boolean_to_writer(out, value)?;
                 }
                 QueryResults::Solutions(rows) => {
-                    let mut writer = serializer
-                        .serialize_solutions_to_writer(out, rows.variables().to_vec())?;
+                    let variables = columns.unwrap_or_else(|| rows.variables());
+                    let slots = columns.map(|columns| {
+                        let keep: BTreeSet<_> = columns.iter().collect();
+                        rows.variables()
+                            .iter()
+                            .map(|variable| keep.contains(variable).then(|| variable.clone()))
+                            .collect::<Vec<_>>()
+                    });
+                    let mut writer = serializer.serialize_solutions_to_writer(out, variables.to_vec())?;
                     for row in rows {
                         self.check()?;
                         let row = row?;
@@ -141,7 +164,13 @@ pub(super) fn extract() {
                             self.truncated.set(true);
                             break;
                         }
-                        writer.serialize(&row)?;
+                        if let Some(slots) = &slots {
+                            writer.serialize(slots.iter().enumerate().filter_map(
+                                |(index, variable)| variable.as_ref().zip(row.get(#index)),
+                            ))?;
+                        } else {
+                            writer.serialize(&row)?;
+                        }
                         self.solutions.set(n.saturating_add(1));
                     }
                     writer.finish()?;
@@ -153,9 +182,19 @@ pub(super) fn extract() {
         }),
         "review Execution::collect"
     );
+    println!(
+        "def publicSlots (keep : Nat → Bool) (columns : List Nat) :=
+  columns.map (fun column => if keep column then some column else none)"
+    );
     output(file);
     stages(file);
-    let b = body(file, "Execution::run");
+    fixed(file, "Execution::run", r#"{
+        Self::run_request(options, None, work).response
+    }"#);
+    fixed(file, "Execution::run_with_limits", r#"{
+        Self::run_request(&options.execution, Some(options), work)
+    }"#);
+    let b = body(file, "Execution::run_request");
     let sites = Sites::new(&b);
     let outstanding = sites.condition(parse_quote!({
         let _ = scope.halt(Status::Failed);
@@ -170,6 +209,7 @@ pub(super) fn extract() {
         parse_quote!({
             let scope = Self {
                 options,
+                runtime: runtime.map(RuntimeBudget::new),
                 start: Instant::now(),
                 stop: Cell::new(None),
                 requests: Cell::new(0),
@@ -192,6 +232,11 @@ pub(super) fn extract() {
             if #outstanding {
                 let _ = scope.halt(Status::Failed);
             }
+            if let Some(budget) = &scope.runtime
+                && budget.concat_bytes.get() != 0
+            {
+                drop(scope.halt(Status::Failed));
+            }
             let (status, answer, error) = match (scope.stop.get(), result) {
                 (Some(reason), _) => (reason, None, None),
                 (None, Err(e)) => (Status::Failed, None, Some(format!("{e:#}"))),
@@ -205,7 +250,7 @@ pub(super) fn extract() {
                     None,
                 ),
             };
-            Response {
+            let response = Response {
                 answer,
                 report: Report {
                     status,
@@ -221,9 +266,13 @@ pub(super) fn extract() {
                     explanation: scope.explanation.take(),
                     error,
                 },
+            };
+            RuntimeResponse {
+                response,
+                runtime: scope.runtime.map_or_else(RuntimeReport::default, RuntimeBudget::report),
             }
         }),
-        "review {file} Execution::run"
+        "review {file} Execution::run_request"
     );
     println!(
         "def deliver {{α : Type}} (stopped : Bool) (result : Option α) : Option α :=

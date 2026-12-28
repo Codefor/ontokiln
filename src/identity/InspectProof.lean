@@ -1,6 +1,7 @@
 import DecisionRust
 import crates.pack.src.v4.RdfWire
 import src.engine.ContractDecisions
+import crates.pack.src.v4.StreamWire
 
 namespace CoreV4.AP04
 
@@ -71,5 +72,47 @@ theorem publication {α : Type} (fresh : α) (written atomic synced : Bool) :
     (out.1 = some fresh ↔ written ∧ atomic) ∧
     (out.2 = true ↔ written ∧ atomic ∧ synced) := by
   cases written <;> cases atomic <;> cases synced <;> simp [Captured.install]
+
+open StreamWire
+
+/-- The source projection fixes the requests to the byte adapters, including
+the dictionary's two subfields and the three same-sized index arrays. -/
+theorem stream_order :
+    Captured.ioWriteLayout = layout ∧ Captured.ioReadLayout = layout := by decide
+
+/-- Widths are the laws of the little-endian block primitives. The Rust
+capture checks their use, the size gate and final assembly into PackV4. -/
+structure BlockWidths {B I L Q : Type} (fmt : PackBody.Format B I L Q) : Prop where
+  count : ∀ n, (fmt.count n).length = 8
+  offsets : ∀ xs, (fmt.offsets xs).length = 8 * xs.length
+  ids : ∀ xs, (fmt.ids xs).length = 4 * xs.length
+  quads : ∀ xs, (fmt.quads xs).length = 16 * xs.length
+
+theorem stream_field_width {B I L Q : Type} (fmt : PackBody.Format B I L Q)
+    (f : PackBody.Fields B I L Q) (shape : PackBody.valid f) (law : BlockWidths fmt)
+    (field : Field) : (payload fmt f field).length = width (PackBody.counts f) field := by
+  obtain ⟨offsets, bitmap, spo, pos, osp, sources⟩ := shape
+  have count : f.offsets.length - 1 + 1 = f.offsets.length := by omega
+  cases field <;>
+    simp [payload, width, PackBody.counts, law.count, law.offsets, law.ids, law.quads,
+      count, bitmap, spo, pos, osp, sources]
+
+/-- The output is byte-for-byte the established slice layout. Reading that
+stream recovers each field with no remainder. DictionaryStream proves how
+the two dictionary spans give back their individual nonempty term bytes. -/
+theorem stream_roundtrip {B I L Q : Type} (fmt : PackBody.Format B I L Q)
+    (f : PackBody.Fields B I L Q) (shape : PackBody.valid f) (law : BlockWidths fmt) :
+    let written := (Captured.ioWriteLayout.map (payload fmt f)).flatten
+    let sizes := Captured.ioReadLayout.map (width (PackBody.counts f))
+    written = PackBody.encode fmt f ∧
+      read sizes written = some (layout.map (payload fmt f)) := by
+  rw [stream_order.1, stream_order.2]
+  have lengths : layout.map (width (PackBody.counts f)) =
+      (layout.map (payload fmt f)).map List.length := by
+    rw [List.map_map]
+    exact List.map_congr_left (fun field _ => (stream_field_width fmt f shape law field).symm)
+  refine ⟨?_, by rw [lengths]; apply read_fields⟩
+  simp [layout, payload, PackBody.encode, PackBody.prefixBytes, PackBody.dataBytes,
+    List.append_assoc]
 
 end CoreV4.AP04

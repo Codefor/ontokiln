@@ -154,7 +154,7 @@ pub(super) fn extract() {
             continue;
         }
         result.push(Token {
-            word: text[start..i].into(),
+            word: &text[start..i],
             start,
             end: i,
         });
@@ -162,6 +162,25 @@ pub(super) fn extract() {
     result
 }"##,
     );
+
+    fixed(file, "shacl_path", r##"{
+    let mut matches = tokens(text)
+        .into_iter()
+        .filter(|t| t.word == "$PATH" || t.word == "?PATH");
+    let Some(first) = matches.next() else {
+        return Ok(text.to_owned());
+    };
+    let path = path.context("SHACL PATH requires a PropertyShape path")?;
+    let mut output = String::with_capacity(text.len());
+    let mut copied = 0;
+    for token in std::iter::once(first).chain(matches) {
+        output.push_str(&text[copied..token.start]);
+        output.push_str(path);
+        copied = token.end;
+    }
+    output.push_str(&text[copied..]);
+    Ok(output)
+}"##);
 
     fixed(
         file,
@@ -185,9 +204,24 @@ pub(super) fn extract() {
     };
     let variables = projection(pattern)?;
     let original = is_select.then(|| variables.iter().map(|v| v.as_str().to_owned()).collect());
+    const INDEX_THRESHOLD: usize = 64;
+    let many_names = names.size_hint().0 >= INDEX_THRESHOLD;
+    let mut index = None;
     for name in names {
         let variable = oxrdf::Variable::new(name)?;
-        if !variables.contains(&variable) {
+        if many_names && index.is_none() && variables.len() >= INDEX_THRESHOLD {
+            index = Some(
+                variables
+                    .iter()
+                    .cloned()
+                    .collect::<std::collections::HashSet<_>>(),
+            );
+        }
+        let added = match &mut index {
+            Some(index) => index.insert(variable.clone()),
+            None => !variables.contains(&variable),
+        };
+        if added {
             variables.push(variable);
         }
     }
@@ -196,11 +230,11 @@ pub(super) fn extract() {
     );
     fixed(
         file,
-        "Value::restrict",
+        "Option::restrict",
         r##"{
-        self.as_object_mut()
-            .context("invalid SELECT result row")?
-            .retain(|name, _| keep.contains(name));
+        if self.as_ref().is_some_and(|variable| !keep.contains(variable)) {
+            *self = None;
+        }
         Ok(())
     }"##,
     );
@@ -233,7 +267,7 @@ pub(super) fn extract() {
         request::accepted(mode, kind, parsed.dataset().is_some()),
         "{message}"
     );
-    Ok(())
+    Ok(parsed)
 }"##,
     );
 
@@ -346,16 +380,22 @@ pub(super) fn extract() {
         r##"{
         match results {
             QueryResults::Solutions(rows) => {
-                for name in ["s", "p", "o"] {
-                    ensure!(
-                        rows.variables().iter().any(|v| v.as_str() == name),
-                        "INVALID_QUERY|derived SELECT requires s, p and o columns"
-                    );
+                let mut slots = [0; 3];
+                for (slot, name) in slots.iter_mut().zip(["s", "p", "o"]) {
+                    *slot = rows
+                        .variables()
+                        .iter()
+                        .position(|v| v.as_str() == name)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "INVALID_QUERY|derived SELECT requires s, p and o columns"
+                            )
+                        })?;
                 }
                 for row in rows {
                     let row = row?;
-                    let [s, p, o] = ["s", "p", "o"].map(|name| {
-                        row.get(name).cloned().ok_or_else(|| {
+                    let [s, p, o] = slots.map(|slot| {
+                        row.get(slot).cloned().ok_or_else(|| {
                             anyhow::anyhow!(
                                 "INVALID_QUERY|derived query returned an unbound RDF term"
                             )
@@ -371,6 +411,8 @@ pub(super) fn extract() {
                 }
             }
             QueryResults::Graph(rows) => {
+                // The evaluator allocates fresh template blanks per solution.
+                // A blank from a variable must still join with its source.
                 for row in rows {
                     let row = row?;
                     visit([row.subject.into(), row.predicate.into(), row.object])?;

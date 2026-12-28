@@ -45,6 +45,34 @@ fn bindings(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
+#[test]
+fn wide_exposure_preserves_first_occurrences_and_public_columns() {
+    let mut query = SparqlParser::new()
+        .parse_query("SELECT ?out WHERE {}")
+        .unwrap();
+    let names = (0..80).map(|i| format!("x{i:03}")).collect::<Vec<_>>();
+    let bindings = names
+        .iter()
+        .rev()
+        .cloned()
+        .chain(["out".into()])
+        .chain(names.iter().cloned());
+    let original = ontokiln::query::expose_bindings(&mut query, bindings).unwrap();
+    assert_eq!(original.unwrap(), ["out"]);
+    let spargebra::Query::Select {
+        pattern: spargebra::algebra::GraphPattern::Project { variables, .. },
+        ..
+    } = query
+    else {
+        panic!("expected projected SELECT");
+    };
+    let actual = variables.iter().map(|var| var.as_str()).collect::<Vec<_>>();
+    let expected = std::iter::once("out")
+        .chain(names.iter().rev().map(String::as_str))
+        .collect::<Vec<_>>();
+    assert_eq!(actual, expected);
+}
+
 fn query(engine: &OntologyEngine, text: &str, pairs: &[(&str, &str)]) -> Value {
     serde_json::from_slice(
         &engine
@@ -58,6 +86,26 @@ fn query(engine: &OntologyEngine, text: &str, pairs: &[(&str, &str)]) -> Value {
             .unwrap(),
     )
     .unwrap()
+}
+
+#[test]
+fn one_binding_keeps_the_public_columns_of_a_wide_select() {
+    let names = (0..128)
+        .rev()
+        .map(|i| format!("v{i:03}"))
+        .collect::<Vec<_>>();
+    let projection = names
+        .iter()
+        .map(|name| format!("?{name}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let text = format!("SELECT {projection} WHERE {{ ?anchor <urn:name> ?v000 }}");
+    let actual = query(&engine(), &text, &[("anchor", "<urn:a>")]);
+    assert_eq!(actual["head"]["vars"], json!(names));
+    assert_eq!(
+        actual["results"]["bindings"],
+        json!([{"v000": {"type": "literal", "value": "A"}}])
+    );
 }
 
 // A deliberately unoptimized evaluator is the pre-change reference. Fixed
@@ -121,6 +169,44 @@ fn uri(value: &str) -> Value {
 fn integer(value: &str) -> Value {
     json!({"type":"literal", "value":value,
         "datatype":"http://www.w3.org/2001/XMLSchema#integer"})
+}
+
+#[test]
+fn bound_projection_keeps_unbound_positions_and_duplicate_rows() {
+    let engine = engine();
+    let text = r#"SELECT ?second ?missing ?first WHERE {
+        ?anchor <urn:p> ?first .
+        VALUES ?second { "A"@en "A"@en }
+        OPTIONAL { ?anchor <urn:absent> ?missing }
+    }"#;
+    let result = query(&engine, text, &[("anchor", "<urn:a>")]);
+    let row = json!({
+        "first": integer("1"),
+        "second": {"type": "literal", "xml:lang": "en", "value": "A"}
+    });
+    assert_eq!(
+        result["head"]["vars"],
+        json!(["second", "missing", "first"])
+    );
+    assert_eq!(result["results"]["bindings"], json!([row, row]));
+
+    let controlled = ontokiln::engine::controlled::query_bound(
+        &engine,
+        text,
+        View::Asserted,
+        &BTreeMap::new(),
+        &bindings(&[("anchor", "<urn:a>")]),
+        &[],
+        &ontokiln::engine::controlled::Options::default(),
+    );
+    assert_eq!(
+        controlled.report.status,
+        ontokiln::engine::controlled::Status::Complete
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&controlled.answer.unwrap()).unwrap(),
+        result
+    );
 }
 
 #[test]

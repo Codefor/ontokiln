@@ -3,7 +3,7 @@ use super::{
     Cell, Program, Reduction, Task, access_cost,
     budget::{Limits, Stop, room},
     hash_words,
-    sample::JoinObservation,
+    sample::{JoinObservation, OptionalObservation},
 };
 use serde::Serialize;
 
@@ -193,8 +193,9 @@ impl Task<'_> {
         // The first input has no join key and is the same in every plan.
         let mut samples = vec![[None; 16]; self.program.len()];
         let mut correlated = None;
-        let bind = self.cost(false, false, &mut samples, &mut correlated);
-        let hash = self.cost(true, false, &mut samples, &mut correlated);
+        let mut optional = None;
+        let bind = self.cost(false, false, &mut samples, &mut correlated, &mut optional);
+        let hash = self.cost(true, false, &mut samples, &mut correlated, &mut optional);
         // If the prefix index does not group this key, an SPO pass may
         // eliminate all DISTINCT scratch at the expense of extra reads.
         let ordered = if self.distinct
@@ -202,7 +203,7 @@ impl Task<'_> {
             && bind.reduction != Reduction::Runs
             && bind.steps[0][0].access != Access::Scan
         {
-            let scan = self.cost(false, true, &mut samples, &mut correlated);
+            let scan = self.cost(false, true, &mut samples, &mut correlated, &mut optional);
             (scan.reduction == Reduction::Runs).then_some(scan)
         } else {
             None
@@ -228,6 +229,7 @@ impl Task<'_> {
         ordered: bool,
         samples: &mut [[Option<JoinObservation>; 16]],
         correlated: &mut Option<([usize; 3], super::Sample)>,
+        optional: &mut Option<OptionalObservation>,
     ) -> Plan {
         let mut steps = Vec::new();
         let mut scratch = 0u64;
@@ -270,6 +272,16 @@ impl Task<'_> {
                                     self.sample(p, order[0].atom, None, i, widths[i]);
                             }
                         }
+                    }
+                    if level == 1
+                        && !hashed
+                        && !ordered
+                        && parents >= 64
+                        && self.optional_starts == [2]
+                        && p.body.len() == 3
+                    {
+                        let first = order[0].atom;
+                        *optional = self.observe_optional(p, [first, 1 - first, 2], widths);
                     }
                     // The last atom in a three-atom BGP may use a key
                     // introduced by the middle lookup. Follow that lookup
@@ -338,10 +350,26 @@ impl Task<'_> {
                                         && self.samples_hash_key(p, order[0].atom, i, &bound)
                                 })
                                 .and_then(|observation| observation.hash_visits);
+                            let exact = optional
+                                .filter(|o| {
+                                    !ordered
+                                        && level > 0
+                                        && o.atoms.get(level) == Some(&i)
+                                        && order
+                                            .iter()
+                                            .zip(o.atoms)
+                                            .all(|(step, atom)| step.atom == atom)
+                                })
+                                .map(|o| if level == 1 { o.mandatory } else { o.right })
+                                .filter(|o| o.sample.probes == parents);
+                            let (sample, hash_visits) = exact
+                                .map_or((sample.or(correlation), hash_visits), |o| {
+                                    (Some(o.sample), o.hash_visits)
+                                });
                             self.step(
                                 p,
                                 i,
-                                (widths[i], sample.or(correlation), hash_fanout, hash_visits),
+                                (widths[i], sample, hash_fanout, hash_visits),
                                 &bound,
                                 parents,
                                 hashed,
@@ -376,7 +404,17 @@ impl Task<'_> {
                 if start == 0 {
                     mandatory = bound;
                 } else {
-                    parents = super::left_extent(incoming, parents);
+                    parents = optional
+                        .filter(|o| {
+                            !ordered
+                                && order.len() == 3
+                                && order
+                                    .iter()
+                                    .zip(o.atoms)
+                                    .all(|(step, atom)| step.atom == atom)
+                                && o.right.sample.probes == incoming
+                        })
+                        .map_or_else(|| super::left_extent(incoming, parents), |o| o.retained);
                     maximum = super::left_extent(top, maximum);
                 }
             }

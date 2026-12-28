@@ -103,19 +103,25 @@ struct BoundRequest<'a> {
 
 type InitialTerms = Vec<(Variable, Term)>;
 
+// Apply the public projection to the plan before the evaluator writes a row.
+struct BoundPlan {
+    query: spargebra::Query,
+    bindings: InitialTerms,
+    columns: Option<Vec<Variable>>,
+}
+
 impl
     crate::query::request::Execution<
         spargebra::Query,
         InitialTerms,
         Vec<String>,
-        Vec<u8>,
+        BoundPlan,
         anyhow::Error,
     > for BoundRequest<'_>
 {
     fn prepare(&self) -> Result<spargebra::Query> {
-        crate::query::local_query(self.query)?;
         parameters::bind_tables(
-            spargebra::SparqlParser::new().parse_query(self.query)?,
+            crate::query::parse_local_query(self.query)?,
             self.parameters,
             self.values,
         )
@@ -139,19 +145,49 @@ impl
             .map(|(name, value)| Ok((Variable::new(name)?, value.parse::<Term>()?)))
             .collect()
     }
-    fn execute(&self, query: spargebra::Query, bindings: InitialTerms) -> Result<Vec<u8>> {
-        self.engine
-            .execute_bound_overlay(&query, self.view, &bindings, self.overlay)
+    fn execute(&self, query: spargebra::Query, bindings: InitialTerms) -> Result<BoundPlan> {
+        Ok(BoundPlan {
+            query,
+            bindings,
+            columns: None,
+        })
     }
-    fn restrict(bytes: Vec<u8>, columns: Vec<String>) -> Result<Vec<u8>> {
-        let mut reply: Value = serde_json::from_slice(&bytes)?;
-        let keep: BTreeSet<_> = columns.iter().cloned().collect();
-        let rows = reply["results"]["bindings"]
-            .as_array_mut()
-            .ok_or_else(|| anyhow::anyhow!("SELECT result is missing bindings"))?;
-        crate::query::request::project(rows, &keep)?;
-        reply["head"]["vars"] = json!(columns);
-        Ok(serde_json::to_vec(&reply)?)
+    fn restrict(mut plan: BoundPlan, columns: Vec<String>) -> Result<BoundPlan> {
+        plan.columns = Some(
+            columns
+                .into_iter()
+                .map(Variable::new)
+                .collect::<Result<Vec<_>, _>>()?,
+        );
+        Ok(plan)
+    }
+}
+
+impl BoundRequest<'_> {
+    fn deliver(&self, plan: BoundPlan) -> Result<Vec<u8>> {
+        let BoundPlan {
+            query,
+            bindings,
+            columns,
+        } = plan;
+        let Some(columns) = columns else {
+            return self
+                .engine
+                .execute_bound_overlay(&query, self.view, &bindings, self.overlay);
+        };
+        self.engine.execute_projected_bound_overlay(
+            &query,
+            self.view,
+            &bindings,
+            self.overlay,
+            columns,
+            |variables, columns| {
+                let keep: BTreeSet<_> = columns.iter().collect();
+                let mut slots: Vec<_> = variables.iter().cloned().map(Some).collect();
+                crate::query::request::project(&mut slots, &keep)?;
+                Ok(slots)
+            },
+        )
     }
 }
 
@@ -218,8 +254,8 @@ impl OntologyEngine {
     }
     /// Local SELECT/ASK. Output is the standard SPARQL Results JSON.
     pub fn query(&self, query: &str, view: View) -> Result<Vec<u8>> {
-        crate::query::local_query(query)?;
-        self.reasoner.select_or_ask(query, view)
+        let admitted = crate::query::parse_local_query(query)?;
+        self.reasoner.execute(&admitted, view)
     }
     /// Apply typed query parameters, VALUES tables and RDF initial bindings.
     /// Uses the common SPARQL parser/algebra binding machinery.
@@ -244,7 +280,7 @@ impl OntologyEngine {
         values: &[ValuesTable],
         overlay: &[[Term; 3]],
     ) -> Result<Vec<u8>> {
-        crate::query::request::run(&BoundRequest {
+        let request = BoundRequest {
             engine: &self.reasoner,
             query,
             view,
@@ -252,7 +288,9 @@ impl OntologyEngine {
             rdf_bindings,
             values,
             overlay,
-        })
+        };
+        let plan = crate::query::request::run(&request)?;
+        request.deliver(plan)
     }
 
     /// Execute an ordered chain of local CONSTRUCT or SELECT s/p/o assets.
@@ -304,9 +342,8 @@ impl OntologyEngine {
                 let previous = visited;
                 let known = unique.len();
                 let mut pass = || -> Result<_> {
-                    crate::query::local_derived_query(text)?;
                     let mut prepared = parameters::bind_tables(
-                        spargebra::SparqlParser::new().parse_query(text)?,
+                        crate::query::parse_local_derived_query(text)?,
                         parameters,
                         values,
                     )?;
@@ -392,8 +429,7 @@ impl OntologyEngine {
     /// Execute a local CONSTRUCT or SELECT s/p/o derived-query asset.
     /// Results are request-scoped; this never changes the immutable Pack.
     pub fn derived_query(&self, query: &str, view: View) -> Result<Vec<u8>> {
-        crate::query::local_derived_query(query)?;
-        let parsed = spargebra::SparqlParser::new().parse_query(query)?;
+        let parsed = crate::query::parse_local_derived_query(query)?;
         self.reasoner.execute(&parsed, view)
     }
 

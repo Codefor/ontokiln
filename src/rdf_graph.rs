@@ -467,16 +467,24 @@ impl PreparedQueries<'_> {
     }
 
     pub fn select_focus(&self, text: &str, focus: &str) -> Result<Vec<BTreeMap<String, Term>>> {
-        crate::query::local_select(text)?;
+        let plan = self.plan(text, true)?;
+        ensure!(
+            matches!(plan.query, spargebra::Query::Select { .. }),
+            "profile requires a local SELECT query"
+        );
+        self.check()?;
         Ok(self
-            .query_bindings(text, &BTreeMap::from([("this".into(), focus.into())]))?
+            .query_plan(plan, &BTreeMap::from([("this".into(), focus.into())]))?
             .1)
     }
-    fn plan(&self, text: &str) -> Result<std::cell::Ref<'_, QueryPlan>> {
+    fn plan(&self, text: &str, select_only: bool) -> Result<std::cell::Ref<'_, QueryPlan>> {
         let mut plans = self.queries.borrow_mut();
         if !plans.contains_key(text) {
-            crate::query::local_query(text)?;
-            let query = spargebra::SparqlParser::new().parse_query(text)?;
+            let query = if select_only {
+                crate::query::parse_local_select(text)?
+            } else {
+                crate::query::parse_local_query(text)?
+            };
             let variables = crate::query::query_variables(&query);
             plans.insert(text.to_owned(), QueryPlan { query, variables });
         }
@@ -493,7 +501,7 @@ impl PreparedQueries<'_> {
     ) -> Result<BoundQueryResult> {
         // The validation dataset exposes the union data graph only.
         ensure!(
-            !self.plan(text)?.variables.contains("shapesGraph"),
+            !self.plan(text, false)?.variables.contains("shapesGraph"),
             "SHACL shapesGraph binding is unavailable"
         );
         self.query_bindings(text, bindings)
@@ -501,7 +509,7 @@ impl PreparedQueries<'_> {
 
     // Inspect the actual SELECT projection before exposing hidden inputs.
     pub(crate) fn has_result_fields(&self, text: &str) -> Result<bool> {
-        let plan = self.plan(text)?;
+        let plan = self.plan(text, false)?;
         let spargebra::Query::Select { pattern, .. } = &plan.query else {
             anyhow::bail!("SHACL constraint requires SELECT");
         };
@@ -517,9 +525,16 @@ impl PreparedQueries<'_> {
         text: &str,
         bindings: &BTreeMap<String, String>,
     ) -> Result<BoundQueryResult> {
-        use oxigraph::{model::Variable, sparql::SparqlEvaluator};
         self.check()?;
-        let plan = self.plan(text)?;
+        self.query_plan(self.plan(text, false)?, bindings)
+    }
+
+    fn query_plan(
+        &self,
+        plan: std::cell::Ref<'_, QueryPlan>,
+        bindings: &BTreeMap<String, String>,
+    ) -> Result<BoundQueryResult> {
+        use oxigraph::{model::Variable, sparql::SparqlEvaluator};
         // Only variable names are cached. Every focus supplies its own values.
         let bindings = bindings
             .iter()
@@ -666,6 +681,45 @@ impl PreparedQueries<'_> {
 #[cfg(test)]
 mod ordered_shape_tests {
     use super::*;
+
+    #[test]
+    fn focus_plan_preserves_each_binding_and_rejects_cached_ask() {
+        let graph = Graph {
+            triples: [
+                ["<urn:a>", "<urn:step>", "<urn:m1>"],
+                ["<urn:b>", "<urn:step>", "<urn:m2>"],
+                ["<urn:m1>", "<urn:label>", "\"one\""],
+                ["<urn:m2>", "<urn:label>", "\"two\""],
+            ]
+            .map(|row| row.map(str::to_owned))
+            .into(),
+        };
+        let queries = graph.prepare_queries().unwrap();
+        let select = "SELECT ?v WHERE { ?this <urn:step>/<urn:label> ?v }";
+        for (focus, expected) in [("<urn:a>", "\"one\""), ("<urn:b>", "\"two\"")] {
+            let values = queries.select_focus(select, focus).unwrap();
+            assert_eq!(values.len(), 1);
+            assert_eq!(values[0]["v"].to_string(), expected);
+        }
+        assert_eq!(queries.queries.borrow().len(), 1);
+
+        let ask = "ASK { ?this <urn:step> ?mid }";
+        let rejected = || {
+            assert_eq!(
+                queries
+                    .select_focus(ask, "<urn:a>")
+                    .unwrap_err()
+                    .to_string(),
+                "profile requires a local SELECT query"
+            );
+        };
+        rejected();
+        let (answer, _) = queries
+            .query_bindings(ask, &BTreeMap::from([("this".into(), "<urn:a>".into())]))
+            .unwrap();
+        assert_eq!(answer, Some(true));
+        rejected();
+    }
 
     #[test]
     fn core_pack_reads_poll_while_skipping_duplicate_quads() {

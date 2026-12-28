@@ -59,6 +59,22 @@ cases = {
         "Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(1)),",
         "Err(TryLockError::WouldBlock) => return Ok(self.building.lock().unwrap_or_else(PoisonError::into_inner)),",
     ),
+    "api-validate-focus-kind": (
+        "src/rdf_graph.rs",
+        "matches!(plan.query, spargebra::Query::Select { .. }),",
+        "matches!(plan.query, spargebra::Query::Select { .. } | spargebra::Query::Ask { .. }),",
+    ),
+    "api-validate-schema-directory-lock": (
+        "src/shacl.rs",
+        "let slot = {\n            let mut directory = Self::lock(&self.configuration, scope)?;\n"
+        "            isolation::fetch(&mut *directory, key.to_owned(), shape.to_owned(), || {\n"
+        "                Ok::<_, anyhow::Error>(SchemaSlot::default())\n"
+        "            })?\n        };",
+        "let mut directory = Self::lock(&self.configuration, scope)?;\n"
+        "        let slot = isolation::fetch(&mut *directory, key.to_owned(), shape.to_owned(), || {\n"
+        "            Ok::<_, anyhow::Error>(SchemaSlot::default())\n"
+        "        })?;",
+    ),
     "api-validate-core-stop": (
         "src/rdf_graph.rs",
         "pack.checked_union_triples(Some(subject), predicate, None, view, || scope.check())",
@@ -68,6 +84,11 @@ cases = {
         "src/shacl.rs",
         "violations.extend(self.evaluate(&child, node)?);",
         "violations.extend(self.evaluate(&child, focus)?);",
+    ),
+    "api-validate-prepared-path-shape": (
+        "src/shacl.rs",
+        "if let Some(path) = self.paths.get(shape) {",
+        "if let Some(path) = self.paths.values().next() {",
     ),
     "api-validate-composed-forward": (
         "src/shacl.rs",
@@ -671,7 +692,7 @@ cases = {
     ),
     "api-save-width": (
         "crates/pack/src/v4.rs",
-        "term_offsets.push(strings.len() as u64);",
+        "term_offsets.push(dictionary_bytes as u64);",
         "term_offsets.push(term_offsets.last().unwrap() + term.chars().count() as u64);",
     ),
     "api-load-term-id": (
@@ -716,8 +737,8 @@ cases = {
     ),
     "api-dataset-select-columns": (
         "crates/reasoner/src/v4.rs",
-        'let [s, p, o] = ["s", "p", "o"].map',
-        'let [s, p, o] = ["s", "o", "p"].map',
+        'slots.iter_mut().zip(["s", "p", "o"])',
+        'slots.iter_mut().zip(["s", "o", "p"])',
     ),
     "api-dataset-select-direction": (
         "crates/reasoner/src/v4.rs",
@@ -808,8 +829,8 @@ cases = {
     ),
     "api-dataset-register-bit": (
         "crates/reasoner/src/v4.rs",
-        "pack.is_asserted(row),",
-        "!pack.is_asserted(row),",
+        "for (graph, has_asserted, has_inferred) in pack.named_graphs() {",
+        "for (graph, has_inferred, has_asserted) in pack.named_graphs() {",
     ),
     "api-dataset-union-keys": (
         "crates/reasoner/src/v4.rs",
@@ -953,13 +974,13 @@ cases = {
     ),
     "api-query-local": (
         "src/engine.rs",
-        "crate::query::local_query(query)?;",
-        "",
+        "let admitted = crate::query::parse_local_query(query)?;",
+        "let admitted = spargebra::SparqlParser::new().parse_query(query)?;",
     ),
     "api-query-view": (
         "src/engine.rs",
-        "self.reasoner.select_or_ask(query, view)",
-        "self.reasoner.select_or_ask(query, View::Closure)",
+        "self.reasoner.execute(&admitted, view)",
+        "self.reasoner.execute(&admitted, View::Closure)",
     ),
     "api-query-bound-view": (
         "src/engine.rs",
@@ -976,6 +997,16 @@ cases = {
         "src/engine.rs",
         "self.reasoner.execute(&parsed, view)",
         "self.reasoner.execute(&parsed, View::Closure)",
+    ),
+    "api-validate-inactive-custom-shape": (
+        "src/shacl.rs",
+        "if !self.without_custom_constraints.contains(shape) {",
+        "if self.without_custom_constraints.is_empty() {",
+    ),
+    "api-validate-nullable-cache": (
+        "src/shacl.rs",
+        "if let Some(nullable) = self.nullable.get() {\n            return Ok(nullable);",
+        "if let Some(nullable) = self.nullable.get() {\n            return Ok(!nullable);",
     ),
     "api-validate-nullable": (
         "src/shacl.rs",
@@ -1151,6 +1182,21 @@ cases = {
         "crates/reasoner/src/v4.rs",
         "&self.named_inferred,",
         "&self.named_asserted,",
+    ),
+    "cost-public-slot": (
+        "crates/reasoner/src/v4/controlled.rs",
+        "variable.as_ref().zip(row.get(index))",
+        "variable.as_ref().zip(row.get(index + 1))",
+    ),
+    "cost-class-width": (
+        "src/shacl.rs",
+        "charge_native(scope, NativeShaclStage::Graph, width)?;",
+        "charge_native(scope, NativeShaclStage::Graph, width / 2)?;",
+    ),
+    "api-derived-output-slot": (
+        "crates/reasoner/src/v4.rs",
+        "var.as_ref().zip(row.get(index))",
+        "var.as_ref().zip(row.get(index + 1))",
     ),
     "api-derived-overlay": (
         "src/engine.rs",
@@ -1852,6 +1898,11 @@ cases = {
         "+ sources * 4",
         "+ sources * 8",
     ),
+    "cost-runtime-ceiling": (
+        "crates/reasoner/src/v4/controlled.rs",
+        "(next <= limit.unwrap_or(usize::MAX)).then_some(next)",
+        "(next < limit.unwrap_or(usize::MAX)).then_some(next)",
+    ),
     "cost-meter": (
         "crates/reasoner/src/v4/controlled.rs",
         "limit.is_some_and(|max| n >= max)",
@@ -2531,6 +2582,9 @@ decision_modules = {
     "cost-cut": "crates/pack/src/v4/matching_kernel/SearchCostProof",
     "cost-page": "crates/pack/src/v4/SpaceCostProof",
     "cost-wire": "crates/pack/src/v4/SpaceCostProof",
+    "cost-runtime-ceiling": "crates/reasoner/src/v4/RuntimeBudgetProof",
+    "cost-class-width": "crates/reasoner/src/v4/RuntimeBudgetProof",
+    "cost-public-slot": "crates/reasoner/src/v4/OutputCostProof",
     "cost-meter": "crates/reasoner/src/v4/MeterCostProof",
     "decision-01list": "crates/compiler/src/v4_materialize/ProfileSeedProof",
     "decision-03pair": "crates/compiler/src/v4/ProjectionProof",
@@ -2570,6 +2624,9 @@ decision_modules = {
 decision_witnesses = {
     "decision-09cache-key": "counter09cache_key",
     "decision-09cache-report": "counter09cache_report",
+    "cost-runtime-ceiling": "counterruntimeceiling",
+    "cost-class-width": "counterclasswidth",
+    "cost-public-slot": "counterpublicslot",
     "cost-prefix-limit": "counterprefixlimit",
     "cost-prefix-strata": "counterprefixstrata",
     "cost-prefix-hash": "counterprefixhash",

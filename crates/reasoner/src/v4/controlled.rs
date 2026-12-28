@@ -10,6 +10,7 @@ pub use spareval::CancellationToken;
 use spareval::{InternalQuad, QueryEvaluator, QueryResults, QueryableDataset};
 use spargebra::Query;
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::io;
 use std::time::{Duration, Instant};
 
@@ -36,6 +37,88 @@ pub struct Options {
     pub max_output_bytes: Option<usize>,
     pub allow_truncation: bool,
     pub analyze: bool,
+}
+
+/// Optional runtime limits for one resident query or validation.
+#[derive(Clone, Default)]
+#[non_exhaustive]
+pub struct RuntimeOptions {
+    pub execution: Options,
+    /// Simultaneous UTF-8 bytes in live GROUP_CONCAT accumulators, including separators.
+    pub max_group_concat_bytes: Option<usize>,
+    /// Total logical steps at native SHACL graph, constraint and report boundaries.
+    pub max_native_shacl_work: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeLimit {
+    GroupConcatBytes,
+    NativeShaclWork,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct RuntimeReport {
+    pub peak_group_concat_bytes: usize,
+    pub shacl_graph_work: usize,
+    pub shacl_constraint_work: usize,
+    pub shacl_report_work: usize,
+    pub exhausted: Option<RuntimeLimit>,
+}
+
+#[derive(Debug)]
+pub struct RuntimeResponse {
+    pub response: Response,
+    pub runtime: RuntimeReport,
+}
+
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub enum NativeShaclStage {
+    Graph,
+    Constraint,
+    Report,
+}
+
+struct RuntimeBudget<'a> {
+    options: &'a RuntimeOptions,
+    concat_bytes: Cell<usize>,
+    concat_peak: Cell<usize>,
+    shacl_total: Cell<usize>,
+    shacl_graph: Cell<usize>,
+    shacl_constraints: Cell<usize>,
+    shacl_report: Cell<usize>,
+    exhausted: Cell<Option<RuntimeLimit>>,
+}
+
+impl<'a> RuntimeBudget<'a> {
+    fn new(options: &'a RuntimeOptions) -> Self {
+        Self {
+            options,
+            concat_bytes: Cell::new(0),
+            concat_peak: Cell::new(0),
+            shacl_total: Cell::new(0),
+            shacl_graph: Cell::new(0),
+            shacl_constraints: Cell::new(0),
+            shacl_report: Cell::new(0),
+            exhausted: Cell::new(None),
+        }
+    }
+
+    fn report(self) -> RuntimeReport {
+        RuntimeReport {
+            peak_group_concat_bytes: self.concat_peak.get(),
+            shacl_graph_work: self.shacl_graph.get(),
+            shacl_constraint_work: self.shacl_constraints.get(),
+            shacl_report_work: self.shacl_report.get(),
+            exhausted: self.exhausted.get(),
+        }
+    }
+}
+
+fn within_runtime_limit(used: usize, amount: usize, limit: Option<usize>) -> Option<usize> {
+    let next = used.checked_add(amount)?;
+    (next <= limit.unwrap_or(usize::MAX)).then_some(next)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -95,6 +178,7 @@ pub struct StageMetrics {
 /// A fresh execution scope, shared only by the iterators of this request.
 pub struct Execution<'a> {
     options: &'a Options,
+    runtime: Option<RuntimeBudget<'a>>,
     start: Instant,
     stop: Cell<Option<Status>>,
     requests: Cell<u64>,
@@ -112,8 +196,25 @@ pub struct Execution<'a> {
 
 impl<'a> Execution<'a> {
     pub fn run(options: &'a Options, work: impl FnOnce(&Self) -> Result<Vec<u8>>) -> Response {
+        Self::run_request(options, None, work).response
+    }
+
+    #[doc(hidden)]
+    pub fn run_with_limits(
+        options: &'a RuntimeOptions,
+        work: impl FnOnce(&Self) -> Result<Vec<u8>>,
+    ) -> RuntimeResponse {
+        Self::run_request(&options.execution, Some(options), work)
+    }
+
+    fn run_request(
+        options: &'a Options,
+        runtime: Option<&'a RuntimeOptions>,
+        work: impl FnOnce(&Self) -> Result<Vec<u8>>,
+    ) -> RuntimeResponse {
         let scope = Self {
             options,
+            runtime: runtime.map(RuntimeBudget::new),
             start: Instant::now(),
             stop: Cell::new(None),
             requests: Cell::new(0),
@@ -139,6 +240,11 @@ impl<'a> Execution<'a> {
         if scope.buffered.get() != 0 {
             let _ = scope.halt(Status::Failed);
         }
+        if let Some(budget) = &scope.runtime
+            && budget.concat_bytes.get() != 0
+        {
+            drop(scope.halt(Status::Failed));
+        }
         let (status, answer, error) = match (scope.stop.get(), result) {
             (Some(reason), _) => (reason, None, None),
             (None, Err(e)) => (Status::Failed, None, Some(format!("{e:#}"))),
@@ -152,7 +258,7 @@ impl<'a> Execution<'a> {
                 None,
             ),
         };
-        Response {
+        let response = Response {
             answer,
             report: Report {
                 status,
@@ -168,6 +274,12 @@ impl<'a> Execution<'a> {
                 explanation: scope.explanation.take(),
                 error,
             },
+        };
+        RuntimeResponse {
+            response,
+            runtime: scope
+                .runtime
+                .map_or_else(RuntimeReport::default, RuntimeBudget::report),
         }
     }
 
@@ -216,6 +328,58 @@ impl<'a> Execution<'a> {
             return Err(self.halt(Status::Failed));
         }
         self.buffered.set(live - n);
+        Ok(())
+    }
+
+    fn reserve_concat_bytes(&self, amount: usize) -> io::Result<()> {
+        let Some(budget) = &self.runtime else {
+            return Ok(());
+        };
+        let Some(next) = within_runtime_limit(
+            budget.concat_bytes.get(),
+            amount,
+            budget.options.max_group_concat_bytes,
+        ) else {
+            budget.exhausted.set(Some(RuntimeLimit::GroupConcatBytes));
+            return Err(self.halt(Status::BufferBudgetExceeded));
+        };
+        budget.concat_bytes.set(next);
+        budget.concat_peak.set(budget.concat_peak.get().max(next));
+        Ok(())
+    }
+
+    fn release_concat_bytes(&self, amount: usize) -> io::Result<()> {
+        let Some(budget) = &self.runtime else {
+            return Ok(());
+        };
+        let Some(next) = budget.concat_bytes.get().checked_sub(amount) else {
+            return Err(self.halt(Status::Failed));
+        };
+        budget.concat_bytes.set(next);
+        Ok(())
+    }
+
+    #[doc(hidden)]
+    pub fn charge_native_shacl(&self, stage: NativeShaclStage, amount: usize) -> io::Result<()> {
+        let Some(budget) = &self.runtime else {
+            return Ok(());
+        };
+        self.check()?;
+        let Some(next) = within_runtime_limit(
+            budget.shacl_total.get(),
+            amount,
+            budget.options.max_native_shacl_work,
+        ) else {
+            budget.exhausted.set(Some(RuntimeLimit::NativeShaclWork));
+            return Err(self.halt(Status::Failed));
+        };
+        let current = match stage {
+            NativeShaclStage::Graph => &budget.shacl_graph,
+            NativeShaclStage::Constraint => &budget.shacl_constraints,
+            NativeShaclStage::Report => &budget.shacl_report,
+        };
+        current.set(current.get() + amount);
+        budget.shacl_total.set(next);
         Ok(())
     }
 
@@ -298,8 +462,23 @@ impl<'a> Execution<'a> {
         bindings: &[(Variable, Term)],
         added: &[[Term; 3]],
     ) -> Result<Vec<u8>> {
+        self.evaluate_projected_overlay(engine, query, view, bindings, added, None)
+    }
+
+    /// Serialize the public columns of a SELECT whose evaluation also uses
+    /// internal binding columns. ASK is unchanged.
+    #[doc(hidden)]
+    pub fn evaluate_projected_overlay(
+        &self,
+        engine: &EngineV4,
+        query: &Query,
+        view: View,
+        bindings: &[(Variable, Term)],
+        added: &[[Term; 3]],
+        columns: Option<&[Variable]>,
+    ) -> Result<Vec<u8>> {
         self.with_overlay(engine, query, view, bindings, added, |rows| {
-            self.collect(rows)
+            self.collect(rows, columns)
         })
     }
 
@@ -375,7 +554,7 @@ impl<'a> Execution<'a> {
         output
     }
 
-    fn collect(&self, results: QueryResults<'_>) -> Result<Vec<u8>> {
+    fn collect(&self, results: QueryResults<'_>, columns: Option<&[Variable]>) -> Result<Vec<u8>> {
         self.write_output(|out| {
             let serializer = QueryResultsSerializer::from_format(QueryResultsFormat::Json);
             match results {
@@ -383,8 +562,16 @@ impl<'a> Execution<'a> {
                     serializer.serialize_boolean_to_writer(out, value)?;
                 }
                 QueryResults::Solutions(rows) => {
+                    let variables = columns.unwrap_or_else(|| rows.variables());
+                    let slots = columns.map(|columns| {
+                        let keep: BTreeSet<_> = columns.iter().collect();
+                        rows.variables()
+                            .iter()
+                            .map(|variable| keep.contains(variable).then(|| variable.clone()))
+                            .collect::<Vec<_>>()
+                    });
                     let mut writer =
-                        serializer.serialize_solutions_to_writer(out, rows.variables().to_vec())?;
+                        serializer.serialize_solutions_to_writer(out, variables.to_vec())?;
                     for row in rows {
                         self.check()?;
                         let row = row?;
@@ -396,7 +583,13 @@ impl<'a> Execution<'a> {
                             self.truncated.set(true);
                             break;
                         }
-                        writer.serialize(&row)?;
+                        if let Some(slots) = &slots {
+                            writer.serialize(slots.iter().enumerate().filter_map(
+                                |(index, variable)| variable.as_ref().zip(row.get(index)),
+                            ))?;
+                        } else {
+                            writer.serialize(&row)?;
+                        }
                         self.solutions.set(n.saturating_add(1));
                     }
                     writer.finish()?;
@@ -508,7 +701,7 @@ impl<'a> QueryableDataset<'a> for Metered<'a> {
             // A stopped request denies new work, but dropping its iterators
             // still has to return their reservations to the same scope.
             let stopped = scope.stop.get().is_some() || scope.check().is_err();
-            if stopped && !matches!(work, Work::Release(_)) {
+            if stopped && !matches!(work, Work::Release(_) | Work::ReleaseConcatBytes(_)) {
                 return false;
             }
             let (used, cap, reason) = match work {
@@ -531,6 +724,10 @@ impl<'a> QueryableDataset<'a> for Metered<'a> {
                 }
                 Work::Release(n) => {
                     return scope.release(n).is_ok() && !stopped;
+                }
+                Work::ReserveConcatBytes(n) => return scope.reserve_concat_bytes(n).is_ok(),
+                Work::ReleaseConcatBytes(n) => {
+                    return scope.release_concat_bytes(n).is_ok() && !stopped;
                 }
                 Work::PlanRow => (
                     &scope.plan_rows,
@@ -846,7 +1043,7 @@ mod tests {
                     }
                     ok
                 }));
-                scope.collect(evaluator.prepare(&query).execute(dataset)?)
+                scope.collect(evaluator.prepare(&query).execute(dataset)?, None)
             });
             assert_eq!(
                 reply.report.status,

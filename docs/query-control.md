@@ -176,13 +176,26 @@ python3 -B benchmarks/v4_query_control.py --before /tmp/ontokiln-before \
 
 `engine::controlled::validate` 接受已加载的 Engine 和可选的已解析 Shapes。用 `None` 选择嵌入式 Shapes。它复用 `controlled::Options` 的取消令牌和期限，并把扫描、计划行、联接、路径、排序及缓冲条目额度施加于 SHACL-SPARQL，包括 SPARQL 自定义目标。成功返回完整 JSON。校验结果可以是 `conforms=false`。预算耗尽或取消时 `answer=None`，即使内层 EXISTS 吞掉了错误。成功报告和普通校验的 JSON 一致。
 
-过期检查覆盖外部 Shapes 准入、目标和依赖间遍历、每次进入组合约束、SPARQL 求值、汇总及 [JSON 写出](#rust-输出字节上限)。Core 的简单谓词路径、属性对取值和闭合形状的出边读取，在已加载 Pack 上复用每 256 个物理候选的检查窗口。它们保留默认闭包并集去重，以及各自的行数和字节限制。SPARQL 的 `scan_rows` 继续只计进入该求值器的行。完整原生数据图的初始化和等待也观察当前请求的期限。违规排序前后各检查一次。Rudof 求值、其他缓存的初始化和等待、排序内部及释放仍可能延迟返回。SHACL 只交付完整报告，忽略普通 SELECT 的 `max_rows`、`allow_truncation` 与 `analyze`。
+过期检查覆盖外部 Shapes 准入、目标和依赖间遍历、每次进入组合约束、SPARQL 求值、汇总及 [JSON 写出](#rust-输出字节上限)。Core 的简单谓词路径、属性对取值和闭合形状的出边读取，在已加载 Pack 上复用每 256 个物理候选的检查窗口。它们保留默认闭包并集去重，以及各自的行数和字节限制。SPARQL 的 `scan_rows` 继续只计进入该求值器的行。完整原生数据图与原生 Schema 缓存的等待也观察当前请求的期限。违规排序前后各检查一次。Rudof 的单次操作、其他缓存、排序和释放仍可能延迟返回。SHACL 只交付完整报告，忽略普通 SELECT 的 `max_rows`、`allow_truncation` 与 `analyze`。
 
 使用同一个百万物理行 Pack，运行 `v4_union_stop --shacl union.pack`。约束通过子查询计数去重并集。15 次同核 Release 测量中，完整校验中位数为 13.04 ms，均返回一个目标和一条违规。2 ms 截止的返回中位数为 2.04 ms，最大观察值 2.06 ms，均无报告。此处是新入口的绝对观测。独立原生回归核对给一个扫描单位时报告完全一致，少一个单位时即使开启截断也拒绝报告。
 
 使用 `v4_union_stop --core union.pack` 对照 Core 简单谓词路径。Shape 检查一个显式目标的指定值是否存在。完整运行与普通校验的报告一致，包含一个目标和一条违规，`scan_rows=0`。每次超过期限均无部分报告。
 
 用同一个冻结 Pack 对照 `39d859f`，Linux 同核交错 15 对 Release 进程，各先预热一次。2 ms 截止的返回中位数为 9.94 → 2.02 ms，最大观察值为 13.34 → 2.04 ms。完整校验中位数为 13.53 → 13.88 ms。两版完整报告在排除源码版本和内核摘要字段后，SHA-256 均为 `97567dcf9b0af1c189f44bde19a36673e6391032be6a3cdc743ee0b7b07cdfe3`。耗时从已加载 Pack 的受控入口到响应，包含报告写出。
+
+### 常驻请求的聚合字节与原生校验工作量
+
+`query_with_runtime_limits`、`query_bound_with_runtime_limits`、`query_with_derived_with_runtime_limits` 与 `validate_with_runtime_limits` 接受 `RuntimeOptions`。派生各阶段和最终答案共用一个请求作用域。`execution` 继续接收原有的 `Options`，包括期限、取消和最终 JSON 额度。`RuntimeResponse` 和 `RuntimeDerivedResponse` 分别返回对应答复和本请求的计量回执。
+
+| 额度 | 计费与交付 |
+| --- | --- |
+| `max_group_concat_bytes` | 追加前按同时累积的 UTF-8 长度及分隔符扣费，所有存活的 GROUP_CONCAT 共享峰值。产出、错误或提前结束归还相应字节。超额返回 `BufferBudgetExceeded` 与 `GroupConcatBytes`。 |
+| `max_native_shacl_work` | 对原生准备、约束执行及报告合计。冷图先按物理行数及密集词典槽位收费，另计 schema 三元组的准备与编译及局部投影输入。嵌入式类约束按局部图扫描的物理类型和子类记录计费，含具名图重复项。路由到完整图时保留此前已扫描范围的费用。原生路径调用在读取前扣 1。每个原生组件在执行前按各焦点的值数扣费，每个空值集与空输入至少扣 1。闭合形状检查及原词项检查另计。报告按检查窗口、别名展开和送入报告的行计费。超额返回 `Failed` 与 `NativeShaclWork`。 |
+
+等额可交付。超额、取消及期限到达都丢弃未交付答案。同实例的后续请求重新计量，已完成的共享图与 schema 可复用。聚合单位是字符串有效字节，表达式构造的输入词项、DISTINCT 集、字符串容量和进程 RSS 各有独立口径。完整图和局部投影复用同一组件入口。组件之间、递归回调及原生路径前后观察取消与期限。工作额度按输入计量。Rudof 单次组件和路径内部的遍历、正则与分配耗时由依赖库决定。
+
+当前 `spareval 0.2.9` 本地补丁在聚合实际追加前发出预留事件，并在产出和释放时归还。上游提供等效的追加前提、请求级回执和清理行为并通过同一个多分组与分隔符回归后，可移除此处补丁。[K41 生产接线](core-coverage.md)
 
 ### 原生图初始化与等待
 
@@ -384,6 +397,8 @@ d=$(mktemp -d)
 ## Rust 输出字节上限
 
 `Options.max_output_bytes` 可限制受控 SELECT、ASK、派生链的最终答案以及 SHACL 报告。额度按实际 JSON 字节计算，含头、标点、转义和闭合符。恰好 N 字节可交付，少一字节返回 `output_budget_exceeded` 和 `answer=None`。即使允许 SELECT 行数截断，最终前缀编码也必须放得下。
+
+初始 RDF 绑定可以扩大内部求值的投影。受控 SDK 使用原 SELECT 投影作为表头，写出前计算一次公开列的槽位掩码，再按原位置逐行写出已绑定值。字节预算覆盖公开答案。派生链的最终 SELECT 使用同一写出路径。
 
 JSON 写出在每个 4 KiB 字节窗口边界、申请有界缓冲前及交付前检查取消与期限。该上限约束答案缓冲的容量请求，分配器占用、SHACL 报告对象、SPARQL 诊断、编码回调之间的工作和进程 RSS 需单独测量。CLI 的输出预算见 [Linux 进程入口](budget-policy.md)。
 

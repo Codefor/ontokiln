@@ -223,7 +223,7 @@ pub(super) fn extract() {
             // A stopped request denies new work, but dropping its iterators
             // still has to return their reservations to the same scope.
             let stopped = scope.stop.get().is_some() || scope.check().is_err();
-            if stopped && !matches!(work, Work::Release(_)) {
+            if stopped && !matches!(work, Work::Release(_) | Work::ReleaseConcatBytes(_)) {
                 return false;
             }
             let (used, cap, reason) = match work {
@@ -246,6 +246,10 @@ pub(super) fn extract() {
                 }
                 Work::Release(n) => {
                     return scope.release(n).is_ok() && !stopped;
+                }
+                Work::ReserveConcatBytes(n) => return scope.reserve_concat_bytes(n).is_ok(),
+                Work::ReleaseConcatBytes(n) => {
+                    return scope.release_concat_bytes(n).is_ok() && !stopped;
                 }
                 Work::PlanRow => (
                     &scope.plan_rows,
@@ -282,6 +286,11 @@ pub(super) fn extract() {
         )
     }"##,
     );
+    fixed(file, "Execution::evaluate_projected_overlay", r##"{
+        self.with_overlay(engine, query, view, bindings, added, |rows| {
+            self.collect(rows, columns)
+        })
+    }"##);
     let query = body(file, "Execution::with_overlay");
     let sites = Sites::new(&query);
     let expected: Expr = parse_quote!(Metered {
@@ -357,40 +366,54 @@ pub(super) fn extract() {
         file,
         "query",
         r##"{
-    Scope::run(options, |scope| {
-        crate::query::local_query(text)?;
-        let parsed = spargebra::SparqlParser::new().parse_query(text)?;
-        scope.evaluate(&engine.reasoner, &parsed, view, &[])
-    })
+    Scope::run(options, |scope| query_in_scope(engine, text, view, scope))
 }"##,
     );
+    fixed(file, "query_with_runtime_limits", r##"{
+        Scope::run_with_limits(options, |scope| query_in_scope(engine, text, view, scope))
+    }"##);
+    fixed(file, "query_in_scope", r##"{
+        let parsed = crate::query::parse_local_query(text)?;
+        scope.evaluate(&engine.reasoner, &parsed, view, &[])
+    }"##);
     fixed(
         file,
         "query_bound",
         r##"{
-    let request = BoundRequest {
-        engine: &engine.reasoner,
-        query: text,
-        view,
-        parameters,
-        rdf_bindings,
-        values,
-        overlay: &[],
-    };
-    Scope::run(options, |scope| {
-        request::run(&Controlled { request, scope })
-    })
+    let request = bound_request(engine, text, view, parameters, rdf_bindings, values);
+    Scope::run(options, |scope| Controlled { request, scope }.run())
 }"##,
     );
-    fixed(
-        file,
-        "execute_chain",
-        r##"{
-    let mut overlay = Vec::new();
-    let mut stages = Vec::new();
-    let mut final_started = false;
-    let response = Scope::run(options, |scope| {
-        overlay = engine.derive_overlay(
+    fixed(file, "query_bound_with_runtime_limits", r##"{
+        let request = bound_request(engine, text, view, parameters, rdf_bindings, values);
+        Scope::run_with_limits(options, |scope| Controlled { request, scope }.run())
+    }"##);
+    fixed(file, "bound_request", r##"{
+        BoundRequest {
+            engine: &engine.reasoner,
+            query: text,
+            view,
+            parameters,
+            rdf_bindings,
+            values,
+            overlay: &[],
+        }
+    }"##);
+    fixed(file, "query_with_derived_with_runtime_limits", r##"{
+    let mut chain = Chain::default();
+    let output = Scope::run_with_limits(options, |scope| chain.run(engine, request, None, scope));
+    RuntimeDerivedResponse {
+        response: chain.finish(output.response, None),
+        runtime: output.runtime,
+    }
+}"##);
+    fixed(file, "execute_chain", r##"{
+    let mut chain = Chain::default();
+    let response = Scope::run(options, |scope| chain.run(engine, request, scenario, scope));
+    chain.finish(response, captured)
+}"##);
+    fixed(file, "Chain::run", r##"{
+        self.overlay = engine.derive_overlay(
             request.view,
             request.parameters,
             request.rdf_bindings,
@@ -398,12 +421,12 @@ pub(super) fn extract() {
             request.derived,
             Some(Trace {
                 scope,
-                stages: &mut stages,
+                stages: &mut self.stages,
                 scenario,
             }),
         )?;
-        final_started = true;
-        request::run(&Controlled {
+        self.final_started = true;
+        Controlled {
             request: BoundRequest {
                 engine: &engine.reasoner,
                 query: request.query,
@@ -411,26 +434,52 @@ pub(super) fn extract() {
                 parameters: request.parameters,
                 rdf_bindings: request.rdf_bindings,
                 values: request.values,
-                overlay: &overlay,
+                overlay: &self.overlay,
             },
             scope,
-        })
-    });
-    if let Some(output) = captured
-        && response.report.status == Status::Complete
-    {
-        *output = overlay;
-    }
-    DerivedResponse {
-        answer: response.answer,
-        report: DerivedReport {
-            total: response.report,
-            derived_stages: stages,
-            final_started,
-        },
-    }
-}"##,
-    );
+        }
+        .run()
+    }"##);
+    fixed(file, "Chain::finish", r##"{
+        if let Some(output) = captured
+            && response.report.status == Status::Complete
+        {
+            *output = self.overlay;
+        }
+        DerivedResponse {
+            answer: response.answer,
+            report: DerivedReport {
+                total: response.report,
+                derived_stages: self.stages,
+                final_started: self.final_started,
+            },
+        }
+    }"##);
+    fixed(file, "Controlled::run", r##"{
+        let query = self.request.prepare()?;
+        let (query, columns) = if self.request.has_bindings() && BoundRequest::select(&query) {
+            self.request.expose(query)?
+        } else {
+            (query, None)
+        };
+        let bindings = self.request.terms()?;
+        let columns = columns
+            .map(|names| {
+                names
+                    .into_iter()
+                    .map(oxrdf::Variable::new)
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?;
+        self.scope.evaluate_projected_overlay(
+            self.request.engine,
+            &query,
+            self.request.view,
+            &bindings,
+            self.request.overlay,
+            columns.as_deref(),
+        )
+    }"##);
     fixed(
         file,
         "ScenarioInputs::bind_stage",
@@ -563,6 +612,8 @@ pub(super) fn extract() {
     assert_eq!(hooks.join("\n"),"AccumulatorWrapper::accumulate insert insert insert
 CartesianProductJoinIterator::next JoinCandidate
 ForLoopLeftJoinIterator::next JoinCandidate
+GroupConcatAccumulator::accumulate ReserveConcatBytes
+GroupConcatAccumulator::take_concat ReleaseConcatBytes
 HashJoinIterator::next JoinCandidate
 HashLeftJoinIterator::next release JoinCandidate retain
 SimpleEvaluator::build_graph_pattern_evaluator Poll Poll JoinCandidate JoinCandidate extend Poll Poll Poll extend JoinCandidate extend JoinCandidate extend JoinCandidate extend extend Poll release insert retain retain release release

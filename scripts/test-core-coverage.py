@@ -371,6 +371,15 @@ class CoverageTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Duplicate Rust"):
                 spec_matrix.rust_controls(f"cases = {{'a': {case}, '{name}': {case}}}")
 
+    def test_retarget_preserves_both_reviewed_endpoints(self):
+        registry = Path(spec_matrix.RUST_CONTROLS).read_text()
+        for name, (old, new) in spec_matrix.RUST_RETARGETS.items():
+            historical = f"cases = {{{name!r}: {old!r}}}"
+            self.assertEqual(spec_matrix.validate_rust(registry, historical)[name], new)
+            unexpected = (old[0], old[1], "other mutation")
+            with self.assertRaisesRegex(ValueError, "Changed approved"):
+                spec_matrix.validate_rust(registry, f"cases = {{{name!r}: {unexpected!r}}}")
+
     def test_same_rust_output_different_anchor_and_mutation_replacement(self):
         # The same edit can be expressed with or without trailing context.
         owner, old, new = spec_matrix.rust_controls(Path(spec_matrix.RUST_CONTROLS).read_text())["midpoint"]

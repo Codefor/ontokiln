@@ -103,8 +103,7 @@ fn predicate(expr: &Expression, remaining: &mut usize) -> Result<Predicate> {
 
 /// Compile local SELECT/ASK on the chosen view. No evaluation takes place.
 pub fn query<'a>(engine: &'a OntologyEngine, text: &str, view: View) -> Result<Prepared<'a>> {
-    crate::query::local_query(text)?;
-    let parsed = spargebra::SparqlParser::new().parse_query(text)?;
+    let parsed = crate::query::parse_local_query(text)?;
     let (mut body, ask) = match &parsed {
         Query::Select { pattern, .. } => (pattern, false),
         Query::Ask { pattern, .. } => (pattern, true),

@@ -1,6 +1,6 @@
 //! Request budgets for RDF preparation and build, SPARQL, SHACL and Pack delivery.
-use super::{BoundRequest, InitialTerms, OntologyEngine, publication};
-use crate::query::request::{self, Execution};
+use super::{BoundRequest, OntologyEngine, publication};
+use crate::query::request::Execution;
 use anyhow::Result;
 use ontokiln_compiler::v4::{self as compiler, PreparedSources, Source};
 use ontokiln_compiler::v4_materialize::{Materialization, Rule};
@@ -8,7 +8,8 @@ use ontokiln_pack::v4::{PackV4, SaveCheckpoint, View};
 use ontokiln_reasoner::parameters::{Parameter, ValuesTable};
 use ontokiln_reasoner::v4::controlled::Execution as Scope;
 pub use ontokiln_reasoner::v4::controlled::{
-    CancellationToken, Options, Report, Response, StageMetrics, Status,
+    CancellationToken, Options, Report, Response, RuntimeLimit, RuntimeOptions, RuntimeReport,
+    RuntimeResponse, StageMetrics, Status,
 };
 use spargebra::{Query, algebra::GraphPattern, term::GroundTerm};
 use std::cell::Cell;
@@ -190,25 +191,80 @@ pub fn validate(
     options: &Options,
 ) -> Response {
     Scope::run(options, |scope| {
-        let report = engine.validate_in_scope::<crate::shacl::WireViolation>(
+        validate_in_scope(
+            engine,
             shapes,
             selected_shapes,
             focus_node,
             max_depth,
-            Some(scope),
-        )?;
-        scope.encode_json(&report)
+            scope,
+        )
     })
 }
 
+/// Validate with additional native-stage and GROUP_CONCAT budget accounting.
+pub fn validate_with_runtime_limits(
+    engine: &OntologyEngine,
+    shapes: Option<&crate::rdf_graph::Graph>,
+    selected_shapes: Option<&BTreeSet<String>>,
+    focus_node: Option<&str>,
+    max_depth: usize,
+    options: &RuntimeOptions,
+) -> RuntimeResponse {
+    Scope::run_with_limits(options, |scope| {
+        validate_in_scope(
+            engine,
+            shapes,
+            selected_shapes,
+            focus_node,
+            max_depth,
+            scope,
+        )
+    })
+}
+
+fn validate_in_scope(
+    engine: &OntologyEngine,
+    shapes: Option<&crate::rdf_graph::Graph>,
+    selected_shapes: Option<&BTreeSet<String>>,
+    focus_node: Option<&str>,
+    max_depth: usize,
+    scope: &Scope<'_>,
+) -> Result<Vec<u8>> {
+    let report = engine.validate_in_scope::<crate::shacl::WireViolation>(
+        shapes,
+        selected_shapes,
+        focus_node,
+        max_depth,
+        Some(scope),
+    )?;
+    scope.encode_json(&report)
+}
+
 pub fn query(engine: &OntologyEngine, text: &str, view: View, options: &Options) -> Response {
+    Scope::run(options, |scope| query_in_scope(engine, text, view, scope))
+}
+
+/// Evaluate a resident query with optional additional runtime limits.
+pub fn query_with_runtime_limits(
+    engine: &OntologyEngine,
+    text: &str,
+    view: View,
+    options: &RuntimeOptions,
+) -> RuntimeResponse {
+    Scope::run_with_limits(options, |scope| query_in_scope(engine, text, view, scope))
+}
+
+fn query_in_scope(
+    engine: &OntologyEngine,
+    text: &str,
+    view: View,
+    scope: &Scope<'_>,
+) -> Result<Vec<u8>> {
     // The plain entry point treats all IRIs as data, including IRIs that
     // would be reserved parameter slots in query_bound.
-    Scope::run(options, |scope| {
-        crate::query::local_query(text)?;
-        let parsed = spargebra::SparqlParser::new().parse_query(text)?;
-        scope.evaluate(&engine.reasoner, &parsed, view, &[])
-    })
+    let parsed = crate::query::parse_local_query(text)?;
+    scope.evaluate(&engine.reasoner, &parsed, view, &[])
 }
 
 pub fn query_bound(
@@ -220,7 +276,33 @@ pub fn query_bound(
     values: &[ValuesTable],
     options: &Options,
 ) -> Response {
-    let request = BoundRequest {
+    let request = bound_request(engine, text, view, parameters, rdf_bindings, values);
+    Scope::run(options, |scope| Controlled { request, scope }.run())
+}
+
+/// Evaluate a bound resident query with optional additional runtime limits.
+pub fn query_bound_with_runtime_limits(
+    engine: &OntologyEngine,
+    text: &str,
+    view: View,
+    parameters: &BTreeMap<String, Parameter>,
+    rdf_bindings: &BTreeMap<String, String>,
+    values: &[ValuesTable],
+    options: &RuntimeOptions,
+) -> RuntimeResponse {
+    let request = bound_request(engine, text, view, parameters, rdf_bindings, values);
+    Scope::run_with_limits(options, |scope| Controlled { request, scope }.run())
+}
+
+fn bound_request<'a>(
+    engine: &'a OntologyEngine,
+    text: &'a str,
+    view: View,
+    parameters: &'a BTreeMap<String, Parameter>,
+    rdf_bindings: &'a BTreeMap<String, String>,
+    values: &'a [ValuesTable],
+) -> BoundRequest<'a> {
+    BoundRequest {
         engine: &engine.reasoner,
         query: text,
         view,
@@ -228,10 +310,7 @@ pub fn query_bound(
         rdf_bindings,
         values,
         overlay: &[],
-    };
-    Scope::run(options, |scope| {
-        request::run(&Controlled { request, scope })
-    })
+    }
 }
 
 /// The inputs mirror OntologyEngine::query_with_derived. A single Options
@@ -316,9 +395,30 @@ pub fn query_with_derived(
     execute_chain(engine, request, options, None, None)
 }
 
+/// The derived chain result and its one request-wide runtime receipt.
+#[derive(Debug)]
+pub struct RuntimeDerivedResponse {
+    pub response: DerivedResponse,
+    pub runtime: RuntimeReport,
+}
+
+/// Cap live aggregate bytes in the derived stages and in the final query.
+pub fn query_with_derived_with_runtime_limits(
+    engine: &OntologyEngine,
+    request: DerivedRequest<'_>,
+    options: &RuntimeOptions,
+) -> RuntimeDerivedResponse {
+    let mut chain = Chain::default();
+    let output = Scope::run_with_limits(options, |scope| chain.run(engine, request, None, scope));
+    RuntimeDerivedResponse {
+        response: chain.finish(output.response, None),
+        runtime: output.runtime,
+    }
+}
+
 /// Capture the ordered, distinct request facts only for analysis callers.
-/// Stage boundaries follow DerivedStage::distinct_facts. Never publish an
-/// overlay from a failed, cancelled or truncated execution.
+/// Stage boundaries follow DerivedStage::distinct_facts. Publish the overlay
+/// only after successful completion.
 pub(crate) fn execute_chain(
     engine: &OntologyEngine,
     request: DerivedRequest<'_>,
@@ -326,11 +426,27 @@ pub(crate) fn execute_chain(
     scenario: Option<ScenarioInputs<'_>>,
     captured: Option<&mut Vec<[oxrdf::Term; 3]>>,
 ) -> DerivedResponse {
-    let mut overlay = Vec::new();
-    let mut stages = Vec::new();
-    let mut final_started = false;
-    let response = Scope::run(options, |scope| {
-        overlay = engine.derive_overlay(
+    let mut chain = Chain::default();
+    let response = Scope::run(options, |scope| chain.run(engine, request, scenario, scope));
+    chain.finish(response, captured)
+}
+
+#[derive(Default)]
+struct Chain {
+    overlay: Vec<[oxrdf::Term; 3]>,
+    stages: Vec<DerivedStage>,
+    final_started: bool,
+}
+
+impl Chain {
+    fn run(
+        &mut self,
+        engine: &OntologyEngine,
+        request: DerivedRequest<'_>,
+        scenario: Option<ScenarioInputs<'_>>,
+        scope: &Scope<'_>,
+    ) -> Result<Vec<u8>> {
+        self.overlay = engine.derive_overlay(
             request.view,
             request.parameters,
             request.rdf_bindings,
@@ -338,12 +454,12 @@ pub(crate) fn execute_chain(
             request.derived,
             Some(Trace {
                 scope,
-                stages: &mut stages,
+                stages: &mut self.stages,
                 scenario,
             }),
         )?;
-        final_started = true;
-        request::run(&Controlled {
+        self.final_started = true;
+        Controlled {
             request: BoundRequest {
                 engine: &engine.reasoner,
                 query: request.query,
@@ -351,23 +467,31 @@ pub(crate) fn execute_chain(
                 parameters: request.parameters,
                 rdf_bindings: request.rdf_bindings,
                 values: request.values,
-                overlay: &overlay,
+                overlay: &self.overlay,
             },
             scope,
-        })
-    });
-    if let Some(output) = captured
-        && response.report.status == Status::Complete
-    {
-        *output = overlay;
+        }
+        .run()
     }
-    DerivedResponse {
-        answer: response.answer,
-        report: DerivedReport {
-            total: response.report,
-            derived_stages: stages,
-            final_started,
-        },
+
+    fn finish(
+        self,
+        response: Response,
+        captured: Option<&mut Vec<[oxrdf::Term; 3]>>,
+    ) -> DerivedResponse {
+        if let Some(output) = captured
+            && response.report.status == Status::Complete
+        {
+            *output = self.overlay;
+        }
+        DerivedResponse {
+            answer: response.answer,
+            report: DerivedReport {
+                total: response.report,
+                derived_stages: self.stages,
+                final_started: self.final_started,
+            },
+        }
     }
 }
 
@@ -376,33 +500,30 @@ struct Controlled<'a> {
     scope: &'a Scope<'a>,
 }
 
-// Delegate admission, binding and projection to the same adapter as query_bound.
-impl Execution<Query, InitialTerms, Vec<String>, Vec<u8>, anyhow::Error> for Controlled<'_> {
-    fn prepare(&self) -> Result<Query> {
-        self.request.prepare()
-    }
-    fn has_bindings(&self) -> bool {
-        self.request.has_bindings()
-    }
-    fn select(query: &Query) -> bool {
-        BoundRequest::select(query)
-    }
-    fn expose(&self, query: Query) -> Result<(Query, Option<Vec<String>>)> {
-        self.request.expose(query)
-    }
-    fn terms(&self) -> Result<InitialTerms> {
-        self.request.terms()
-    }
-    fn execute(&self, query: Query, bindings: InitialTerms) -> Result<Vec<u8>> {
-        self.scope.evaluate_overlay(
+impl Controlled<'_> {
+    fn run(&self) -> Result<Vec<u8>> {
+        let query = self.request.prepare()?;
+        let (query, columns) = if self.request.has_bindings() && BoundRequest::select(&query) {
+            self.request.expose(query)?
+        } else {
+            (query, None)
+        };
+        let bindings = self.request.terms()?;
+        let columns = columns
+            .map(|names| {
+                names
+                    .into_iter()
+                    .map(oxrdf::Variable::new)
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?;
+        self.scope.evaluate_projected_overlay(
             self.request.engine,
             &query,
             self.request.view,
             &bindings,
             self.request.overlay,
+            columns.as_deref(),
         )
-    }
-    fn restrict(bytes: Vec<u8>, columns: Vec<String>) -> Result<Vec<u8>> {
-        BoundRequest::restrict(bytes, columns)
     }
 }

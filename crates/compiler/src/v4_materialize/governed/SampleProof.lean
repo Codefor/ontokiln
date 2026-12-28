@@ -300,4 +300,81 @@ theorem split_probe_prefix (left right : List Nat) :
             congrArg (List.cons a) (split_probe_prefix as (b :: bs))
       · simpa [splitProbePrefix, ab] using split_probe_prefix (a :: as) bs
 termination_by left.length + right.length
+/-- The transpose reads the left input twice and the right input once.
+The original window still fits, and the right side still bounds the table. -/
+def transposedWindow (left right : Nat) : Bool :=
+  decide (left ≤ 4096) && decide (right ≤ 4096) && decide (right ≤ 8192 - 2 * left)
+
+theorem transposed_window_bound (left right : Nat) :
+    transposedWindow left right = true ↔
+      right ≤ 4096 ∧ 2 * left + right ≤ 8192 := by
+  simp only [transposedWindow, Bool.and_eq_true, decide_eq_true_eq]
+  omega
+
+theorem captured_transposed_window (left right : Nat) :
+    Captured.transposedOverlapBudget left right = transposedWindow left right := by rfl
+
+theorem counter_transposed_capture :
+    Captured.transposedOverlapBudget 1164 4000 = true ∧
+    Captured.transposedOverlapBudget 2049 4096 = false ∧
+    Captured.transposedOverlapBudget 1 4097 = false := by decide
+
+theorem transposed_hash_machine (left right visits : Nat)
+    (window : Captured.transposedOverlapBudget left right = true)
+    (bound : visits ≤ left * right) :
+    left < 2 ^ 16 ∧ Captured.hashProbeWork left visits < 2 ^ 64 := by
+  rw [captured_transposed_window, transposed_window_bound] at window
+  have maxVisits : visits ≤ 4096 * 4096 :=
+    Nat.le_trans bound (Nat.mul_le_mul (by omega) window.1)
+  simp only [Captured.hashProbeWork]
+  omega
+
+theorem transposed_preserves_window (left right : Nat)
+    (old : left + right ≤ 4096) : transposedWindow left right = true := by
+  rw [transposed_window_bound]
+  omega
+
+theorem counter_transposed_window :
+    transposedWindow 1164 4000 = true ∧
+    transposedWindow 2048 4096 = true ∧
+    transposedWindow 2049 4096 = false ∧
+    transposedWindow 1 4097 = false := by decide
+
+/-- For every probe, count all build entries in its bucket. -/
+def bucketWeight (probe build : List Nat) : Nat :=
+  (probe.map (fun key => (build.filter (· == key)).length)).sum
+
+private theorem bucket_weight_add_build (probe build : List Nat) (key : Nat) :
+    bucketWeight probe (key :: build) =
+      (probe.filter (· == key)).length + bucketWeight probe build := by
+  induction probe with
+  | nil => simp [bucketWeight]
+  | cons head tail ih =>
+    change ((key :: build).filter (· == head)).length + bucketWeight tail (key :: build) =
+      ((head :: tail).filter (· == key)).length +
+        ((build.filter (· == head)).length + bucketWeight tail build)
+    rw [ih]
+    by_cases eq : key = head
+    · simp [eq]
+      omega
+    · have rev : head ≠ key := Ne.symm eq
+      simp [eq, rev]
+      omega
+
+theorem bucket_weight_transpose (probe build : List Nat) :
+    bucketWeight probe build = bucketWeight build probe := by
+  induction probe with
+  | nil =>
+    have zero : ∀ xs : List Nat, bucketWeight xs [] = 0 := by
+      intro xs
+      induction xs with
+      | nil => rfl
+      | cons _ rest ih =>
+        change 0 + bucketWeight rest [] = 0
+        simpa using ih
+    exact (zero build).symm
+  | cons key tail ih =>
+    rw [bucket_weight_add_build, ← ih]
+    rfl
+
 end Cost.Sample

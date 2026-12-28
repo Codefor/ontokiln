@@ -30,6 +30,31 @@ pub(super) struct JoinObservation {
     pub hash_visits: Option<u64>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct OptionalObservation {
+    pub atoms: [usize; 3],
+    pub mandatory: JoinObservation,
+    pub right: JoinObservation,
+    pub retained: u64,
+}
+
+fn optional_terminal_rows(matched: u64, missing: u64) -> u64 {
+    matched + missing
+}
+
+fn exact_observation(probes: u64, total: u64, peak: u64, visits: u64) -> JoinObservation {
+    JoinObservation {
+        sample: Sample {
+            probes,
+            total_width: total,
+            max_width: peak,
+            uniform: 0,
+            fanout: peak,
+        },
+        hash_visits: Some(visits),
+    }
+}
+
 // K21. For widths < 2^32, 32 strata and at most 32 observed intervals,
 // intermediate values fit in u64 even at the maximum Pack size.
 fn position(width: u64, i: u64) -> u64 {
@@ -52,6 +77,11 @@ fn singleton(physical: usize) -> bool {
 
 fn overlap_budget(left: u64, right: u64) -> bool {
     left <= 4096 && right <= 4096 - left
+}
+
+// Count the smaller probe side, then merge while traversing the build side.
+fn transposed_overlap_budget(left: u64, right: u64) -> bool {
+    left <= 4096 && right <= 4096 && right <= 8192 - 2 * left
 }
 
 fn overlap_advance(left: u32, right: u32) -> (bool, bool) {
@@ -193,21 +223,163 @@ impl Task<'_> {
             .pack
             .matching(None, Some(p), Some(o), None, View::Closure);
         let other_size = other.size_hint().1? as u64;
-        if !overlap_budget(size, other_size) {
+        let hash = other_size == width && width > 0;
+        let transpose = hash && size < other_size && transposed_overlap_budget(size, other_size);
+        if !transpose && !overlap_budget(size, other_size) {
             return None;
         }
         let subject = |(id, [graph, subject, _, _]): (usize, Quad)| {
             (graph == DEFAULT_GRAPH && self.visible(id)).then_some(subject)
         };
-        let mut left = (0..size)
-            .map(|i| rows.physical_at(i as usize).and_then(subject))
-            .peekable();
+        let left = (0..size).map(|i| rows.physical_at(i as usize).and_then(subject));
         let right = (0..other_size).map(|i| other.physical_at(i as usize).and_then(subject));
-        if other_size == width && width > 0 {
-            overlap_with_hash(width as usize, left, right)
+        if transpose {
+            overlap_with_hash(width as usize, right.peekable(), left)
+        } else if hash {
+            overlap_with_hash(width as usize, left.peekable(), right)
         } else {
-            Some((merge_subjects(&mut left, right.peekable(), |_| {})?, None))
+            Some((
+                merge_subjects(&mut left.peekable(), right.peekable(), |_| {})?,
+                None,
+            ))
         }
+    }
+
+    // The right atoms join on the same root key. Observe only complete
+    // physical intervals so a hidden row cannot turn an exact quote into an estimate.
+    pub(super) fn observe_optional(
+        &self,
+        p: &Program,
+        atoms: [usize; 3],
+        widths: &[u64],
+    ) -> Option<OptionalObservation> {
+        if self.distinct
+            || self.skip != 0
+            || self.limit != u64::MAX
+            || self.conditions.nodes(0) != 0
+            || self.conditions.nodes(1) != 0
+            || widths.contains(&0)
+            || widths.iter().sum::<u64>() > 8192
+        {
+            return None;
+        }
+        let [first, middle, last] = atoms.map(|i| p.body[i]);
+        let [
+            Some(DEFAULT_GRAPH),
+            None,
+            Some(root_pred),
+            Some(root_object),
+        ] = atom_pattern(&first, &self.conditions.seed)
+        else {
+            return None;
+        };
+        let Cell::Var(key) = first[1] else {
+            return None;
+        };
+        let side = |atom: [Cell; 4]| {
+            let [Some(DEFAULT_GRAPH), None, Some(pred), None] =
+                atom_pattern(&atom, &self.conditions.seed)
+            else {
+                return None;
+            };
+            match (atom[1], atom[3]) {
+                (Cell::Var(a), Cell::Var(b)) if a == key && b != key => Some((pred, 1, b)),
+                (Cell::Var(a), Cell::Var(b)) if b == key && a != key => Some((pred, 3, a)),
+                _ => None,
+            }
+        };
+        let (middle_pred, middle_col, middle_var) = side(middle)?;
+        let (last_pred, last_col, last_var) = side(last)?;
+        if middle_var == last_var {
+            return None;
+        }
+
+        let [root_width, middle_width, last_width] = atoms.map(|i| widths[i] as usize);
+        let lookup = |pred, object, size| {
+            let rows = self
+                .pack
+                .matching(None, Some(pred), object, None, View::Closure);
+            (rows.size_hint().1? == size).then_some(rows)
+        };
+        let root = lookup(root_pred, Some(root_object), root_width)?;
+        let middle = lookup(middle_pred, None, middle_width)?;
+        let last = lookup(last_pred, None, last_width)?;
+        let read_key = |rows: &Matches<'_>, i, column: usize| {
+            let (id, row) = rows.physical_at(i)?;
+            (row[0] == DEFAULT_GRAPH && self.visible(id)).then_some(row[column])
+        };
+
+        // POS orders this fixed predicate/object interval by subject.
+        let first_key = read_key(&root, 0, 1)?;
+        let last_key = read_key(&root, root_width - 1, 1)?;
+        let span = u64::from(last_key.checked_sub(first_key)?) + 1;
+        if span > 8192 {
+            return None;
+        }
+        let index = |key: u32| key.wrapping_sub(first_key) as usize;
+        let absent = u16::MAX;
+        let mut degrees = vec![(absent, 0u16); span as usize];
+        let mut root_buckets = vec![0u16; middle_width];
+        for i in 0..root_width {
+            let key = read_key(&root, i, 1)?;
+            let (middle_degree, _) = degrees.get_mut(index(key))?;
+            if *middle_degree != absent {
+                return None;
+            }
+            *middle_degree = 0;
+            root_buckets[bucket(key, middle_width)] += 1;
+        }
+        let mut middle_visits = 0;
+        for i in 0..middle_width {
+            let key = read_key(&middle, i, middle_col)?;
+            middle_visits += u64::from(root_buckets[bucket(key, middle_width)]);
+            if let Some((degree, _)) = degrees.get_mut(index(key))
+                && *degree != absent
+            {
+                *degree += 1;
+            }
+        }
+        let mut last_buckets = vec![0u16; last_width];
+        for i in 0..last_width {
+            let key = read_key(&last, i, last_col)?;
+            last_buckets[bucket(key, last_width)] += 1;
+            if let Some((middle_degree, degree)) = degrees.get_mut(index(key))
+                && *middle_degree != absent
+            {
+                *degree += 1;
+            }
+        }
+
+        let mut middle_rows = 0;
+        let mut middle_max = 0;
+        let mut last_rows = 0;
+        let mut last_max = 0;
+        let mut missing = 0;
+        let mut last_visits = 0;
+        for (offset, (middle_degree, last_degree)) in degrees.into_iter().enumerate() {
+            if middle_degree == absent || middle_degree == 0 {
+                continue;
+            }
+            let key = first_key + offset as u32;
+            let middle_degree = u64::from(middle_degree);
+            let last_degree = u64::from(last_degree);
+            middle_rows += middle_degree;
+            middle_max = middle_max.max(middle_degree);
+            last_rows += middle_degree * last_degree;
+            last_max = last_max.max(last_degree);
+            missing += u64::from(last_degree == 0) * middle_degree;
+            last_visits += u64::from(last_buckets[bucket(key, last_width)]) * middle_degree;
+        }
+        if middle_rows == 0 || last_rows == 0 {
+            // The generic Sample representation floors a nonempty batch at one.
+            return None;
+        }
+        Some(OptionalObservation {
+            atoms,
+            mandatory: exact_observation(root_width as u64, middle_rows, middle_max, middle_visits),
+            right: exact_observation(middle_rows, last_rows, last_max, last_visits),
+            retained: optional_terminal_rows(last_rows, missing),
+        })
     }
 
     pub(super) fn sample(
