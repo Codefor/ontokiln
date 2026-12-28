@@ -66,6 +66,22 @@ pub(crate) struct SchemaCache {
     embedded_admission: NativeCache<std::result::Result<(), String>>,
 }
 impl SchemaCache {
+    fn lock(&self, scope: Option<&Execution<'_>>) -> Result<MutexGuard<'_, CachedSchemas>> {
+        let locked = match scope {
+            None => self.configuration.lock(),
+            Some(scope) => loop {
+                scope.check()?;
+                match self.configuration.try_lock() {
+                    Ok(guard) => break Ok(guard),
+                    Err(TryLockError::Poisoned(error)) => break Err(error),
+                    Err(TryLockError::WouldBlock) => {}
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            },
+        };
+        locked.map_err(|_| anyhow::anyhow!("SHACL schema cache poisoned"))
+    }
+
     fn get_or_compile(
         &self,
         key: &str,
@@ -73,30 +89,10 @@ impl SchemaCache {
         scope: Option<&Execution<'_>>,
         compile: impl FnOnce() -> Result<SchemaIR>,
     ) -> Result<Arc<SchemaIR>> {
-        let mut cached = lock_for_request(&self.configuration, scope)?
-            .map_err(|_| anyhow::anyhow!("SHACL schema cache poisoned"))?;
+        let mut cached = self.lock(scope)?;
         isolation::fetch(&mut *cached, key.to_owned(), shape.to_owned(), || {
             compile().map(Arc::new)
         })
-    }
-}
-
-// An ordinary request can wait. A controlled request must also see its
-// own deadline while another request is preparing immutable inputs.
-fn lock_for_request<'m, T>(
-    mutex: &'m Mutex<T>,
-    scope: Option<&Execution<'_>>,
-) -> Result<std::sync::LockResult<MutexGuard<'m, T>>> {
-    let Some(scope) = scope else {
-        return Ok(mutex.lock());
-    };
-    loop {
-        scope.check()?;
-        match mutex.try_lock() {
-            Ok(guard) => return Ok(Ok(guard)),
-            Err(TryLockError::Poisoned(error)) => return Ok(Err(error)),
-            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(1)),
-        }
     }
 }
 
@@ -121,7 +117,17 @@ impl<T> NativeCache<T> {
     }
 
     fn lock(&self, scope: Option<&Execution<'_>>) -> Result<MutexGuard<'_, ()>> {
-        Ok(lock_for_request(&self.building, scope)?.unwrap_or_else(PoisonError::into_inner))
+        let Some(scope) = scope else {
+            return Ok(self.building.lock().unwrap_or_else(PoisonError::into_inner));
+        };
+        loop {
+            scope.check()?;
+            match self.building.try_lock() {
+                Ok(guard) => return Ok(guard),
+                Err(TryLockError::Poisoned(error)) => return Ok(error.into_inner()),
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(1)),
+            }
+        }
     }
 
     pub(crate) fn get_or_build(

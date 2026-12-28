@@ -2951,19 +2951,31 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
     }) && route!(s, "NativeCache::get", {
         self.ready.get()
     }) && route!(s, "NativeCache::lock", {
-        Ok(lock_for_request(&self.building, scope)?.unwrap_or_else(PoisonError::into_inner))
-    }) && route!(s, "lock_for_request", {
         let Some(scope) = scope else {
-            return Ok(mutex.lock());
+            return Ok(self.building.lock().unwrap_or_else(PoisonError::into_inner));
         };
         loop {
             scope.check()?;
-            match mutex.try_lock() {
-                Ok(guard) => return Ok(Ok(guard)),
-                Err(TryLockError::Poisoned(error)) => return Ok(Err(error)),
+            match self.building.try_lock() {
+                Ok(guard) => return Ok(guard),
+                Err(TryLockError::Poisoned(error)) => return Ok(error.into_inner()),
                 Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(1)),
             }
         }
+    }) && route!(s, "SchemaCache::lock", {
+        let locked = match scope {
+            None => self.configuration.lock(),
+            Some(scope) => loop {
+                scope.check()?;
+                match self.configuration.try_lock() {
+                    Ok(guard) => break Ok(guard),
+                    Err(TryLockError::Poisoned(error)) => break Err(error),
+                    Err(TryLockError::WouldBlock) => {}
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            },
+        };
+        locked.map_err(|_| anyhow::anyhow!("SHACL schema cache poisoned"))
     }) && route!(s, "NativeCache::get_or_build", {
         crate::rdf_graph::check_scope(scope)?;
         if let Some(ready) = self.get() {
