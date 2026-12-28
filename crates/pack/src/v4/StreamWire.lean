@@ -71,3 +71,18 @@ theorem decodeWindow_exact {B W : Type} (decode : List B → W) (words : List (L
   rfl
 
 end StreamWire
+
+namespace StreamWire
+
+/-- Pulling that many complete words fills only the current I/O window.
+The following whole word would cross it, so the existing append and
+failure boundary must run before pulling further words. -/
+theorem writeRoom_exact (window used width : Nat) (fit : used ≤ window) (positive : 0 < width) :
+    used + ((window - used) / width) * width ≤ window ∧
+    window < used + (((window - used) / width) + 1) * width := by
+  have split := Nat.mod_add_div (window - used) width
+  have rem := Nat.mod_lt (window - used) positive
+  rw [Nat.add_mul, Nat.one_mul, Nat.mul_comm ((window - used) / width) width]
+  omega
+
+end StreamWire

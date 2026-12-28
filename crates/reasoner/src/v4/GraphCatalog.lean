@@ -49,25 +49,6 @@ end GraphCatalog
 
 namespace GraphCatalog
 
-/-- A physical named graph occupies exactly one run in the ordered
-column. Searching its end and scanning its equal prefix choose the same rows. -/
-theorem graphRun_exact (graph : Nat) (run rest : List Nat)
-    (equal : ∀ id ∈ run, id = graph)
-    (after : ∀ id ∈ rest, graph < id) :
-    (run ++ rest).takeWhile (· == graph) = run := by
-  induction run with
-  | nil =>
-    cases rest with
-    | nil => rfl
-    | cons id tail =>
-      have lt := after id List.mem_cons_self
-      simp [Nat.ne_of_gt lt]
-  | cons id tail ih =>
-    have same := equal id List.mem_cons_self
-    have remaining : ∀ n ∈ tail, n = graph :=
-      fun n hn => equal n (List.mem_cons_of_mem id hn)
-    simp [same, ih remaining]
-
 set_option maxRecDepth 4096 in
 set_option maxHeartbeats 2000000 in
 /-- For eight physical assertion flags, a byte has an asserted row iff it
