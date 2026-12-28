@@ -28,9 +28,22 @@ pub fn expose_bindings(
     };
     let variables = projection(pattern)?;
     let original = is_select.then(|| variables.iter().map(|v| v.as_str().to_owned()).collect());
+    let mut index = None;
     for name in names {
         let variable = oxrdf::Variable::new(name)?;
-        if !variables.contains(&variable) {
+        if index.is_none() && variables.len() >= 64 {
+            index = Some(
+                variables
+                    .iter()
+                    .cloned()
+                    .collect::<std::collections::HashSet<_>>(),
+            );
+        }
+        let added = match &mut index {
+            Some(index) => index.insert(variable.clone()),
+            None => !variables.contains(&variable),
+        };
+        if added {
             variables.push(variable);
         }
     }
