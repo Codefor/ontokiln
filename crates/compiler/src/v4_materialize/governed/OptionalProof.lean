@@ -61,4 +61,18 @@ theorem bagBound (prior probe width : Nat) (bags : List (List Nat))
     rw [List.flatMap_cons, List.length_append, List.length_cons, Nat.add_mul, Nat.one_mul]
     omega
 
+/-- The terminal quote counts matching right rows and one fallback for
+each empty right operand. The maximum of the two batch sizes loses the
+fallback when the same batch also contains fanout. -/
+theorem exact_terminal_count (left : Nat) (groups : List (List Nat)) :
+    (groups.flatMap (leftBag left)).length =
+      (groups.map List.length).sum + (groups.filter List.isEmpty).length := by
+  induction groups with
+  | nil => rfl
+  | cons group rest ih =>
+    cases group <;> simp [leftBag, ih] <;> omega
+
+theorem counter_exact_terminal_count :
+    ([[], [1, 2]] : List (List Nat)).flatMap (leftBag 0) = [0, 1, 2] := by decide
+
 end Cost.Optional

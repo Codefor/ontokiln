@@ -300,4 +300,63 @@ theorem split_probe_prefix (left right : List Nat) :
             congrArg (List.cons a) (split_probe_prefix as (b :: bs))
       · simpa [splitProbePrefix, ab] using split_probe_prefix (a :: as) bs
 termination_by left.length + right.length
+/-- The transpose reads the left input twice and the right input once.
+The original window still fits, and the right side still bounds the table. -/
+def transposedWindow (left right : Nat) : Bool :=
+  decide (left ≤ 4096) && decide (right ≤ 4096) && decide (right ≤ 8192 - 2 * left)
+
+theorem transposed_window_bound (left right : Nat) :
+    transposedWindow left right = true ↔
+      right ≤ 4096 ∧ 2 * left + right ≤ 8192 := by
+  simp only [transposedWindow, Bool.and_eq_true, decide_eq_true_eq]
+  omega
+
+theorem transposed_preserves_window (left right : Nat)
+    (old : left + right ≤ 4096) : transposedWindow left right = true := by
+  rw [transposed_window_bound]
+  omega
+
+theorem counter_transposed_window :
+    transposedWindow 1164 4000 = true ∧
+    transposedWindow 2048 4096 = true ∧
+    transposedWindow 2049 4096 = false ∧
+    transposedWindow 1 4097 = false := by decide
+
+/-- For every probe, count all build entries in its bucket. -/
+def bucketWeight (probe build : List Nat) : Nat :=
+  (probe.map (fun key => (build.filter (· == key)).length)).sum
+
+private theorem bucket_weight_add_build (probe build : List Nat) (key : Nat) :
+    bucketWeight probe (key :: build) =
+      (probe.filter (· == key)).length + bucketWeight probe build := by
+  induction probe with
+  | nil => simp [bucketWeight]
+  | cons head tail ih =>
+    change ((key :: build).filter (· == head)).length + bucketWeight tail (key :: build) =
+      ((head :: tail).filter (· == key)).length +
+        ((build.filter (· == head)).length + bucketWeight tail build)
+    rw [ih]
+    by_cases eq : key = head
+    · simp [eq]
+      omega
+    · have rev : head ≠ key := Ne.symm eq
+      simp [eq, rev]
+      omega
+
+theorem bucket_weight_transpose (probe build : List Nat) :
+    bucketWeight probe build = bucketWeight build probe := by
+  induction probe with
+  | nil =>
+    have zero : ∀ xs : List Nat, bucketWeight xs [] = 0 := by
+      intro xs
+      induction xs with
+      | nil => rfl
+      | cons _ rest ih =>
+        change 0 + bucketWeight rest [] = 0
+        simpa using ih
+    exact (zero build).symm
+  | cons key tail ih =>
+    rw [bucket_weight_add_build, ← ih]
+    rfl
+
 end Cost.Sample
