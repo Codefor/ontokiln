@@ -346,6 +346,7 @@ pub(super) fn extract() {
             }
         }
     }));
+    Sites::new(&prepare).sequence(parse_quote!({ let mut previous_width = None; }));
     Sites::new(&prepare).sequence(parse_quote!({
         task.dynamic.push(
             p.body.iter().map(|atom| {
@@ -362,10 +363,25 @@ pub(super) fn extract() {
             }).collect(),
         );
         task.widths.push(
-            p.body.iter().map(|atom| {
-                let [_,s,p,o]=atom_pattern(atom,&task.conditions.seed);
-                pack.matching(s,p,o,None,View::Closure).size_hint().1.expect("Pack interval") as u64
-            }).collect(),
+            p.body
+                .iter()
+                .map(|atom| {
+                    let [_, s, p, o] = atom_pattern(atom, &task.conditions.seed);
+                    let key = [s, p, o];
+                    if let Some((previous, width)) = previous_width
+                        && previous == key
+                    {
+                        return width;
+                    }
+                    let width = pack
+                        .matching(s, p, o, None, View::Closure)
+                        .size_hint()
+                        .1
+                        .expect("Pack interval") as u64;
+                    previous_width = Some((key, width));
+                    width
+                })
+                .collect(),
         );
     }));
     let head_src = read(core);
