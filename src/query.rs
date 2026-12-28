@@ -126,11 +126,16 @@ impl request::Lexeme<str> for Token {
     }
 }
 
-impl request::Row<std::collections::BTreeSet<String>, anyhow::Error> for Value {
-    fn restrict(&mut self, keep: &std::collections::BTreeSet<String>) -> Result<()> {
-        self.as_object_mut()
-            .context("invalid SELECT result row")?
-            .retain(|name, _| keep.contains(name));
+impl request::Row<std::collections::BTreeSet<&oxrdf::Variable>, anyhow::Error>
+    for Option<oxrdf::Variable>
+{
+    fn restrict(&mut self, keep: &std::collections::BTreeSet<&oxrdf::Variable>) -> Result<()> {
+        if self
+            .as_ref()
+            .is_some_and(|variable| !keep.contains(variable))
+        {
+            *self = None;
+        }
         Ok(())
     }
 }

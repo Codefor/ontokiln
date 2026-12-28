@@ -344,6 +344,7 @@ C3	crates/compiler/src/v4/SourceSpelling	SourceSpellingCases	delimited_iri		"\"<
 C3	crates/compiler/src/v4/SourceSpelling	SourceSpellingCases	raw_literal_gate		"byte ≠ 34 ∧ byte ≠ 92"	"byte ≠ 35 ∧ byte ≠ 92"
 C3	crates/compiler/src/v4/SourceSpelling	SourceSpellingCases	literal_and_iri_keep_distinct_local_ids		" ++ other.map (fun (key, id) => (Sum.inr key, id))"	""
 K27	crates/reasoner/src/v4/PublicOutput	PublicOutputCases	exact_public_bytes	theorem binding_exact	"if bytes ≤ limit then some bytes else none"	"if bytes < limit then some bytes else none"
+K27	crates/reasoner/src/v4/PublicOutput	PublicOutputCases	positional_unbound	theorem selected_before_encoding	"| _ :: columns, _ :: values => slotBindings columns values"	"| _ :: columns, values => slotBindings columns values"
 K15	crates/compiler/src/v4_materialize/governed/Dependencies	DependenciesCases	wildcard_and_fixed_heads	theorem bucket_live	"heads.filter (fun head => compatible head.predicate body.predicate)"	"heads.filter (fun head => head.predicate == body.predicate)"
 K4	crates/pack/src/v4/DictionaryStream	DictionaryStreamCases	ordered_terms	theorem stream_exact	"terms.flatMap id"	"terms.reverse.flatMap id"
 K4	crates/pack/src/v4/DictionaryStream	DictionaryStreamCases	utf8_offsets	theorem widths_ends	"stop - start"	"stop - start + 1"

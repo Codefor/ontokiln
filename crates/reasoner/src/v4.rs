@@ -154,6 +154,43 @@ impl EngineV4 {
         })
     }
 
+    /// Write the public SELECT columns while retaining the positions of the
+    /// evaluator's internal bindings.
+    #[doc(hidden)]
+    pub fn execute_projected_bound_overlay(
+        &self,
+        query: &Query,
+        view: View,
+        bindings: &[(oxrdf::Variable, Term)],
+        added: &[[Term; 3]],
+        columns: Vec<oxrdf::Variable>,
+        project: impl FnOnce(
+            &[oxrdf::Variable],
+            &[oxrdf::Variable],
+        ) -> Result<Vec<Option<oxrdf::Variable>>>,
+    ) -> Result<Vec<u8>> {
+        self.with_bound_overlay(query, view, bindings, added, |results| {
+            let QueryResults::Solutions(rows) = results else {
+                anyhow::bail!("expected SELECT result");
+            };
+            let slots = project(rows.variables(), &columns)?;
+            let mut answer = Vec::new();
+            let mut writer = QueryResultsSerializer::from_format(QueryResultsFormat::Json)
+                .serialize_solutions_to_writer(&mut answer, columns)?;
+            for row in rows {
+                let row = row?;
+                writer.serialize(
+                    slots
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, var)| var.as_ref().zip(row.get(index))),
+                )?;
+            }
+            writer.finish()?;
+            Ok(answer)
+        })
+    }
+
     /// Consume derived RDF directly, so the caller can stop before collecting
     /// or serializing the complete result. Each CONSTRUCT has a fresh blank scope.
     pub fn visit_bound_overlay(

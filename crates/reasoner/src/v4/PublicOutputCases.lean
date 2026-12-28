@@ -5,6 +5,10 @@ namespace PublicOutput.Cases
 private def keep (column : Nat) := column == 1
 private def width (fields : List (Nat × Nat)) := (fields.map Prod.snd).sum
 
+theorem positional_unbound :
+    slotBindings (selectSlots (· != 2) [1, 2, 3, 4]) [some 10, some 300, none, some 40] =
+      [(1, 10), (4, 40)] := by decide
+
 theorem hidden_and_duplicate_rows :
     rows keep [[(1, 10), (2, 300)], [], [(1, 10), (2, 300)]] =
       [[(1, 10)], [], [(1, 10)]] := by decide

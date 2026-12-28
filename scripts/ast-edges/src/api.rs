@@ -1521,7 +1521,7 @@ fn derived_pass() -> bool {
     )
 }
 
-fn derived(e: &Bodies, q: &Bodies) -> bool {
+fn derived(e: &Bodies, q: &Bodies, r: &Bodies) -> bool {
     // The source proof handles the decision branches. Keep the two bounds
     // and all concrete set operations tied to this request's actual fields.
     inputs(
@@ -1658,7 +1658,7 @@ fn derived(e: &Bodies, q: &Bodies) -> bool {
             },
         )
     }) && route!(e, "OntologyEngine::query_with_overlay", {
-        crate::query::request::run(&BoundRequest {
+        let request = BoundRequest {
             engine: &self.reasoner,
             query,
             view,
@@ -1666,7 +1666,9 @@ fn derived(e: &Bodies, q: &Bodies) -> bool {
             rdf_bindings,
             values,
             overlay,
-        })
+        };
+        let plan = crate::query::request::run(&request)?;
+        request.deliver(plan)
     }) && route!(e, "BoundRequest::prepare", {
         parameters::bind_tables(
             crate::query::parse_local_query(self.query)?,
@@ -1674,8 +1676,69 @@ fn derived(e: &Bodies, q: &Bodies) -> bool {
             self.values,
         )
     }) && route!(e, "BoundRequest::execute", {
-        self.engine
-            .execute_bound_overlay(&query, self.view, &bindings, self.overlay)
+        Ok(BoundPlan {
+            query,
+            bindings,
+            columns: None,
+        })
+    }) && route!(e, "BoundRequest::restrict", {
+        plan.columns = Some(
+            columns
+                .into_iter()
+                .map(Variable::new)
+                .collect::<Result<Vec<_>, _>>()?,
+        );
+        Ok(plan)
+    }) && route!(e, "BoundRequest::deliver", {
+        let BoundPlan {
+            query,
+            bindings,
+            columns,
+        } = plan;
+        let Some(columns) = columns else {
+            return self
+                .engine
+                .execute_bound_overlay(&query, self.view, &bindings, self.overlay);
+        };
+        self.engine.execute_projected_bound_overlay(
+            &query,
+            self.view,
+            &bindings,
+            self.overlay,
+            columns,
+            |variables, columns| {
+                let keep: BTreeSet<_> = columns.iter().collect();
+                let mut slots: Vec<_> = variables.iter().cloned().map(Some).collect();
+                crate::query::request::project(&mut slots, &keep)?;
+                Ok(slots)
+            },
+        )
+    }) && route!(q, "Option::restrict", {
+        if self.as_ref().is_some_and(|variable| !keep.contains(variable)) {
+            *self = None;
+        }
+        Ok(())
+    }) && route!(r, "EngineV4::execute_projected_bound_overlay", {
+        self.with_bound_overlay(query, view, bindings, added, |results| {
+            let QueryResults::Solutions(rows) = results else {
+                anyhow::bail!("expected SELECT result");
+            };
+            let slots = project(rows.variables(), &columns)?;
+            let mut answer = Vec::new();
+            let mut writer = QueryResultsSerializer::from_format(QueryResultsFormat::Json)
+                .serialize_solutions_to_writer(&mut answer, columns)?;
+            for row in rows {
+                let row = row?;
+                writer.serialize(
+                    slots
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, var)| var.as_ref().zip(row.get(index))),
+                )?;
+            }
+            writer.finish()?;
+            Ok(answer)
+        })
     }) && route!(e, "OntologyEngine::derived_query", {
         let parsed = crate::query::parse_local_derived_query(query)?;
         self.reasoner.execute(&parsed, view)
@@ -3559,7 +3622,7 @@ pub fn extract() {
     let load = load(&e, &a, &p);
     let dataset = dataset(&e, &r);
     let query = query(&e, &q, &r);
-    let derived = derived_pass() && derived(&e, &q);
+    let derived = derived_pass() && derived(&e, &q, &r);
     let validate = validate(&e, &s)
         && shape_reads(&read("src/shacl/shapes.rs"))
         && validation_graph(&read("src/rdf_graph.rs"), &r)

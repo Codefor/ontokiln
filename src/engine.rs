@@ -103,12 +103,19 @@ struct BoundRequest<'a> {
 
 type InitialTerms = Vec<(Variable, Term)>;
 
+// Apply the public projection to the plan before the evaluator writes a row.
+struct BoundPlan {
+    query: spargebra::Query,
+    bindings: InitialTerms,
+    columns: Option<Vec<Variable>>,
+}
+
 impl
     crate::query::request::Execution<
         spargebra::Query,
         InitialTerms,
         Vec<String>,
-        Vec<u8>,
+        BoundPlan,
         anyhow::Error,
     > for BoundRequest<'_>
 {
@@ -138,19 +145,49 @@ impl
             .map(|(name, value)| Ok((Variable::new(name)?, value.parse::<Term>()?)))
             .collect()
     }
-    fn execute(&self, query: spargebra::Query, bindings: InitialTerms) -> Result<Vec<u8>> {
-        self.engine
-            .execute_bound_overlay(&query, self.view, &bindings, self.overlay)
+    fn execute(&self, query: spargebra::Query, bindings: InitialTerms) -> Result<BoundPlan> {
+        Ok(BoundPlan {
+            query,
+            bindings,
+            columns: None,
+        })
     }
-    fn restrict(bytes: Vec<u8>, columns: Vec<String>) -> Result<Vec<u8>> {
-        let mut reply: Value = serde_json::from_slice(&bytes)?;
-        let keep: BTreeSet<_> = columns.iter().cloned().collect();
-        let rows = reply["results"]["bindings"]
-            .as_array_mut()
-            .ok_or_else(|| anyhow::anyhow!("SELECT result is missing bindings"))?;
-        crate::query::request::project(rows, &keep)?;
-        reply["head"]["vars"] = json!(columns);
-        Ok(serde_json::to_vec(&reply)?)
+    fn restrict(mut plan: BoundPlan, columns: Vec<String>) -> Result<BoundPlan> {
+        plan.columns = Some(
+            columns
+                .into_iter()
+                .map(Variable::new)
+                .collect::<Result<Vec<_>, _>>()?,
+        );
+        Ok(plan)
+    }
+}
+
+impl BoundRequest<'_> {
+    fn deliver(&self, plan: BoundPlan) -> Result<Vec<u8>> {
+        let BoundPlan {
+            query,
+            bindings,
+            columns,
+        } = plan;
+        let Some(columns) = columns else {
+            return self
+                .engine
+                .execute_bound_overlay(&query, self.view, &bindings, self.overlay);
+        };
+        self.engine.execute_projected_bound_overlay(
+            &query,
+            self.view,
+            &bindings,
+            self.overlay,
+            columns,
+            |variables, columns| {
+                let keep: BTreeSet<_> = columns.iter().collect();
+                let mut slots: Vec<_> = variables.iter().cloned().map(Some).collect();
+                crate::query::request::project(&mut slots, &keep)?;
+                Ok(slots)
+            },
+        )
     }
 }
 
@@ -243,7 +280,7 @@ impl OntologyEngine {
         values: &[ValuesTable],
         overlay: &[[Term; 3]],
     ) -> Result<Vec<u8>> {
-        crate::query::request::run(&BoundRequest {
+        let request = BoundRequest {
             engine: &self.reasoner,
             query,
             view,
@@ -251,7 +288,9 @@ impl OntologyEngine {
             rdf_bindings,
             values,
             overlay,
-        })
+        };
+        let plan = crate::query::request::run(&request)?;
+        request.deliver(plan)
     }
 
     /// Execute an ordered chain of local CONSTRUCT or SELECT s/p/o assets.

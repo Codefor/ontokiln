@@ -124,6 +124,26 @@ fn integer(value: &str) -> Value {
 }
 
 #[test]
+fn bound_projection_keeps_unbound_positions_and_duplicate_rows() {
+    let engine = engine();
+    let text = r#"SELECT ?second ?missing ?first WHERE {
+        ?anchor <urn:p> ?first .
+        VALUES ?second { "A"@en "A"@en }
+        OPTIONAL { ?anchor <urn:absent> ?missing }
+    }"#;
+    let result = query(&engine, text, &[("anchor", "<urn:a>")]);
+    let row = json!({
+        "first": integer("1"),
+        "second": {"type": "literal", "xml:lang": "en", "value": "A"}
+    });
+    assert_eq!(
+        result["head"]["vars"],
+        json!(["second", "missing", "first"])
+    );
+    assert_eq!(result["results"]["bindings"], json!([row, row]));
+}
+
+#[test]
 fn integer_arithmetic_beyond_i64_preserves_terms_and_unbound_rows() {
     // Order by a small, hidden key so the expected bag does not depend on
     // the evaluator's handling of large integers in ORDER BY.
