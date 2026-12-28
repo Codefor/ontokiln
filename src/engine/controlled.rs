@@ -8,7 +8,8 @@ use ontokiln_pack::v4::{PackV4, SaveCheckpoint, View};
 use ontokiln_reasoner::parameters::{Parameter, ValuesTable};
 use ontokiln_reasoner::v4::controlled::Execution as Scope;
 pub use ontokiln_reasoner::v4::controlled::{
-    CancellationToken, Options, Report, Response, StageMetrics, Status,
+    CancellationToken, Options, Report, Response, RuntimeLimit, RuntimeOptions, RuntimeReport,
+    RuntimeResponse, StageMetrics, Status,
 };
 use spargebra::{Query, algebra::GraphPattern, term::GroundTerm};
 use std::cell::Cell;
@@ -190,24 +191,80 @@ pub fn validate(
     options: &Options,
 ) -> Response {
     Scope::run(options, |scope| {
-        let report = engine.validate_in_scope::<crate::shacl::WireViolation>(
+        validate_in_scope(
+            engine,
             shapes,
             selected_shapes,
             focus_node,
             max_depth,
-            Some(scope),
-        )?;
-        scope.encode_json(&report)
+            scope,
+        )
     })
 }
 
+/// Validate with additional native-stage and GROUP_CONCAT budget accounting.
+pub fn validate_with_runtime_limits(
+    engine: &OntologyEngine,
+    shapes: Option<&crate::rdf_graph::Graph>,
+    selected_shapes: Option<&BTreeSet<String>>,
+    focus_node: Option<&str>,
+    max_depth: usize,
+    options: &RuntimeOptions,
+) -> RuntimeResponse {
+    Scope::run_with_limits(options, |scope| {
+        validate_in_scope(
+            engine,
+            shapes,
+            selected_shapes,
+            focus_node,
+            max_depth,
+            scope,
+        )
+    })
+}
+
+fn validate_in_scope(
+    engine: &OntologyEngine,
+    shapes: Option<&crate::rdf_graph::Graph>,
+    selected_shapes: Option<&BTreeSet<String>>,
+    focus_node: Option<&str>,
+    max_depth: usize,
+    scope: &Scope<'_>,
+) -> Result<Vec<u8>> {
+    let report = engine.validate_in_scope::<crate::shacl::WireViolation>(
+        shapes,
+        selected_shapes,
+        focus_node,
+        max_depth,
+        Some(scope),
+    )?;
+    scope.encode_json(&report)
+}
+
 pub fn query(engine: &OntologyEngine, text: &str, view: View, options: &Options) -> Response {
+    Scope::run(options, |scope| query_in_scope(engine, text, view, scope))
+}
+
+/// Evaluate a resident query with optional additional runtime limits.
+pub fn query_with_runtime_limits(
+    engine: &OntologyEngine,
+    text: &str,
+    view: View,
+    options: &RuntimeOptions,
+) -> RuntimeResponse {
+    Scope::run_with_limits(options, |scope| query_in_scope(engine, text, view, scope))
+}
+
+fn query_in_scope(
+    engine: &OntologyEngine,
+    text: &str,
+    view: View,
+    scope: &Scope<'_>,
+) -> Result<Vec<u8>> {
     // The plain entry point treats all IRIs as data, including IRIs that
     // would be reserved parameter slots in query_bound.
-    Scope::run(options, |scope| {
-        let parsed = crate::query::parse_local_query(text)?;
-        scope.evaluate(&engine.reasoner, &parsed, view, &[])
-    })
+    let parsed = crate::query::parse_local_query(text)?;
+    scope.evaluate(&engine.reasoner, &parsed, view, &[])
 }
 
 pub fn query_bound(
@@ -219,7 +276,33 @@ pub fn query_bound(
     values: &[ValuesTable],
     options: &Options,
 ) -> Response {
-    let request = BoundRequest {
+    let request = bound_request(engine, text, view, parameters, rdf_bindings, values);
+    Scope::run(options, |scope| Controlled { request, scope }.run())
+}
+
+/// Evaluate a bound resident query with optional additional runtime limits.
+pub fn query_bound_with_runtime_limits(
+    engine: &OntologyEngine,
+    text: &str,
+    view: View,
+    parameters: &BTreeMap<String, Parameter>,
+    rdf_bindings: &BTreeMap<String, String>,
+    values: &[ValuesTable],
+    options: &RuntimeOptions,
+) -> RuntimeResponse {
+    let request = bound_request(engine, text, view, parameters, rdf_bindings, values);
+    Scope::run_with_limits(options, |scope| Controlled { request, scope }.run())
+}
+
+fn bound_request<'a>(
+    engine: &'a OntologyEngine,
+    text: &'a str,
+    view: View,
+    parameters: &'a BTreeMap<String, Parameter>,
+    rdf_bindings: &'a BTreeMap<String, String>,
+    values: &'a [ValuesTable],
+) -> BoundRequest<'a> {
+    BoundRequest {
         engine: &engine.reasoner,
         query: text,
         view,
@@ -227,8 +310,7 @@ pub fn query_bound(
         rdf_bindings,
         values,
         overlay: &[],
-    };
-    Scope::run(options, |scope| Controlled { request, scope }.run())
+    }
 }
 
 /// The inputs mirror OntologyEngine::query_with_derived. A single Options

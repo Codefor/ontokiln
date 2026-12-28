@@ -1046,3 +1046,103 @@ fn reverse_order_swaps_across_pages_without_extra_comparisons() {
         assert_eq!(row["x"]["value"], i.to_string());
     }
 }
+
+#[test]
+fn group_concat_byte_limit_counts_live_utf8_and_separators() {
+    use ontokiln::engine::controlled::{
+        RuntimeLimit, RuntimeOptions, query_bound_with_runtime_limits, query_with_runtime_limits,
+    };
+
+    let engine = engine();
+    let text = r#"
+        SELECT ?group (STRLEN(GROUP_CONCAT(?value; SEPARATOR="·")) AS ?length)
+        WHERE {
+          VALUES (?group ?value) {
+            (<urn:one> "é") (<urn:two> "x")
+            (<urn:one> "字") (<urn:two> "yz")
+          }
+        } GROUP BY ?group ORDER BY ?group
+    "#;
+    let run = |limit| {
+        let mut options = RuntimeOptions::default();
+        options.max_group_concat_bytes = Some(limit);
+        options.execution.max_buffered_rows = Some(10);
+        options.execution.max_output_bytes = Some(1024);
+        options.execution.allow_truncation = true;
+        query_with_runtime_limits(&engine, text, View::Closure, &options)
+    };
+    let refused = run(11);
+    assert_eq!(refused.response.report.status, Status::BufferBudgetExceeded);
+    assert_eq!(
+        refused.runtime.exhausted,
+        Some(RuntimeLimit::GroupConcatBytes)
+    );
+    assert!(refused.response.answer.is_none());
+    assert!(refused.runtime.peak_group_concat_bytes <= 11);
+
+    let exact = run(12);
+    assert_eq!(exact.runtime.peak_group_concat_bytes, 12);
+    assert_eq!(exact.response.report.status, Status::Complete, "{exact:?}");
+    assert_eq!(exact.runtime.exhausted, None);
+    let bytes = exact.response.answer.unwrap();
+    assert_eq!(bytes, engine.query(text, View::Closure).unwrap());
+    let answer: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(answer["results"]["bindings"][0]["length"]["value"], "3");
+    assert_eq!(answer["results"]["bindings"][1]["length"]["value"], "4");
+
+    let mut options = RuntimeOptions::default();
+    options.max_group_concat_bytes = Some(12);
+    let early_drop = query_with_runtime_limits(
+        &engine,
+        &text.replace("ORDER BY ?group", "LIMIT 1"),
+        View::Closure,
+        &options,
+    );
+    assert_eq!(
+        early_drop.response.report.status,
+        Status::Complete,
+        "{early_drop:?}"
+    );
+    assert_eq!(early_drop.response.report.solution_rows, 1);
+    assert_eq!(early_drop.runtime.peak_group_concat_bytes, 12);
+
+    let bound = text.replace(
+        "VALUES (?group ?value)",
+        "FILTER(?selector = <urn:check>) VALUES (?group ?value)",
+    );
+    let run_bound = |limit| {
+        let mut options = RuntimeOptions::default();
+        options.max_group_concat_bytes = Some(limit);
+        query_bound_with_runtime_limits(
+            &engine,
+            &bound,
+            View::Closure,
+            &BTreeMap::new(),
+            &BTreeMap::from([("selector".into(), "<urn:check>".into())]),
+            &[],
+            &options,
+        )
+    };
+    let refused = run_bound(11);
+    assert_eq!(refused.response.report.status, Status::BufferBudgetExceeded);
+    assert!(refused.response.answer.is_none());
+    let exact = run_bound(12);
+    assert_eq!(exact.response.report.status, Status::Complete, "{exact:?}");
+    assert_eq!(exact.response.answer, Some(bytes));
+
+    let mut options = RuntimeOptions::default();
+    options.max_group_concat_bytes = Some(7);
+    let distinct = query_with_runtime_limits(
+        &engine,
+        r#"SELECT (STRLEN(GROUP_CONCAT(DISTINCT ?v; SEPARATOR="·")) AS ?length)
+           WHERE { VALUES ?v { "é" "é" "字" } }"#,
+        View::Closure,
+        &options,
+    );
+    assert_eq!(
+        distinct.response.report.status,
+        Status::Complete,
+        "{distinct:?}"
+    );
+    assert_eq!(distinct.runtime.peak_group_concat_bytes, 7);
+}

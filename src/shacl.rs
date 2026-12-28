@@ -22,7 +22,7 @@ use crate::rdf_graph::{
 use anyhow::{Result, ensure};
 use constraints::Logical;
 use ontokiln_pack::v4::PackV4;
-use ontokiln_reasoner::v4::controlled::Execution;
+use ontokiln_reasoner::v4::controlled::{Execution, NativeShaclStage};
 use rudof_rdf::rdf_core::SHACLPath;
 use rudof_rdf::rdf_impl::InMemoryGraph;
 use rudof_rdf::{rdf_core::RDFFormat, rdf_impl::ReaderMode};
@@ -397,6 +397,7 @@ mod native_cache_tests {
                     Some("<urn:p>"),
                     &values,
                     std::slice::from_ref(&result),
+                    None,
                     || {
                         checks.set(checks.get() + 1);
                         if checks.get() == stop_at {
@@ -421,6 +422,7 @@ mod native_cache_tests {
                     Some("<urn:p>"),
                     &values,
                     std::slice::from_ref(&result),
+                    None,
                     || Ok(()),
                 )
                 .unwrap();
@@ -452,7 +454,7 @@ mod native_cache_tests {
             let values = (0..value_count).map(|i| format!("<urn:o:{i}>")).collect();
             let report = vec![result.clone(); result_count];
             let checks = Cell::new(0);
-            let rows = native_rows("<urn:S>", "<urn:s>", None, &values, &report, || {
+            let rows = native_rows("<urn:S>", "<urn:s>", None, &values, &report, None, || {
                 checks.set(checks.get() + 1);
                 Ok(())
             })
@@ -475,6 +477,7 @@ mod native_cache_tests {
                     None,
                     &values,
                     std::slice::from_ref(&result),
+                    None,
                     || {
                         checks.set(checks.get() + 1);
                         if checks.get() == stop_at {
@@ -1716,6 +1719,7 @@ impl Composed<'_, '_, '_> {
                         if !TARGETS.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
                             && !delegated.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
                         {
+                            charge_native(self.queries.scope(), NativeShaclStage::Graph, 1)?;
                             rows.push(t.map(str::to_owned));
                         }
                         Ok(())
@@ -1753,6 +1757,11 @@ impl Composed<'_, '_, '_> {
                     }
                 }
                 self.queries.check()?;
+                charge_native(
+                    self.queries.scope(),
+                    NativeShaclStage::Graph,
+                    graph.triples.len(),
+                )?;
                 let schema = SchemaIR::from_str(
                     &graph.nt(),
                     &RDFFormat::NTriples,
@@ -1804,6 +1813,7 @@ impl Composed<'_, '_, '_> {
                         } => Some(*pack),
                         _ => None,
                     };
+                    charge_native(scope, NativeShaclStage::Graph, values.len())?;
                     value_graph(compiled, &term, path.as_deref(), &values, embedded, || {
                         crate::rdf_graph::check_scope(scope)
                     })?
@@ -1812,7 +1822,8 @@ impl Composed<'_, '_, '_> {
                 };
                 let report = if let Some(projection) = local {
                     validate_projected(compiled, projection, term, schema, || {
-                        crate::rdf_graph::check_scope(scope)
+                        crate::rdf_graph::check_scope(scope)?;
+                        charge_native(scope, NativeShaclStage::Constraint, 1)
                     })?
                 } else {
                     let native = if let Some(cache) = self.native_cache {
@@ -1824,14 +1835,21 @@ impl Composed<'_, '_, '_> {
                         self.native.as_ref().expect("prepared native graph")
                     };
                     let targets = FocusNodes::single(term);
+                    charge_native(scope, NativeShaclStage::Constraint, 1)?;
                     let runner = runner.get_or_insert_with(NativeEngine::new);
                     compiled
                         .validate(native, runner, Some(&targets), Some(compiled), schema)
                         .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?
                 };
-                native_rows(shape, focus, path.as_deref(), &values, &report, || {
-                    crate::rdf_graph::check_scope(scope)
-                })
+                native_rows(
+                    shape,
+                    focus,
+                    path.as_deref(),
+                    &values,
+                    &report,
+                    scope,
+                    || crate::rdf_graph::check_scope(scope),
+                )
             },
         )?;
         let message = self
@@ -2055,6 +2073,17 @@ impl Composed<'_, '_, '_> {
     }
 }
 
+fn charge_native(
+    scope: Option<&Execution<'_>>,
+    stage: NativeShaclStage,
+    amount: usize,
+) -> Result<()> {
+    if let Some(scope) = scope {
+        scope.charge_native_shacl(stage, amount)?;
+    }
+    Ok(())
+}
+
 /// Each native invocation has exactly one explicitly supplied focus. Rudof
 /// 0.2.12 sometimes puts the shape there and omits the source (e.g. closed,
 /// uniqueLang). Keep the invocation keys and original path spelling instead.
@@ -2064,6 +2093,7 @@ fn native_rows(
     path: Option<&str>,
     values: &BTreeSet<String>,
     report: &[shacl_validation::validation_report::result::ValidationResult],
+    scope: Option<&Execution<'_>>,
     check: impl Fn() -> Result<()>,
 ) -> Result<Vec<Value>> {
     use rudof_rdf::rdf_core::term::Object;
@@ -2075,10 +2105,12 @@ fn native_rows(
         check()?;
     }
     let periodic = || if short { Ok(()) } else { check() };
+    let charge = |amount| charge_native(scope, NativeShaclStage::Report, amount);
     let mut literal_results = false;
     let mut language_results = false;
     for candidates in report.chunks(window) {
         periodic()?;
+        charge(candidates.len())?;
         literal_results = literal_results
             || candidates
                 .iter()
@@ -2100,6 +2132,7 @@ fn native_rows(
         for (lexical_index, spelling) in values.iter().enumerate() {
             if lexical_index.is_multiple_of(window) {
                 periodic()?;
+                charge((values.len() - lexical_index).min(window))?;
             }
             if !spelling.starts_with('"') {
                 continue;
@@ -2129,6 +2162,7 @@ fn native_rows(
         if rows.len().is_multiple_of(window) {
             periodic()?;
         }
+        charge(1)?;
         let row = row(component, message);
         rows.push(match spelling {
             Some(spelling) => with_value(row, spelling),
@@ -2144,6 +2178,7 @@ fn native_rows(
         for (language_index, text) in values.iter().enumerate() {
             if language_index.is_multiple_of(window) {
                 periodic()?;
+                charge((values.len() - language_index).min(window))?;
             }
             if text.starts_with('"')
                 && let oxrdf::Term::Literal(lit) = native_term(text)?
@@ -2159,6 +2194,7 @@ fn native_rows(
     for (result_index, result) in report.iter().enumerate() {
         if result_index.is_multiple_of(window) {
             periodic()?;
+            charge((report.len() - result_index).min(window))?;
         }
         let Object::Iri(component) = result.component() else {
             anyhow::bail!("SHACL component must be an IRI")
@@ -2193,6 +2229,7 @@ fn native_rows(
             && let Some(terms) = languages.get(&tag.to_ascii_lowercase())
             && terms.len() > 1
         {
+            charge(terms.len())?;
             rendered = format!(
                 "Unique lang failed for lang {tag} with values: {}",
                 terms.join(", ")
@@ -2248,11 +2285,13 @@ fn original_values(
             .collect();
         for node in values {
             data.visit_outgoing(node, scope, |predicate, object| {
+                charge_native(scope, NativeShaclStage::Constraint, 1)?;
                 if !allowed.contains(predicate) {
                     ensure!(
                         rows.len() < 4096,
                         ShaclBudgetExceeded("SHACL closed report budget exceeded")
                     );
+                    charge_native(scope, NativeShaclStage::Report, 1)?;
                     let mut row = with_value(violation("ClosedConstraintComponent"), object);
                     row["path"] = json!(predicate);
                     row["subject_term"] = json!(node);
@@ -2271,6 +2310,7 @@ fn original_values(
             ComponentIR::MaxLength(_) => "MaxLengthConstraintComponent",
             _ => continue,
         };
+        charge_native(scope, NativeShaclStage::Constraint, values.len())?;
         for node in values {
             if lexical_offset == 0 {
                 crate::rdf_graph::check_scope(scope)?;
@@ -2290,6 +2330,7 @@ fn original_values(
                     _ => unreachable!(),
                 };
             if !pass {
+                charge_native(scope, NativeShaclStage::Report, 1)?;
                 let mut result = violation(component);
                 result["value"] = Value::String(text);
                 result["value_term"] = json!(node);
@@ -2420,9 +2461,12 @@ fn validate_projected(
     let mut runner = NativeEngine::new();
     let values = match values {
         Some(values) => values,
-        None => shape
-            .value_nodes(&graph, &FocusNodes::single(focus), &runner)
-            .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?,
+        None => {
+            check()?;
+            shape
+                .value_nodes(&graph, &FocusNodes::single(focus), &runner)
+                .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?
+        }
     };
     let mut rows = Vec::new();
     for component in shape.components() {
@@ -2683,13 +2727,20 @@ fn native_graph(data: &ValidationData<'_>, scope: Option<&Execution<'_>>) -> Res
         ValidationData::Pack {
             pack,
             graph: crate::rdf_graph::GraphSource::Resident(_),
-        } => Some((*pack, PackNativeTerms::Dense(vec![None; pack.term_count()]))),
+        } => {
+            charge_native(scope, NativeShaclStage::Graph, pack.quad_count())?;
+            charge_native(scope, NativeShaclStage::Graph, pack.term_count())?;
+            Some((*pack, PackNativeTerms::Dense(vec![None; pack.term_count()])))
+        }
         // Graph names can occupy most of the dictionary while contributing no
         // terms to the native union. Allocate sparse entries only for used IDs.
         ValidationData::Pack {
             pack,
             graph: crate::rdf_graph::GraphSource::Embedded(_),
-        } => Some((*pack, PackNativeTerms::Sparse(HashMap::new()))),
+        } => {
+            charge_native(scope, NativeShaclStage::Graph, pack.quad_count())?;
+            Some((*pack, PackNativeTerms::Sparse(HashMap::new())))
+        }
         _ => None,
     };
     if let Some((pack, terms)) = packed {
@@ -2698,6 +2749,7 @@ fn native_graph(data: &ValidationData<'_>, scope: Option<&Execution<'_>>) -> Res
 
     let mut graph = InMemoryGraph::new();
     let triples = &data.graph(scope)?.triples;
+    charge_native(scope, NativeShaclStage::Graph, triples.len())?;
     let mut terms = HashMap::new();
     for (index, term) in triples.iter().flatten().enumerate() {
         if index % 256 == 0 {
@@ -2830,7 +2882,10 @@ impl report::Row for Value {
 
 impl<R: ValidationRow> report::Evaluation<String, R, anyhow::Error> for Composed<'_, '_, '_> {
     fn visit(&mut self, shape: &String, node: &String) -> Result<Vec<R>> {
-        R::prepare(self.evaluate(shape, node)?, self.queries.scope())
+        let rows = self.evaluate(shape, node)?;
+        let scope = self.queries.scope();
+        charge_native(scope, NativeShaclStage::Report, rows.len())?;
+        R::prepare(rows, scope)
     }
     fn check(&self) -> Result<()> {
         self.queries.check()?;

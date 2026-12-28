@@ -350,3 +350,4 @@ K4	crates/pack/src/v4/DictionaryStream	DictionaryStreamCases	ordered_terms	theor
 K4	crates/pack/src/v4/DictionaryStream	DictionaryStreamCases	utf8_offsets	theorem widths_ends	"stop - start"	"stop - start + 1"
 Q4	crates/reasoner/src/v4/GraphCatalog	GraphCatalogCases	mixed_graph_views	theorem membership	"graph != default && flags.any (visible inferred)"	"flags.any (visible inferred)"
 Q1	src/query/Admission	AdmissionCases	admitted_preserves_gate	theorem identical_admission	"  check text query\n"	"  let _ := check text query\n"
+K41	crates/reasoner/src/v4/RuntimeBudget	RuntimeBudgetCases	simultaneous_boundary	theorem reserve_exact	"live + bytes ≤ limit"	"live + bytes < limit"

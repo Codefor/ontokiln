@@ -28,6 +28,7 @@ mod program;
 mod projection;
 mod reads;
 mod recent;
+mod runtime_budget;
 mod saturation_control;
 mod shacl_wire;
 mod stream;
@@ -232,6 +233,7 @@ pub fn extract() {
     witness::extract();
     answers::extract();
     meter::extract();
+    runtime_budget::extract();
     program::extract();
     projection::extract();
     wire::extract();

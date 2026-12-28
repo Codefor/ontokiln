@@ -2213,22 +2213,25 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                 }
                 AggregateFunction::GroupConcat { separator } => {
                     let separator = Rc::from(separator.as_deref().unwrap_or(" "));
+                    let control = self.dataset.control.clone();
                     let evaluator =
                         self.expression_evaluator(expr, encoded_variables, stat_children)?;
                     if *distinct {
                         Box::new(move || AccumulatorWrapper::DistinctExpression {
                             evaluator: Rc::clone(&evaluator),
                             seen: FxHashSet::default(),
-                            accumulator: Some(Box::new(GroupConcatAccumulator::new(Rc::clone(
-                                &separator,
-                            )))),
+                            accumulator: Some(Box::new(GroupConcatAccumulator::new(
+                                Rc::clone(&separator),
+                                control.clone(),
+                            ))),
                         })
                     } else {
                         Box::new(move || AccumulatorWrapper::Expression {
                             evaluator: Rc::clone(&evaluator),
-                            accumulator: Some(Box::new(GroupConcatAccumulator::new(Rc::clone(
-                                &separator,
-                            )))),
+                            accumulator: Some(Box::new(GroupConcatAccumulator::new(
+                                Rc::clone(&separator),
+                                control.clone(),
+                            ))),
                         })
                     }
                 }
@@ -2639,12 +2642,12 @@ enum AccumulatorWrapper<'a, T> {
     },
     Expression {
         evaluator: Rc<dyn Fn(&InternalTuple<T>) -> Option<ExpressionTerm> + 'a>,
-        accumulator: Option<Box<dyn Accumulator>>,
+        accumulator: Option<Box<dyn Accumulator + 'a>>,
     },
     DistinctExpression {
         seen: FxHashSet<ExpressionTerm>,
         evaluator: Rc<dyn Fn(&InternalTuple<T>) -> Option<ExpressionTerm> + 'a>,
-        accumulator: Option<Box<dyn Accumulator>>,
+        accumulator: Option<Box<dyn Accumulator + 'a>>,
     },
 }
 
@@ -2709,7 +2712,7 @@ impl<T: Clone + Eq + Hash> AccumulatorWrapper<'_, T> {
                 let Some(accumulator) = accumulator else {
                     return Ok(());
                 };
-                accumulator.accumulate(value);
+                accumulator.accumulate(value)?;
             }
             Self::DistinctExpression {
                 seen,
@@ -2727,7 +2730,7 @@ impl<T: Clone + Eq + Hash> AccumulatorWrapper<'_, T> {
                     return Ok(());
                 };
                 if buffer.insert(seen, value.clone())? {
-                    accumulator.accumulate(value);
+                    accumulator.accumulate(value)?;
                 }
             }
         }
@@ -2751,7 +2754,7 @@ impl<T: Clone + Eq + Hash> AccumulatorWrapper<'_, T> {
 }
 
 trait Accumulator {
-    fn accumulate(&mut self, element: ExpressionTerm);
+    fn accumulate(&mut self, element: ExpressionTerm) -> Result<(), QueryEvaluationError>;
 
     fn finish(&mut self) -> Option<ExpressionTerm>;
 }
@@ -2762,8 +2765,9 @@ struct CountAccumulator {
 }
 
 impl Accumulator for CountAccumulator {
-    fn accumulate(&mut self, _element: ExpressionTerm) {
+    fn accumulate(&mut self, _element: ExpressionTerm) -> Result<(), QueryEvaluationError> {
         self.count += 1;
+        Ok(())
     }
 
     fn finish(&mut self) -> Option<ExpressionTerm> {
@@ -2784,9 +2788,9 @@ impl Default for SumAccumulator {
 }
 
 impl Accumulator for SumAccumulator {
-    fn accumulate(&mut self, element: ExpressionTerm) {
+    fn accumulate(&mut self, element: ExpressionTerm) -> Result<(), QueryEvaluationError> {
         let Some(sum) = &self.sum else {
-            return;
+            return Ok(());
         };
         self.sum = if let Some(operands) = NumericBinaryOperands::new(sum.clone(), element) {
             // TODO: unify with addition?
@@ -2807,6 +2811,7 @@ impl Accumulator for SumAccumulator {
         } else {
             None
         };
+        Ok(())
     }
 
     fn finish(&mut self) -> Option<ExpressionTerm> {
@@ -2821,9 +2826,10 @@ struct AvgAccumulator {
 }
 
 impl Accumulator for AvgAccumulator {
-    fn accumulate(&mut self, element: ExpressionTerm) {
-        self.sum.accumulate(element);
+    fn accumulate(&mut self, element: ExpressionTerm) -> Result<(), QueryEvaluationError> {
+        self.sum.accumulate(element)?;
         self.count += 1;
+        Ok(())
     }
 
     fn finish(&mut self) -> Option<ExpressionTerm> {
@@ -2858,7 +2864,7 @@ struct MinAccumulator {
 }
 
 impl Accumulator for MinAccumulator {
-    fn accumulate(&mut self, element: ExpressionTerm) {
+    fn accumulate(&mut self, element: ExpressionTerm) -> Result<(), QueryEvaluationError> {
         if let Some(min) = &self.min {
             if cmp_terms(Some(&element), min.as_ref()) == Ordering::Less {
                 self.min = Some(Some(element));
@@ -2866,6 +2872,7 @@ impl Accumulator for MinAccumulator {
         } else {
             self.min = Some(Some(element))
         }
+        Ok(())
     }
 
     fn finish(&mut self) -> Option<ExpressionTerm> {
@@ -2880,7 +2887,7 @@ struct MaxAccumulator {
 }
 
 impl Accumulator for MaxAccumulator {
-    fn accumulate(&mut self, element: ExpressionTerm) {
+    fn accumulate(&mut self, element: ExpressionTerm) -> Result<(), QueryEvaluationError> {
         if let Some(max) = &self.max {
             if cmp_terms(Some(&element), max.as_ref()) == Ordering::Greater {
                 self.max = Some(Some(element))
@@ -2888,6 +2895,7 @@ impl Accumulator for MaxAccumulator {
         } else {
             self.max = Some(Some(element))
         }
+        Ok(())
     }
 
     fn finish(&mut self) -> Option<ExpressionTerm> {
@@ -2896,54 +2904,84 @@ impl Accumulator for MaxAccumulator {
 }
 
 #[expect(clippy::option_option)]
-struct GroupConcatAccumulator {
+struct GroupConcatAccumulator<'a> {
     concat: Option<String>,
     language: Option<Option<LanguageWithMaybeBaseDirection>>,
     separator: Rc<str>,
+    control: Control<'a>,
 }
 
-impl GroupConcatAccumulator {
-    fn new(separator: Rc<str>) -> Self {
+impl<'a> GroupConcatAccumulator<'a> {
+    fn new(separator: Rc<str>, control: Control<'a>) -> Self {
         Self {
             concat: Some(String::new()),
             language: None,
             separator,
+            control,
         }
+    }
+
+    fn take_concat(&mut self) -> Option<String> {
+        let value = self.concat.take()?;
+        if !value.is_empty() {
+            // Cleanup must run even after the request's first stop.
+            drop(self.control.step(Work::ReleaseConcatBytes(value.len())));
+        }
+        Some(value)
     }
 }
 
-impl Accumulator for GroupConcatAccumulator {
-    fn accumulate(&mut self, element: ExpressionTerm) {
+impl Accumulator for GroupConcatAccumulator<'_> {
+    fn accumulate(&mut self, element: ExpressionTerm) -> Result<(), QueryEvaluationError> {
         let Some(concat) = self.concat.as_mut() else {
-            return;
+            return Ok(());
         };
         let Some((value, e_language)) = to_string_and_language(element) else {
-            self.concat = None;
-            return;
+            drop(self.take_concat());
+            return Ok(());
         };
+        let separator = if self.language.is_some() {
+            &self.separator
+        } else {
+            ""
+        };
+        let bytes = separator
+            .len()
+            .checked_add(value.len())
+            .ok_or(QueryEvaluationError::Cancelled)?;
+        if bytes != 0 {
+            self.control.step(Work::ReserveConcatBytes(bytes))?;
+        }
         if let Some(lang) = &self.language {
             if *lang != e_language {
                 self.language = Some(None)
             }
-            concat.push_str(&self.separator);
         } else {
             self.language = Some(e_language)
         }
+        concat.push_str(separator);
         concat.push_str(&value);
+        Ok(())
     }
 
     fn finish(&mut self) -> Option<ExpressionTerm> {
-        self.concat
-            .take()
+        self.take_concat()
             .map(|result| build_plain_literal(result, self.language.take().flatten()))
+    }
+}
+
+impl Drop for GroupConcatAccumulator<'_> {
+    fn drop(&mut self) {
+        drop(self.take_concat());
     }
 }
 
 struct CustomAccumulator(Box<dyn AggregateFunctionAccumulator + Send + Sync>);
 
 impl Accumulator for CustomAccumulator {
-    fn accumulate(&mut self, element: ExpressionTerm) {
-        self.0.accumulate(element.into())
+    fn accumulate(&mut self, element: ExpressionTerm) -> Result<(), QueryEvaluationError> {
+        self.0.accumulate(element.into());
+        Ok(())
     }
 
     fn finish(&mut self) -> Option<ExpressionTerm> {

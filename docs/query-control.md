@@ -184,6 +184,19 @@ python3 -B benchmarks/v4_query_control.py --before /tmp/ontokiln-before \
 
 用同一个冻结 Pack 对照 `39d859f`，Linux 同核交错 15 对 Release 进程，各先预热一次。2 ms 截止的返回中位数为 9.94 → 2.02 ms，最大观察值为 13.34 → 2.04 ms。完整校验中位数为 13.53 → 13.88 ms。两版完整报告在排除源码版本和内核摘要字段后，SHA-256 均为 `97567dcf9b0af1c189f44bde19a36673e6391032be6a3cdc743ee0b7b07cdfe3`。耗时从已加载 Pack 的受控入口到响应，包含报告写出。
 
+### 常驻请求的聚合字节与原生校验工作量
+
+`query_with_runtime_limits`、`query_bound_with_runtime_limits` 与 `validate_with_runtime_limits` 接受 `RuntimeOptions`。`execution` 继续接收原有的 `Options`，包括期限、取消和最终 JSON 额度。`RuntimeResponse` 包含原结果与本请求的计量回执。
+
+| 额度 | 计费与交付 |
+| --- | --- |
+| `max_group_concat_bytes` | 追加前按同时累积的 UTF-8 长度及分隔符扣费，所有存活的 GROUP_CONCAT 共享峰值。产出、错误或提前结束归还相应字节。超额返回 `BufferBudgetExceeded` 与 `GroupConcatBytes`。 |
+| `max_native_shacl_work` | 对原生准备、约束执行及报告合计。冷图先按物理行数及密集词典槽位收费，另计 schema 三元组的准备与编译及局部投影输入。每次进入原生校验器或组件扣 1，原词项检查另按候选计费。报告按检查窗口、别名展开和送入报告的行计费。超额返回 `Failed` 与 `NativeShaclWork`。 |
+
+等额可交付。超额、取消及期限到达都丢弃未交付答案。同实例的后续请求重新计量，已完成的共享图与 schema 可复用。聚合单位是字符串有效字节，表达式构造的输入词项、DISTINCT 集、字符串容量和进程 RSS 各有独立口径。SHACL 单位覆盖上述接线点。单次 Rudof 调用在返回边界观察停止，其内部步骤及时间由库实现决定。
+
+当前 `spareval 0.2.9` 本地补丁在聚合实际追加前发出预留事件，并在产出和释放时归还。上游提供等效的追加前提、请求级回执和清理行为并通过同一个多分组与分隔符回归后，可移除此处补丁。[K41 生产接线](core-coverage.md)
+
 ### 原生图初始化与等待
 
 同一 Engine 同时只构建一份完整原生图。受控构建按每 256 个物理候选检查停止状态，在发布前再检查一次。以已解码内存图为输入时，每 256 个词项或三元组检查一次。已观察到停止的构建丢弃临时状态，后续请求可以重试。仍有期限的请求等待其他构建者时，以 1 ms 为睡眠间隔重新检查自己的停止状态。分配、清理、线程调度及单次 Rudof 操作影响实际延迟。

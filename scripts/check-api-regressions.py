@@ -114,6 +114,7 @@ EXPECTED = {
     "cost-bucket": ("v4_controlled", "streaming_hash_bucket_keeps_multiplicity_order_and_optional_fallback"),
     "cost-resume": ("v4_controlled", "streaming_hash_bucket_keeps_multiplicity_order_and_optional_fallback"),
     "cost-fallback": ("v4_controlled", "streaming_hash_bucket_keeps_multiplicity_order_and_optional_fallback"),
+    "cost-runtime-ceiling": ("v4_controlled", "group_concat_byte_limit_counts_live_utf8_and_separators"),
     "cost-meter": ("v4_controlled", "buffered_rows_are_live_across_nested_operators_and_released_on_early_drop"),
     "decision-01list": ("v4_build_compatibility", "property_chain_lists_across_documents_retain_full_recursive_closure"),
     "decision-03pair": PROJECTION,
@@ -313,7 +314,7 @@ def main():
         "eval-scope", "union-", "constraint-logic-", "constraint-sibling-", "constraint-visit-save", "constraint-visit-cycle",
     )
     entries = {k for k in controls if k.startswith(prefixes) or k in OVERLAY or k in
-               ("cost-prepare", "cost-normalizebudget", "cost-compactbudget", "cost-meter", "cost-bucket", "cost-resume", "cost-fallback", "cost-unionwindow", "cost-outputedge",
+               ("cost-prepare", "cost-normalizebudget", "cost-compactbudget", "cost-runtime-ceiling", "cost-meter", "cost-bucket", "cost-resume", "cost-fallback", "cost-unionwindow", "cost-outputedge",
                 "cost-shacl-wire-order", "cost-shacl-wire-size", "cost-shacl-list-room",
                 "cost-headblock-rank", "cost-headblock-work",
                 "cost-headbitmap-address", "cost-headbitmap-charge", "cost-headbucket-ceil",

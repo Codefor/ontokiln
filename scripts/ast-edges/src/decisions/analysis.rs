@@ -161,7 +161,13 @@ pub(super) fn extract() {
     );
     output(file);
     stages(file);
-    let b = body(file, "Execution::run");
+    fixed(file, "Execution::run", r#"{
+        Self::run_request(options, None, work).response
+    }"#);
+    fixed(file, "Execution::run_with_limits", r#"{
+        Self::run_request(&options.execution, Some(options), work)
+    }"#);
+    let b = body(file, "Execution::run_request");
     let sites = Sites::new(&b);
     let outstanding = sites.condition(parse_quote!({
         let _ = scope.halt(Status::Failed);
@@ -176,6 +182,7 @@ pub(super) fn extract() {
         parse_quote!({
             let scope = Self {
                 options,
+                runtime: runtime.map(RuntimeBudget::new),
                 start: Instant::now(),
                 stop: Cell::new(None),
                 requests: Cell::new(0),
@@ -198,6 +205,11 @@ pub(super) fn extract() {
             if #outstanding {
                 let _ = scope.halt(Status::Failed);
             }
+            if let Some(budget) = &scope.runtime
+                && budget.concat_bytes.get() != 0
+            {
+                drop(scope.halt(Status::Failed));
+            }
             let (status, answer, error) = match (scope.stop.get(), result) {
                 (Some(reason), _) => (reason, None, None),
                 (None, Err(e)) => (Status::Failed, None, Some(format!("{e:#}"))),
@@ -211,7 +223,7 @@ pub(super) fn extract() {
                     None,
                 ),
             };
-            Response {
+            let response = Response {
                 answer,
                 report: Report {
                     status,
@@ -227,9 +239,13 @@ pub(super) fn extract() {
                     explanation: scope.explanation.take(),
                     error,
                 },
+            };
+            RuntimeResponse {
+                response,
+                runtime: scope.runtime.map_or_else(RuntimeReport::default, RuntimeBudget::report),
             }
         }),
-        "review {file} Execution::run"
+        "review {file} Execution::run_request"
     );
     println!(
         "def deliver {{α : Type}} (stopped : Bool) (result : Option α) : Option α :=

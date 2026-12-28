@@ -2583,3 +2583,91 @@ fn logical_datatype_branches_preserve_full_reports_and_provenance() {
         }
     }
 }
+
+#[test]
+fn runtime_validation_budget_distinguishes_cold_graph_constraints_and_reports() {
+    use ontokiln::engine::controlled::{RuntimeLimit, RuntimeOptions};
+
+    let root = tempdir().unwrap();
+    let build_engine = || {
+        build(
+            root.path(),
+            "<urn:s> <urn:p> <urn:o> .",
+            "turtle",
+            "no-rules-v1",
+        )
+    };
+    let shapes = Graph {
+        triples: [("targetNode", "<urn:s>"), ("class", "<urn:Expected>")]
+            .map(|(local, object)| {
+                [
+                    "<urn:Shape>".into(),
+                    format!("<http://www.w3.org/ns/shacl#{local}>"),
+                    object.into(),
+                ]
+            })
+            .into_iter()
+            .collect(),
+    };
+    let run = |engine: &OntologyEngine, limit| {
+        let mut options = RuntimeOptions::default();
+        options.max_native_shacl_work = limit;
+        options.execution.max_scan_rows = Some(0);
+        options.execution.max_buffered_rows = Some(0);
+        options.execution.allow_truncation = true;
+        controlled::validate_with_runtime_limits(engine, Some(&shapes), None, None, 64, &options)
+    };
+    let engine = build_engine();
+    let cold = run(&engine, None);
+    assert_eq!(cold.response.report.status, Status::Complete, "{cold:?}");
+    assert!(
+        cold.runtime.shacl_graph_work >= engine.pack().quad_count() + engine.pack().term_count()
+    );
+    assert_eq!(cold.runtime.shacl_constraint_work, 1);
+    assert!(cold.runtime.shacl_report_work > 0);
+    assert_eq!(cold.response.report.scan_rows, 0);
+    let cold_answer = cold.response.answer.unwrap();
+    let report: Value = serde_json::from_slice(&cold_answer).unwrap();
+    assert_eq!(report["violations"], 1);
+    assert_eq!(
+        report["report"]["violations"][0]["source_constraint_component"],
+        "http://www.w3.org/ns/shacl#ClassConstraintComponent"
+    );
+
+    let cold_total = cold.runtime.shacl_graph_work
+        + cold.runtime.shacl_constraint_work
+        + cold.runtime.shacl_report_work;
+    let exact = run(&build_engine(), Some(cold_total));
+    assert_eq!(exact.response.report.status, Status::Complete, "{exact:?}");
+    assert_eq!(exact.response.answer.as_ref(), Some(&cold_answer));
+
+    let fresh = build_engine();
+    let refused = run(&fresh, Some(cold.runtime.shacl_graph_work - 1));
+    assert_eq!(refused.response.report.status, Status::Failed);
+    assert_eq!(
+        refused.runtime.exhausted,
+        Some(RuntimeLimit::NativeShaclWork)
+    );
+    assert_eq!(refused.runtime.shacl_constraint_work, 0);
+    assert!(refused.response.answer.is_none());
+    let retried = run(&fresh, Some(cold_total));
+    assert_eq!(
+        retried.response.report.status,
+        Status::Complete,
+        "{retried:?}"
+    );
+    assert_eq!(retried.response.answer.as_ref(), Some(&cold_answer));
+
+    let warm_total = cold.runtime.shacl_constraint_work + cold.runtime.shacl_report_work;
+    let refused = run(&engine, Some(warm_total - 1));
+    assert_eq!(refused.runtime.shacl_graph_work, 0);
+    assert_eq!(refused.runtime.shacl_constraint_work, 1);
+    assert_eq!(
+        refused.runtime.exhausted,
+        Some(RuntimeLimit::NativeShaclWork)
+    );
+    assert!(refused.response.answer.is_none());
+    let warm = run(&engine, Some(warm_total));
+    assert_eq!(warm.runtime.shacl_graph_work, 0);
+    assert_eq!(warm.response.answer.as_ref(), Some(&cold_answer));
+}

@@ -223,7 +223,7 @@ pub(super) fn extract() {
             // A stopped request denies new work, but dropping its iterators
             // still has to return their reservations to the same scope.
             let stopped = scope.stop.get().is_some() || scope.check().is_err();
-            if stopped && !matches!(work, Work::Release(_)) {
+            if stopped && !matches!(work, Work::Release(_) | Work::ReleaseConcatBytes(_)) {
                 return false;
             }
             let (used, cap, reason) = match work {
@@ -246,6 +246,10 @@ pub(super) fn extract() {
                 }
                 Work::Release(n) => {
                     return scope.release(n).is_ok() && !stopped;
+                }
+                Work::ReserveConcatBytes(n) => return scope.reserve_concat_bytes(n).is_ok(),
+                Work::ReleaseConcatBytes(n) => {
+                    return scope.release_concat_bytes(n).is_ok() && !stopped;
                 }
                 Work::PlanRow => (
                     &scope.plan_rows,
@@ -362,28 +366,39 @@ pub(super) fn extract() {
         file,
         "query",
         r##"{
-    Scope::run(options, |scope| {
-        let parsed = crate::query::parse_local_query(text)?;
-        scope.evaluate(&engine.reasoner, &parsed, view, &[])
-    })
+    Scope::run(options, |scope| query_in_scope(engine, text, view, scope))
 }"##,
     );
+    fixed(file, "query_with_runtime_limits", r##"{
+        Scope::run_with_limits(options, |scope| query_in_scope(engine, text, view, scope))
+    }"##);
+    fixed(file, "query_in_scope", r##"{
+        let parsed = crate::query::parse_local_query(text)?;
+        scope.evaluate(&engine.reasoner, &parsed, view, &[])
+    }"##);
     fixed(
         file,
         "query_bound",
         r##"{
-    let request = BoundRequest {
-        engine: &engine.reasoner,
-        query: text,
-        view,
-        parameters,
-        rdf_bindings,
-        values,
-        overlay: &[],
-    };
+    let request = bound_request(engine, text, view, parameters, rdf_bindings, values);
     Scope::run(options, |scope| Controlled { request, scope }.run())
 }"##,
     );
+    fixed(file, "query_bound_with_runtime_limits", r##"{
+        let request = bound_request(engine, text, view, parameters, rdf_bindings, values);
+        Scope::run_with_limits(options, |scope| Controlled { request, scope }.run())
+    }"##);
+    fixed(file, "bound_request", r##"{
+        BoundRequest {
+            engine: &engine.reasoner,
+            query: text,
+            view,
+            parameters,
+            rdf_bindings,
+            values,
+            overlay: &[],
+        }
+    }"##);
     fixed(
         file,
         "execute_chain",
@@ -591,6 +606,8 @@ pub(super) fn extract() {
     assert_eq!(hooks.join("\n"),"AccumulatorWrapper::accumulate insert insert insert
 CartesianProductJoinIterator::next JoinCandidate
 ForLoopLeftJoinIterator::next JoinCandidate
+GroupConcatAccumulator::accumulate ReserveConcatBytes
+GroupConcatAccumulator::take_concat ReleaseConcatBytes
 HashJoinIterator::next JoinCandidate
 HashLeftJoinIterator::next release JoinCandidate retain
 SimpleEvaluator::build_graph_pattern_evaluator Poll Poll JoinCandidate JoinCandidate extend Poll Poll Poll extend JoinCandidate extend JoinCandidate extend JoinCandidate extend extend Poll release insert retain retain release release

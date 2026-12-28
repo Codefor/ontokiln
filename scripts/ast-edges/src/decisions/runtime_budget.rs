@@ -1,0 +1,127 @@
+use super::*;
+
+pub(super) fn extract() {
+    let scope = "crates/reasoner/src/v4/controlled.rs";
+    let bound = body(scope, "within_runtime_limit");
+    let Expr::MethodCall(admit) = tail(&bound) else {
+        panic!("expected the runtime admission guard");
+    };
+    assert_eq!(admit.method, "then_some");
+    assert_eq!(admit.args.len(), 1);
+    assert_eq!(admit.args[0], parse_quote!(next));
+    assert_eq!(
+        bound,
+        parse_quote!({
+            let next = used.checked_add(amount)?;
+            #admit
+        })
+    );
+    emit(
+        "runtimeFits (next limit : Nat) : Bool",
+        &admit.receiver,
+        &[
+            (parse_quote!(next), "next"),
+            (parse_quote!(limit.unwrap_or(usize::MAX)), "limit"),
+        ],
+    );
+
+    let reserve = body(scope, "Execution::reserve_concat_bytes");
+    Sites::new(&reserve).sequence(parse_quote!({
+        let Some(next) = within_runtime_limit(
+            budget.concat_bytes.get(),
+            amount,
+            budget.options.max_group_concat_bytes,
+        ) else {
+            budget.exhausted.set(Some(RuntimeLimit::GroupConcatBytes));
+            return Err(self.halt(Status::BufferBudgetExceeded));
+        };
+        budget.concat_bytes.set(next);
+        budget.concat_peak.set(budget.concat_peak.get().max(next));
+        Ok(())
+    }));
+    let native = body(scope, "Execution::charge_native_shacl");
+    Sites::new(&native).sequence(parse_quote!({
+        self.check()?;
+        let Some(next) = within_runtime_limit(
+            budget.shacl_total.get(),
+            amount,
+            budget.options.max_native_shacl_work,
+        ) else {
+            budget.exhausted.set(Some(RuntimeLimit::NativeShaclWork));
+            return Err(self.halt(Status::Failed));
+        };
+        let current = match stage {
+            NativeShaclStage::Graph => &budget.shacl_graph,
+            NativeShaclStage::Constraint => &budget.shacl_constraints,
+            NativeShaclStage::Report => &budget.shacl_report,
+        };
+        current.set(current.get() + amount);
+        budget.shacl_total.set(next);
+        Ok(())
+    }));
+    fixed(
+        scope,
+        "Execution::release_concat_bytes",
+        r#"{
+            let Some(budget) = &self.runtime else {
+                return Ok(());
+            };
+            let Some(next) = budget.concat_bytes.get().checked_sub(amount) else {
+                return Err(self.halt(Status::Failed));
+            };
+            budget.concat_bytes.set(next);
+            Ok(())
+        }"#,
+    );
+
+    let eval = "vendor/spareval/src/eval.rs";
+    let append = body(eval, "GroupConcatAccumulator::accumulate");
+    Sites::new(&append).sequence(parse_quote!({
+        let separator = if self.language.is_some() {
+            &self.separator
+        } else {
+            ""
+        };
+        let bytes = separator
+            .len()
+            .checked_add(value.len())
+            .ok_or(QueryEvaluationError::Cancelled)?;
+        if bytes != 0 {
+            self.control.step(Work::ReserveConcatBytes(bytes))?;
+        }
+        if let Some(lang) = &self.language {
+            if *lang != e_language {
+                self.language = Some(None)
+            }
+        } else {
+            self.language = Some(e_language)
+        }
+        concat.push_str(separator);
+        concat.push_str(&value);
+        Ok(())
+    }));
+    fixed(
+        eval,
+        "GroupConcatAccumulator::take_concat",
+        r#"{
+            let value = self.concat.take()?;
+            if !value.is_empty() {
+                drop(self.control.step(Work::ReleaseConcatBytes(value.len())));
+            }
+            Some(value)
+        }"#,
+    );
+    fixed(
+        eval,
+        "GroupConcatAccumulator::finish",
+        r#"{
+            self.take_concat()
+                .map(|result| build_plain_literal(result, self.language.take().flatten()))
+        }"#,
+    );
+    fixed(
+        eval,
+        "GroupConcatAccumulator::drop",
+        "{ drop(self.take_concat()); }",
+    );
+}

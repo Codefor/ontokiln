@@ -21,6 +21,10 @@ pub enum Work {
     Retain,
     /// Entries no longer held by a buffer.
     Release(u64),
+    /// UTF-8 bytes about to be appended to a live GROUP_CONCAT.
+    ReserveConcatBytes(usize),
+    /// UTF-8 bytes leaving a GROUP_CONCAT accumulator.
+    ReleaseConcatBytes(usize),
 }
 
 /// A request-local callback. Once it returns false it must keep returning false.

@@ -1857,6 +1857,11 @@ cases = {
         "+ sources * 4",
         "+ sources * 8",
     ),
+    "cost-runtime-ceiling": (
+        "crates/reasoner/src/v4/controlled.rs",
+        "(next <= limit.unwrap_or(usize::MAX)).then_some(next)",
+        "(next < limit.unwrap_or(usize::MAX)).then_some(next)",
+    ),
     "cost-meter": (
         "crates/reasoner/src/v4/controlled.rs",
         "limit.is_some_and(|max| n >= max)",
@@ -2536,6 +2541,7 @@ decision_modules = {
     "cost-cut": "crates/pack/src/v4/matching_kernel/SearchCostProof",
     "cost-page": "crates/pack/src/v4/SpaceCostProof",
     "cost-wire": "crates/pack/src/v4/SpaceCostProof",
+    "cost-runtime-ceiling": "crates/reasoner/src/v4/RuntimeBudgetProof",
     "cost-meter": "crates/reasoner/src/v4/MeterCostProof",
     "decision-01list": "crates/compiler/src/v4_materialize/ProfileSeedProof",
     "decision-03pair": "crates/compiler/src/v4/ProjectionProof",
@@ -2575,6 +2581,7 @@ decision_modules = {
 decision_witnesses = {
     "decision-09cache-key": "counter09cache_key",
     "decision-09cache-report": "counter09cache_report",
+    "cost-runtime-ceiling": "counterruntimeceiling",
     "cost-prefix-limit": "counterprefixlimit",
     "cost-prefix-strata": "counterprefixstrata",
     "cost-prefix-hash": "counterprefixhash",

@@ -1883,7 +1883,10 @@ fn request_visits(s: &Bodies) -> bool {
         "Composed",
         parse_quote! {
             fn visit(&mut self, shape: &String, node: &String) -> Result<Vec<R>> {
-                R::prepare(self.evaluate(shape, node)?, self.queries.scope())
+                let rows = self.evaluate(shape, node)?;
+                let scope = self.queries.scope();
+                charge_native(scope, NativeShaclStage::Report, rows.len())?;
+                R::prepare(rows, scope)
             }
         },
     )
@@ -1931,10 +1934,12 @@ fn native_report_rows(s: &Bodies) -> bool {
             check()?;
         }
         let periodic = || if short { Ok(()) } else { check() };
+        let charge = |amount| charge_native(scope, NativeShaclStage::Report, amount);
         let mut literal_results = false;
         let mut language_results = false;
         for candidates in report.chunks(window) {
             periodic()?;
+            charge(candidates.len())?;
             literal_results = literal_results
                 || candidates
                     .iter()
@@ -1953,6 +1958,7 @@ fn native_report_rows(s: &Bodies) -> bool {
             for (lexical_index, spelling) in values.iter().enumerate() {
                 if lexical_index.is_multiple_of(window) {
                     periodic()?;
+                    charge((values.len() - lexical_index).min(window))?;
                 }
                 if !spelling.starts_with('"') {
                     continue;
@@ -1982,6 +1988,7 @@ fn native_report_rows(s: &Bodies) -> bool {
             if rows.len().is_multiple_of(window) {
                 periodic()?;
             }
+            charge(1)?;
             let row = row(component, message);
             rows.push(match spelling {
                 Some(spelling) => with_value(row, spelling),
@@ -1994,6 +2001,7 @@ fn native_report_rows(s: &Bodies) -> bool {
             for (language_index, text) in values.iter().enumerate() {
                 if language_index.is_multiple_of(window) {
                     periodic()?;
+                    charge((values.len() - language_index).min(window))?;
                 }
                 if text.starts_with('"')
                     && let oxrdf::Term::Literal(lit) = native_term(text)?
@@ -2016,6 +2024,7 @@ fn native_report_rows(s: &Bodies) -> bool {
         && batch.body.stmts.first() == Some(&parse_quote! {
             if result_index.is_multiple_of(window) {
                 periodic()?;
+                charge((report.len() - result_index).min(window))?;
             }
         })
         && batch.body.stmts.last() == Some(&emit)
@@ -2845,9 +2854,12 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
         let mut runner = NativeEngine::new();
         let values = match values {
             Some(values) => values,
-            None => shape
-                .value_nodes(&graph, &FocusNodes::single(focus), &runner)
-                .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?,
+            None => {
+                check()?;
+                shape
+                    .value_nodes(&graph, &FocusNodes::single(focus), &runner)
+                    .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?
+            }
         };
         let mut rows = Vec::new();
         for component in shape.components() {
@@ -3001,11 +3013,18 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             ValidationData::Pack {
                 pack,
                 graph: crate::rdf_graph::GraphSource::Resident(_),
-            } => Some((*pack, PackNativeTerms::Dense(vec![None; pack.term_count()]))),
+            } => {
+                charge_native(scope, NativeShaclStage::Graph, pack.quad_count())?;
+                charge_native(scope, NativeShaclStage::Graph, pack.term_count())?;
+                Some((*pack, PackNativeTerms::Dense(vec![None; pack.term_count()])))
+            }
             ValidationData::Pack {
                 pack,
                 graph: crate::rdf_graph::GraphSource::Embedded(_),
-            } => Some((*pack, PackNativeTerms::Sparse(HashMap::new()))),
+            } => {
+                charge_native(scope, NativeShaclStage::Graph, pack.quad_count())?;
+                Some((*pack, PackNativeTerms::Sparse(HashMap::new())))
+            }
             _ => None,
         };
         if let Some((pack, terms)) = packed {
@@ -3014,6 +3033,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
 
         let mut graph = InMemoryGraph::new();
         let triples = &data.graph(scope)?.triples;
+        charge_native(scope, NativeShaclStage::Graph, triples.len())?;
         let mut terms = HashMap::new();
         for (index, term) in triples.iter().flatten().enumerate() {
             if index % 256 == 0 {
@@ -3110,11 +3130,13 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                 .collect();
             for node in values {
                 data.visit_outgoing(node, scope, |predicate, object| {
+                    charge_native(scope, NativeShaclStage::Constraint, 1)?;
                     if !allowed.contains(predicate) {
                         ensure!(
                             rows.len() < 4096,
                             ShaclBudgetExceeded("SHACL closed report budget exceeded")
                         );
+                        charge_native(scope, NativeShaclStage::Report, 1)?;
                         let mut row = with_value(violation("ClosedConstraintComponent"), object);
                         row["path"] = json!(predicate);
                         row["subject_term"] = json!(node);
@@ -3133,6 +3155,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                 ComponentIR::MaxLength(_) => "MaxLengthConstraintComponent",
                 _ => continue,
             };
+            charge_native(scope, NativeShaclStage::Constraint, values.len())?;
             for node in values {
                 if lexical_offset == 0 {
                     crate::rdf_graph::check_scope(scope)?;
@@ -3152,6 +3175,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                         _ => unreachable!(),
                     };
                 if !pass {
+                    charge_native(scope, NativeShaclStage::Report, 1)?;
                     let mut result = violation(component);
                     result["value"] = Value::String(text);
                     result["value_term"] = json!(node);
@@ -3290,6 +3314,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                         if !TARGETS.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
                             && !delegated.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
                         {
+                            charge_native(self.queries.scope(), NativeShaclStage::Graph, 1)?;
                             rows.push(t.map(str::to_owned));
                         }
                         Ok(())
@@ -3326,6 +3351,11 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                     }
                 }
                 self.queries.check()?;
+                charge_native(
+                    self.queries.scope(),
+                    NativeShaclStage::Graph,
+                    graph.triples.len(),
+                )?;
                 let schema = SchemaIR::from_str(
                     &graph.nt(),
                     &RDFFormat::NTriples,
@@ -3373,6 +3403,7 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                         } => Some(*pack),
                         _ => None,
                     };
+                    charge_native(scope, NativeShaclStage::Graph, values.len())?;
                     value_graph(compiled, &term, path.as_deref(), &values, embedded, || {
                         crate::rdf_graph::check_scope(scope)
                     })?
@@ -3381,7 +3412,8 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                 };
                 let report = if let Some(projection) = local {
                     validate_projected(compiled, projection, term, schema, || {
-                        crate::rdf_graph::check_scope(scope)
+                        crate::rdf_graph::check_scope(scope)?;
+                        charge_native(scope, NativeShaclStage::Constraint, 1)
                     })?
                 } else {
                     let native = if let Some(cache) = self.native_cache {
@@ -3393,13 +3425,20 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                         self.native.as_ref().expect("prepared native graph")
                     };
                     let targets = FocusNodes::single(term);
+                    charge_native(scope, NativeShaclStage::Constraint, 1)?;
                     let runner = runner.get_or_insert_with(NativeEngine::new);
                     compiled.validate(native, runner, Some(&targets), Some(compiled), schema)
                         .map_err(|e| anyhow::anyhow!("SHACL execution failed: {e}"))?
                 };
-                native_rows(shape, focus, path.as_deref(), &values, &report, || {
-                    crate::rdf_graph::check_scope(scope)
-                })
+                native_rows(
+                    shape,
+                    focus,
+                    path.as_deref(),
+                    &values,
+                    &report,
+                    scope,
+                    || crate::rdf_graph::check_scope(scope),
+                )
             },
         )?;
         ..;
@@ -3628,17 +3667,45 @@ pub fn extract() {
         && validation_graph(&read("src/rdf_graph.rs"), &r)
         && request_visits(&s)
         && native_report_rows(&s)
+        && check(&s, "charge_native", parse_quote!({
+            if let Some(scope) = scope {
+                scope.charge_native_shacl(stage, amount)?;
+            }
+            Ok(())
+        }))
         && route!(controlled, "validate", {
             Scope::run(options, |scope| {
-                let report = engine.validate_in_scope::<crate::shacl::WireViolation>(
+                validate_in_scope(
+                    engine,
                     shapes,
                     selected_shapes,
                     focus_node,
                     max_depth,
-                    Some(scope),
-                )?;
-                scope.encode_json(&report)
+                    scope,
+                )
             })
+        })
+        && route!(controlled, "validate_with_runtime_limits", {
+            Scope::run_with_limits(options, |scope| {
+                validate_in_scope(
+                    engine,
+                    shapes,
+                    selected_shapes,
+                    focus_node,
+                    max_depth,
+                    scope,
+                )
+            })
+        })
+        && route!(controlled, "validate_in_scope", {
+            let report = engine.validate_in_scope::<crate::shacl::WireViolation>(
+                shapes,
+                selected_shapes,
+                focus_node,
+                max_depth,
+                Some(scope),
+            )?;
+            scope.encode_json(&report)
         });
     println!("import src.engine.routes\nnamespace Api\ndef extracted : Routes := {{
         prepare := {prepare}, materialize := {materialize}, save := {save}, load := {load},
