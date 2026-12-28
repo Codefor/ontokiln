@@ -412,19 +412,49 @@ impl PackV4 {
                 let end = start + run.len();
                 let mut asserted = false;
                 let mut inferred = false;
-                for row in start..end {
-                    if self.is_asserted(row) {
-                        asserted = true;
-                    } else {
-                        inferred = true;
-                    }
-                    if asserted && inferred {
-                        break;
+                if end - start >= 128 {
+                    (asserted, inferred) = self.large_graph_flags(start, end);
+                } else {
+                    for row in start..end {
+                        if self.is_asserted(row) {
+                            asserted = true;
+                        } else {
+                            inferred = true;
+                        }
+                        if asserted && inferred {
+                            break;
+                        }
                     }
                 }
                 start = end;
                 (run[0][0], asserted, inferred)
             })
+    }
+
+    #[cold]
+    fn large_graph_flags(&self, start: usize, end: usize) -> (bool, bool) {
+        let mut asserted = false;
+        let mut inferred = false;
+        let first = start.div_ceil(8);
+        let last = end / 8;
+        for &byte in &self.asserted[first..last] {
+            asserted |= byte != 0;
+            inferred |= byte != u8::MAX;
+            if asserted && inferred {
+                return (true, true);
+            }
+        }
+        for row in (start..first * 8).chain(last * 8..end) {
+            if self.is_asserted(row) {
+                asserted = true;
+            } else {
+                inferred = true;
+            }
+            if asserted && inferred {
+                break;
+            }
+        }
+        (asserted, inferred)
     }
 
     pub fn sources(&self, row: usize) -> Option<&[u32]> {
@@ -1121,6 +1151,47 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn named_graph_flags_exclude_partial_bytes_from_adjacent_graphs() {
+        for prefix in 1..8 {
+            let end = prefix + 130;
+            for inside in [false, true] {
+                let words = ["<urn:g0>", "<urn:g1>", "<urn:g2>", "<urn:o>", "<urn:p>"]
+                    .map(str::to_owned)
+                    .into_iter()
+                    .chain((0..end + 7).map(|i| format!("<urn:s{i:03}>")))
+                    .collect();
+                let facts = (0..end + 7)
+                    .map(|i| {
+                        let (graph, asserted) = if i < prefix {
+                            (0, !inside)
+                        } else if i < end {
+                            (1, inside)
+                        } else {
+                            (2, !inside)
+                        };
+                        Statement {
+                            quad: [graph, (5 + i) as u32, 4, 3],
+                            asserted,
+                            sources: vec![],
+                        }
+                    })
+                    .collect();
+                let pack =
+                    PackV4::from_statements(words, facts, Metadata::new("no-rules-v1", true))
+                        .unwrap();
+                assert_eq!(
+                    pack.named_graphs().collect::<Vec<_>>(),
+                    [
+                        (0, !inside, inside),
+                        (1, inside, !inside),
+                        (2, !inside, inside)
+                    ]
+                );
+            }
+        }
+    }
 
     #[test]
     fn checked_union_keeps_its_key_and_can_stop_inside_hidden_rows() {
