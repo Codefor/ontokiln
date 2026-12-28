@@ -163,6 +163,25 @@ pub(super) fn extract() {
 }"##,
     );
 
+    fixed(file, "shacl_path", r##"{
+    let mut matches = tokens(text)
+        .into_iter()
+        .filter(|t| t.word == "$PATH" || t.word == "?PATH");
+    let Some(first) = matches.next() else {
+        return Ok(text.to_owned());
+    };
+    let path = path.context("SHACL PATH requires a PropertyShape path")?;
+    let mut output = String::with_capacity(text.len());
+    let mut copied = 0;
+    for token in std::iter::once(first).chain(matches) {
+        output.push_str(&text[copied..token.start]);
+        output.push_str(path);
+        copied = token.end;
+    }
+    output.push_str(&text[copied..]);
+    Ok(output)
+}"##);
+
     fixed(
         file,
         "expose_bindings",

@@ -231,17 +231,21 @@ pub(crate) fn parse_local_derived_query(text: &str) -> Result<spargebra::Query> 
 }
 
 pub fn shacl_path(text: &str, path: Option<&str>) -> Result<String> {
-    let mut output = text.to_owned();
-    for token in tokens(text)
+    let mut matches = tokens(text)
         .into_iter()
-        .rev()
-        .filter(|t| t.word == "$PATH" || t.word == "?PATH")
-    {
-        output.replace_range(
-            token.start..token.end,
-            path.context("SHACL PATH requires a PropertyShape path")?,
-        );
+        .filter(|t| t.word == "$PATH" || t.word == "?PATH");
+    let Some(first) = matches.next() else {
+        return Ok(text.to_owned());
+    };
+    let path = path.context("SHACL PATH requires a PropertyShape path")?;
+    let mut output = String::with_capacity(text.len());
+    let mut copied = 0;
+    for token in std::iter::once(first).chain(matches) {
+        output.push_str(&text[copied..token.start]);
+        output.push_str(path);
+        copied = token.end;
     }
+    output.push_str(&text[copied..]);
     Ok(output)
 }
 
