@@ -57,10 +57,10 @@
 | K15 | 区间工作量、哈希表和闭包轮次 | [源码](../crates/compiler/src/v4_materialize/governed/ForecastProof.lean) 给定宽度时的批次成本、布局与定长工作区的轮数上界。给定 Pack 词项域和请求内最大四元组，规则头剪枝保留成员关系。[单桶两段查找](../crates/compiler/src/v4_materialize/governed/HeadRunsProof.lean)证明有序段成员关系、可跳过条件和替代查找的计费上界。固定坐标冲突排除不可能的增量来源。给定运行区间包含于准备区间，空基础区间的剪枝保留增量结果。对相邻的只追加前沿区间证明总行数受工作区约束，可分别按轮和按前沿行核算 pivot 前后开销，依赖每次绑定的候选宽度上界。单变量前沿键的物理查找范围互不重叠。固定规则头的词项域剪枝保持查找上界。给定规则头尝试数和工作区容量，累计既有行访问上界涵盖停止前缀并保证中间值位宽。规则头固定坐标的索引区间包含每个可能触发的完整 SPO 物理区间，图和视图过滤的行仍计入价格。[单桶索引](../crates/compiler/src/v4_materialize/governed/HeadBlocksProof.lean)核对块内行号排序、任意起点的二分、安装费用、探测报价与紧预算回退界。[多桶位图](../crates/compiler/src/v4_materialize/governed/HeadBitmapProof.lean)核对固定头前缀、词项域与槽位边界、清位和迁移成员关系、预扣及未付费回退的上界。[分段桶容量](../crates/compiler/src/v4_materialize/governed/HeadBucketProof.lean)核对固定谓词区间的宾语次序、生产桶乘数的模逆、二次幂碰撞、闭区间与分段覆盖、探测和未付迁移的上界 |
 | K16 | 字节及工作量额度 | [源码](../crates/compiler/src/v4_materialize/governed/GovernorProof.lean) 任意收费序列、边界拒绝、加法安全和归还 |
 | K17 | 成本驱动的执行策略 | [源码](../crates/compiler/src/v4_materialize/governed/StrategyProof.lean) 比较索引与扫描、按可行性及工作量选择两个候选之一 |
-| K18 | OPTIONAL 的回退和解数量 | [源码](../crates/compiler/src/v4_materialize/governed/OptionalProof.lean) 按完整匹配决定是否保留左行，限定右侧宽度时保留重数并约束总行数 |
+| K18 | OPTIONAL 的回退和解数量 | [源码](../crates/compiler/src/v4_materialize/governed/OptionalProof.lean) 按完整匹配决定是否保留左行，限定右侧宽度时保留重数并约束总行数。已观察的单键末尾 OPTIONAL 按匹配行和无匹配左行之和估价 |
 | K19 | DISTINCT 工作区与预算选路 | [源码](../crates/compiler/src/v4_materialize/governed/DistinctProof.lean) 检查未绑定值、位图和链接空间、有序去重及三个候选的可行最低报价 |
 | K20 | FILTER 三值判定与计量 | [源码](../crates/compiler/src/v4_materialize/governed/PredicateProof.lean) 核对合取、析取、否定、右分支过滤后的左行回退以及表达式费用。依赖原子比较、后缀指令生成与作用域 |
-| K21 | 连接分布采样 | [源码](../crates/compiler/src/v4_materialize/governed/SampleProof.lean) 核对 32 个分层位置、取整、批量匹配数、字宽及估价上下界。相关前缀跟随中间区间前核对单行判断，至多 128 行逐条探测，129 至 512 行使用 32 个中点。固定谓词和对象的同主语连接可合并两个物理区间，证明核对 4,096 行总上限和严格有序主语序列的交集。若首个输入完整供行，两个区间还可按执行使用的桶编号计数，证明报价包含每次读取桶头和访问该桶的所有链项。复用归并游标时，已推进的左前缀与未读尾部合起来恰为原左序列。具名重复项和不可见尾部的回退由原生回归核验 |
+| K21 | 连接分布采样 | [源码](../crates/compiler/src/v4_materialize/governed/SampleProof.lean) 核对 32 个分层位置、取整、批量匹配数、字宽及估价上下界。相关前缀跟随中间区间前核对单行判断，至多 128 行逐条探测，129 至 512 行使用 32 个中点。固定谓词和对象的同主语连接可合并两个物理区间，证明核对 4,096 行总上限和严格有序主语序列的交集。若首个输入完整供行，两个区间还可按执行使用的桶编号计数，证明报价包含每次读取桶头和访问该桶的所有链项。短区间比长区间更省时可反向累计桶权重，碰撞对总数保持相同。门槛限制反向路径至多读取 8,192 个物理位置，桶数不超过 4,096。复用归并游标时，已推进的前缀与未读尾部合起来恰为原序列。具名重复项和不可见尾部的回退由原生回归核验 |
 | K22 | 批量定位费用 | [源码](../crates/compiler/src/v4_materialize/governed/BatchProof.lean) 核对每次定位两端的探测、整批读取数、节省量与 128 位中间值。依赖输入行数及区间宽度 |
 | K23 | 混合连接与预算选择 | [源码](../crates/compiler/src/v4_materialize/governed/HybridProof.lean) 核对换回绑定查找的价差、释放单表空间、任意有限候选中的可行最小估价。依赖候选生成、查找键和哈希布局 |
 | K24 | 结果空间不足时的回退 | [源码](../crates/compiler/src/v4_materialize/governed/RetryProof.lean) 在同一预留内复用空间，两次扣费合并，峰值取较大者。重置执行状态及失败不交付另由结构检查和原生用例核对 |
@@ -113,9 +113,9 @@ E2 的并发结论以标准 Mutex 的互斥性和 OnceLock 的一次初始化语
 | 行为合同 | 71 | 每项的必需定理全部通过才计入。未登记需求和完整调用路径仍须单独评审 |
 | 证明模块 | 170 | 同一合同可能涉及多个模块 |
 | Engine 公开方法 | 13 | 默认构建的固有公开方法，每项绑定合同和入口检查组 |
-| 必需定理 | 849 | 逐条检查编译后的命题和公理依赖 |
+| 必需定理 | 856 | 逐条检查编译后的命题和公理依赖 |
 | 其中入口语法检查 | 6 | 属于必需定理，检查调用位置 |
-| 规格依赖声明 | 3154 | 从命题追溯的本地声明去重计数，含辅助定义、构造器等。只检查已审阅的表达式有没有变 |
+| 规格依赖声明 | 3156 | 从命题追溯的本地声明去重计数，含辅助定义、构造器等。只检查已审阅的表达式有没有变 |
 | 错误规格 | 372 | 每项合同都有独立断言。未构造的语义错误仍可能遗漏 |
 | Rust 变体 | 490 | 在隔离的检出目录中更改生产代码，要求对应检查拒绝 |
 | 其中 API 接线变体 | 149 | 同一组变体还在原生测试中复验，计数一次 |

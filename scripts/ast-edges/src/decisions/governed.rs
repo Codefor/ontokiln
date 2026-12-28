@@ -59,6 +59,39 @@ pub(super) fn extract() {
         &[(parse_quote!(correlated),"correlated"),(parse_quote!(width),"width")]);
     let overlap_fields = [(parse_quote!(left),"left"),(parse_quote!(right),"right")];
     emit("overlapBudget (left right : Nat) : Bool",tail(&body(sample,"overlap_budget")),&overlap_fields);
+    emit("transposedOverlapBudget (left right : Nat) : Bool",
+        tail(&body(sample,"transposed_overlap_budget")),&overlap_fields);
+    emit("optionalTerminalRows (matched missed : Nat) : Nat",
+        tail(&body(sample,"optional_terminal_rows")),
+        &[(parse_quote!(matched),"matched"),(parse_quote!(missing),"missed")]);
+    let observation=body(sample,"Task::observe_optional");
+    let optional_sites=Sites::new(&observation);
+    optional_sites.sequence(parse_quote!({
+        if self.distinct || self.skip!=0 || self.limit!=u64::MAX
+            || self.conditions.nodes(0)!=0 || self.conditions.nodes(1)!=0
+            || widths.contains(&0) || widths.iter().sum::<u64>()>8192
+        { return None; }
+    }));
+    optional_sites.sequence(parse_quote!({
+        if span>8192 { return None; }
+        let index=|key: u32| key.wrapping_sub(first_key) as usize;
+        let absent=u16::MAX;
+        let mut degrees=vec![(absent,0u16);span as usize];
+    }));
+    optional_sites.sequence(parse_quote!({
+        last_rows += middle_degree * last_degree;
+        last_max = last_max.max(last_degree);
+        missing += u64::from(last_degree == 0) * middle_degree;
+        last_visits += u64::from(last_buckets[bucket(key, last_width)]) * middle_degree;
+    }));
+    optional_sites.sequence(parse_quote!({
+        Some(OptionalObservation {
+            atoms,
+            mandatory: exact_observation(root_width as u64, middle_rows, middle_max, middle_visits),
+            right: exact_observation(middle_rows, last_rows, last_max, last_visits),
+            retained: optional_terminal_rows(last_rows, missing),
+        })
+    }));
     let advances=body(sample,"overlap_advance");
     let Expr::Tuple(pair)=tail(&advances) else {panic!("review overlap advances");};
     assert_eq!(pair.elems.len(),2);
@@ -79,16 +112,20 @@ pub(super) fn extract() {
             atom_pattern(right,&self.conditions.seed) else { return None; };
         let other=self.pack.matching(None,Some(p),Some(o),None,View::Closure);
         let other_size=other.size_hint().1? as u64;
-        if !overlap_budget(size,other_size) { return None; }
+        let hash=other_size==width && width>0;
+        let transpose=hash && size<other_size && transposed_overlap_budget(size,other_size);
+        if !transpose && !overlap_budget(size,other_size) { return None; }
         let subject=|(id,[graph,subject,_,_]): (usize,Quad)| {
             (graph==DEFAULT_GRAPH && self.visible(id)).then_some(subject)
         };
-        let mut left=(0..size).map(|i| rows.physical_at(i as usize).and_then(subject)).peekable();
+        let left=(0..size).map(|i| rows.physical_at(i as usize).and_then(subject));
         let right=(0..other_size).map(|i| other.physical_at(i as usize).and_then(subject));
-        if other_size==width && width>0 {
-            overlap_with_hash(width as usize,left,right)
+        if transpose {
+            overlap_with_hash(width as usize,right.peekable(),left)
+        } else if hash {
+            overlap_with_hash(width as usize,left.peekable(),right)
         } else {
-            Some((merge_subjects(&mut left,right.peekable(),|_| {})?,None))
+            Some((merge_subjects(&mut left.peekable(),right.peekable(),|_| {})?,None,))
         }
     }");
     fixed(sample,"merge_subjects",r"{
@@ -249,7 +286,22 @@ pub(super) fn extract() {
                 && parents==observation.sample.probes
                 && self.samples_hash_key(p,order[0].atom,i,&bound)
         }).and_then(|observation| observation.hash_visits);
-        self.step(p,i,(widths[i],sample.or(correlation),hash_fanout,hash_visits),&bound,parents,hashed,)
+        let exact=optional.filter(|o| {
+            !ordered && level>0 && o.atoms.get(level)==Some(&i)
+                && order.iter().zip(o.atoms).all(|(step,atom)| step.atom==atom)
+        }).map(|o| if level==1 {o.mandatory} else {o.right})
+          .filter(|o| o.sample.probes==parents);
+        let (sample,hash_visits)=exact.map_or((sample.or(correlation),hash_visits),|o| {
+            (Some(o.sample),o.hash_visits)
+        });
+        self.step(p,i,(widths[i],sample,hash_fanout,hash_visits),&bound,parents,hashed,)
+    }));
+    optimizer_sites.sequence(parse_quote!({
+        parents=optional.filter(|o| {
+            !ordered && order.len()==3 && order.iter().zip(o.atoms).all(|(step,atom)| step.atom==atom)
+                && o.right.sample.probes==incoming
+        }).map_or_else(|| super::left_extent(incoming,parents), |o| o.retained);
+        maximum=super::left_extent(top,maximum);
     }));
     let kernel="crates/pack/src/v4/matching_kernel.rs";
     fixed(kernel,"Matches::physical_at","{

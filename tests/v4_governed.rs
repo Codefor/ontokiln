@@ -1347,6 +1347,124 @@ fn compare_read(e: &OntologyEngine, text: &str, limits: Limits) -> Usage {
 }
 
 #[test]
+fn skewed_connections_and_optional_complete_at_their_quote() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("orders.ttl");
+    let mut data = String::new();
+    let mut hot = Vec::new();
+    let mut cold = Vec::new();
+    let mut optional = Vec::new();
+    for i in 0usize..4800 {
+        let order = format!("urn:order/{i}");
+        let customer = format!("urn:cust/{i}");
+        let region = if i < 4000 { "hot" } else { "cold" };
+        writeln!(data, "<{order}> <urn:customer> <{customer}> .").unwrap();
+        writeln!(data, "<{customer}> <urn:region> <urn:{region}> .").unwrap();
+        let retail = i < 800 || (i - 800).is_multiple_of(11);
+        if retail {
+            writeln!(data, "<{customer}> <urn:segment> <urn:retail> .").unwrap();
+            let related = if i < 4000 { &mut hot } else { &mut cold };
+            related.push((order.clone(), None));
+        }
+        if i.is_multiple_of(7) {
+            let tag = format!("urn:tag/{}", i % 3);
+            writeln!(data, "<{customer}> <urn:tag> <{tag}> .").unwrap();
+            if retail {
+                optional.push((order.clone(), Some(tag)));
+            }
+            if i.is_multiple_of(5) {
+                writeln!(data, "<{customer}> <urn:tag> <urn:extra> .").unwrap();
+                if retail {
+                    optional.push((order, Some("urn:extra".into())));
+                }
+            }
+        } else if retail {
+            optional.push((order, None));
+        }
+    }
+    fs::write(&path, &data).unwrap();
+    let engine = OntologyEngine::build(
+        &[Source {
+            path,
+            document_id: "skewed-orders".into(),
+            format: "turtle".into(),
+            base_iri: None,
+            expected_sha256: format!("{:x}", Sha256::digest(&data)),
+        }],
+        "no-rules-v1",
+        &[],
+    )
+    .unwrap()
+    .0;
+
+    for (text, mut expected) in [
+        (
+            "SELECT ?o WHERE { ?o <urn:customer> ?c . ?c <urn:region> <urn:hot>; <urn:segment> <urn:retail> . }",
+            hot,
+        ),
+        (
+            "SELECT ?o WHERE { ?o <urn:customer> ?c . ?c <urn:region> <urn:cold>; <urn:segment> <urn:retail> . }",
+            cold,
+        ),
+        (
+            "SELECT ?o ?t WHERE { ?o <urn:customer> ?c . ?c <urn:segment> <urn:retail> . OPTIONAL { ?c <urn:tag> ?t } }",
+            optional,
+        ),
+    ] {
+        expected.sort_unstable();
+        let task = query(&engine, text, Asserted).unwrap();
+        let forecast = task.estimate();
+        for bytes in [65536, 4 * 1024 * 1024] {
+            let generous = Limits { bytes, ..BIG };
+            let pool = Governor::new(bytes);
+            let quote = match forecast.choose(generous).unwrap() {
+                Choice::Bind => forecast.bind.work,
+                Choice::Hash => forecast.hash.as_ref().unwrap().work,
+                Choice::Ordered => forecast.ordered.as_ref().unwrap().work,
+                Choice::Hybrid(i) => forecast.hybrid[usize::from(i)].work,
+            };
+            let exact = task
+                .execute(
+                    &pool,
+                    Limits {
+                        work: quote,
+                        ..generous
+                    },
+                )
+                .unwrap();
+            assert_eq!(exact.usage().work, quote);
+            let mut actual: Vec<_> = answer(&exact)["results"]["bindings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| {
+                    (
+                        row["o"]["value"].as_str().unwrap().to_owned(),
+                        row["t"]["value"].as_str().map(str::to_owned),
+                    )
+                })
+                .collect();
+            actual.sort_unstable();
+            assert_eq!(actual, expected);
+            drop(exact);
+            let error = task
+                .execute(
+                    &pool,
+                    Limits {
+                        work: quote - 1,
+                        ..generous
+                    },
+                )
+                .err()
+                .expect("one unit below actual work must stop without an answer");
+            assert!(matches!(error.reason, Stop::AdmissionWork | Stop::Work));
+            assert!(error.usage.work < quote);
+            assert_eq!(pool.live_bytes(), 0);
+        }
+    }
+}
+
+#[test]
 fn optional_preserves_left_bags() {
     let e = engine(false);
     let empty = "SELECT ?x ?z WHERE { ?x <urn:p> ?y OPTIONAL { ?y <urn:empty> ?z } }";

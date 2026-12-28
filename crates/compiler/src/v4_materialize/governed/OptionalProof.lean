@@ -72,6 +72,19 @@ theorem exact_terminal_count (left : Nat) (groups : List (List Nat)) :
   | cons group rest ih =>
     cases group <;> simp [leftBag, ih] <;> omega
 
+theorem observed_terminal_count (left : Nat) (groups : List (List Nat)) :
+    Captured.optionalTerminalRows
+      ((groups.map List.length).sum) (groups.filter List.isEmpty).length =
+      (groups.flatMap (leftBag left)).length := by
+  rw [exact_terminal_count]
+  rfl
+
+theorem counter_observed_terminal_count :
+    Captured.optionalTerminalRows 201 997 = 1198 := by decide
+
+theorem observation_degree_fits (width : Nat) (cap : width ≤ 8192) :
+    width < 2 ^ 16 - 1 := by omega
+
 theorem counter_exact_terminal_count :
     ([[], [1, 2]] : List (List Nat)).flatMap (leftBag 0) = [0, 1, 2] := by decide
 

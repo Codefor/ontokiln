@@ -311,6 +311,24 @@ theorem transposed_window_bound (left right : Nat) :
   simp only [transposedWindow, Bool.and_eq_true, decide_eq_true_eq]
   omega
 
+theorem captured_transposed_window (left right : Nat) :
+    Captured.transposedOverlapBudget left right = transposedWindow left right := by rfl
+
+theorem counter_transposed_capture :
+    Captured.transposedOverlapBudget 1164 4000 = true ∧
+    Captured.transposedOverlapBudget 2049 4096 = false ∧
+    Captured.transposedOverlapBudget 1 4097 = false := by decide
+
+theorem transposed_hash_machine (left right visits : Nat)
+    (window : Captured.transposedOverlapBudget left right = true)
+    (bound : visits ≤ left * right) :
+    left < 2 ^ 16 ∧ Captured.hashProbeWork left visits < 2 ^ 64 := by
+  rw [captured_transposed_window, transposed_window_bound] at window
+  have maxVisits : visits ≤ 4096 * 4096 :=
+    Nat.le_trans bound (Nat.mul_le_mul (by omega) window.1)
+  simp only [Captured.hashProbeWork]
+  omega
+
 theorem transposed_preserves_window (left right : Nat)
     (old : left + right ≤ 4096) : transposedWindow left right = true := by
   rw [transposed_window_bound]
