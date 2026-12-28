@@ -172,7 +172,7 @@ CASES = [
     (KERNEL, f"{KERNEL} partition", "size -= half;", "let _ = probe(quads, permutation, mid, bound, order, inclusive); size -= half;"),
     (KERNEL, f"{KERNEL} range", "(0, permutation.len())", "(0, 0)"),
     (PAGES, f"{PAGES} Rows::push", "std::mem::take(&mut self.flat)", "std::mem::replace(&mut self.flat, Vec::with_capacity(PAGE))"),
-    (CONTROL, f"{CONTROL} Execution::run", "scan_rows: scope.scanned.get(),", "scan_rows: 0,"),
+    (CONTROL, f"{CONTROL} Execution::run_request", "scan_rows: scope.scanned.get(),", "scan_rows: 0,"),
     (CONTROL, "Execution::collect", "writer.serialize(&row)?;", "let _ = row;"),
     (EVALUATOR, "operation, charge and release sites", ORDER_POLL, "if true {"),
     (EVALUATOR, "ORDER BY deferred error guard", ORDER_POLL, "if control.step(Work::Poll).is_err() {"),
