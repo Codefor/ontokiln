@@ -1950,15 +1950,15 @@ impl Composed<'_, '_, '_> {
                 "qualifiedValueShapesDisjoint",
             ];
             let compile = || {
+                let targets = TARGETS.map(|p| iri(&format!("{SH}{p}")));
+                let delegated = delegated.map(|p| iri(&format!("{SH}{p}")));
                 let mut rows = Vec::new();
                 visit_shape_rows(
                     self.shapes,
                     self.reachable,
                     || self.queries.check(),
                     |t| {
-                        if !TARGETS.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
-                            && !delegated.iter().any(|p| t[1] == iri(&format!("{SH}{p}")))
-                        {
+                        if !targets.iter().chain(&delegated).any(|p| t[1] == p.as_str()) {
                             charge_native(self.queries.scope(), NativeShaclStage::Graph, 1)?;
                             rows.push(t.map(str::to_owned));
                         }
