@@ -1145,23 +1145,37 @@ fn derived_visitor(r: &Bodies) -> bool {
                     QueryResults::Solutions(rows) => {
                         let mut slots = [0; 3];
                         for (slot, name) in slots.iter_mut().zip(["s", "p", "o"]) {
-                            *slot = rows.variables().iter().position(|v| v.as_str() == name)
-                                .ok_or_else(|| anyhow::anyhow!("INVALID_QUERY|derived SELECT requires s, p and o columns"))?;
+                            *slot = rows
+                                .variables()
+                                .iter()
+                                .position(|v| v.as_str() == name)
+                                .ok_or_else(|| {
+                                    anyhow::anyhow!(
+                                        "INVALID_QUERY|derived SELECT requires s, p and o columns"
+                                    )
+                                })?;
                         }
                         for row in rows {
                             let row = row?;
                             let [s, p, o] = slots.map(|slot| {
                                 row.get(slot).cloned().ok_or_else(|| {
-                                    anyhow::anyhow!("INVALID_QUERY|derived query returned an unbound RDF term")
+                                    anyhow::anyhow!(
+                                        "INVALID_QUERY|derived query returned an unbound RDF term"
+                                    )
                                 })
                             });
                             let (s, p, o) = (s?, p?, o?);
-                            ensure!(matches!(s, Term::NamedNode(_) | Term::BlankNode(_)) && matches!(p, Term::NamedNode(_)),
-                                "INVALID_QUERY|derived query returned an invalid RDF subject or predicate");
+                            ensure!(
+                                matches!(s, Term::NamedNode(_) | Term::BlankNode(_))
+                                    && matches!(p, Term::NamedNode(_)),
+                                "INVALID_QUERY|derived query returned an invalid RDF subject or predicate"
+                            );
                             visit([s, p, o])?;
                         }
                     }
                     QueryResults::Graph(rows) => {
+                        // The evaluator allocates fresh template blanks per solution.
+                        // A blank from a variable must still join with its source.
                         for row in rows {
                             let row = row?;
                             visit([row.subject.into(), row.predicate.into(), row.object])?;

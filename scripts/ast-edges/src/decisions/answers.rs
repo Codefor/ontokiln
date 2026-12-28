@@ -208,7 +208,12 @@ pub(super) fn extract() {
     for name in names {
         let variable = oxrdf::Variable::new(name)?;
         if index.is_none() && variables.len() >= 64 {
-            index = Some(variables.iter().cloned().collect::<std::collections::HashSet<_>>());
+            index = Some(
+                variables
+                    .iter()
+                    .cloned()
+                    .collect::<std::collections::HashSet<_>>(),
+            );
         }
         let added = match &mut index {
             Some(index) => index.insert(variable.clone()),
@@ -375,8 +380,15 @@ pub(super) fn extract() {
             QueryResults::Solutions(rows) => {
                 let mut slots = [0; 3];
                 for (slot, name) in slots.iter_mut().zip(["s", "p", "o"]) {
-                    *slot = rows.variables().iter().position(|v| v.as_str() == name)
-                        .ok_or_else(|| anyhow::anyhow!("INVALID_QUERY|derived SELECT requires s, p and o columns"))?;
+                    *slot = rows
+                        .variables()
+                        .iter()
+                        .position(|v| v.as_str() == name)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "INVALID_QUERY|derived SELECT requires s, p and o columns"
+                            )
+                        })?;
                 }
                 for row in rows {
                     let row = row?;
@@ -397,6 +409,8 @@ pub(super) fn extract() {
                 }
             }
             QueryResults::Graph(rows) => {
+                // The evaluator allocates fresh template blanks per solution.
+                // A blank from a variable must still join with its source.
                 for row in rows {
                     let row = row?;
                     visit([row.subject.into(), row.predicate.into(), row.object])?;
