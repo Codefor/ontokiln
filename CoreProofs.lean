@@ -349,6 +349,8 @@ run_cmd do
       ``ShapePath.readPlan_exact, ``ShapePath.PlanCases.memoized,
       ``ShapePath.readNullable_exact, ``ShapePath.PlanCases.nullable,
       ``Constraints.nativePredicate_exact, ``Constraints.replayCustom_exact,
+      ``Request.tokenView_exact, ``Request.pathEdits_acc,
+      ``Request.appendBinding_exact, ``Request.readSlot_exact,
       ``RDF.WireCases.byte_boundary,
       ``RDF.Identity.agrees_iff, ``RDF.Identity.replay_exact, ``RDF.Identity.wire_offsets,
       ``RDF.Identity.unpack_exact, ``RDF.IdentityCases.term_identity, ``RDF.IdentityCases.document_order,

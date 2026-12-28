@@ -87,3 +87,54 @@ theorem focusPlan_local (kind : Kind) (dataset : Bool)
   cases kind <;> simp [accepted, noDataset]
 
 end Request
+
+namespace Request
+
+/-- A token view carries the same range and character sequence as the
+materialized token. Comparisons see the sequence; replacement sees the range. -/
+def tokenView (source : List Char) (range : Nat × Nat) : Nat × Nat × List Char :=
+  (range.1, range.2, (source.drop range.1).take (range.2 - range.1))
+
+theorem tokenView_exact (source : List Char) (range : Nat × Nat) :
+    tokenView source range =
+      (range.1, range.2, String.ofList ((source.drop range.1).take (range.2 - range.1)) |>.toList) := by
+  simp [tokenView]
+
+/-- The edits arrive in source order. Unchanged spans and replacements
+concatenate in that order and the original suffix is still emitted. -/
+def pathEdits {A : Type} (edits : List (List A × List A)) (suffix : List A) : List A :=
+  match edits with
+  | [] => suffix
+  | (before, replacement) :: rest => before ++ replacement ++ pathEdits rest suffix
+
+theorem pathEdits_acc {A : Type} (edits : List (List A × List A)) (initial suffix : List A) :
+    edits.foldl (fun acc (before, replacement) => acc ++ before ++ replacement) initial ++ suffix =
+      initial ++ pathEdits edits suffix := by
+  induction edits generalizing initial with
+  | nil => rfl
+  | cons edit rest induction =>
+    rcases edit with ⟨before, replacement⟩
+    simp only [List.foldl_cons]
+    rw [induction]
+    simp [pathEdits, List.append_assoc]
+
+/-- A membership cache is sound when it represents the variables already
+emitted. The ordered projection itself remains a list. -/
+theorem appendBinding_exact {A : Type} [BEq A] (variables : List A) (value : A)
+    (present : Bool) (sound : present = variables.contains value) :
+    (if present then variables else variables ++ [value]) =
+      (if variables.contains value then variables else variables ++ [value]) := by
+  rw [sound]
+
+/-- Resolve a position against the ordered SELECT header before reading
+rows. Missing variables and unbound entries keep their separate checks. -/
+def readSlot {A : Type} (header : List String) (values : List (Option A)) (name : String) :
+    Option A :=
+  (header.idxOf? name).bind (fun i => values[i]?.join)
+
+theorem readSlot_exact {A : Type} (header : List String) (values : List (Option A))
+    (name : String) (slot : Nat) (resolved : header.idxOf? name = some slot) :
+    readSlot header values name = values[slot]?.join := by
+  simp [readSlot, resolved]
+
+end Request
