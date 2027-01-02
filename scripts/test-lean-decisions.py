@@ -31,6 +31,8 @@ PREDICATE = "crates/compiler/src/v4_materialize/governed/predicate.rs"
 BLOCKS = "crates/compiler/src/v4_materialize/governed/blocks.rs"
 SAMPLE = "crates/compiler/src/v4_materialize/governed/sample.rs"
 CASES = [
+    (CONTROL, CONTROL + " Execution::charge_work", "budget.total_work.set(next)", "budget.total_work.set(amount)"),
+    (CONTROL, "Execution::charge", "self.charge_work(1)?", "self.charge_work(0)?"),
     (CONTROL, CONTROL + " Execution::write_output", "write(&mut output)?;", "let _ = write(&mut output);"),
     (KERNEL, f"{KERNEL} checked_rows",
      "end = matches.cursor;\n                return Some(Err(error));",

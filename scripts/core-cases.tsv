@@ -371,3 +371,4 @@ K41	crates/reasoner/src/v4/RuntimeBudget	RuntimeBudgetCases	component_input		"va
 K41	crates/reasoner/src/v4/RuntimeBudget	RuntimeBudgetCases	class_projection_physical	theorem reserve_exact	"match reserve limit used width with"	"match reserve limit used (min width 1) with"
 K41	crates/reasoner/src/v4/RuntimeBudget	RuntimeBudgetCases	class_projection_route	theorem reserve_exact	"if width ≤ room then"	"if width < room then"
 K27	crates/reasoner/src/v4/PublicOutput	PublicOutputCases	single_projection_plan	theorem selected_before_encoding	"(columns.length, slots.length * values.length,"	"(columns.length * values.length, slots.length * values.length,"
+K41	crates/reasoner/src/v4/RuntimeBudget	RuntimeBudgetCases	shared_boundary		"if used + charges.sum ≤ limit"	"if used + charges.sum < limit"

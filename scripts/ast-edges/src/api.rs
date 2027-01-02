@@ -508,22 +508,15 @@ fn materialize(m: &Bodies, p: &Bodies, c: &Bodies) -> bool {
         let recipe = serde_json::to_vec(&(profile, &rules))?;
         if CHECKED { check()?; }
         let resumed = match base {
-            Some(previous) => {
-                let dictionary: HashMap<_, _> = vocabulary
-                    .iter()
-                    .enumerate()
-                    .map(|(id, term)| (term.as_str(), id as u32))
-                    .collect();
-                incremental::attempt(
-                    previous,
-                    &recipe,
-                    &dictionary,
-                    &quads,
-                    &seed,
-                    &program,
-                    &kind,
-                )?
-            }
+            Some(previous) => incremental::attempt(
+                previous,
+                &recipe,
+                &vocabulary,
+                &quads,
+                &seed,
+                &program,
+                &kind,
+            )?,
             None => None,
         };
         let result = if let Some(result) = resumed {
@@ -3558,6 +3551,18 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             |focus: &str| -> Result<Vec<Value>> {
                 let term = native_term(focus)?;
                 let scope = self.queries.scope();
+                let singleton = values.first().filter(|v| {
+                    scope.is_none()
+                        && path.is_some()
+                        && values.len() == 1
+                        && matches!(term, oxrdf::Term::NamedNode(_) | oxrdf::Term::BlankNode(_))
+                        && shape.len() <= 256 && v.len() <= 256
+                });
+                if let Some(v) = singleton
+                    && self.singleton_passes.get(shape).is_some_and(|set| set.contains(v))
+                {
+                    return Ok(Vec::new());
+                }
                 let local = if self.native_cache.is_some_and(|cache| cache.get().is_none())
                     && matches!(self.data, ValidationData::Pack { .. })
                 {
@@ -3576,9 +3581,20 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
                     None
                 };
                 let report = if let Some(projection) = local {
-                    validate_projected(compiled, projection, term, schema, scope, || {
+                    let rows = validate_projected(compiled, projection, term, schema, scope, || {
                         crate::rdf_graph::check_scope(scope)
-                    })?
+                    })?;
+                    if rows.is_empty()
+                        && self.singleton_count < 2048
+                        && let Some(v) = singleton
+                        && !compiled.components().iter().any(|c| {
+                            matches!(c, shacl_ir::compiled::component_ir::ComponentIR::Class(_))
+                        })
+                    {
+                        self.singleton_passes.entry(shape.to_owned()).or_default().insert(v.clone());
+                        self.singleton_count += 1;
+                    }
+                    rows
                 } else {
                     let native = if let Some(cache) = self.native_cache {
                         cache.get_or_build(scope, || native_graph(self.data, scope))?
@@ -3841,6 +3857,8 @@ fn validate(e: &Bodies, s: &Bodies) -> bool {
             schema_configuration,
             schemas,
             paths: BTreeMap::new(),
+            singleton_passes: BTreeMap::new(),
+            singleton_count: 0,
             without_custom_constraints: BTreeSet::new(),
             cache,
             unique_visits,

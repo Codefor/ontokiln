@@ -105,6 +105,9 @@ pub(super) fn extract() {
             if limit.is_some_and(|max| #over) {
                 return Err(self.halt(reason));
             }
+            if reason != Status::BufferBudgetExceeded {
+                self.charge_work(1)?;
+            }
             used.set(n.saturating_add(#inc));
             Ok(())
         }),
@@ -188,12 +191,20 @@ pub(super) fn extract() {
     );
     output(file);
     stages(file);
-    fixed(file, "Execution::run", r#"{
+    fixed(
+        file,
+        "Execution::run",
+        r#"{
         Self::run_request(options, None, work).response
-    }"#);
-    fixed(file, "Execution::run_with_limits", r#"{
+    }"#,
+    );
+    fixed(
+        file,
+        "Execution::run_with_limits",
+        r#"{
         Self::run_request(&options.execution, Some(options), work)
-    }"#);
+    }"#,
+    );
     let b = body(file, "Execution::run_request");
     let sites = Sites::new(&b);
     let outstanding = sites.condition(parse_quote!({
@@ -238,6 +249,8 @@ pub(super) fn extract() {
                 drop(scope.halt(Status::Failed));
             }
             let (status, answer, error) = match (scope.stop.get(), result) {
+                (Some(Status::Failed), _) if scope.runtime.as_ref().is_some_and(|b| b.work_stopped.get()) =>
+                    { (Status::Failed, None, Some("TOTAL_WORK_EXCEEDED".to_owned())) }
                 (Some(reason), _) => (reason, None, None),
                 (None, Err(e)) => (Status::Failed, None, Some(format!("{e:#}"))),
                 (None, Ok(bytes)) => (

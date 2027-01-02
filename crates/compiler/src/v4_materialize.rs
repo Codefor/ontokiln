@@ -787,22 +787,15 @@ fn materialize_inner<const CHECKED: bool>(
         check()?;
     }
     let resumed = match base {
-        Some(previous) => {
-            let dictionary: HashMap<_, _> = vocabulary
-                .iter()
-                .enumerate()
-                .map(|(id, term)| (term.as_str(), id as u32))
-                .collect();
-            incremental::attempt(
-                previous,
-                &recipe,
-                &dictionary,
-                &quads,
-                &seed,
-                &program,
-                &kind,
-            )?
-        }
+        Some(previous) => incremental::attempt(
+            previous,
+            &recipe,
+            &vocabulary,
+            &quads,
+            &seed,
+            &program,
+            &kind,
+        )?,
         None => None,
     };
     let result = if let Some(result) = resumed {

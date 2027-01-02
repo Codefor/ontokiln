@@ -37,6 +37,9 @@ struct Args {
     warmups: usize,
     #[arg(long, default_value_t = 3)]
     samples: usize,
+    /// Run separately from performance comparisons. Exercises budget boundaries.
+    #[arg(long)]
+    check_runtime: bool,
 }
 
 #[derive(Deserialize)]
@@ -67,6 +70,67 @@ impl QueryCase {
             )
         }
     }
+}
+
+fn verify_budget(
+    case: &QueryCase,
+    engine: &OntologyEngine,
+    view: View,
+    answer: &Value,
+) -> Result<Value> {
+    use ontokiln::engine::controlled::{RuntimeOptions, Status, query_bound_with_runtime_limits};
+    let run = |work, bytes, timeout| {
+        let mut o = RuntimeOptions::default();
+        o.max_total_work = work;
+        o.execution.max_output_bytes = bytes;
+        o.execution.timeout = timeout;
+        query_bound_with_runtime_limits(
+            engine,
+            &case.query,
+            view,
+            &case.parameters,
+            &case.rdf_bindings,
+            &case.values,
+            &o,
+        )
+    };
+    let witness = run(None, None, None);
+    ensure!(
+        witness.response.report.status == Status::Complete,
+        "no witness for {}",
+        case.name
+    );
+    let n = usize::try_from(witness.total_work())?;
+    let size = witness.response.answer.as_ref().unwrap().len();
+    ensure!(n > 0 && size > 0);
+    let exact = run(Some(n), Some(size), None);
+    ensure!(
+        exact.response.report.status == Status::Complete && exact.total_work() == n as u128,
+        "exact work {} failed for {}: {:?}",
+        n,
+        case.name,
+        exact.response.report
+    );
+    ensure!(serde_json::from_slice::<Value>(exact.response.answer.as_ref().unwrap())? == *answer);
+    let short = run(Some(n - 1), None, None);
+    ensure!(
+        short.total_work_exceeded()
+            && short.response.answer.is_none()
+            && short.total_work() < n as u128,
+        "work boundary for {}",
+        case.name
+    );
+    let bytes = run(None, Some(size - 1), None);
+    ensure!(
+        bytes.response.report.status == Status::OutputBudgetExceeded
+            && bytes.response.answer.is_none()
+    );
+    let late = run(None, None, Some(std::time::Duration::ZERO));
+    ensure!(late.response.report.status == Status::TimedOut && late.response.answer.is_none());
+    Ok(
+        json!({"work":n,"output_bytes":size,"short_work_used":short.total_work(),
+         "exact":"pass","one_less_work":"stopped","one_less_output":"stopped","zero_timeout":"stopped"}),
+    )
 }
 
 fn view(value: &str) -> Result<View> {
@@ -207,10 +271,15 @@ fn main() -> Result<()> {
         let timings = sample(args.warmups, args.samples, &first, || {
             Ok(serde_json::from_slice(&case.execute(&loaded, view)?)?)
         })?;
+        let runtime = if args.check_runtime {
+            Some(verify_budget(&case, &loaded, view, &first)?)
+        } else {
+            None
+        };
         measured_queries.insert(
             case.name,
             json!({
-                "view":case.view,
+                "view":case.view, "runtime":runtime,
                 "cold_after_load_ms":first_ms,
                 "median_ms":timings["median_ms"],
                 "samples_ms":timings["samples_ms"],

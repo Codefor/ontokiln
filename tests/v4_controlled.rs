@@ -1146,3 +1146,60 @@ fn group_concat_byte_limit_counts_live_utf8_and_separators() {
     );
     assert_eq!(distinct.runtime.peak_group_concat_bytes, 7);
 }
+
+#[test]
+fn total_work_covers_bound_paths_lateral_and_retry_after_cancel() {
+    use ontokiln::engine::controlled::{
+        RuntimeOptions, query_bound_with_runtime_limits, query_with_runtime_limits,
+    };
+    let engine = engine();
+    let request = |cap| {
+        let mut options = RuntimeOptions::default();
+        options.max_total_work = cap;
+        query_bound_with_runtime_limits(
+            &engine,
+            "SELECT ?to ?name WHERE { ?root <urn:p>+ ?to . LATERAL { OPTIONAL { ?to <urn:name> ?name } } } ORDER BY ?to",
+            View::Closure,
+            &BTreeMap::new(),
+            &BTreeMap::from([("root".into(), "<urn:a>".into())]),
+            &[],
+            &options,
+        )
+    };
+    let ok = request(None);
+    let n = usize::try_from(ok.total_work()).unwrap();
+    assert!(n > 0 && ok.response.report.path_steps > 0 && ok.response.report.join_candidates > 0);
+    let exact = request(Some(n));
+    assert_eq!(exact.response.report.status, Status::Complete);
+    assert_eq!(exact.response.answer, ok.response.answer);
+    let answer: Value = serde_json::from_slice(exact.response.answer.as_ref().unwrap()).unwrap();
+    let rows = answer["results"]["bindings"].as_array().unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|r| r["to"]["value"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["urn:b", "urn:c", "urn:d"]
+    );
+    let denied = request(Some(n - 1));
+    assert!(denied.total_work_exceeded() && denied.response.answer.is_none());
+    assert_eq!(denied.total_work(), (n - 1) as u128);
+    let query = "ASK { <urn:a> <urn:p> <urn:b> }";
+    let run =
+        |opts: &RuntimeOptions| query_with_runtime_limits(&engine, query, View::Closure, opts);
+    let mut opts = RuntimeOptions::default();
+    let baseline = run(&opts);
+    opts.max_total_work = Some(baseline.total_work().try_into().unwrap());
+    assert_eq!(baseline.response.report.status, Status::Complete);
+    for _ in 0..1000 {
+        let mut cancelled = RuntimeOptions::default();
+        cancelled.max_total_work = opts.max_total_work;
+        cancelled.execution.cancellation.cancel();
+        let stopped = run(&cancelled);
+        assert_eq!(stopped.response.report.status, Status::Cancelled);
+        assert_eq!(stopped.total_work(), 0);
+        assert!(stopped.response.answer.is_none());
+        let fresh = run(&opts);
+        assert_eq!(fresh.response.answer, baseline.response.answer);
+        assert_eq!(fresh.total_work(), baseline.total_work());
+    }
+}

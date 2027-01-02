@@ -1,0 +1,78 @@
+{
+  "binary": {
+    "binary_sha256": "8822f23f881a7eeace3d876ca85607016443223885dce84d1118ae0422a7b6f9",
+    "kernel_sha256": "f8a5dbd4fa097875eff792aaa6e4c170f62e48cf4da7ddd35b5564f355f0c359",
+    "source_revision": "bc8384c0a1ce7f30050507223e869f3b015fc82c",
+    "version": "0.4.0"
+  },
+  "ms_except_rss_kib": {
+    "asserted_fact_count.cold": 265.714325,
+    "asserted_fact_count.median": 375.2404395,
+    "asserted_fact_count.p95": 685.444339,
+    "bounded_property_path.cold": 0.207762,
+    "bounded_property_path.median": 0.147222,
+    "bounded_property_path.p95": 0.202044,
+    "closure_business_join.cold": 0.180722,
+    "closure_business_join.median": 0.0443915,
+    "closure_business_join.p95": 0.054662,
+    "compile": 4366.793198,
+    "compile_materialize": 14647.864136,
+    "customer_region_join.cold": 40.874405,
+    "customer_region_join.median": 38.071118,
+    "customer_region_join.p95": 99.259917,
+    "focused.cold": 0.524698,
+    "focused.median": 0.047782000000000005,
+    "focused.p95": 0.139109,
+    "inferred_predicate_counts.cold": 429.733594,
+    "inferred_predicate_counts.median": 435.8685445,
+    "inferred_predicate_counts.p95": 1411.086682,
+    "load": 1059.133948,
+    "materialize": 10281.070937999999,
+    "point.cold": 0.201553,
+    "point.median": 0.02977,
+    "point.p95": 0.036004999999999995,
+    "reasoner_init": 0.16225399999999998,
+    "region_aggregate.cold": 287.983681,
+    "region_aggregate.median": 291.3249275,
+    "region_aggregate.p95": 569.488333,
+    "rss_kib": 459548,
+    "save": 565.9047790000001,
+    "shacl.cold": 13614.524863,
+    "shacl.median": 10662.983493,
+    "shacl.p95": 28966.519613
+  },
+  "suite": {
+    "counts": {
+      "asserted": 1000000,
+      "inferred": 862490,
+      "quads": 1862490
+    },
+    "facts": 1000000,
+    "functional": {
+      "explicit_facts": 1000000,
+      "inferred_facts": 862490,
+      "shacl_targets": 200000,
+      "shacl_violations": 1,
+      "verified_queries": 7
+    },
+    "generator": "kernel-baseline-orders/v1",
+    "machine": {
+      "architecture": "x86_64",
+      "cpu_count": 9,
+      "id": "1067d400a2cd2f879c5f4356ac66df82d992399ad8756421861c3fa0883fd6c9",
+      "release": "6.18.64",
+      "system": "Linux"
+    },
+    "measurement": {
+      "samples": 20,
+      "warmups": 1
+    },
+    "opt_level": "3",
+    "profile": "rdfs-supported-v1",
+    "rayon_threads": "4",
+    "rule_count": 3,
+    "rustc": "rustc 1.95.0 (59807616e 2026-04-14)",
+    "source_digest": "59d42d6a52790a92ca765bb9c6faa438a435f457c08cd6939e60a19b308f4630",
+    "target": "x86_64-unknown-linux-gnu"
+  }
+}

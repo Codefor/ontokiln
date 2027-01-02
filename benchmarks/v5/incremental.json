@@ -1,0 +1,1613 @@
+{
+  "cases": [
+    {
+      "A": {
+        "build_ms": 614.659629,
+        "full_build_ms": 707.0719789999999,
+        "full_ms": 739.396457,
+        "incremental_ms": 676.2581909999999,
+        "ratio": 0.9146083736238404
+      },
+      "B": {
+        "build_ms": 281.68427099999997,
+        "full_build_ms": 1101.059243,
+        "full_ms": 1368.061362,
+        "incremental_ms": 387.443978,
+        "ratio": 0.28320657885812
+      },
+      "changed": 10,
+      "measurements": [
+        {
+          "build_ms": 2346.252854,
+          "changed": 10,
+          "full_build_ms": 2603.13083,
+          "full_ms": 2636.811509,
+          "incremental_ms": 2454.238051,
+          "n": 100000,
+          "operation": "insert",
+          "ratio": 0.9307597614100067,
+          "reuse": {
+            "initial_delta": 10,
+            "mode": "insertions",
+            "parsed_documents": 1,
+            "rederived_rules": 0,
+            "retained_inferred": 100000,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 281.68427099999997,
+          "changed": 10,
+          "full_build_ms": 1101.059243,
+          "full_ms": 1368.061362,
+          "incremental_ms": 481.9083,
+          "n": 100000,
+          "operation": "insert",
+          "ratio": 0.3522563485715928,
+          "reuse": {
+            "initial_delta": 10,
+            "mode": "insertions",
+            "parsed_documents": 1,
+            "rederived_rules": 0,
+            "retained_inferred": 100000,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 214.980916,
+          "changed": 10,
+          "full_build_ms": 613.1042180000001,
+          "full_ms": 700.435474,
+          "incremental_ms": 278.151354,
+          "n": 100000,
+          "operation": "insert",
+          "ratio": 0.3971120314788626,
+          "reuse": {
+            "initial_delta": 10,
+            "mode": "insertions",
+            "parsed_documents": 1,
+            "rederived_rules": 0,
+            "retained_inferred": 100000,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 614.659629,
+          "changed": 10,
+          "full_build_ms": 550.025865,
+          "full_ms": 605.105547,
+          "incremental_ms": 676.2581909999999,
+          "n": 100000,
+          "operation": "insert",
+          "ratio": 1.1175871620294366,
+          "reuse": {
+            "initial_delta": 10,
+            "mode": "insertions",
+            "parsed_documents": 1,
+            "rederived_rules": 0,
+            "retained_inferred": 100000,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 417.43912900000004,
+          "changed": 10,
+          "full_build_ms": 707.0719789999999,
+          "full_ms": 739.396457,
+          "incremental_ms": 475.195955,
+          "n": 100000,
+          "operation": "insert",
+          "ratio": 0.6426808655914347,
+          "reuse": {
+            "initial_delta": 10,
+            "mode": "insertions",
+            "parsed_documents": 1,
+            "rederived_rules": 0,
+            "retained_inferred": 100000,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 329.888533,
+          "changed": 10,
+          "full_build_ms": 2167.311447,
+          "full_ms": 2198.629623,
+          "incremental_ms": 387.443978,
+          "n": 100000,
+          "operation": "insert",
+          "ratio": 0.17622066670389805,
+          "reuse": {
+            "initial_delta": 10,
+            "mode": "insertions",
+            "parsed_documents": 1,
+            "rederived_rules": 0,
+            "retained_inferred": 100000,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        }
+      ],
+      "operation": "insert"
+    },
+    {
+      "A": {
+        "build_ms": 470.83557199999996,
+        "full_build_ms": 672.6450430000001,
+        "full_ms": 776.432675,
+        "incremental_ms": 530.3913110000001,
+        "ratio": 0.6831130735192206
+      },
+      "B": {
+        "build_ms": 333.585303,
+        "full_build_ms": 635.332215,
+        "full_ms": 665.8042280000001,
+        "incremental_ms": 431.137785,
+        "ratio": 0.6475443784655569
+      },
+      "changed": 10,
+      "measurements": [
+        {
+          "build_ms": 832.859607,
+          "changed": 10,
+          "full_build_ms": 3247.0093659999998,
+          "full_ms": 3281.328752,
+          "incremental_ms": 926.12503,
+          "n": 100000,
+          "operation": "update",
+          "ratio": 0.282240854237942,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 333.585303,
+          "changed": 10,
+          "full_build_ms": 503.0787920000001,
+          "full_ms": 568.23563,
+          "incremental_ms": 431.137785,
+          "n": 100000,
+          "operation": "update",
+          "ratio": 0.7587306431312658,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 244.812223,
+          "changed": 10,
+          "full_build_ms": 635.332215,
+          "full_ms": 665.8042280000001,
+          "incremental_ms": 268.527242,
+          "n": 100000,
+          "operation": "update",
+          "ratio": 0.4033126115864797,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 251.194354,
+          "changed": 10,
+          "full_build_ms": 292.501788,
+          "full_ms": 349.375271,
+          "incremental_ms": 307.835004,
+          "n": 100000,
+          "operation": "update",
+          "ratio": 0.8811012958040755,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 470.83557199999996,
+          "changed": 10,
+          "full_build_ms": 672.6450430000001,
+          "full_ms": 776.432675,
+          "incremental_ms": 530.3913110000001,
+          "n": 100000,
+          "operation": "update",
+          "ratio": 0.6831130735192206,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 408.57771199999996,
+          "changed": 10,
+          "full_build_ms": 1285.606469,
+          "full_ms": 1443.4442700000002,
+          "incremental_ms": 473.548639,
+          "n": 100000,
+          "operation": "update",
+          "ratio": 0.3280685294486637,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        }
+      ],
+      "operation": "update"
+    },
+    {
+      "A": {
+        "build_ms": 441.602167,
+        "full_build_ms": 525.023242,
+        "full_ms": 564.360858,
+        "incremental_ms": 540.346446,
+        "ratio": 0.9574484805960799
+      },
+      "B": {
+        "build_ms": 350.988504,
+        "full_build_ms": 615.672581,
+        "full_ms": 673.101651,
+        "incremental_ms": 421.789947,
+        "ratio": 0.6266363280692652
+      },
+      "changed": 10,
+      "measurements": [
+        {
+          "build_ms": 548.927781,
+          "changed": 10,
+          "full_build_ms": 1860.167404,
+          "full_ms": 2013.879395,
+          "incremental_ms": 709.1280370000001,
+          "n": 100000,
+          "operation": "delete",
+          "ratio": 0.3521204093753589,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 315.6684,
+          "changed": 10,
+          "full_build_ms": 615.672581,
+          "full_ms": 673.101651,
+          "incremental_ms": 404.618637,
+          "n": 100000,
+          "operation": "delete",
+          "ratio": 0.6011256047268261,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 350.988504,
+          "changed": 10,
+          "full_build_ms": 531.561961,
+          "full_ms": 583.499988,
+          "incremental_ms": 421.789947,
+          "n": 100000,
+          "operation": "delete",
+          "ratio": 0.722861963452174,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 155.56176499999998,
+          "changed": 10,
+          "full_build_ms": 525.023242,
+          "full_ms": 564.360858,
+          "incremental_ms": 207.953058,
+          "n": 100000,
+          "operation": "delete",
+          "ratio": 0.3684753381674106,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 441.602167,
+          "changed": 10,
+          "full_build_ms": 418.765121,
+          "full_ms": 510.16920300000004,
+          "incremental_ms": 540.346446,
+          "n": 100000,
+          "operation": "delete",
+          "ratio": 1.0591514399978392,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 458.573766,
+          "changed": 10,
+          "full_build_ms": 758.969626,
+          "full_ms": 790.1208330000001,
+          "incremental_ms": 553.078025,
+          "n": 100000,
+          "operation": "delete",
+          "ratio": 0.699991699877125,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        }
+      ],
+      "operation": "delete"
+    },
+    {
+      "A": {
+        "build_ms": 819.405894,
+        "full_build_ms": 589.700641,
+        "full_ms": 625.436819,
+        "incremental_ms": 849.564122,
+        "ratio": 1.3583532280020758
+      },
+      "B": {
+        "build_ms": 182.99876500000002,
+        "full_build_ms": 1174.617666,
+        "full_ms": 1209.732139,
+        "incremental_ms": 350.858589,
+        "ratio": 0.29002998076088976
+      },
+      "changed": 100,
+      "measurements": [
+        {
+          "build_ms": 2001.173186,
+          "changed": 100,
+          "full_build_ms": 1279.467605,
+          "full_ms": 1399.483864,
+          "incremental_ms": 2125.678976,
+          "n": 100000,
+          "operation": "insert",
+          "ratio": 1.518902097180593,
+          "reuse": {
+            "initial_delta": 100,
+            "mode": "insertions",
+            "parsed_documents": 1,
+            "rederived_rules": 0,
+            "retained_inferred": 100000,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 182.99876500000002,
+          "changed": 100,
+          "full_build_ms": 1174.617666,
+          "full_ms": 1279.164438,
+          "incremental_ms": 280.498978,
+          "n": 100000,
+          "operation": "insert",
+          "ratio": 0.21928297071685793,
+          "reuse": {
+            "initial_delta": 100,
+            "mode": "insertions",
+            "parsed_documents": 1,
+            "rederived_rules": 0,
+            "retained_inferred": 100000,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 147.231341,
+          "changed": 100,
+          "full_build_ms": 381.234457,
+          "full_ms": 468.99226999999996,
+          "incremental_ms": 350.858589,
+          "n": 100000,
+          "operation": "insert",
+          "ratio": 0.748111667170975,
+          "reuse": {
+            "initial_delta": 100,
+            "mode": "insertions",
+            "parsed_documents": 1,
+            "rederived_rules": 0,
+            "retained_inferred": 100000,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 402.64856599999996,
+          "changed": 100,
+          "full_build_ms": 511.96357299999994,
+          "full_ms": 563.03535,
+          "incremental_ms": 443.37262,
+          "n": 100000,
+          "operation": "insert",
+          "ratio": 0.7874685310611491,
+          "reuse": {
+            "initial_delta": 100,
+            "mode": "insertions",
+            "parsed_documents": 1,
+            "rederived_rules": 0,
+            "retained_inferred": 100000,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 819.405894,
+          "changed": 100,
+          "full_build_ms": 589.700641,
+          "full_ms": 625.436819,
+          "incremental_ms": 849.564122,
+          "n": 100000,
+          "operation": "insert",
+          "ratio": 1.3583532280020758,
+          "reuse": {
+            "initial_delta": 100,
+            "mode": "insertions",
+            "parsed_documents": 1,
+            "rederived_rules": 0,
+            "retained_inferred": 100000,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 332.69165499999997,
+          "changed": 100,
+          "full_build_ms": 1178.374947,
+          "full_ms": 1209.732139,
+          "incremental_ms": 392.118293,
+          "n": 100000,
+          "operation": "insert",
+          "ratio": 0.32413645993082113,
+          "reuse": {
+            "initial_delta": 100,
+            "mode": "insertions",
+            "parsed_documents": 1,
+            "rederived_rules": 0,
+            "retained_inferred": 100000,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        }
+      ],
+      "operation": "insert"
+    },
+    {
+      "A": {
+        "build_ms": 470.34803200000005,
+        "full_build_ms": 711.810133,
+        "full_ms": 842.243777,
+        "incremental_ms": 522.066675,
+        "ratio": 0.6198522200538622
+      },
+      "B": {
+        "build_ms": 230.308949,
+        "full_build_ms": 301.72333899999995,
+        "full_ms": 390.374137,
+        "incremental_ms": 378.996553,
+        "ratio": 0.9708546675570364
+      },
+      "changed": 100,
+      "measurements": [
+        {
+          "build_ms": 649.964455,
+          "changed": 100,
+          "full_build_ms": 711.810133,
+          "full_ms": 908.655332,
+          "incremental_ms": 736.136552,
+          "n": 100000,
+          "operation": "update",
+          "ratio": 0.8101383726871698,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 230.308949,
+          "changed": 100,
+          "full_build_ms": 762.832485,
+          "full_ms": 799.734975,
+          "incremental_ms": 378.996553,
+          "n": 100000,
+          "operation": "update",
+          "ratio": 0.4739026863243039,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 198.798486,
+          "changed": 100,
+          "full_build_ms": 301.72333899999995,
+          "full_ms": 390.374137,
+          "incremental_ms": 217.370325,
+          "n": 100000,
+          "operation": "update",
+          "ratio": 0.556825630587305,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 470.34803200000005,
+          "changed": 100,
+          "full_build_ms": 793.51383,
+          "full_ms": 842.243777,
+          "incremental_ms": 522.066675,
+          "n": 100000,
+          "operation": "update",
+          "ratio": 0.6198522200538622,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 399.751718,
+          "changed": 100,
+          "full_build_ms": 413.034171,
+          "full_ms": 449.532463,
+          "incremental_ms": 469.235572,
+          "n": 100000,
+          "operation": "update",
+          "ratio": 1.0438302250042395,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 898.5555889999999,
+          "changed": 100,
+          "full_build_ms": 291.974131,
+          "full_ms": 311.060926,
+          "incremental_ms": 946.268798,
+          "n": 100000,
+          "operation": "update",
+          "ratio": 3.0420689932621108,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        }
+      ],
+      "operation": "update"
+    },
+    {
+      "A": {
+        "build_ms": 294.921282,
+        "full_build_ms": 1220.0085789999998,
+        "full_ms": 1339.029451,
+        "incremental_ms": 343.682096,
+        "ratio": 0.25666507614401973
+      },
+      "B": {
+        "build_ms": 232.957455,
+        "full_build_ms": 826.552444,
+        "full_ms": 941.465865,
+        "incremental_ms": 275.00145399999997,
+        "ratio": 0.2920992297474322
+      },
+      "changed": 100,
+      "measurements": [
+        {
+          "build_ms": 1485.07689,
+          "changed": 100,
+          "full_build_ms": 2246.603779,
+          "full_ms": 2385.311464,
+          "incremental_ms": 1664.849535,
+          "n": 100000,
+          "operation": "delete",
+          "ratio": 0.6979589710302084,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 232.957455,
+          "changed": 100,
+          "full_build_ms": 936.862705,
+          "full_ms": 1077.034744,
+          "incremental_ms": 275.00145399999997,
+          "n": 100000,
+          "operation": "delete",
+          "ratio": 0.2553320174042593,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 461.862824,
+          "changed": 100,
+          "full_build_ms": 826.552444,
+          "full_ms": 941.465865,
+          "incremental_ms": 564.16264,
+          "n": 100000,
+          "operation": "delete",
+          "ratio": 0.5992385501942761,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 294.921282,
+          "changed": 100,
+          "full_build_ms": 644.3072090000001,
+          "full_ms": 787.257922,
+          "incremental_ms": 343.682096,
+          "n": 100000,
+          "operation": "delete",
+          "ratio": 0.4365559067692684,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 231.58236,
+          "changed": 100,
+          "full_build_ms": 1220.0085789999998,
+          "full_ms": 1339.029451,
+          "incremental_ms": 261.78699700000004,
+          "n": 100000,
+          "operation": "delete",
+          "ratio": 0.19550503299572314,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 173.249346,
+          "changed": 100,
+          "full_build_ms": 448.228895,
+          "full_ms": 479.410854,
+          "incremental_ms": 198.462087,
+          "n": 100000,
+          "operation": "delete",
+          "ratio": 0.41397078381542024,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        }
+      ],
+      "operation": "delete"
+    },
+    {
+      "A": {
+        "build_ms": 1430.2422720000002,
+        "full_build_ms": 550.3306249999999,
+        "full_ms": 642.584786,
+        "incremental_ms": 1535.1084660000001,
+        "ratio": 2.3889586237418325
+      },
+      "B": {
+        "build_ms": 240.613792,
+        "full_build_ms": 445.720827,
+        "full_ms": 537.11593,
+        "incremental_ms": 262.369981,
+        "ratio": 0.48847923948187494
+      },
+      "changed": 1000,
+      "measurements": [
+        {
+          "build_ms": 2963.156885,
+          "changed": 1000,
+          "full_build_ms": 1515.4602559999998,
+          "full_ms": 1580.7595829999998,
+          "incremental_ms": 3251.683543,
+          "n": 100000,
+          "operation": "insert",
+          "ratio": 2.0570386401383596,
+          "reuse": {
+            "initial_delta": 1000,
+            "mode": "insertions",
+            "parsed_documents": 1,
+            "rederived_rules": 0,
+            "retained_inferred": 100000,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 411.959067,
+          "changed": 1000,
+          "full_build_ms": 862.321103,
+          "full_ms": 911.686807,
+          "incremental_ms": 562.657313,
+          "n": 100000,
+          "operation": "insert",
+          "ratio": 0.6171607493712477,
+          "reuse": {
+            "initial_delta": 1000,
+            "mode": "insertions",
+            "parsed_documents": 1,
+            "rederived_rules": 0,
+            "retained_inferred": 100000,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 192.797351,
+          "changed": 1000,
+          "full_build_ms": 445.720827,
+          "full_ms": 537.11593,
+          "incremental_ms": 219.12051499999998,
+          "n": 100000,
+          "operation": "insert",
+          "ratio": 0.40795758003304794,
+          "reuse": {
+            "initial_delta": 1000,
+            "mode": "insertions",
+            "parsed_documents": 1,
+            "rederived_rules": 0,
+            "retained_inferred": 100000,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 740.201495,
+          "changed": 1000,
+          "full_build_ms": 481.862075,
+          "full_ms": 642.584786,
+          "incremental_ms": 758.813937,
+          "n": 100000,
+          "operation": "insert",
+          "ratio": 1.1808775332567554,
+          "reuse": {
+            "initial_delta": 1000,
+            "mode": "insertions",
+            "parsed_documents": 1,
+            "rederived_rules": 0,
+            "retained_inferred": 100000,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 1430.2422720000002,
+          "changed": 1000,
+          "full_build_ms": 550.3306249999999,
+          "full_ms": 633.6401149999999,
+          "incremental_ms": 1535.1084660000001,
+          "n": 100000,
+          "operation": "insert",
+          "ratio": 2.42268194462404,
+          "reuse": {
+            "initial_delta": 1000,
+            "mode": "insertions",
+            "parsed_documents": 1,
+            "rederived_rules": 0,
+            "retained_inferred": 100000,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 240.613792,
+          "changed": 1000,
+          "full_build_ms": 382.839392,
+          "full_ms": 408.548734,
+          "incremental_ms": 262.369981,
+          "n": 100000,
+          "operation": "insert",
+          "ratio": 0.6421999608986672,
+          "reuse": {
+            "initial_delta": 1000,
+            "mode": "insertions",
+            "parsed_documents": 1,
+            "rederived_rules": 0,
+            "retained_inferred": 100000,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        }
+      ],
+      "operation": "insert"
+    },
+    {
+      "A": {
+        "build_ms": 807.544298,
+        "full_build_ms": 1108.832445,
+        "full_ms": 1253.549756,
+        "incremental_ms": 890.000371,
+        "ratio": 0.7099840805999886
+      },
+      "B": {
+        "build_ms": 241.495064,
+        "full_build_ms": 537.826581,
+        "full_ms": 558.634136,
+        "incremental_ms": 287.482725,
+        "ratio": 0.5146171822912018
+      },
+      "changed": 1000,
+      "measurements": [
+        {
+          "build_ms": 807.544298,
+          "changed": 1000,
+          "full_build_ms": 1221.4925329999999,
+          "full_ms": 1488.805964,
+          "incremental_ms": 941.850755,
+          "n": 100000,
+          "operation": "update",
+          "ratio": 0.6326215623623067,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 245.506463,
+          "changed": 1000,
+          "full_build_ms": 537.826581,
+          "full_ms": 558.634136,
+          "incremental_ms": 287.482725,
+          "n": 100000,
+          "operation": "update",
+          "ratio": 0.5146171822912018,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 241.495064,
+          "changed": 1000,
+          "full_build_ms": 331.29518,
+          "full_ms": 393.56162,
+          "incremental_ms": 352.112798,
+          "n": 100000,
+          "operation": "update",
+          "ratio": 0.8946827640357817,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 723.4110489999999,
+          "changed": 1000,
+          "full_build_ms": 426.195262,
+          "full_ms": 474.420335,
+          "incremental_ms": 756.716412,
+          "n": 100000,
+          "operation": "update",
+          "ratio": 1.595033678309763,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 841.004945,
+          "changed": 1000,
+          "full_build_ms": 1108.832445,
+          "full_ms": 1253.549756,
+          "incremental_ms": 890.000371,
+          "n": 100000,
+          "operation": "update",
+          "ratio": 0.7099840805999886,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 174.20860299999998,
+          "changed": 1000,
+          "full_build_ms": 909.195521,
+          "full_ms": 1196.210706,
+          "incremental_ms": 198.553337,
+          "n": 100000,
+          "operation": "update",
+          "ratio": 0.16598525327025454,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        }
+      ],
+      "operation": "update"
+    },
+    {
+      "A": {
+        "build_ms": 609.768117,
+        "full_build_ms": 649.0495,
+        "full_ms": 718.173134,
+        "incremental_ms": 717.3816400000001,
+        "ratio": 0.9988979064204315
+      },
+      "B": {
+        "build_ms": 177.605486,
+        "full_build_ms": 709.295828,
+        "full_ms": 760.7619169999999,
+        "incremental_ms": 236.420512,
+        "ratio": 0.31076806911195587
+      },
+      "changed": 1000,
+      "measurements": [
+        {
+          "build_ms": 2285.007506,
+          "changed": 1000,
+          "full_build_ms": 969.937865,
+          "full_ms": 1093.0376509999999,
+          "incremental_ms": 2734.92974,
+          "n": 100000,
+          "operation": "delete",
+          "ratio": 2.502136808826177,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 177.605486,
+          "changed": 1000,
+          "full_build_ms": 709.295828,
+          "full_ms": 760.7619169999999,
+          "incremental_ms": 236.420512,
+          "n": 100000,
+          "operation": "delete",
+          "ratio": 0.31076806911195587,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 158.333264,
+          "changed": 1000,
+          "full_build_ms": 403.628865,
+          "full_ms": 495.694413,
+          "incremental_ms": 212.17313199999998,
+          "n": 100000,
+          "operation": "delete",
+          "ratio": 0.42803212308951316,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 197.05971,
+          "changed": 1000,
+          "full_build_ms": 649.0495,
+          "full_ms": 718.173134,
+          "incremental_ms": 247.247466,
+          "n": 100000,
+          "operation": "delete",
+          "ratio": 0.34427278645597453,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 609.768117,
+          "changed": 1000,
+          "full_build_ms": 629.5318450000001,
+          "full_ms": 706.181591,
+          "incremental_ms": 717.3816400000001,
+          "n": 100000,
+          "operation": "delete",
+          "ratio": 1.015860012697499,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 616.733795,
+          "changed": 1000,
+          "full_build_ms": 1027.01133,
+          "full_ms": 1062.1418600000002,
+          "incremental_ms": 654.694823,
+          "n": 100000,
+          "operation": "delete",
+          "ratio": 0.6163911315951712,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        }
+      ],
+      "operation": "delete"
+    },
+    {
+      "A": {
+        "build_ms": 693.876422,
+        "full_build_ms": 748.298468,
+        "full_ms": 805.629968,
+        "incremental_ms": 749.8754829999999,
+        "ratio": 0.9307939287084712
+      },
+      "B": {
+        "build_ms": 233.293622,
+        "full_build_ms": 745.669339,
+        "full_ms": 827.3556140000001,
+        "incremental_ms": 283.11712100000005,
+        "ratio": 0.3421952014457474
+      },
+      "changed": 10000,
+      "measurements": [
+        {
+          "build_ms": 1964.036142,
+          "changed": 10000,
+          "full_build_ms": 1751.297401,
+          "full_ms": 2126.532553,
+          "incremental_ms": 2144.851368,
+          "n": 100000,
+          "operation": "insert",
+          "ratio": 1.0086144061016875,
+          "reuse": {
+            "initial_delta": 10000,
+            "mode": "insertions",
+            "parsed_documents": 1,
+            "rederived_rules": 0,
+            "retained_inferred": 100000,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 233.293622,
+          "changed": 10000,
+          "full_build_ms": 1196.9976419999998,
+          "full_ms": 1410.8592859999999,
+          "incremental_ms": 283.11712100000005,
+          "n": 100000,
+          "operation": "insert",
+          "ratio": 0.20066999155009996,
+          "reuse": {
+            "initial_delta": 10000,
+            "mode": "insertions",
+            "parsed_documents": 1,
+            "rederived_rules": 0,
+            "retained_inferred": 100000,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 223.14379100000002,
+          "changed": 10000,
+          "full_build_ms": 387.819536,
+          "full_ms": 449.796603,
+          "incremental_ms": 262.218567,
+          "n": 100000,
+          "operation": "insert",
+          "ratio": 0.5829714258646813,
+          "reuse": {
+            "initial_delta": 10000,
+            "mode": "insertions",
+            "parsed_documents": 1,
+            "rederived_rules": 0,
+            "retained_inferred": 100000,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 693.876422,
+          "changed": 10000,
+          "full_build_ms": 748.298468,
+          "full_ms": 805.629968,
+          "incremental_ms": 749.8754829999999,
+          "n": 100000,
+          "operation": "insert",
+          "ratio": 0.9307939287084712,
+          "reuse": {
+            "initial_delta": 10000,
+            "mode": "insertions",
+            "parsed_documents": 1,
+            "rederived_rules": 0,
+            "retained_inferred": 100000,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 509.685706,
+          "changed": 10000,
+          "full_build_ms": 466.618627,
+          "full_ms": 492.931994,
+          "incremental_ms": 543.6548829999999,
+          "n": 100000,
+          "operation": "insert",
+          "ratio": 1.1029003789922387,
+          "reuse": {
+            "initial_delta": 10000,
+            "mode": "insertions",
+            "parsed_documents": 1,
+            "rederived_rules": 0,
+            "retained_inferred": 100000,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 1048.4464790000002,
+          "changed": 10000,
+          "full_build_ms": 745.669339,
+          "full_ms": 827.3556140000001,
+          "incremental_ms": 1089.7480770000002,
+          "n": 100000,
+          "operation": "insert",
+          "ratio": 1.317145926805786,
+          "reuse": {
+            "initial_delta": 10000,
+            "mode": "insertions",
+            "parsed_documents": 1,
+            "rederived_rules": 0,
+            "retained_inferred": 100000,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        }
+      ],
+      "operation": "insert"
+    },
+    {
+      "A": {
+        "build_ms": 508.69054800000004,
+        "full_build_ms": 755.2036760000001,
+        "full_ms": 877.7921600000001,
+        "incremental_ms": 651.444327,
+        "ratio": 0.7421396051201915
+      },
+      "B": {
+        "build_ms": 324.123447,
+        "full_build_ms": 557.297025,
+        "full_ms": 715.741842,
+        "incremental_ms": 362.947248,
+        "ratio": 0.5070923993849726
+      },
+      "changed": 10000,
+      "measurements": [
+        {
+          "build_ms": 508.69054800000004,
+          "changed": 10000,
+          "full_build_ms": 1735.018777,
+          "full_ms": 1869.891736,
+          "incremental_ms": 651.444327,
+          "n": 100000,
+          "operation": "update",
+          "ratio": 0.3483861201470116,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 376.204523,
+          "changed": 10000,
+          "full_build_ms": 557.297025,
+          "full_ms": 715.741842,
+          "incremental_ms": 427.43678800000004,
+          "n": 100000,
+          "operation": "update",
+          "ratio": 0.5971940760171459,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 203.14044,
+          "changed": 10000,
+          "full_build_ms": 307.77450600000003,
+          "full_ms": 336.194555,
+          "incremental_ms": 242.51823,
+          "n": 100000,
+          "operation": "update",
+          "ratio": 0.7213627537780913,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 284.71833699999996,
+          "changed": 10000,
+          "full_build_ms": 755.2036760000001,
+          "full_ms": 877.7921600000001,
+          "incremental_ms": 374.820574,
+          "n": 100000,
+          "operation": "update",
+          "ratio": 0.4270037841304028,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 607.660658,
+          "changed": 10000,
+          "full_build_ms": 714.545827,
+          "full_ms": 770.057274,
+          "incremental_ms": 653.178445,
+          "n": 100000,
+          "operation": "update",
+          "ratio": 0.848220602614553,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 324.123447,
+          "changed": 10000,
+          "full_build_ms": 1874.450147,
+          "full_ms": 2129.387429,
+          "incremental_ms": 362.947248,
+          "n": 100000,
+          "operation": "update",
+          "ratio": 0.17044678814998301,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        }
+      ],
+      "operation": "update"
+    },
+    {
+      "A": {
+        "build_ms": 348.176554,
+        "full_build_ms": 454.728127,
+        "full_ms": 510.31043200000005,
+        "incremental_ms": 394.353479,
+        "ratio": 0.7727717371060915
+      },
+      "B": {
+        "build_ms": 420.02749900000003,
+        "full_build_ms": 700.476122,
+        "full_ms": 770.261152,
+        "incremental_ms": 490.083798,
+        "ratio": 0.6362566731133806
+      },
+      "changed": 10000,
+      "measurements": [
+        {
+          "build_ms": 597.6521299999999,
+          "changed": 10000,
+          "full_build_ms": 1283.0981649999999,
+          "full_ms": 1573.368542,
+          "incremental_ms": 868.7173419999999,
+          "n": 100000,
+          "operation": "delete",
+          "ratio": 0.5521384969955755,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 420.02749900000003,
+          "changed": 10000,
+          "full_build_ms": 438.19140899999996,
+          "full_ms": 511.260426,
+          "incremental_ms": 490.083798,
+          "n": 100000,
+          "operation": "delete",
+          "ratio": 0.9585795674316478,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 319.345892,
+          "changed": 10000,
+          "full_build_ms": 700.476122,
+          "full_ms": 770.261152,
+          "incremental_ms": 386.59835799999996,
+          "n": 100000,
+          "operation": "delete",
+          "ratio": 0.5019055641014594,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 229.84494,
+          "changed": 10000,
+          "full_build_ms": 417.45991399999997,
+          "full_ms": 457.30969799999997,
+          "incremental_ms": 254.154264,
+          "n": 100000,
+          "operation": "delete",
+          "ratio": 0.5557596200376228,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 348.176554,
+          "changed": 10000,
+          "full_build_ms": 454.728127,
+          "full_ms": 510.31043200000005,
+          "incremental_ms": 394.353479,
+          "n": 100000,
+          "operation": "delete",
+          "ratio": 0.7727717371060915,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        },
+        {
+          "build_ms": 588.442587,
+          "changed": 10000,
+          "full_build_ms": 2032.5484889999998,
+          "full_ms": 2176.812849,
+          "incremental_ms": 800.255817,
+          "n": 100000,
+          "operation": "delete",
+          "ratio": 0.36762729389787796,
+          "reuse": {
+            "initial_delta": 0,
+            "mode": "full_after_removal",
+            "parsed_documents": 1,
+            "rederived_rules": 1,
+            "retained_inferred": 0,
+            "reused_documents": 1
+          },
+          "status": "pass"
+        }
+      ],
+      "operation": "delete"
+    }
+  ],
+  "order": "ABBAAB"
+}

@@ -1,0 +1,287 @@
+{
+  "base1000000": {
+    "closure": 1045000,
+    "explicit": 1000000,
+    "facts": 1000000,
+    "inferred": 45000,
+    "inventory": {
+      "bytes": 42000091,
+      "sha256": "141da45de177b374894df214812b9c57e07df88da50f2dab8d7587063ddf8441"
+    },
+    "iterations": 10,
+    "kernel": "f8a5dbd4fa097875eff792aaa6e4c170f62e48cf4da7ddd35b5564f355f0c359",
+    "logical_pivots": 30,
+    "max_sampled_kib": 96440,
+    "ms": {
+      "concurrent_queries": 16.457,
+      "describe": 842.219,
+      "init": 2.129,
+      "materialize_and_index": 293.406,
+      "old_engine_after_reload": 1.43,
+      "prepare_sources": 3016.487,
+      "save": 419.756,
+      "verified_reload_with_old_engine": 287.155
+    },
+    "physical_quads": 1045000,
+    "readers": 8,
+    "reload_peak_kib": 94492,
+    "scope": "overlapping_reload",
+    "serial_reload": false,
+    "status": "pass",
+    "terms": 10003
+  },
+  "base10000000": {
+    "closure": 10450000,
+    "explicit": 10000000,
+    "facts": 10000000,
+    "inferred": 450000,
+    "inventory": {
+      "bytes": 420096814,
+      "sha256": "c9ad2d6193842b6c2030b0d9bea385b8f63eff20bce7dd15fba0554898371218"
+    },
+    "iterations": 10,
+    "kernel": "f8a5dbd4fa097875eff792aaa6e4c170f62e48cf4da7ddd35b5564f355f0c359",
+    "logical_pivots": 30,
+    "max_sampled_kib": 980652,
+    "ms": {
+      "concurrent_queries": 29.125,
+      "describe": 2235.466,
+      "init": 0.021,
+      "materialize_and_index": 6381.79,
+      "old_engine_after_reload": 15.477,
+      "prepare_sources": 6440.244,
+      "save": 1189.557,
+      "verified_reload_with_old_engine": 4094.279
+    },
+    "physical_quads": 10450000,
+    "readers": 8,
+    "reload_peak_kib": 980652,
+    "scope": "overlapping_reload",
+    "serial_reload": false,
+    "status": "pass",
+    "terms": 100003
+  },
+  "base100000000": {
+    "closure": 104500000,
+    "explicit": 100000000,
+    "facts": 100000000,
+    "inferred": 4500000,
+    "inventory": {
+      "bytes": 4201964134,
+      "sha256": "1d82bf10faae090089f238a3a4b56e137006155638206c2ffa2669d907a249d1"
+    },
+    "iterations": 10,
+    "kernel": "f8a5dbd4fa097875eff792aaa6e4c170f62e48cf4da7ddd35b5564f355f0c359",
+    "logical_pivots": 30,
+    "max_sampled_kib": 4590884,
+    "ms": {
+      "concurrent_queries": 9.762,
+      "describe": 23160.01,
+      "init": 0.104,
+      "materialize_and_index": 47570.591,
+      "prepare_sources": 38732.156,
+      "save": 8921.424,
+      "verified_serial_reload": 29506.934
+    },
+    "physical_quads": 104500000,
+    "readers": 8,
+    "reload_peak_kib": 4429584,
+    "scope": "serial_reload",
+    "serial_reload": true,
+    "status": "pass",
+    "terms": 1000003
+  },
+  "base100000000-before": {
+    "exit_code": 137,
+    "facts": 100000000,
+    "kernel": "f8a5dbd4fa097875eff792aaa6e4c170f62e48cf4da7ddd35b5564f355f0c359",
+    "last_event": {
+      "phase_start": "compact_and_index",
+      "rss_kib": 2602460
+    },
+    "max_sampled_kib": 2984800,
+    "readers": 8,
+    "serial_reload": true,
+    "status": "interrupted"
+  },
+  "base100000000-interrupted": {
+    "exit_code": 137,
+    "facts": 100000000,
+    "kernel": "f8a5dbd4fa097875eff792aaa6e4c170f62e48cf4da7ddd35b5564f355f0c359",
+    "last_event": {
+      "phase_start": "compact_and_index",
+      "rss_kib": 2581780
+    },
+    "max_sampled_kib": 3011068,
+    "readers": 8,
+    "serial_reload": true,
+    "status": "interrupted"
+  },
+  "base30000000": {
+    "closure": 31350000,
+    "explicit": 30000000,
+    "facts": 30000000,
+    "inferred": 1350000,
+    "inventory": {
+      "bytes": 1260511774,
+      "sha256": "765360d521346d862132cf24c071a8ed99c43636dbc482fd1d53e2dfab641134"
+    },
+    "iterations": 10,
+    "kernel": "f8a5dbd4fa097875eff792aaa6e4c170f62e48cf4da7ddd35b5564f355f0c359",
+    "logical_pivots": 30,
+    "max_sampled_kib": 2660816,
+    "ms": {
+      "concurrent_queries": 10.785,
+      "describe": 10099.036,
+      "init": 0.023,
+      "materialize_and_index": 30684.787,
+      "old_engine_after_reload": 2.691,
+      "prepare_sources": 23852.212,
+      "save": 6765.379,
+      "verified_reload_with_old_engine": 12841.488
+    },
+    "physical_quads": 31350000,
+    "readers": 8,
+    "reload_peak_kib": 2660816,
+    "scope": "overlapping_reload",
+    "serial_reload": false,
+    "status": "pass",
+    "terms": 300003
+  },
+  "cand1000000": {
+    "closure": 1045000,
+    "explicit": 1000000,
+    "facts": 1000000,
+    "inferred": 45000,
+    "inventory": {
+      "bytes": 42000091,
+      "sha256": "141da45de177b374894df214812b9c57e07df88da50f2dab8d7587063ddf8441"
+    },
+    "iterations": 10,
+    "kernel": "17ef643a26db3c9c04757555b07b496bfcea4fb1188a07ae347f156a14287e46",
+    "logical_pivots": 30,
+    "max_sampled_kib": 96772,
+    "ms": {
+      "concurrent_queries": 66.932,
+      "describe": 308.858,
+      "init": 0.018,
+      "materialize_and_index": 291.077,
+      "old_engine_after_reload": 0.672,
+      "prepare_sources": 1181.886,
+      "save": 176.705,
+      "verified_reload_with_old_engine": 147.702
+    },
+    "physical_quads": 1045000,
+    "readers": 8,
+    "reload_peak_kib": 94520,
+    "scope": "overlapping_reload",
+    "serial_reload": false,
+    "status": "pass",
+    "terms": 10003
+  },
+  "cand10000000": {
+    "closure": 10450000,
+    "explicit": 10000000,
+    "facts": 10000000,
+    "inferred": 450000,
+    "inventory": {
+      "bytes": 420096814,
+      "sha256": "c9ad2d6193842b6c2030b0d9bea385b8f63eff20bce7dd15fba0554898371218"
+    },
+    "iterations": 10,
+    "kernel": "17ef643a26db3c9c04757555b07b496bfcea4fb1188a07ae347f156a14287e46",
+    "logical_pivots": 30,
+    "max_sampled_kib": 973128,
+    "ms": {
+      "concurrent_queries": 6.839,
+      "describe": 2001.49,
+      "init": 0.021,
+      "materialize_and_index": 5627.932,
+      "old_engine_after_reload": 0.713,
+      "prepare_sources": 4705.17,
+      "save": 1592.279,
+      "verified_reload_with_old_engine": 1457.074
+    },
+    "physical_quads": 10450000,
+    "readers": 8,
+    "reload_peak_kib": 973128,
+    "scope": "overlapping_reload",
+    "serial_reload": false,
+    "status": "pass",
+    "terms": 100003
+  },
+  "cand100000000": {
+    "closure": 104500000,
+    "explicit": 100000000,
+    "facts": 100000000,
+    "inferred": 4500000,
+    "inventory": {
+      "bytes": 4201964134,
+      "sha256": "1d82bf10faae090089f238a3a4b56e137006155638206c2ffa2669d907a249d1"
+    },
+    "iterations": 10,
+    "kernel": "17ef643a26db3c9c04757555b07b496bfcea4fb1188a07ae347f156a14287e46",
+    "logical_pivots": 30,
+    "max_sampled_kib": 4502568,
+    "ms": {
+      "concurrent_queries": 8.373,
+      "describe": 41555.617,
+      "init": 6.483,
+      "materialize_and_index": 61602.096,
+      "prepare_sources": 35128.604,
+      "save": 11904.657,
+      "verified_serial_reload": 37536.2
+    },
+    "physical_quads": 104500000,
+    "readers": 8,
+    "reload_peak_kib": 4432612,
+    "scope": "serial_reload",
+    "serial_reload": true,
+    "status": "pass",
+    "terms": 1000003
+  },
+  "cand100000000-before": {
+    "exit_code": 137,
+    "facts": 100000000,
+    "kernel": "17ef643a26db3c9c04757555b07b496bfcea4fb1188a07ae347f156a14287e46",
+    "last_event": {
+      "phase_start": "compact_and_index",
+      "rss_kib": 2497140
+    },
+    "max_sampled_kib": 2920232,
+    "readers": 8,
+    "serial_reload": true,
+    "status": "interrupted"
+  },
+  "cand30000000": {
+    "closure": 31350000,
+    "explicit": 30000000,
+    "facts": 30000000,
+    "inferred": 1350000,
+    "inventory": {
+      "bytes": 1260511774,
+      "sha256": "765360d521346d862132cf24c071a8ed99c43636dbc482fd1d53e2dfab641134"
+    },
+    "iterations": 10,
+    "kernel": "17ef643a26db3c9c04757555b07b496bfcea4fb1188a07ae347f156a14287e46",
+    "logical_pivots": 30,
+    "max_sampled_kib": 2749324,
+    "ms": {
+      "concurrent_queries": 8.156,
+      "describe": 10885.417,
+      "init": 0.027,
+      "materialize_and_index": 22762.274,
+      "old_engine_after_reload": 0.802,
+      "prepare_sources": 11708.944,
+      "save": 4236.248,
+      "verified_reload_with_old_engine": 8319.58
+    },
+    "physical_quads": 31350000,
+    "readers": 8,
+    "reload_peak_kib": 2749324,
+    "scope": "overlapping_reload",
+    "serial_reload": false,
+    "status": "pass",
+    "terms": 300003
+  }
+}

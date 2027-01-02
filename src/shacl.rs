@@ -1742,6 +1742,10 @@ struct Composed<'a, 'data, 'shapes> {
     schema_cache: Option<&'a SchemaCache>,
     schema_configuration: String,
     paths: BTreeMap<String, Option<Rc<PreparedPath>>>,
+    // Per validation, never persisted. Only successful singleton native
+    // property checks on a graph-independent projection enter this set.
+    singleton_passes: BTreeMap<String, BTreeSet<String>>,
+    singleton_count: usize,
     without_custom_constraints: BTreeSet<String>,
     cache: BTreeMap<String, FocusCache>,
     unique_visits: bool,
@@ -2049,6 +2053,26 @@ impl Composed<'_, '_, '_> {
             |focus: &str| -> Result<Vec<Value>> {
                 let term = native_term(focus)?;
                 let scope = self.queries.scope();
+                // Same shape and lexical singleton imply the same value-local
+                // outcome. Never cache a violation (it names a focus), a
+                // class check, a node shape, or a metered call. The path,
+                // visit budget and delegated checks still run per focus.
+                let singleton = values.first().filter(|v| {
+                    scope.is_none()
+                        && path.is_some()
+                        && values.len() == 1
+                        && matches!(term, oxrdf::Term::NamedNode(_) | oxrdf::Term::BlankNode(_))
+                        && shape.len() <= 256
+                        && v.len() <= 256
+                });
+                if let Some(v) = singleton
+                    && self
+                        .singleton_passes
+                        .get(shape)
+                        .is_some_and(|set| set.contains(v))
+                {
+                    return Ok(Vec::new());
+                }
                 let local = if self.native_cache.is_some_and(|cache| cache.get().is_none())
                     && matches!(self.data, ValidationData::Pack { .. })
                 {
@@ -2067,9 +2091,24 @@ impl Composed<'_, '_, '_> {
                     None
                 };
                 let report = if let Some(projection) = local {
-                    validate_projected(compiled, projection, term, schema, scope, || {
-                        crate::rdf_graph::check_scope(scope)
-                    })?
+                    let rows =
+                        validate_projected(compiled, projection, term, schema, scope, || {
+                            crate::rdf_graph::check_scope(scope)
+                        })?;
+                    if rows.is_empty()
+                        && self.singleton_count < 2048
+                        && let Some(v) = singleton
+                        && !compiled.components().iter().any(|c| {
+                            matches!(c, shacl_ir::compiled::component_ir::ComponentIR::Class(_))
+                        })
+                    {
+                        self.singleton_passes
+                            .entry(shape.to_owned())
+                            .or_default()
+                            .insert(v.clone());
+                        self.singleton_count += 1;
+                    }
+                    rows
                 } else {
                     let native = if let Some(cache) = self.native_cache {
                         cache.get_or_build(scope, || native_graph(self.data, scope))?
@@ -3279,6 +3318,8 @@ fn validate_composed<R: ValidationRow>(
         schema_configuration,
         schemas,
         paths: BTreeMap::new(),
+        singleton_passes: BTreeMap::new(),
+        singleton_count: 0,
         without_custom_constraints: BTreeSet::new(),
         cache,
         unique_visits,

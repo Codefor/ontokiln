@@ -69,17 +69,21 @@ struct Changes {
 // A missing mapped graph must never silently turn into the default graph.
 // MAX in the removed-predicate set denotes a predicate absent from the new
 // dictionary. It cannot be a fixed predicate of the unchanged program.
-fn changes(base: &PackV4, dictionary: &HashMap<&str, u32>, quads: &[Quad]) -> Result<Changes> {
-    let mapping: Vec<_> = base
-        .terms()
-        .iter()
-        .map(|term| {
-            dictionary
-                .get(term.as_str())
-                .copied()
-                .unwrap_or(DEFAULT_GRAPH)
-        })
-        .collect();
+fn changes(base: &PackV4, dictionary: &[String], quads: &[Quad]) -> Result<Changes> {
+    // Both Pack dictionaries have unique, lexically sorted terms. Advance
+    // monotonically, leaving a missing term at the default-graph sentinel.
+    let mut cursor = 0;
+    let mut mapping = Vec::with_capacity(base.terms().len());
+    for term in base.terms() {
+        while dictionary.get(cursor).is_some_and(|word| word < term) {
+            cursor += 1;
+        }
+        mapping.push(if dictionary.get(cursor) == Some(term) {
+            cursor as u32
+        } else {
+            DEFAULT_GRAPH
+        });
+    }
     let mut added: HashSet<_> = quads.iter().copied().collect();
     let mut retained = Vec::new();
     let mut removed_predicates = HashSet::new();
@@ -115,7 +119,7 @@ fn changes(base: &PackV4, dictionary: &HashMap<&str, u32>, quads: &[Quad]) -> Re
 pub(super) fn attempt(
     (base, report): (&PackV4, &mut Report),
     recipe: &[u8],
-    dictionary: &HashMap<&str, u32>,
+    dictionary: &[String],
     quads: &[Quad],
     seed: &[Quad],
     program: &[Program],
@@ -163,12 +167,17 @@ fn resume(program: &[Program], kind: &[u8], seed: &[Quad], changes: Changes) -> 
     }
     // Respect the same fixed-predicate projection as a cold build. A new
     // assertion outside that projection cannot trigger a rule or be a head.
-    let (mut known, mut all) =
-        frontier::seed::<_, HashSet<Quad>, HashMap<_, _>, HashMap<_, _>>(seed);
+    let plan = index_plan::for_program(program);
+    let full = plan == index_plan::Plan::full();
+    let (mut known, mut all) = if full {
+        frontier::seed::<_, HashSet<Quad>, HashMap<_, _>, HashMap<_, _>>(seed)
+    } else {
+        frontier::seed_with(seed, plan)
+    };
     let mut delta = relation::IndexedRelation::<HashMap<_, _>, HashMap<_, _>>::new();
     for q in changes.added {
         if known.contains(&q) {
-            delta.insert(q);
+            delta.insert_with(q, plan);
         }
     }
     if delta.len() == 0 {
@@ -176,7 +185,11 @@ fn resume(program: &[Program], kind: &[u8], seed: &[Quad], changes: Changes) -> 
     }
     for &q in &result.inferred {
         known.insert(q);
-        all.insert(q);
+        if full {
+            all.insert(q);
+        } else {
+            all.insert_with(q, plan);
+        }
     }
     loop {
         result.rounds = result.rounds.saturating_add(1);
@@ -189,8 +202,12 @@ fn resume(program: &[Program], kind: &[u8], seed: &[Quad], changes: Changes) -> 
             &mut output,
             &mut result.evaluations,
         ))?;
-        let Some(next) = frontier::advance(&mut known, &mut all, &mut result.inferred, output)
-        else {
+        let next = if full {
+            frontier::advance(&mut known, &mut all, &mut result.inferred, output)
+        } else {
+            frontier::advance_with(&mut known, &mut all, &mut result.inferred, output, plan)
+        };
+        let Some(next) = next else {
             break;
         };
         delta = next;
@@ -243,6 +260,14 @@ fn rederive(
     report.mode = Mode::PartialRederivation;
     report.retained_inferred = retained.len();
     report.rederived_rules = active.len();
+    if active.is_empty() {
+        return Ok(Some(Completed {
+            status: join::Status::Done,
+            inferred: retained,
+            rounds: 0,
+            evaluations: 0,
+        }));
+    }
     let mut seed = rule_seed(&active, kind.len(), quads).into_owned();
     seed.extend_from_slice(&retained);
     let (mut result, _) =

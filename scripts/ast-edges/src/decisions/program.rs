@@ -423,22 +423,16 @@ pub(super) fn extract() {
     let recipe = serde_json::to_vec(&(profile, &rules))?;
     if CHECKED { check()?; }
     let resumed = match base {
-        Some(previous) => {
-            let dictionary: HashMap<_, _> = vocabulary
-                .iter()
-                .enumerate()
-                .map(|(id, term)| (term.as_str(), id as u32))
-                .collect();
+        Some(previous) =>
             incremental::attempt(
                 previous,
                 &recipe,
-                &dictionary,
+                &vocabulary,
                 &quads,
                 &seed,
                 &program,
                 &kind,
-            )?
-        }
+            )?,
         None => None,
     };
     let result = if let Some(result) = resumed {

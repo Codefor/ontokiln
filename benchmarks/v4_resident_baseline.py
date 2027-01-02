@@ -159,6 +159,8 @@ def execute(args):
             "--output", str(raw_report), "--profile", "rdfs-supported-v1",
             "--samples", str(args.samples), "--warmups", str(args.warmups),
         ]
+        if getattr(args, "check_runtime", False):
+            command.append("--check-runtime")
         if platform.system() == "Darwin":
             command = ["/usr/bin/time", "-l", *command]
         completed = subprocess.run(
@@ -283,6 +285,7 @@ def execute(args):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--check-runtime", action="store_true", help="v0.5 boundary tests, separate from timing runs")
     parser.add_argument("--binary", type=Path, required=True,
                         help="Release-built examples/v4_resident_bench binary")
     parser.add_argument("--facts", type=int, default=100_000)

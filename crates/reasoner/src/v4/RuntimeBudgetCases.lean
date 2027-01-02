@@ -39,3 +39,11 @@ theorem class_projection_route :
     classProjection 2 1 3 2 = .scan 0 3 := by decide
 
 end RuntimeBudget
+
+namespace RuntimeBudget
+
+theorem shared_boundary :
+    remainingRun 9 0 [2,3,4] = some 9 ∧ remainingRun 8 0 [2,3,4] = none ∧
+    remainingRun 8 5 [0,3] = some 8 ∧ remainingRun 0 0 [] = some 0 := by decide
+
+end RuntimeBudget
