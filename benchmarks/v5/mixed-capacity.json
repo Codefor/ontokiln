@@ -1,0 +1,239 @@
+{
+  "mixcandidate-1000000": {
+    "address_limit_mib": 6000,
+    "binary_sha256": "e9287b182439507e057ad3da73ec013df98445ebe2372cf94eac782d436abf96",
+    "events": [
+      {
+        "generate_ms": 219,
+        "physical_asserted": 1000000,
+        "suite": "mixed-v1"
+      },
+      {
+        "build_ms": 4907,
+        "inferred": 190000,
+        "quads": 1190000,
+        "rounds": 20
+      },
+      {
+        "load_ms": 490,
+        "pack_bytes": 50368532,
+        "save_ms": 207,
+        "scope": "serial_reload",
+        "status": "pass"
+      }
+    ],
+    "facts": 1000000,
+    "peak_rss_kib": 136904,
+    "returncode": 0
+  },
+  "mixcandidate-10000000": {
+    "address_limit_mib": 6000,
+    "binary_sha256": "e9287b182439507e057ad3da73ec013df98445ebe2372cf94eac782d436abf96",
+    "events": [
+      {
+        "generate_ms": 3052,
+        "physical_asserted": 10000000,
+        "suite": "mixed-v1"
+      },
+      {
+        "build_ms": 38303,
+        "inferred": 1900000,
+        "quads": 11900000,
+        "rounds": 20
+      },
+      {
+        "load_ms": 4232,
+        "pack_bytes": 505651082,
+        "save_ms": 5149,
+        "scope": "serial_reload",
+        "status": "pass"
+      }
+    ],
+    "facts": 10000000,
+    "peak_rss_kib": 1072528,
+    "returncode": 0
+  },
+  "mixcandidate-100000000": {
+    "address_limit_mib": 6000,
+    "binary_sha256": "e9287b182439507e057ad3da73ec013df98445ebe2372cf94eac782d436abf96",
+    "events": [
+      {
+        "generate_ms": 11790,
+        "physical_asserted": 100000000,
+        "suite": "mixed-v1"
+      }
+    ],
+    "facts": 100000000,
+    "failure": "memory allocation of 1342177280 bytes failed\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n",
+    "peak_rss_kib": 5473636,
+    "returncode": -6
+  },
+  "mixcandidate-100000000-before": {
+    "address_limit_mib": 6000,
+    "binary_sha256": "e9287b182439507e057ad3da73ec013df98445ebe2372cf94eac782d436abf96",
+    "events": [
+      {
+        "generate_ms": 17688,
+        "physical_asserted": 100000000,
+        "suite": "mixed-v1"
+      }
+    ],
+    "facts": 100000000,
+    "failure": "",
+    "peak_rss_kib": 3796096,
+    "returncode": -9
+  },
+  "mixcandidate-30000000": {
+    "address_limit_mib": 6000,
+    "binary_sha256": "e9287b182439507e057ad3da73ec013df98445ebe2372cf94eac782d436abf96",
+    "events": [
+      {
+        "generate_ms": 4875,
+        "physical_asserted": 30000000,
+        "suite": "mixed-v1"
+      },
+      {
+        "build_ms": 95357,
+        "inferred": 5700000,
+        "quads": 35700000,
+        "rounds": 20
+      },
+      {
+        "load_ms": 13142,
+        "pack_bytes": 1521430282,
+        "save_ms": 4281,
+        "scope": "serial_reload",
+        "status": "pass"
+      }
+    ],
+    "facts": 30000000,
+    "peak_rss_kib": 3246704,
+    "returncode": 0
+  },
+  "mixcandidate-30000000-interrupted": {
+    "address_limit_mib": 6000,
+    "binary_sha256": "e9287b182439507e057ad3da73ec013df98445ebe2372cf94eac782d436abf96",
+    "events": [
+      {
+        "generate_ms": 6364,
+        "physical_asserted": 30000000,
+        "suite": "mixed-v1"
+      }
+    ],
+    "facts": 30000000,
+    "failure": "",
+    "peak_rss_kib": 3238584,
+    "returncode": -9
+  },
+  "mixfrozen-1000000": {
+    "address_limit_mib": 6000,
+    "binary_sha256": "9cb3a215cbea5593cd451d4e5e0b08bdb060fc720ab5dce14162944b9f538230",
+    "events": [
+      {
+        "generate_ms": 730,
+        "physical_asserted": 1000000,
+        "suite": "mixed-v1"
+      },
+      {
+        "build_ms": 4651,
+        "inferred": 190000,
+        "quads": 1190000,
+        "rounds": 20
+      },
+      {
+        "load_ms": 480,
+        "pack_bytes": 50368532,
+        "save_ms": 241,
+        "scope": "serial_reload",
+        "status": "pass"
+      }
+    ],
+    "facts": 1000000,
+    "peak_rss_kib": 144152,
+    "returncode": 0
+  },
+  "mixfrozen-10000000": {
+    "address_limit_mib": 6000,
+    "binary_sha256": "9cb3a215cbea5593cd451d4e5e0b08bdb060fc720ab5dce14162944b9f538230",
+    "events": [
+      {
+        "generate_ms": 2889,
+        "physical_asserted": 10000000,
+        "suite": "mixed-v1"
+      },
+      {
+        "build_ms": 36006,
+        "inferred": 1900000,
+        "quads": 11900000,
+        "rounds": 20
+      },
+      {
+        "load_ms": 5069,
+        "pack_bytes": 505651082,
+        "save_ms": 2570,
+        "scope": "serial_reload",
+        "status": "pass"
+      }
+    ],
+    "facts": 10000000,
+    "peak_rss_kib": 1044716,
+    "returncode": 0
+  },
+  "mixfrozen-100000000": {
+    "address_limit_mib": 6000,
+    "binary_sha256": "9cb3a215cbea5593cd451d4e5e0b08bdb060fc720ab5dce14162944b9f538230",
+    "events": [
+      {
+        "generate_ms": 14519,
+        "physical_asserted": 100000000,
+        "suite": "mixed-v1"
+      }
+    ],
+    "facts": 100000000,
+    "failure": "memory allocation of 1342177280 bytes failed\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n",
+    "peak_rss_kib": 5474172,
+    "returncode": -6
+  },
+  "mixfrozen-100000000-before": {
+    "address_limit_mib": 6000,
+    "binary_sha256": "9cb3a215cbea5593cd451d4e5e0b08bdb060fc720ab5dce14162944b9f538230",
+    "events": [
+      {
+        "generate_ms": 16094,
+        "physical_asserted": 100000000,
+        "suite": "mixed-v1"
+      }
+    ],
+    "facts": 100000000,
+    "failure": "",
+    "peak_rss_kib": 3688072,
+    "returncode": -9
+  },
+  "mixfrozen-30000000": {
+    "address_limit_mib": 6000,
+    "binary_sha256": "9cb3a215cbea5593cd451d4e5e0b08bdb060fc720ab5dce14162944b9f538230",
+    "events": [
+      {
+        "generate_ms": 5201,
+        "physical_asserted": 30000000,
+        "suite": "mixed-v1"
+      },
+      {
+        "build_ms": 105335,
+        "inferred": 5700000,
+        "quads": 35700000,
+        "rounds": 20
+      },
+      {
+        "load_ms": 20649,
+        "pack_bytes": 1521430282,
+        "save_ms": 5990,
+        "scope": "serial_reload",
+        "status": "pass"
+      }
+    ],
+    "facts": 30000000,
+    "peak_rss_kib": 3227248,
+    "returncode": 0
+  }
+}

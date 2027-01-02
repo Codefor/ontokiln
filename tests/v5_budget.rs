@@ -63,3 +63,73 @@ fn shared_boundary_is_atomic_and_isolated_across_readers() {
         }
     });
 }
+
+#[test]
+fn readers_keep_the_old_closure_when_a_different_pack_loads() -> anyhow::Result<()> {
+    use ontokiln::engine::OntologyEngine as Engine;
+    use ontokiln_compiler::{Rule, Source};
+    use ontokiln_pack::v4::View;
+    use serde_json::{Value, json};
+    use sha2::{Digest, Sha256};
+    use std::sync::{Arc, Barrier, mpsc};
+
+    fn check(engine: &Engine, expected: &str) -> anyhow::Result<()> {
+        for (predicate, view) in [("p", View::Asserted), ("q", View::Inferred)] {
+            let query = format!("SELECT ?x WHERE {{ <urn:s> <urn:{predicate}> ?x }}");
+            let result: Value = serde_json::from_slice(&engine.query(&query, view)?)?;
+            let rows = &result["results"]["bindings"];
+            assert_eq!(rows, &json!([{"x":{"type":"uri","value":expected}}]));
+        }
+        Ok(())
+    }
+
+    let dir = tempfile::tempdir()?;
+    let rules: Vec<Rule> = serde_json::from_value(json!([
+        {"rule_id":"copy","head":["?x","<urn:q>","?y"],"body":[["?x","<urn:p>","?y"]]}
+    ]))?;
+    for version in ["old", "new"] {
+        let path = dir.path().join("input.ttl");
+        let data = format!("<urn:s> <urn:p> <urn:{version}> .");
+        std::fs::write(&path, &data)?;
+        let source = Source {
+            path,
+            format: "turtle".into(),
+            document_id: "input".into(),
+            expected_sha256: format!("{:x}", Sha256::digest(data.as_bytes())),
+            base_iri: None,
+        };
+        Engine::build(&[source], "datalog-v1", &rules)?
+            .0
+            .save_pack(&dir.path().join(version))?;
+    }
+    let old = Engine::load_pack(&dir.path().join("old"))?;
+    let barrier = Barrier::new(9);
+    std::thread::scope(|threads| -> anyhow::Result<()> {
+        let mut readers = Vec::new();
+        for _ in 0..8 {
+            let (tx, rx) = mpsc::channel::<Arc<Engine>>();
+            let (barrier, old) = (&barrier, &old);
+            let reader = threads.spawn(move || -> anyhow::Result<()> {
+                barrier.wait();
+                check(old, "urn:old")?;
+                let new = rx.recv()?;
+                for _ in 0..8 {
+                    check(&new, "urn:new")?;
+                    check(old, "urn:old")?;
+                }
+                Ok(())
+            });
+            readers.push((tx, reader));
+        }
+        barrier.wait();
+        let new = Arc::new(Engine::load_pack(&dir.path().join("new"))?);
+        for (tx, _) in &readers {
+            tx.send(new.clone())
+                .map_err(|_| anyhow::anyhow!("reader failed"))?;
+        }
+        for (_, handle) in readers {
+            handle.join().unwrap()?;
+        }
+        Ok(())
+    })
+}

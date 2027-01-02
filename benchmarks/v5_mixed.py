@@ -4,9 +4,21 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import resource
 import subprocess
 import tempfile
+
+
+def engine_frames(stderr):
+    """Keep only engine symbols from the optional Rust allocation trace."""
+    result = []
+    for line in stderr.splitlines():
+        match = re.fullmatch(r"\s*\d+:\s+0x[0-9a-f]+ - ((?:ontokiln(?:_compiler)?|v5_mixed|"
+                             r"alloc::raw_vec)::[A-Za-z0-9_:<>,]+?)::h[0-9a-f]+", line)
+        if match:
+            result.append(match.group(1))
+    return result
 
 
 def measure(binary, facts, mib):
@@ -25,7 +37,10 @@ def measure(binary, facts, mib):
               "peak_rss_kib": resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss,
               "events": rows}
     if process.returncode:
-        result["failure"] = process.stderr.replace(tmp, "<tmp>")[:300]
+        result["failure"] = process.stderr.split("stack backtrace:")[0].replace(tmp, "<tmp>")[:300]
+        frames = engine_frames(process.stderr)
+        if frames:
+            result["frames"] = frames
     else:
         assert len(rows) == 3 and rows[-1]["status"] == "pass"
         assert rows[0]["physical_asserted"] == facts and rows[1]["quads"] == facts // 1000 * 1190

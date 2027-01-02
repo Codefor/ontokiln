@@ -1,0 +1,23 @@
+{
+  "facts": 100000000,
+  "address_limit_mib": 6000,
+  "binary_sha256": "e9287b182439507e057ad3da73ec013df98445ebe2372cf94eac782d436abf96",
+  "events": [
+    {
+      "generate_ms": 10248,
+      "physical_asserted": 100000000,
+      "suite": "mixed-v1"
+    }
+  ],
+  "returncode": -6,
+  "failure": "memory allocation of 671088640 bytes failed",
+  "frames": [
+    "alloc::raw_vec::RawVec<T,A>::grow_one",
+    "ontokiln_compiler::v4::compile_parsed",
+    "ontokiln_compiler::v4::PreparedSources::normalize",
+    "ontokiln_compiler::v4::PreparedSources::build",
+    "ontokiln::engine::OntologyEngine::build",
+    "v5_mixed::main"
+  ],
+  "rust_backtrace": "full"
+}
