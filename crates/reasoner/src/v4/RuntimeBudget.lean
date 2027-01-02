@@ -25,6 +25,12 @@ def classProjection (room used limit width : Nat) : ClassProjection :=
     | none => .stopped
   else .fallback
 
+/-- Independent specification of a non-refundable request budget. Each
+stage is atomic and only batches which pass their local guards enter here.
+Live buffers have a separate return protocol and are not work. -/
+def remainingRun (limit used : Nat) (charges : List Nat) : Option Nat :=
+  if used + charges.sum ≤ limit then some (used + charges.sum) else none
+
 theorem reserve_exact (limit live bytes next : Nat) :
     reserve limit live bytes = some next ↔ live + bytes ≤ limit ∧ next = live + bytes := by
   unfold reserve
@@ -57,15 +63,5 @@ theorem class_projection_stop (room used limit width : Nat) :
       width ≤ room ∧ limit < used + width := by
   by_cases roomOK : width ≤ room <;> by_cases budgetOK : used + width ≤ limit <;>
     simp [classProjection, reserve, roomOK, budgetOK] <;> omega
-
-end RuntimeBudget
-
-namespace RuntimeBudget
-
-/-- Independent specification of a non-refundable request budget. Each
-stage is atomic and only batches which pass their local guards enter here.
-Live buffers have a separate return protocol and are not work. -/
-def remainingRun (limit used : Nat) (charges : List Nat) : Option Nat :=
-  if used + charges.sum ≤ limit then some (used + charges.sum) else none
 
 end RuntimeBudget
