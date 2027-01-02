@@ -59,3 +59,13 @@ theorem class_projection_stop (room used limit width : Nat) :
     simp [classProjection, reserve, roomOK, budgetOK] <;> omega
 
 end RuntimeBudget
+
+namespace RuntimeBudget
+
+/-- Independent specification of a non-refundable request budget. Each
+stage is atomic and only batches which pass their local guards enter here.
+Live buffers have a separate return protocol and are not work. -/
+def remainingRun (limit used : Nat) (charges : List Nat) : Option Nat :=
+  if used + charges.sum ≤ limit then some (used + charges.sum) else none
+
+end RuntimeBudget

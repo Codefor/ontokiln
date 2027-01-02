@@ -122,7 +122,15 @@ fn restore(base: &PackV4, hits: &[bool], input: &mut CompiledSources) -> Result<
             *id = append(text, kind)?;
             fresh.push(*id);
         } else {
-            *id = append(word.clone(), term_kind(&word.parse::<Term>()?))?;
+            // Restore only canonical asserted terms from the trusted Pack.
+            // Preserve the parser for quoted triples and unusual spellings.
+            let kind = match word.as_bytes() {
+                [b'<', second, ..] if *second != b'<' => b'I',
+                [b'_', b':', ..] => b'B',
+                [b'"', ..] => b'L',
+                _ => term_kind(&word.parse::<Term>()?),
+            };
+            *id = append(word.clone(), kind)?;
         }
     }
     for (text, kind) in added {

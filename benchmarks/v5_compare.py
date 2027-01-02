@@ -15,6 +15,7 @@ def summary(path):
     d = json.loads(path.read_text())
     b = d["benchmark"]
     ident = b["build_identity"]
+    check(not any(q.get("runtime") for q in b["queries"].values()), "diagnostic run")
     check(d["status"] == "PASS" and d["build_mode"] == "release", "unverified run")
     check(d["functional"]["verified_queries"] == len(b["queries"]) == 7, "missing query")
     check(d["measurement"] == {"samples": 20, "warmups": 1}

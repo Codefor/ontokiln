@@ -2885,3 +2885,72 @@ fn native_constraint_admission_charges_the_values_for_each_component() {
     assert_eq!(exact.response.report.status, Status::Complete, "{exact:?}");
     assert_eq!(exact.response.answer.as_ref(), Some(&expected));
 }
+
+#[test]
+fn native_batch_uses_request_work_without_partial_delivery() {
+    use ontokiln::engine::controlled::RuntimeOptions;
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        "<urn:s> <urn:p> <urn:o> .",
+        "turtle",
+        "no-rules-v1",
+    );
+    let shapes = Graph {
+        triples: [("targetNode", "<urn:s>"), ("class", "<urn:Expected>")]
+            .map(|(key, v)| {
+                [
+                    "<urn:Shape>".into(),
+                    format!("<http://www.w3.org/ns/shacl#{key}>"),
+                    v.into(),
+                ]
+            })
+            .into_iter()
+            .collect(),
+    };
+    let run = |cap| {
+        let mut options = RuntimeOptions::default();
+        options.max_total_work = cap;
+        controlled::validate_with_runtime_limits(&engine, Some(&shapes), None, None, 64, &options)
+    };
+    assert_eq!(run(None).response.report.status, Status::Complete);
+    let witness = run(None);
+    let n = usize::try_from(witness.total_work()).unwrap();
+    assert!(n > 0);
+    assert_eq!(run(Some(n)).response.answer, witness.response.answer);
+    let short = run(Some(n - 1));
+    assert!(short.total_work_exceeded() && short.response.answer.is_none());
+    assert!(short.total_work() < n as u128);
+}
+
+#[test]
+fn singleton_success_keeps_shape_scope_and_every_failing_focus() {
+    let root = tempdir().unwrap();
+    let engine = build(
+        root.path(),
+        r#"<urn:a> <urn:p> <urn:x> . <urn:b> <urn:p> <urn:x> .
+        <urn:c> <urn:p> "x" . <urn:d> <urn:p> "x" ."#,
+        "turtle",
+        "no-rules-v1",
+    );
+    let shapes = r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:one> a sh:PropertyShape ; sh:targetSubjectsOf <urn:p> ;
+            sh:path <urn:p> ; sh:nodeKind sh:IRI .
+        <urn:two> a sh:PropertyShape ; sh:targetSubjectsOf <urn:p> ;
+            sh:path <urn:p> ; sh:nodeKind sh:Literal ."#;
+    let result = validate(root.path(), &engine, shapes);
+    assert_eq!(result["violations"], 4);
+    let rows = result["report"]["violations"].as_array().unwrap();
+    for (focus, shape) in [
+        ("urn:a", "urn:two"),
+        ("urn:b", "urn:two"),
+        ("urn:c", "urn:one"),
+        ("urn:d", "urn:one"),
+    ] {
+        assert!(
+            rows.iter()
+                .any(|row| row["focus_node"] == focus && row["source_shape"] == shape),
+            "{rows:?}"
+        );
+    }
+}

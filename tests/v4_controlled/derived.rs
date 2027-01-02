@@ -529,3 +529,41 @@ fn derived_runtime_limit_stops_either_stage_and_retries_without_publishing() {
         assert_eq!(answer["boolean"], false);
     }
 }
+
+#[test]
+fn shared_work_does_not_reset_at_an_overlay_boundary() {
+    use ontokiln::engine::controlled::{RuntimeOptions, query_with_derived_with_runtime_limits};
+    let engine = engine();
+    let queries = [COPY.to_owned(), NEXT.to_owned()];
+    let execute = |cap| {
+        let mut options = RuntimeOptions::default();
+        options.max_total_work = cap;
+        query_with_derived_with_runtime_limits(
+            &engine,
+            DerivedRequest {
+                query: FINAL,
+                view: View::Closure,
+                parameters: &BTreeMap::new(),
+                rdf_bindings: &BTreeMap::new(),
+                values: &[],
+                derived: DerivedOptions {
+                    queries: &queries,
+                    max_derived_facts: 10,
+                    max_intermediate_rows: 10,
+                },
+            },
+            &options,
+        )
+    };
+    let witness = execute(None);
+    assert_eq!(witness.response.report.total.status, Status::Complete);
+    let n = usize::try_from(witness.total_work()).unwrap();
+    assert_eq!(execute(Some(n)).response.answer, witness.response.answer);
+    let short = execute(Some(n - 1));
+    assert!(short.response.report.final_started && short.response.answer.is_none());
+    assert_eq!(
+        short.response.report.total.error.as_deref(),
+        Some("TOTAL_WORK_EXCEEDED")
+    );
+    assert_eq!(short.total_work(), (n - 1) as u128);
+}

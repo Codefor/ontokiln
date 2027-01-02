@@ -52,3 +52,30 @@ theorem class_projection_exact (word room used limit width : Nat) (representable
 theorem counterclasswidth : machineClassProjection 10 7 4 5 2 = .stopped := by decide
 
 end RuntimeBudget
+
+namespace RuntimeBudget
+
+/-- Iterate the extracted checked addition. The AST checks at both charge
+sites fix the ordering of the per-stage guard, request guard and writes.
+This proof assumes the caller supplied every charge in execution order. -/
+def machineRun (word limit : Nat) (used : Nat) : List Nat → Option Nat
+  | [] => some used
+  | n :: rest => (machineReserve word limit used n).bind fun next =>
+      machineRun word limit next rest
+
+theorem shared_exact (word limit used : Nat) (charges : List Nat)
+    (representable : limit ≤ word) (initial : used ≤ limit) :
+    machineRun word limit used charges = remainingRun limit used charges := by
+  induction charges generalizing used with
+  | nil => simp [machineRun, remainingRun, initial]
+  | cons n rest ih =>
+    rw [machineRun, machine_exact _ _ _ _ representable]
+    by_cases h : used + n ≤ limit
+    · simp only [reserve, h, ↓reduceIte, Option.bind_some]
+      rw [ih _ h]
+      simp only [remainingRun, List.sum_cons, Nat.add_assoc]
+      <;> rfl
+    · have fail : ¬used + (n + rest.sum) ≤ limit := by omega
+      simp [reserve, h, remainingRun, fail]
+
+end RuntimeBudget

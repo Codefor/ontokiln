@@ -48,6 +48,9 @@ pub struct RuntimeOptions {
     pub max_group_concat_bytes: Option<usize>,
     /// Total logical steps at native SHACL graph, constraint and report boundaries.
     pub max_native_shacl_work: Option<usize>,
+    /// Cumulative scan, plan, join, path, sort and native validation work.
+    /// A failed batch is excluded from RuntimeResponse::total_work().
+    pub max_total_work: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -80,7 +83,40 @@ pub enum NativeShaclStage {
     Report,
 }
 
+impl RuntimeReport {
+    /// Sum only non-refundable charges. Buffer occupancy and output have
+    /// their own limits. Widen before adding independently metered stages.
+    pub fn total_work(&self, r: &Report) -> u128 {
+        [
+            r.scan_rows,
+            r.plan_rows,
+            r.join_candidates,
+            r.path_steps,
+            r.sort_comparisons,
+        ]
+        .into_iter()
+        .map(u128::from)
+        .sum::<u128>()
+            + self.shacl_graph_work as u128
+            + self.shacl_constraint_work as u128
+            + self.shacl_report_work as u128
+    }
+}
+
+impl RuntimeResponse {
+    pub fn total_work(&self) -> u128 {
+        self.runtime.total_work(&self.response.report)
+    }
+
+    pub fn total_work_exceeded(&self) -> bool {
+        self.response.report.status == Status::Failed
+            && self.response.report.error.as_deref() == Some("TOTAL_WORK_EXCEEDED")
+    }
+}
+
 struct RuntimeBudget<'a> {
+    total_work: Cell<usize>,
+    work_stopped: Cell<bool>,
     options: &'a RuntimeOptions,
     concat_bytes: Cell<usize>,
     concat_peak: Cell<usize>,
@@ -95,6 +131,8 @@ impl<'a> RuntimeBudget<'a> {
     fn new(options: &'a RuntimeOptions) -> Self {
         Self {
             options,
+            total_work: Cell::new(0),
+            work_stopped: Cell::new(false),
             concat_bytes: Cell::new(0),
             concat_peak: Cell::new(0),
             shacl_total: Cell::new(0),
@@ -246,6 +284,11 @@ impl<'a> Execution<'a> {
             drop(scope.halt(Status::Failed));
         }
         let (status, answer, error) = match (scope.stop.get(), result) {
+            (Some(Status::Failed), _)
+                if scope.runtime.as_ref().is_some_and(|b| b.work_stopped.get()) =>
+            {
+                (Status::Failed, None, Some("TOTAL_WORK_EXCEEDED".to_owned()))
+            }
             (Some(reason), _) => (reason, None, None),
             (None, Err(e)) => (Status::Failed, None, Some(format!("{e:#}"))),
             (None, Ok(bytes)) => (
@@ -313,10 +356,28 @@ impl<'a> Execution<'a> {
         self.options.cancellation.clone()
     }
 
+    fn charge_work(&self, amount: usize) -> io::Result<()> {
+        let Some(budget) = &self.runtime else {
+            return Ok(());
+        };
+        let Some(limit) = budget.options.max_total_work else {
+            return Ok(());
+        };
+        let Some(next) = within_runtime_limit(budget.total_work.get(), amount, Some(limit)) else {
+            budget.work_stopped.set(true);
+            return Err(self.halt(Status::Failed));
+        };
+        budget.total_work.set(next);
+        Ok(())
+    }
+
     fn charge(&self, used: &Cell<u64>, limit: Option<u64>, reason: Status) -> io::Result<()> {
         let n = used.get();
         if limit.is_some_and(|max| n >= max) {
             return Err(self.halt(reason));
+        }
+        if reason != Status::BufferBudgetExceeded {
+            self.charge_work(1)?;
         }
         used.set(n.saturating_add(1));
         Ok(())
@@ -373,6 +434,7 @@ impl<'a> Execution<'a> {
             budget.exhausted.set(Some(RuntimeLimit::NativeShaclWork));
             return Err(self.halt(Status::Failed));
         };
+        self.charge_work(amount)?;
         let current = match stage {
             NativeShaclStage::Graph => &budget.shacl_graph,
             NativeShaclStage::Constraint => &budget.shacl_constraints,

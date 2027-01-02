@@ -39,6 +39,24 @@ pub(super) fn extract() {
         budget.concat_peak.set(budget.concat_peak.get().max(next));
         Ok(())
     }));
+    fixed(
+        scope,
+        "Execution::charge_work",
+        r#"{
+        let Some(budget) = &self.runtime else {
+            return Ok(());
+        };
+        let Some(limit) = budget.options.max_total_work else {
+            return Ok(());
+        };
+        let Some(next) = within_runtime_limit(budget.total_work.get(), amount, Some(limit)) else {
+            budget.work_stopped.set(true);
+            return Err(self.halt(Status::Failed));
+        };
+        budget.total_work.set(next);
+        Ok(())
+    }"#,
+    );
     let native = body(scope, "Execution::charge_native_shacl");
     Sites::new(&native).sequence(parse_quote!({
         self.check()?;
@@ -50,6 +68,7 @@ pub(super) fn extract() {
             budget.exhausted.set(Some(RuntimeLimit::NativeShaclWork));
             return Err(self.halt(Status::Failed));
         };
+        self.charge_work(amount)?;
         let current = match stage {
             NativeShaclStage::Graph => &budget.shacl_graph,
             NativeShaclStage::Constraint => &budget.shacl_constraints,
@@ -161,7 +180,10 @@ pub(super) fn extract() {
         "GroupConcatAccumulator::drop",
         "{ drop(self.take_concat()); }",
     );
-    fixed("src/shacl/native_meter.rs", "NativeMeter::evaluate", r##"{
+    fixed(
+        "src/shacl/native_meter.rs",
+        "NativeMeter::evaluate",
+        r##"{
         let work = value_nodes
             .iter()
             .try_fold(0usize, |work, (_, values)| {
@@ -192,15 +214,22 @@ pub(super) fn extract() {
             })?;
         self.scope.check().map_err(ValidateError::IO)?;
         Ok(rows)
-    }"##);
-    println!("def nativeWork (sizes : List Nat) : Nat :=
-  max (sizes.foldl (fun used size => used + max size 1) 0) 1");
-    fixed("src/shacl/native_meter.rs", "NativeMeter::path", r##"{
+    }"##,
+    );
+    println!(
+        "def nativeWork (sizes : List Nat) : Nat :=
+  max (sizes.foldl (fun used size => used + max size 1) 0) 1"
+    );
+    fixed(
+        "src/shacl/native_meter.rs",
+        "NativeMeter::path",
+        r##"{
         self.scope
             .charge_native_shacl(NativeShaclStage::Graph, 1)
             .map_err(ValidateError::IO)?;
         let nodes = self.runner.path(store, shape, focus)?;
         self.scope.check().map_err(ValidateError::IO)?;
         Ok(nodes)
-    }"##);
+    }"##,
+    );
 }

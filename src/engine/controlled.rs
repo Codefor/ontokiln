@@ -402,7 +402,13 @@ pub struct RuntimeDerivedResponse {
     pub runtime: RuntimeReport,
 }
 
-/// Cap live aggregate bytes in the derived stages and in the final query.
+impl RuntimeDerivedResponse {
+    pub fn total_work(&self) -> u128 {
+        self.runtime.total_work(&self.response.report.total)
+    }
+}
+
+/// Share runtime limits across all derived stages and the final query.
 pub fn query_with_derived_with_runtime_limits(
     engine: &OntologyEngine,
     request: DerivedRequest<'_>,

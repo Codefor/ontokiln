@@ -74,10 +74,7 @@ fn main() -> Result<()> {
             let full_ms = now.elapsed().as_secs_f64() * 1e3;
             ensure!(fs::read(a)? == fs::read(b)?);
             let expected = n - k + end - start;
-            ensure!(
-                stats.explicit_facts as usize == expected
-                    && stats.inferred_facts as usize == expected
-            );
+            ensure!(stats.explicit_facts == expected && stats.inferred_facts == expected);
             for (pred, view) in [("p", View::Asserted), ("q", View::Inferred)] {
                 for (i, value, found) in [
                     (0, "a", true),

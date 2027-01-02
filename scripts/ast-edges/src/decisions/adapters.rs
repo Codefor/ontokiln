@@ -395,6 +395,8 @@ pub(super) fn extract() {
         schema_configuration,
         schemas,
         paths: BTreeMap::new(),
+        singleton_passes: BTreeMap::new(),
+        singleton_count: 0,
         without_custom_constraints: BTreeSet::new(),
         cache,
         unique_visits,
@@ -896,6 +898,14 @@ pub(super) fn extract() {
     report.mode = Mode::PartialRederivation;
     report.retained_inferred = retained.len();
     report.rederived_rules = active.len();
+    if active.is_empty() {
+        return Ok(Some(Completed {
+            status: join::Status::Done,
+            inferred: retained,
+            rounds: 0,
+            evaluations: 0,
+        }));
+    }
     let mut seed = rule_seed(&active, kind.len(), quads).into_owned();
     seed.extend_from_slice(&retained);
     let (mut result, _) =
@@ -922,7 +932,7 @@ pub(super) fn extract() {
     emit(
         "delta (known : Bool)",
         s.condition(parse_quote!({
-            delta.insert(q);
+            delta.insert_with(q, plan);
         })),
         &[(parse_quote!(known.contains(&q)), "known")],
     );
@@ -939,12 +949,17 @@ pub(super) fn extract() {
     if changes.added.is_empty() || program.is_empty() {
         return Ok(result);
     }
-    let (mut known, mut all) =
-        frontier::seed::<_, HashSet<Quad>, HashMap<_, _>, HashMap<_, _>>(seed);
+    let plan = index_plan::for_program(program);
+    let full = plan == index_plan::Plan::full();
+    let (mut known, mut all) = if full {
+        frontier::seed::<_, HashSet<Quad>, HashMap<_, _>, HashMap<_, _>>(seed)
+    } else {
+        frontier::seed_with(seed, plan)
+    };
     let mut delta = relation::IndexedRelation::<HashMap<_, _>, HashMap<_, _>>::new();
     for q in changes.added {
         if known.contains(&q) {
-            delta.insert(q);
+            delta.insert_with(q, plan);
         }
     }
     if delta.len() == 0 {
@@ -952,7 +967,11 @@ pub(super) fn extract() {
     }
     for &q in &result.inferred {
         known.insert(q);
-        all.insert(q);
+        if full {
+            all.insert(q);
+        } else {
+            all.insert_with(q, plan);
+        }
     }
     loop {
         result.rounds = result.rounds.saturating_add(1);
@@ -965,8 +984,12 @@ pub(super) fn extract() {
             &mut output,
             &mut result.evaluations,
         ))?;
-        let Some(next) = frontier::advance(&mut known, &mut all, &mut result.inferred, output)
-        else {
+        let next = if full {
+            frontier::advance(&mut known, &mut all, &mut result.inferred, output)
+        } else {
+            frontier::advance_with(&mut known, &mut all, &mut result.inferred, output, plan)
+        };
+        let Some(next) = next else {
             break;
         };
         delta = next;
@@ -978,16 +1001,20 @@ pub(super) fn extract() {
         file,
         "changes",
         r##"{
-    let mapping: Vec<_> = base
-        .terms()
-        .iter()
-        .map(|term| {
-            dictionary
-                .get(term.as_str())
-                .copied()
-                .unwrap_or(DEFAULT_GRAPH)
-        })
-        .collect();
+    // Both Pack dictionaries have unique, lexically sorted terms. Advance
+    // monotonically, leaving a missing term at the default-graph sentinel.
+    let mut cursor = 0;
+    let mut mapping = Vec::with_capacity(base.terms().len());
+    for term in base.terms() {
+        while dictionary.get(cursor).is_some_and(|word| word < term) {
+            cursor += 1;
+        }
+        mapping.push(if dictionary.get(cursor) == Some(term) {
+            cursor as u32
+        } else {
+            DEFAULT_GRAPH
+        });
+    }
     let mut added: HashSet<_> = quads.iter().copied().collect();
     let mut retained = Vec::new();
     let mut removed_predicates = HashSet::new();
@@ -1077,7 +1104,15 @@ pub(super) fn extract() {
             *id = append(text, kind)?;
             fresh.push(*id);
         } else {
-            *id = append(word.clone(), term_kind(&word.parse::<Term>()?))?;
+            // Restore only canonical asserted terms from the trusted Pack.
+            // Preserve the parser for quoted triples and unusual spellings.
+            let kind = match word.as_bytes() {
+                [b'<', second, ..] if *second != b'<' => b'I',
+                [b'_', b':', ..] => b'B',
+                [b'"', ..] => b'L',
+                _ => term_kind(&word.parse::<Term>()?),
+            };
+            *id = append(word.clone(), kind)?;
         }
     }
     for (text, kind) in added {
